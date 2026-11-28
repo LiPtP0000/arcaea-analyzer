@@ -1,0 +1,49 @@
+{
+  "format": "density-separation-study/1",
+  "outerFolds": 5,
+  "innerFolds": 3,
+  "innerSalt": "global-weight-inner",
+  "taus": [
+    12,
+    30,
+    60
+  ],
+  "ridges": [
+    0,
+    0.0001,
+    0.001,
+    0.01,
+    0.1,
+    1
+  ],
+  "bootstrapReplicates": 2000,
+  "longCutoffSeconds": 144,
+  "decomposition": "Training-only linear projection log1p(old state) on intercept and log1p(mean total contact rate). Signed residual is an exact statistical remainder, not a physical fatigue measure. Positive remainder is a separate diagnostic control.",
+  "persistence": "Re-extract the original input structure (per-hand contact rate including multifinger regions plus confirmed finger occupation); do not assume its new trajectories exactly reproduce the saved historical state. Report that discrepancy, and use the original saved scalar for the exact density decomposition. For the independent trajectory candidate: exponential state, subtract the state from a fresh three-second start, divide by peak input and weight by current input / peak. Max over active bins, mirror mean. Fixed tau=30s for human comparisons; 12/60s sensitivity only.",
+  "axisChanges": {
+    "aim": "Per-transfer Fitts bits instead of bits per second: fixed half mean plus half upper-10% mean, exclude inter-transfer gaps above 2s. One column, matching the actual 0.41 fitted basis; density is separate. The two descriptive statistics do not get separate coefficients.",
+    "reading": "Duration mean of two-second per-note slow / SV / occlusion pressure, with no peak term or diversity baseline. Three columns.",
+    "rhythm": "Discrete note onsets only; beat-relative gaps, marginal plus supported order-two entropy and mean metrical irregularity in eight-second windows. Two columns. Same accepted musical tempo anchors; no contact routing onsets."
+  },
+  "axisPolicy": "Each axis replacement starts independently from unchanged 0.41, once with old endurance and once with density plus signed remainder. No combined axis winner. Other columns are bitwise retained. Old incorrect clip comparisons are development counterexamples only; all three definitions fixed before evaluation, no post-hoc variants.",
+  "human": {
+    "studyId": "density-separated-fatigue-focus-pairs",
+    "taskIdPrefix": "fatigue-focused",
+    "supersedesUnansweredStudyId": "density-separated-fatigue-pairs",
+    "uniquePairs": 6,
+    "repeats": 2,
+    "clipSeconds": [
+      16,
+      40
+    ],
+    "focusSeconds": 8,
+    "densityRatioMax": 1.15,
+    "focusPowerRatioMax": 1.25,
+    "maxChartUses": 2,
+    "primaryTau": 30,
+    "selection": "Developer-only songs, exclude every previously sealed validation song. Match exact clipped contact counts / clip seconds (invert the original eight-bin rate window) and final-eight-second fresh load, balance state/persistence disagreement and ordinary contrasts. Freeze all predictors before any answer. No official MAE prerequisite for this mechanism study.",
+    "evaluation": "Primary: fixed persistence ordering vs which clip accumulates more fatigue in its last eight seconds. Reset both accumulated state and the two-second contact window at clip start; integrate the entire clip but take state/persistence maxima only inside its final eight seconds. Fit the clip density projection on other songs' 16/40-second clips, excluding all selected pair songs. Compare re-extracted old-structure state, density and held-out density residual; count unsure separately, ties explicitly, repeats separately; descriptive song-cluster uncertainty. No gamma or population validity claim."
+  },
+  "community": "Diagnostic only, never used for candidate selection.",
+  "publicationEligible": false
+}

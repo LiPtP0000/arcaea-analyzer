@@ -1,0 +1,2965 @@
+{
+  "format": "calibrated-risk-formulas/1",
+  "formulas": {
+    "burstThreshold": 4.920381295370071,
+    "burstExponent": 3.0,
+    "aimTimeExponent": 0.0,
+    "rhythmVariationWeight": 0.9548156381704519,
+    "workReference": 12,
+    "workMovementWeight": 4.0,
+    "workArcWeight": 0.05,
+    "workConstraintWeight": 0.1,
+    "fatigueThreshold": 1.0035068295243714,
+    "fatigueTauSeconds": 30,
+    "freshWindowSeconds": 3,
+    "burstRateMode": "weighted-support",
+    "enduranceSummary": "peak",
+    "rhythmWindowMode": "notes-32",
+    "enduranceReadout": "state",
+    "fatigueDynamics": "asymmetric",
+    "fatigueRecoverySeconds": 3.403259483148692,
+    "arcTurnWeight": 0.07717022713604801,
+    "arcControlMode": "normal-acceleration",
+    "readingArcWeight": 0.9999999999494263,
+    "readingSVWeight": 0.3498146888417991,
+    "readingLeadMode": "occlusion-union",
+    "multiWeights": [
+      0.12,
+      2.0,
+      0.0
+    ],
+    "multiControlMode": "paired-independent-rate",
+    "coordMotionWeight": 0.17403119247783325,
+    "coordinationMode": "hand-patterns",
+    "fatigueResponse": "absolute",
+    "arcTimeMode": "active-control",
+    "aimWidthMode": "target-width",
+    "aimResponse": "deadline",
+    "aimCapacity": 6.57437969667867,
+    "workWindowMode": "task-continuous",
+    "fatigueGraceMode": "capacity",
+    "fatigueDriver": "saturating-power",
+    "aimPrecisionMode": "target-type"
+  },
+  "initialFormulas": {
+    "burstThreshold": 3.422231151615761,
+    "burstExponent": 3.0,
+    "aimTimeExponent": 0.0,
+    "rhythmVariationWeight": 0.9548156381704519,
+    "workReference": 12,
+    "workMovementWeight": 4.0,
+    "workArcWeight": 0.05,
+    "workConstraintWeight": 0.1,
+    "fatigueThreshold": 1.0035068295243714,
+    "fatigueTauSeconds": 30,
+    "freshWindowSeconds": 3,
+    "burstRateMode": "supported-press",
+    "enduranceSummary": "peak",
+    "rhythmWindowMode": "notes-32",
+    "enduranceReadout": "state",
+    "fatigueDynamics": "asymmetric",
+    "fatigueRecoverySeconds": 3.403259483148692,
+    "arcTurnWeight": 0.07717022713604801,
+    "arcControlMode": "normal-acceleration",
+    "readingArcWeight": 0.9999999999494263,
+    "readingSVWeight": 0.3498146888417991,
+    "readingLeadMode": "occlusion-union",
+    "multiWeights": [
+      0.12,
+      2.0,
+      0.0
+    ],
+    "multiControlMode": "independent-rate",
+    "coordMotionWeight": 0.17403119247783325,
+    "coordinationMode": "hand-patterns",
+    "fatigueResponse": "absolute",
+    "arcTimeMode": "active-control",
+    "aimWidthMode": "target-width",
+    "aimResponse": "deadline",
+    "aimCapacity": 6.589938471899821,
+    "workWindowMode": "task-continuous",
+    "fatigueGraceMode": "capacity",
+    "fatigueDriver": "saturating-power",
+    "fatigueChallengeReferences": {
+      "burst": 1,
+      "aim": 1,
+      "arc": 1,
+      "coordination": 1,
+      "multi": 1
+    },
+    "fatigueDensityReference": 4,
+    "fatigueOccupationWeight": 0.15
+  },
+  "reference": {
+    "burst": 29.441492255655476,
+    "endurance": 0.27368380907705386,
+    "aim": 0.4252048304983572,
+    "arc": 3.5817804288589787,
+    "rhythm": 2.010815936562099,
+    "coordination": 1.4954424164229176,
+    "multi": 1.7278568927686888,
+    "reading": 0.4508822405622173
+  },
+  "referenceClips": {
+    "burst": [
+      {
+        "chartId": "edenwacca:future",
+        "title": "eden",
+        "difficulty": "future",
+        "startMs": 124975.0,
+        "endMs": 132975.0,
+        "focusEndMs": 132975.0,
+        "contextStartMs": 975.0
+      }
+    ],
+    "endurance": [
+      {
+        "chartId": "primitivelights:future",
+        "title": "PRIMITIVE LIGHTS",
+        "scope": "whole-chart",
+        "source": "user-nomination"
+      },
+      {
+        "chartId": "tempestissimo:beyond",
+        "title": "Tempestissimo BYD",
+        "scope": "whole-chart",
+        "source": "user-nomination"
+      },
+      {
+        "chartId": "heavensdoor:beyond",
+        "title": "Heavensdoor BYD",
+        "scope": "whole-chart",
+        "source": "user-nomination"
+      }
+    ],
+    "aim": [
+      {
+        "chartId": "breachoffaith:beyond",
+        "title": "Breach of Faith",
+        "difficulty": "beyond",
+        "startMs": 25395.0,
+        "endMs": 33395.0,
+        "focusEndMs": 33395.0,
+        "contextStartMs": 1395.0
+      }
+    ],
+    "arc": [
+      {
+        "chartId": "extradimensional:eternal",
+        "title": "Extradimensional Cosmic Phenomenon",
+        "difficulty": "eternal",
+        "startMs": 52512.0,
+        "endMs": 60512.0,
+        "focusEndMs": 60512.0,
+        "contextStartMs": 512.0
+      }
+    ],
+    "rhythm": [
+      {
+        "chartId": "extradimensional:eternal",
+        "contextStartMs": 512.0,
+        "difficulty": "eternal",
+        "endMs": 126000,
+        "focusEndMs": 126000,
+        "startMs": 118000,
+        "title": "Extradimensional Cosmic Phenomenon"
+      }
+    ],
+    "coordination": [
+      {
+        "chartId": "mirinae:future",
+        "title": "MIRINAE",
+        "difficulty": "future",
+        "startMs": 48666.0,
+        "endMs": 56666.0,
+        "focusEndMs": 56666.0,
+        "contextStartMs": 666.0
+      }
+    ],
+    "multi": [
+      {
+        "chartId": "wereallgonnadie:eternal",
+        "title": "We're All Gonna Die",
+        "difficulty": "eternal",
+        "startMs": 18666.0,
+        "endMs": 26666.0,
+        "focusEndMs": 26666.0,
+        "contextStartMs": 2666.0
+      }
+    ],
+    "reading": [
+      {
+        "chartId": "trappola:beyond",
+        "title": "trappola bewitching",
+        "difficulty": "beyond",
+        "startMs": 6000.0,
+        "endMs": 14000.0,
+        "focusEndMs": 14000.0,
+        "contextStartMs": 2000.0
+      }
+    ]
+  },
+  "diagnostics": {
+    "burst": {
+      "unitBefore": 29.441492255655476,
+      "unitAfter": 29.441492255655476,
+      "before": [
+        {
+          "taskId": "181feee8dc095ce2c16bec16",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.329953830779615,
+          "right": 10.65737822704226,
+          "delta": -0.297798417262356,
+          "loss": 0.0
+        },
+        {
+          "taskId": "181feee8dc095ce2c16bec16",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.329953830779615,
+          "loss": 0.00012559915353906596
+        },
+        {
+          "taskId": "1c6f6fe5fe80dd3809561582",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.24340765190394348,
+          "right": 6.480984666054937,
+          "delta": -0.19072470177620285,
+          "loss": 0.0
+        },
+        {
+          "taskId": "4bcd75dc07e67ad9370de759",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 3.3302697147435882,
+          "right": 0.974570822834367,
+          "delta": 0.07459636945012757,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6c145f2f06988687b0e2d880",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.0970939247815207,
+          "right": 0.7411892081739435,
+          "delta": -0.021570883658809638,
+          "loss": 0.0
+        },
+        {
+          "taskId": "712634f2cfcc52022583b309",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.36531292593496073,
+          "right": 0.0,
+          "delta": 0.012331748631252748,
+          "loss": 0.0
+        },
+        {
+          "taskId": "71cb9047a3caf33001d1521c",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.0497419356504056,
+          "right": 0.0,
+          "delta": 0.06730424685568386,
+          "loss": 0.0
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.5013370047674446,
+          "right": 0.24678548702657188,
+          "delta": 0.008537593103029439,
+          "loss": 0.0
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.5013370047674446,
+          "loss": 0.0002899611988884821
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.24678548702657188,
+          "loss": 7.02618523145091e-05
+        },
+        {
+          "taskId": "acb8aec308aa146fd41056d6",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.005535339538777676,
+          "right": 0.5921937205609207,
+          "delta": -0.019726643143577298,
+          "loss": 1.1675620461453435e-05
+        },
+        {
+          "taskId": "b682546135ad3cc3918d2956",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.0387837353690605,
+          "right": 0.3563381461406501,
+          "delta": 0.022644200049021714,
+          "loss": 0.0
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 1.1253197456857207,
+          "right": 0.44377660328999285,
+          "delta": 0.022549166574567,
+          "loss": 0.0
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "zero",
+          "side": "left",
+          "value": 1.1253197456857207,
+          "loss": 0.0014609395338514696
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.44377660328999285,
+          "loss": 0.00022720043896778112
+        },
+        {
+          "taskId": "aspect-nominated-001>aspect-compact-001",
+          "kind": "pair",
+          "answer": "left",
+          "left": 29.441492255655476,
+          "right": 4.857652607921284,
+          "delta": 0.5404317383977487,
+          "loss": 0.0
+        }
+      ],
+      "after": [
+        {
+          "taskId": "181feee8dc095ce2c16bec16",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.329953830779615,
+          "right": 10.65737822704226,
+          "delta": -0.297798417262356,
+          "loss": 0.0
+        },
+        {
+          "taskId": "181feee8dc095ce2c16bec16",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.329953830779615,
+          "loss": 0.00012559915353906596
+        },
+        {
+          "taskId": "1c6f6fe5fe80dd3809561582",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.24340765190394348,
+          "right": 6.480984666054937,
+          "delta": -0.19072470177620285,
+          "loss": 0.0
+        },
+        {
+          "taskId": "4bcd75dc07e67ad9370de759",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 3.3302697147435882,
+          "right": 0.974570822834367,
+          "delta": 0.07459636945012757,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6c145f2f06988687b0e2d880",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.0970939247815207,
+          "right": 0.7411892081739435,
+          "delta": -0.021570883658809638,
+          "loss": 0.0
+        },
+        {
+          "taskId": "712634f2cfcc52022583b309",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.36531292593496073,
+          "right": 0.0,
+          "delta": 0.012331748631252748,
+          "loss": 0.0
+        },
+        {
+          "taskId": "71cb9047a3caf33001d1521c",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.0497419356504056,
+          "right": 0.0,
+          "delta": 0.06730424685568386,
+          "loss": 0.0
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.5013370047674446,
+          "right": 0.24678548702657188,
+          "delta": 0.008537593103029439,
+          "loss": 0.0
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.5013370047674446,
+          "loss": 0.0002899611988884821
+        },
+        {
+          "taskId": "95e846337c73e60d77eb9a25",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.24678548702657188,
+          "loss": 7.02618523145091e-05
+        },
+        {
+          "taskId": "acb8aec308aa146fd41056d6",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.005535339538777676,
+          "right": 0.5921937205609207,
+          "delta": -0.019726643143577298,
+          "loss": 1.1675620461453435e-05
+        },
+        {
+          "taskId": "b682546135ad3cc3918d2956",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.0387837353690605,
+          "right": 0.3563381461406501,
+          "delta": 0.022644200049021714,
+          "loss": 0.0
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 1.1253197456857207,
+          "right": 0.44377660328999285,
+          "delta": 0.022549166574567,
+          "loss": 0.0
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "zero",
+          "side": "left",
+          "value": 1.1253197456857207,
+          "loss": 0.0014609395338514696
+        },
+        {
+          "taskId": "edd5513c042eff12ad43fb77",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.44377660328999285,
+          "loss": 0.00022720043896778112
+        },
+        {
+          "taskId": "aspect-nominated-001>aspect-compact-001",
+          "kind": "pair",
+          "answer": "left",
+          "left": 29.441492255655476,
+          "right": 4.857652607921284,
+          "delta": 0.5404317383977487,
+          "loss": 0.0
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          4.920381295370071,
+          3.0
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "burstThreshold",
+          "burstExponent"
+        ],
+        "parameterBounds": [
+          [
+            2,
+            7
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      }
+    },
+    "aim": {
+      "unitBefore": 0.4252048304983572,
+      "unitAfter": 0.4252048304983572,
+      "before": [
+        {
+          "taskId": "02a92069e5e9b7c6a7236f60",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.3480557490251203,
+          "right": 0.11641683982929114,
+          "delta": 0.356048360883345,
+          "loss": 1.0
+        },
+        {
+          "taskId": "46cd0b51e23829915e756610",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.22662811952034131,
+          "right": 0.21154978638315933,
+          "delta": 0.02340395294048636,
+          "loss": 0.0
+        },
+        {
+          "taskId": "7a0135639cd854269ba289e2",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.311080285123826,
+          "right": 0.18373072220569692,
+          "delta": 0.189904991748798,
+          "loss": 0.0
+        },
+        {
+          "taskId": "91d36b38537907a9395a0b83",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.15628436088464834,
+          "right": 0.7938237213079199,
+          "delta": -0.7402171672150093,
+          "loss": 0.0
+        },
+        {
+          "taskId": "a756e000ad12f4fdb4a36e57",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.42791689741190064,
+          "right": 0.00882956899389298,
+          "delta": 0.6757784504871632,
+          "loss": 0.0
+        },
+        {
+          "taskId": "bf6f48aa4fdb133e18754c6f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.27677980988652945,
+          "right": 0.23019964869218965,
+          "delta": 0.0686589534662348,
+          "loss": 0.0
+        },
+        {
+          "taskId": "d340567f3d072f38f4d4617e",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.2875828240994926,
+          "right": 0.19583514102502023,
+          "delta": 0.13778811017455855,
+          "loss": 0.0
+        },
+        {
+          "taskId": "f408b2d48090032e0efa2de3",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23202909722032172,
+          "right": 0.10728910375441095,
+          "delta": 0.2104685030345394,
+          "loss": 0.0
+        },
+        {
+          "taskId": "f9496ee65e2ac2a6226669bb",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.20994053233213059,
+          "right": 0.13767305544584352,
+          "delta": 0.12079118478032769,
+          "loss": 0.0
+        },
+        {
+          "taskId": "aspect-nominated-003>aspect-compact-005",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4252048304983572,
+          "right": 0.4083664771752058,
+          "delta": 0.019998936866229777,
+          "loss": 1.7660209584200707e-10
+        },
+        {
+          "taskId": "aspect-nominated-003>aspect-compact-006",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4252048304983572,
+          "right": 0.311593279165811,
+          "delta": 0.14340426816013419,
+          "loss": 0.0
+        }
+      ],
+      "after": [
+        {
+          "taskId": "02a92069e5e9b7c6a7236f60",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.3480557490251203,
+          "right": 0.11641683982929114,
+          "delta": 0.356048360883345,
+          "loss": 1.0
+        },
+        {
+          "taskId": "46cd0b51e23829915e756610",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.22662811952034131,
+          "right": 0.21154978638315933,
+          "delta": 0.02340395294048636,
+          "loss": 0.0
+        },
+        {
+          "taskId": "7a0135639cd854269ba289e2",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.311080285123826,
+          "right": 0.18373072220569692,
+          "delta": 0.189904991748798,
+          "loss": 0.0
+        },
+        {
+          "taskId": "91d36b38537907a9395a0b83",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.15628436088464834,
+          "right": 0.7938237213079199,
+          "delta": -0.7402171672150093,
+          "loss": 0.0
+        },
+        {
+          "taskId": "a756e000ad12f4fdb4a36e57",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.42791689741190064,
+          "right": 0.00882956899389298,
+          "delta": 0.6757784504871632,
+          "loss": 0.0
+        },
+        {
+          "taskId": "bf6f48aa4fdb133e18754c6f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.27677980988652945,
+          "right": 0.23019964869218965,
+          "delta": 0.0686589534662348,
+          "loss": 0.0
+        },
+        {
+          "taskId": "d340567f3d072f38f4d4617e",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.2875828240994926,
+          "right": 0.19583514102502023,
+          "delta": 0.13778811017455855,
+          "loss": 0.0
+        },
+        {
+          "taskId": "f408b2d48090032e0efa2de3",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23202909722032172,
+          "right": 0.10728910375441095,
+          "delta": 0.2104685030345394,
+          "loss": 0.0
+        },
+        {
+          "taskId": "f9496ee65e2ac2a6226669bb",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.20994053233213059,
+          "right": 0.13767305544584352,
+          "delta": 0.12079118478032769,
+          "loss": 0.0
+        },
+        {
+          "taskId": "aspect-nominated-003>aspect-compact-005",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4252048304983572,
+          "right": 0.4083664771752058,
+          "delta": 0.019998936866229777,
+          "loss": 1.7660209584200707e-10
+        },
+        {
+          "taskId": "aspect-nominated-003>aspect-compact-006",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4252048304983572,
+          "right": 0.311593279165811,
+          "delta": 0.14340426816013419,
+          "loss": 0.0
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          6.57437969667867
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "aimCapacity"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            5
+          ]
+        ]
+      }
+    },
+    "arc": {
+      "unitBefore": 3.5817804288589787,
+      "unitAfter": 3.5817804288589787,
+      "before": [
+        {
+          "taskId": "016eceab1ea9ccc99816c580",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.255977663309717,
+          "right": 2.5861039803425463,
+          "delta": -0.055009060874726456,
+          "loss": 0.798223264469788
+        },
+        {
+          "taskId": "09b4387fa522aab18a03688f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.6910833286743037,
+          "right": 0.0,
+          "delta": 0.7082901250765511,
+          "loss": 2.0409749224015172e-08
+        },
+        {
+          "taskId": "12c907d78171e504f5bcdb4a",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.9672170192486773,
+          "right": 1.6273031114057226,
+          "delta": 0.06321333514792199,
+          "loss": 0.17074827265083176
+        },
+        {
+          "taskId": "3d57cb97cd580dc102f344e1",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.4664721206602929,
+          "right": 1.3858737774377956,
+          "delta": 0.016094415605860612,
+          "loss": 0.40074536312629455
+        },
+        {
+          "taskId": "5da4d28706f884fc9f37d97e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 3.0120306582193797,
+          "right": 3.451369126001886,
+          "delta": -0.06450312680743431,
+          "loss": 0.16623097617488497
+        },
+        {
+          "taskId": "af437082acf1ddd88d806f73",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4046409171132236,
+          "right": 1.8558680465440427,
+          "delta": -0.310452779193502,
+          "loss": 0.9995742870577957
+        },
+        {
+          "taskId": "b44876ae802c4d2b28a4fef9",
+          "kind": "pair",
+          "answer": "right",
+          "left": 2.188915874748827,
+          "right": 2.891915327801519,
+          "delta": -0.11495440997924,
+          "loss": 0.053460975136098654
+        },
+        {
+          "taskId": "b9db7b9ccb9e02d93c1575a5",
+          "kind": "pair",
+          "answer": "right",
+          "left": 3.987411233908936,
+          "right": 4.559168666874497,
+          "delta": -0.07282048966597043,
+          "loss": 0.1393724193784583
+        },
+        {
+          "taskId": "d8e552fd2815c72bc9b921eb",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.8165291886774964,
+          "right": 2.8297198471926115,
+          "delta": -0.17200742519734458,
+          "loss": 0.9866155336968894
+        },
+        {
+          "taskId": "e6dce1c672e67b14803e7e76",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.860325596701518,
+          "right": 1.012496566734339,
+          "delta": 0.4823424792121898,
+          "loss": 5.794694647232035e-06
+        },
+        {
+          "taskId": "aspect-compact-008>aspect-compact-007",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.5817804288589787,
+          "right": 2.5905235187166125,
+          "delta": 0.14893500435055052,
+          "loss": 0.02358273581496617
+        }
+      ],
+      "after": [
+        {
+          "taskId": "016eceab1ea9ccc99816c580",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.255977663309717,
+          "right": 2.5861039803425463,
+          "delta": -0.055009060874726456,
+          "loss": 0.798223264469788
+        },
+        {
+          "taskId": "09b4387fa522aab18a03688f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.6910833286743037,
+          "right": 0.0,
+          "delta": 0.7082901250765511,
+          "loss": 2.0409749224015172e-08
+        },
+        {
+          "taskId": "12c907d78171e504f5bcdb4a",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.9672170192486773,
+          "right": 1.6273031114057226,
+          "delta": 0.06321333514792199,
+          "loss": 0.17074827265083176
+        },
+        {
+          "taskId": "3d57cb97cd580dc102f344e1",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.4664721206602929,
+          "right": 1.3858737774377956,
+          "delta": 0.016094415605860612,
+          "loss": 0.40074536312629455
+        },
+        {
+          "taskId": "5da4d28706f884fc9f37d97e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 3.0120306582193797,
+          "right": 3.451369126001886,
+          "delta": -0.06450312680743431,
+          "loss": 0.16623097617488497
+        },
+        {
+          "taskId": "af437082acf1ddd88d806f73",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4046409171132236,
+          "right": 1.8558680465440427,
+          "delta": -0.310452779193502,
+          "loss": 0.9995742870577957
+        },
+        {
+          "taskId": "b44876ae802c4d2b28a4fef9",
+          "kind": "pair",
+          "answer": "right",
+          "left": 2.188915874748827,
+          "right": 2.891915327801519,
+          "delta": -0.11495440997924,
+          "loss": 0.053460975136098654
+        },
+        {
+          "taskId": "b9db7b9ccb9e02d93c1575a5",
+          "kind": "pair",
+          "answer": "right",
+          "left": 3.987411233908936,
+          "right": 4.559168666874497,
+          "delta": -0.07282048966597043,
+          "loss": 0.1393724193784583
+        },
+        {
+          "taskId": "d8e552fd2815c72bc9b921eb",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.8165291886774964,
+          "right": 2.8297198471926115,
+          "delta": -0.17200742519734458,
+          "loss": 0.9866155336968894
+        },
+        {
+          "taskId": "e6dce1c672e67b14803e7e76",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.860325596701518,
+          "right": 1.012496566734339,
+          "delta": 0.4823424792121898,
+          "loss": 5.794694647232035e-06
+        },
+        {
+          "taskId": "aspect-compact-008>aspect-compact-007",
+          "kind": "pair",
+          "answer": "left",
+          "left": 3.5817804288589787,
+          "right": 2.5905235187166125,
+          "delta": 0.14893500435055052,
+          "loss": 0.02358273581496617
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          0.07717022713604801
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "arcTurnWeight"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    "rhythm": {
+      "unitBefore": 2.010815936562099,
+      "unitAfter": 2.010815936562099,
+      "before": [
+        {
+          "taskId": "270796c8d7af7e22d490f2ae",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.7317311651741016,
+          "right": 0.22365694195394364,
+          "delta": 0.20488173605384027,
+          "loss": 0.005928467612561106
+        },
+        {
+          "taskId": "4f2d1b79ee5cb7da2076c4d3",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.8372972631929871,
+          "right": 1.144071451048354,
+          "delta": -0.10229606218241521,
+          "loss": 0.07193081326254669
+        },
+        {
+          "taskId": "515ecf6452ef7807f5203ad2",
+          "kind": "pair",
+          "answer": "right",
+          "left": 1.0805835656782732,
+          "right": 1.5316896847987713,
+          "delta": -0.13621037769408034,
+          "loss": 0.03213149786070252
+        },
+        {
+          "taskId": "76b295447dda99be6c46d0d8",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.544645558107065,
+          "right": 0.6885595171666306,
+          "delta": -0.05478760133764937,
+          "loss": 0.0
+        },
+        {
+          "taskId": "80c1cb1155534fb1d733a171",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.3471205963850278,
+          "right": 1.123014627179589,
+          "delta": -0.284469192449614,
+          "loss": 0.0008148186685509873
+        },
+        {
+          "taskId": "8ee9f8bf14cbfe50d9e55eb8",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.0,
+          "right": 1.523518948678635,
+          "delta": -0.563984552081943,
+          "loss": 0.9999992473116366
+        },
+        {
+          "taskId": "a2c6356ac99e8f4df9ff1588",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.9484550146633691,
+          "right": 1.086008882363472,
+          "delta": -0.04543439688970352,
+          "loss": 0.7569187050563595
+        },
+        {
+          "taskId": "b89e06243e0d0ca3d5fb8410",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.36888575701768295,
+          "right": 0.0,
+          "delta": 0.16843456270747553,
+          "loss": 0.014616727714344968
+        },
+        {
+          "taskId": "c91e5c58463da0d5e3f027e5",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.7299552547092749,
+          "right": 2.3829234228299168,
+          "delta": -0.47194131734704314,
+          "loss": 0.9999924844808042
+        },
+        {
+          "taskId": "f7fa1d9a4d7c722c1381755f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.1876426902509964,
+          "right": 0.9706765678202144,
+          "delta": 0.0702449991047473,
+          "loss": 0.14727632353681497
+        },
+        {
+          "taskId": "aspect-rhythm-review-001>aspect-compact-009",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.010815936562099,
+          "right": 1.2887051967227932,
+          "delta": 0.1979104120312546,
+          "loss": 0.007049246756875738
+        },
+        {
+          "taskId": "aspect-rhythm-review-001>aspect-nominated-004",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.010815936562099,
+          "right": 1.9804847738568032,
+          "delta": 0.007570588484335783,
+          "loss": 0.45282456110285135
+        }
+      ],
+      "after": [
+        {
+          "taskId": "270796c8d7af7e22d490f2ae",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.7317311651741016,
+          "right": 0.22365694195394364,
+          "delta": 0.20488173605384027,
+          "loss": 0.005928467612561106
+        },
+        {
+          "taskId": "4f2d1b79ee5cb7da2076c4d3",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.8372972631929871,
+          "right": 1.144071451048354,
+          "delta": -0.10229606218241521,
+          "loss": 0.07193081326254669
+        },
+        {
+          "taskId": "515ecf6452ef7807f5203ad2",
+          "kind": "pair",
+          "answer": "right",
+          "left": 1.0805835656782732,
+          "right": 1.5316896847987713,
+          "delta": -0.13621037769408034,
+          "loss": 0.03213149786070252
+        },
+        {
+          "taskId": "76b295447dda99be6c46d0d8",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.544645558107065,
+          "right": 0.6885595171666306,
+          "delta": -0.05478760133764937,
+          "loss": 0.0
+        },
+        {
+          "taskId": "80c1cb1155534fb1d733a171",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.3471205963850278,
+          "right": 1.123014627179589,
+          "delta": -0.284469192449614,
+          "loss": 0.0008148186685509873
+        },
+        {
+          "taskId": "8ee9f8bf14cbfe50d9e55eb8",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.0,
+          "right": 1.523518948678635,
+          "delta": -0.563984552081943,
+          "loss": 0.9999992473116366
+        },
+        {
+          "taskId": "a2c6356ac99e8f4df9ff1588",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.9484550146633691,
+          "right": 1.086008882363472,
+          "delta": -0.04543439688970352,
+          "loss": 0.7569187050563595
+        },
+        {
+          "taskId": "b89e06243e0d0ca3d5fb8410",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.36888575701768295,
+          "right": 0.0,
+          "delta": 0.16843456270747553,
+          "loss": 0.014616727714344968
+        },
+        {
+          "taskId": "c91e5c58463da0d5e3f027e5",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.7299552547092749,
+          "right": 2.3829234228299168,
+          "delta": -0.47194131734704314,
+          "loss": 0.9999924844808042
+        },
+        {
+          "taskId": "f7fa1d9a4d7c722c1381755f",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.1876426902509964,
+          "right": 0.9706765678202144,
+          "delta": 0.0702449991047473,
+          "loss": 0.14727632353681497
+        },
+        {
+          "taskId": "aspect-rhythm-review-001>aspect-compact-009",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.010815936562099,
+          "right": 1.2887051967227932,
+          "delta": 0.1979104120312546,
+          "loss": 0.007049246756875738
+        },
+        {
+          "taskId": "aspect-rhythm-review-001>aspect-nominated-004",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.010815936562099,
+          "right": 1.9804847738568032,
+          "delta": 0.007570588484335783,
+          "loss": 0.45282456110285135
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          0.9548156381704519
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "rhythmVariationWeight"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            2
+          ]
+        ]
+      }
+    },
+    "coordination": {
+      "unitBefore": 1.4954424164229176,
+      "unitAfter": 1.4954424164229176,
+      "before": [
+        {
+          "taskId": "07c4ac6c3a2120cc6340155f",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.37878628217414434,
+          "right": 0.584645798773479,
+          "delta": -0.10421308992391529,
+          "loss": 0.06879635367331649
+        },
+        {
+          "taskId": "102b92c2593592082275f8c0",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.48919121115669223,
+          "right": 0.5541006675496212,
+          "delta": -0.032182555825452874,
+          "loss": 0.0
+        },
+        {
+          "taskId": "243f14174850f3d1122c00b0",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.426570366382333,
+          "right": 0.5947445366597571,
+          "delta": -0.08388055190277272,
+          "loss": 0.10938740324448315
+        },
+        {
+          "taskId": "4de9194ebd622a38dc14b3a9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.42011560485837657,
+          "right": 0.278831475444941,
+          "delta": 0.07661771088096092,
+          "loss": 0.12837061885056716
+        },
+        {
+          "taskId": "5f5fce7a30d89cae287fb9e9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.542481197183827,
+          "right": 0.2903433903771583,
+          "delta": 0.13207290678261513,
+          "loss": 0.035508713892393906
+        },
+        {
+          "taskId": "87f4a65f6cdb6a53c8b84fac",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.6107375265244308,
+          "right": 0.6294778395992348,
+          "delta": -0.008858422037748559,
+          "loss": 0.0
+        },
+        {
+          "taskId": "932cedb2ca56731809de1b1b",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.33873705530713816,
+          "right": 0.40232469947012167,
+          "delta": -0.03408076578661115,
+          "loss": 0.7009905325412961
+        },
+        {
+          "taskId": "932cedb2ca56731809de1b1b",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.40232469947012167,
+          "loss": 0.07237923717398675
+        },
+        {
+          "taskId": "98ae4730dabb3ba8509ae1da",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.6301028049394927,
+          "right": 0.7939100943530302,
+          "delta": -0.0742406869743164,
+          "loss": 0.13516795848428892
+        },
+        {
+          "taskId": "bd1a79e2bb44ba2c93c18a28",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.30849763385585094,
+          "right": 0.976195952768787,
+          "delta": -0.31490804857838717,
+          "loss": 0.0003808586893637722
+        },
+        {
+          "taskId": "bd1a79e2bb44ba2c93c18a28",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.30849763385585094,
+          "loss": 0.042556341503165
+        },
+        {
+          "taskId": "ceb062a6cab04002afe4338f",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.36268143819327214,
+          "right": 0.7360866104886017,
+          "delta": -0.1831197144542972,
+          "loss": 0.010170987978706525
+        }
+      ],
+      "after": [
+        {
+          "taskId": "07c4ac6c3a2120cc6340155f",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.37878628217414434,
+          "right": 0.584645798773479,
+          "delta": -0.10421308992391529,
+          "loss": 0.06879635367331649
+        },
+        {
+          "taskId": "102b92c2593592082275f8c0",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.48919121115669223,
+          "right": 0.5541006675496212,
+          "delta": -0.032182555825452874,
+          "loss": 0.0
+        },
+        {
+          "taskId": "243f14174850f3d1122c00b0",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.426570366382333,
+          "right": 0.5947445366597571,
+          "delta": -0.08388055190277272,
+          "loss": 0.10938740324448315
+        },
+        {
+          "taskId": "4de9194ebd622a38dc14b3a9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.42011560485837657,
+          "right": 0.278831475444941,
+          "delta": 0.07661771088096092,
+          "loss": 0.12837061885056716
+        },
+        {
+          "taskId": "5f5fce7a30d89cae287fb9e9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.542481197183827,
+          "right": 0.2903433903771583,
+          "delta": 0.13207290678261513,
+          "loss": 0.035508713892393906
+        },
+        {
+          "taskId": "87f4a65f6cdb6a53c8b84fac",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.6107375265244308,
+          "right": 0.6294778395992348,
+          "delta": -0.008858422037748559,
+          "loss": 0.0
+        },
+        {
+          "taskId": "932cedb2ca56731809de1b1b",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.33873705530713816,
+          "right": 0.40232469947012167,
+          "delta": -0.03408076578661115,
+          "loss": 0.7009905325412961
+        },
+        {
+          "taskId": "932cedb2ca56731809de1b1b",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.40232469947012167,
+          "loss": 0.07237923717398675
+        },
+        {
+          "taskId": "98ae4730dabb3ba8509ae1da",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.6301028049394927,
+          "right": 0.7939100943530302,
+          "delta": -0.0742406869743164,
+          "loss": 0.13516795848428892
+        },
+        {
+          "taskId": "bd1a79e2bb44ba2c93c18a28",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.30849763385585094,
+          "right": 0.976195952768787,
+          "delta": -0.31490804857838717,
+          "loss": 0.0003808586893637722
+        },
+        {
+          "taskId": "bd1a79e2bb44ba2c93c18a28",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.30849763385585094,
+          "loss": 0.042556341503165
+        },
+        {
+          "taskId": "ceb062a6cab04002afe4338f",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.36268143819327214,
+          "right": 0.7360866104886017,
+          "delta": -0.1831197144542972,
+          "loss": 0.010170987978706525
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          0.17403119247783325
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "coordMotionWeight"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            2
+          ]
+        ]
+      }
+    },
+    "multi": {
+      "unitBefore": 1.7278568927686888,
+      "unitAfter": 1.7278568927686888,
+      "before": [
+        {
+          "taskId": "0d5b11e074f0008869889af7",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.4237747619769848,
+          "right": 1.04,
+          "delta": -0.25184687233191094,
+          "loss": 0.0
+        },
+        {
+          "taskId": "116d54874df9b552786553a9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.466752921670354,
+          "right": 0.6614334281650573,
+          "delta": 0.2904685715643931,
+          "loss": 0.0
+        },
+        {
+          "taskId": "344bf2dabac3773bbf74863e",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.8672194446721034,
+          "right": 0.9393150068848128,
+          "delta": -0.027402764125338208,
+          "loss": 0.351097194800383
+        },
+        {
+          "taskId": "504abd3cbade3729eea3a137",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.318549676277666,
+          "right": 1.742978519163618,
+          "delta": 0.15343390266132195,
+          "loss": 0.0
+        },
+        {
+          "taskId": "5bd5a749c708c82b3bdd52d2",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "5bd5a749c708c82b3bdd52d2",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6e4b27aced803c408aa57ab4",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6e4b27aced803c408aa57ab4",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6f533ad6c9eba08488698bd8",
+          "kind": "pair",
+          "answer": "right",
+          "left": 2.1410296640133417,
+          "right": 2.4879429770684824,
+          "delta": -0.08587258668967013,
+          "loss": 0.0
+        },
+        {
+          "taskId": "b65ddd555174c7d616f6fc22",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "b65ddd555174c7d616f6fc22",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "eae2c93ce26e9e883a822373",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "eae2c93ce26e9e883a822373",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "aspect-compact-014>aspect-compact-013",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.7278568927686888,
+          "right": 1.081612588262709,
+          "delta": 0.20703336209221335,
+          "loss": 0.0
+        }
+      ],
+      "after": [
+        {
+          "taskId": "0d5b11e074f0008869889af7",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.4237747619769848,
+          "right": 1.04,
+          "delta": -0.25184687233191094,
+          "loss": 0.0
+        },
+        {
+          "taskId": "116d54874df9b552786553a9",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.466752921670354,
+          "right": 0.6614334281650573,
+          "delta": 0.2904685715643931,
+          "loss": 0.0
+        },
+        {
+          "taskId": "344bf2dabac3773bbf74863e",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.8672194446721034,
+          "right": 0.9393150068848128,
+          "delta": -0.027402764125338208,
+          "loss": 0.351097194800383
+        },
+        {
+          "taskId": "504abd3cbade3729eea3a137",
+          "kind": "pair",
+          "answer": "left",
+          "left": 2.318549676277666,
+          "right": 1.742978519163618,
+          "delta": 0.15343390266132195,
+          "loss": 0.0
+        },
+        {
+          "taskId": "5bd5a749c708c82b3bdd52d2",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "5bd5a749c708c82b3bdd52d2",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6e4b27aced803c408aa57ab4",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6e4b27aced803c408aa57ab4",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "6f533ad6c9eba08488698bd8",
+          "kind": "pair",
+          "answer": "right",
+          "left": 2.1410296640133417,
+          "right": 2.4879429770684824,
+          "delta": -0.08587258668967013,
+          "loss": 0.0
+        },
+        {
+          "taskId": "b65ddd555174c7d616f6fc22",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "b65ddd555174c7d616f6fc22",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "eae2c93ce26e9e883a822373",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "eae2c93ce26e9e883a822373",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "aspect-compact-014>aspect-compact-013",
+          "kind": "pair",
+          "answer": "left",
+          "left": 1.7278568927686888,
+          "right": 1.081612588262709,
+          "delta": 0.20703336209221335,
+          "loss": 0.0
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          2.0,
+          0.0
+        ],
+        "objective": 0.02507837105717021,
+        "objectiveBefore": 0.02507837105717021,
+        "success": true,
+        "message": "Design prior retained",
+        "retainedPrior": true,
+        "globalSearchEvaluations": 0,
+        "parameterNames": [
+          "multiWeights[1]",
+          "multiWeights[2]"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      }
+    },
+    "reading": {
+      "unitBefore": 0.4508822405622173,
+      "unitAfter": 0.4508822405622173,
+      "before": [
+        {
+          "taskId": "054d928b96de2caa108c37e3",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.028744130105823863,
+          "right": 0.04076121285427231,
+          "delta": -0.024746359246931353,
+          "loss": 0.35008650662827795
+        },
+        {
+          "taskId": "26fadc93b17779503737d1eb",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.023195090348173027,
+          "right": 0.10180514353867666,
+          "delta": -0.15342207886607329,
+          "loss": 0.021133165677128807
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.08937998849744841,
+          "right": 0.040311080422156455,
+          "delta": 0.09521685166202702,
+          "loss": 0.005788814362603362
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.08937998849744841,
+          "loss": 0.039296541505282424
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.040311080422156455,
+          "loss": 0.007993235665307312
+        },
+        {
+          "taskId": "685cffbfcc5277d7e833cecf",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.2576817229780613,
+          "right": 0.23876020716219354,
+          "delta": 0.027067063702111538,
+          "loss": 0.3370034558787096
+        },
+        {
+          "taskId": "aad50b64f490d9b29a9db74e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.12185708808593064,
+          "right": 0.19326208124691874,
+          "delta": -0.11749211380502797,
+          "loss": 0.05034005693517851
+        },
+        {
+          "taskId": "afa63428463b9cf251e5ddd6",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.06492522240579812,
+          "right": 0.14562555485786408,
+          "delta": -0.14535874798596637,
+          "loss": 0.02573155793677423
+        },
+        {
+          "taskId": "ee2f6000ff1be3f037af490c",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23365837770926237,
+          "right": 0.0,
+          "delta": 0.4175417850211929,
+          "loss": 2.928093586163083e-05
+        },
+        {
+          "taskId": "efa9ee7f6093af109e60569a",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.06717112552514391,
+          "right": 0.024014489227654152,
+          "delta": 0.0869808908588591,
+          "loss": 0.10206184240412969
+        },
+        {
+          "taskId": "fad17ba3084cefb83f2466ae",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.0,
+          "right": 0.17691012285998645,
+          "delta": -0.3310032822968921,
+          "loss": 0.9997452777474536
+        },
+        {
+          "taskId": "aspect-nominated-005>aspect-compact-015",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4508822405622173,
+          "right": 0.1530051439216189,
+          "delta": 0.4009656475464347,
+          "loss": 4.431508123170502e-05
+        },
+        {
+          "taskId": "aspect-nominated-005>aspect-compact-016",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4508822405622173,
+          "right": 0.3086166033253772,
+          "delta": 0.1716945787346159,
+          "loss": 0.013488141310977864
+        }
+      ],
+      "after": [
+        {
+          "taskId": "054d928b96de2caa108c37e3",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.028744130105823863,
+          "right": 0.04076121285427231,
+          "delta": -0.024746359246931353,
+          "loss": 0.35008650662827795
+        },
+        {
+          "taskId": "26fadc93b17779503737d1eb",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.023195090348173027,
+          "right": 0.10180514353867666,
+          "delta": -0.15342207886607329,
+          "loss": 0.021133165677128807
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.08937998849744841,
+          "right": 0.040311080422156455,
+          "delta": 0.09521685166202702,
+          "loss": 0.005788814362603362
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.08937998849744841,
+          "loss": 0.039296541505282424
+        },
+        {
+          "taskId": "2e273471e5812d1735dd6859",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.040311080422156455,
+          "loss": 0.007993235665307312
+        },
+        {
+          "taskId": "685cffbfcc5277d7e833cecf",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.2576817229780613,
+          "right": 0.23876020716219354,
+          "delta": 0.027067063702111538,
+          "loss": 0.3370034558787096
+        },
+        {
+          "taskId": "aad50b64f490d9b29a9db74e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.12185708808593064,
+          "right": 0.19326208124691874,
+          "delta": -0.11749211380502797,
+          "loss": 0.05034005693517851
+        },
+        {
+          "taskId": "afa63428463b9cf251e5ddd6",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.06492522240579812,
+          "right": 0.14562555485786408,
+          "delta": -0.14535874798596637,
+          "loss": 0.02573155793677423
+        },
+        {
+          "taskId": "ee2f6000ff1be3f037af490c",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23365837770926237,
+          "right": 0.0,
+          "delta": 0.4175417850211929,
+          "loss": 2.928093586163083e-05
+        },
+        {
+          "taskId": "efa9ee7f6093af109e60569a",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.06717112552514391,
+          "right": 0.024014489227654152,
+          "delta": 0.0869808908588591,
+          "loss": 0.10206184240412969
+        },
+        {
+          "taskId": "fad17ba3084cefb83f2466ae",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.0,
+          "right": 0.17691012285998645,
+          "delta": -0.3310032822968921,
+          "loss": 0.9997452777474536
+        },
+        {
+          "taskId": "aspect-nominated-005>aspect-compact-015",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4508822405622173,
+          "right": 0.1530051439216189,
+          "delta": 0.4009656475464347,
+          "loss": 4.431508123170502e-05
+        },
+        {
+          "taskId": "aspect-nominated-005>aspect-compact-016",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.4508822405622173,
+          "right": 0.3086166033253772,
+          "delta": 0.1716945787346159,
+          "loss": 0.013488141310977864
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          0.9999999999494263,
+          0.3498146888417991
+        ],
+        "fixed": true,
+        "note": "Starting formula parameters retained in this branch",
+        "parameterNames": [
+          "readingArcWeight",
+          "readingSVWeight"
+        ],
+        "parameterBounds": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            4
+          ]
+        ]
+      }
+    },
+    "endurance": {
+      "unitBefore": 0.27368380907705386,
+      "unitAfter": 0.27368380907705386,
+      "before": [
+        {
+          "taskId": "02709ec8ca9d9b0ed6d83730",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.11339989126366373,
+          "right": 0.05737200792022018,
+          "delta": 0.1563539570227311,
+          "loss": 0.01966895279555314
+        },
+        {
+          "taskId": "1418f2213319f79616cddde0",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.13115001699274895,
+          "right": 0.1355312589120063,
+          "delta": -0.010764179534675844,
+          "loss": 0.5668730449700505
+        },
+        {
+          "taskId": "16745aa1a20ae0652823bc21",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.153965384804523,
+          "right": 0.14751074997009989,
+          "delta": 0.015208356594700434,
+          "loss": 0.5939234896715534
+        },
+        {
+          "taskId": "77767bc7aa2e1ebb48d27a93",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23964621598735567,
+          "right": 0.2057724866616743,
+          "delta": 0.06826621735711835,
+          "loss": 0.153598024743559
+        },
+        {
+          "taskId": "b9ff8be6b05f67526aa5e86e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.07818086274744737,
+          "right": 0.1845566128182247,
+          "delta": -0.26414733838579807,
+          "loss": 0.0013535318625105264
+        },
+        {
+          "taskId": "c6f76232ce55464a14503a35",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.272253395967602,
+          "right": 0.2699570100338095,
+          "delta": 0.004215190253530787,
+          "loss": 0.4736794136832048
+        },
+        {
+          "taskId": "d23e712d478ace322ae0c361",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.22921022174688627,
+          "right": 0.06579766944549938,
+          "delta": 0.3929600832497905,
+          "loss": 5.4133560836389094e-05
+        },
+        {
+          "taskId": "f46522dfaa5dfa7b9b574445",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.24530251001022352,
+          "right": 0.27406558477508003,
+          "delta": -0.05394034918254331,
+          "loss": 0.20611428320774067
+        },
+        {
+          "taskId": "f809bca0d3b46f3ae09dcf8a",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0568070715676956,
+          "right": 0.06623041264520808,
+          "delta": -0.02811423041961761,
+          "loss": 0.3311793733606887
+        },
+        {
+          "taskId": "f809bca0d3b46f3ae09dcf8a",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0568070715676956,
+          "loss": 0.04308306500872596
+        },
+        {
+          "taskId": "fc2d0fd12bf8af495f5b9df4",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.10193816494773958,
+          "right": 0.2172112841748216,
+          "delta": -0.2676471961850836,
+          "loss": 0.001240276486924985
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.0,
+          "right": 0.0,
+          "delta": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-002",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.04163003321275798,
+          "right": 0.03815403455800897,
+          "delta": 0.011085146790014627,
+          "loss": 0.4311578610405592
+        },
+        {
+          "taskId": "fatigue-focused-003",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0,
+          "right": 0.0,
+          "delta": 0.0,
+          "loss": 0.5
+        },
+        {
+          "taskId": "fatigue-focused-004",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.02597919709349427,
+          "right": 0.0,
+          "delta": 0.0906850719345413,
+          "loss": 0.0028542690561580517
+        },
+        {
+          "taskId": "fatigue-focused-005",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0,
+          "right": 0.03937604771450654,
+          "delta": -0.1344209494445502,
+          "loss": 0.0335522362114723
+        },
+        {
+          "taskId": "fatigue-focused-006",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.03627116012845413,
+          "right": 0.0034199647098946363,
+          "delta": 0.11203495566121435,
+          "loss": 0.05727697071242799
+        },
+        {
+          "taskId": "aspect-nominated-002>aspect-compact-004",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.24123470516180046,
+          "right": 0.08904429469284916,
+          "delta": 0.35035513518806677,
+          "loss": 0.0001570360080868638
+        },
+        {
+          "taskId": "aspect-nominated-002>aspect-compact-003",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.24123470516180046,
+          "right": 0.03138507462526911,
+          "delta": 0.5234710640540686,
+          "loss": 2.0724508328351376e-06
+        }
+      ],
+      "after": [
+        {
+          "taskId": "02709ec8ca9d9b0ed6d83730",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.11339989126366373,
+          "right": 0.05737200792022018,
+          "delta": 0.1563539570227311,
+          "loss": 0.01966895279555314
+        },
+        {
+          "taskId": "1418f2213319f79616cddde0",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.13115001699274895,
+          "right": 0.1355312589120063,
+          "delta": -0.010764179534675844,
+          "loss": 0.5668730449700505
+        },
+        {
+          "taskId": "16745aa1a20ae0652823bc21",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.153965384804523,
+          "right": 0.14751074997009989,
+          "delta": 0.015208356594700434,
+          "loss": 0.5939234896715534
+        },
+        {
+          "taskId": "77767bc7aa2e1ebb48d27a93",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.23964621598735567,
+          "right": 0.2057724866616743,
+          "delta": 0.06826621735711835,
+          "loss": 0.153598024743559
+        },
+        {
+          "taskId": "b9ff8be6b05f67526aa5e86e",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.07818086274744737,
+          "right": 0.1845566128182247,
+          "delta": -0.26414733838579807,
+          "loss": 0.0013535318625105264
+        },
+        {
+          "taskId": "c6f76232ce55464a14503a35",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.272253395967602,
+          "right": 0.2699570100338095,
+          "delta": 0.004215190253530787,
+          "loss": 0.4736794136832048
+        },
+        {
+          "taskId": "d23e712d478ace322ae0c361",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.22921022174688627,
+          "right": 0.06579766944549938,
+          "delta": 0.3929600832497905,
+          "loss": 5.4133560836389094e-05
+        },
+        {
+          "taskId": "f46522dfaa5dfa7b9b574445",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.24530251001022352,
+          "right": 0.27406558477508003,
+          "delta": -0.05394034918254331,
+          "loss": 0.20611428320774067
+        },
+        {
+          "taskId": "f809bca0d3b46f3ae09dcf8a",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0568070715676956,
+          "right": 0.06623041264520808,
+          "delta": -0.02811423041961761,
+          "loss": 0.3311793733606887
+        },
+        {
+          "taskId": "f809bca0d3b46f3ae09dcf8a",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0568070715676956,
+          "loss": 0.04308306500872596
+        },
+        {
+          "taskId": "fc2d0fd12bf8af495f5b9df4",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.10193816494773958,
+          "right": 0.2172112841748216,
+          "delta": -0.2676471961850836,
+          "loss": 0.001240276486924985
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.0,
+          "right": 0.0,
+          "delta": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "zero",
+          "side": "left",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-001",
+          "kind": "zero",
+          "side": "right",
+          "value": 0.0,
+          "loss": 0.0
+        },
+        {
+          "taskId": "fatigue-focused-002",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.04163003321275798,
+          "right": 0.03815403455800897,
+          "delta": 0.011085146790014627,
+          "loss": 0.4311578610405592
+        },
+        {
+          "taskId": "fatigue-focused-003",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0,
+          "right": 0.0,
+          "delta": 0.0,
+          "loss": 0.5
+        },
+        {
+          "taskId": "fatigue-focused-004",
+          "kind": "pair",
+          "answer": "tie",
+          "left": 0.02597919709349427,
+          "right": 0.0,
+          "delta": 0.0906850719345413,
+          "loss": 0.0028542690561580517
+        },
+        {
+          "taskId": "fatigue-focused-005",
+          "kind": "pair",
+          "answer": "right",
+          "left": 0.0,
+          "right": 0.03937604771450654,
+          "delta": -0.1344209494445502,
+          "loss": 0.0335522362114723
+        },
+        {
+          "taskId": "fatigue-focused-006",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.03627116012845413,
+          "right": 0.0034199647098946363,
+          "delta": 0.11203495566121435,
+          "loss": 0.05727697071242799
+        },
+        {
+          "taskId": "aspect-nominated-002>aspect-compact-004",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.24123470516180046,
+          "right": 0.08904429469284916,
+          "delta": 0.35035513518806677,
+          "loss": 0.0001570360080868638
+        },
+        {
+          "taskId": "aspect-nominated-002>aspect-compact-003",
+          "kind": "pair",
+          "answer": "left",
+          "left": 0.24123470516180046,
+          "right": 0.03138507462526911,
+          "delta": 0.5234710640540686,
+          "loss": 2.0724508328351376e-06
+        }
+      ],
+      "optimization": {
+        "parameters": [
+          1.0035068295243714,
+          3.403259483148692,
+          4.0,
+          0.05,
+          0.1
+        ],
+        "objective": 0.09553768162820694,
+        "objectiveBefore": 0.11861918379573304,
+        "success": true,
+        "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH",
+        "retainedPrior": false,
+        "globalSearchEvaluations": 1040,
+        "parameterNames": [
+          "fatigueThreshold",
+          "fatigueRecoverySeconds",
+          "workMovementWeight",
+          "workArcWeight",
+          "workConstraintWeight"
+        ],
+        "parameterBounds": [
+          [
+            0.2,
+            2.5
+          ],
+          [
+            3,
+            30
+          ],
+          [
+            0.05,
+            4.0
+          ],
+          [
+            0.05,
+            4.0
+          ],
+          [
+            0.1,
+            4.0
+          ]
+        ]
+      }
+    }
+  },
+  "multiPresenceEvidence": [
+    {
+      "taskId": "4b9f539bf02891cf7a8c061c",
+      "answer": "right",
+      "leftPresent": false,
+      "rightPresent": false,
+      "use": "Presence/scope evidence; severity calibration uses two clips with confirmed extra contacts"
+    },
+    {
+      "taskId": "a3e6a5d77d60c64064f63aaf",
+      "answer": "left",
+      "leftPresent": true,
+      "rightPresent": false,
+      "use": "Presence/scope evidence; severity calibration uses two clips with confirmed extra contacts"
+    },
+    {
+      "taskId": "c12e91ad3bfb769a8a0fb595",
+      "answer": "right",
+      "leftPresent": false,
+      "rightPresent": true,
+      "use": "Presence/scope evidence; severity calibration uses two clips with confirmed extra contacts"
+    },
+    {
+      "taskId": "c5a680026347f1d37042c4df",
+      "answer": "right",
+      "leftPresent": false,
+      "rightPresent": true,
+      "use": "Presence/scope evidence; severity calibration uses two clips with confirmed extra contacts"
+    },
+    {
+      "taskId": "d53a32d592fae6c05d488662",
+      "answer": "right",
+      "leftPresent": true,
+      "rightPresent": false,
+      "use": "Presence/scope evidence; severity calibration uses two clips with confirmed extra contacts"
+    }
+  ],
+  "annotationUse": "Training constraints for explicit formulas",
+  "lossDefinition": {
+    "pairLoss": "bounded-ordinal",
+    "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+    "rankingTemperature": 0.08,
+    "tieTolerance": 0.08,
+    "tieScale": 0.2,
+    "priorPenalty": 0.002,
+    "globalPopulationMultiplier": 5,
+    "globalIterations": 15
+  },
+  "chartNominationSource": {
+    "format": "human-chart-mechanism-nominations/1",
+    "source": "User-nominated high-endurance charts",
+    "use": "Median whole-chart endurance unit; every nominated chart must activate endurance. Clip preview bounds do not truncate its accumulated state.",
+    "references": {
+      "endurance": [
+        {
+          "chartId": "primitivelights:future",
+          "title": "PRIMITIVE LIGHTS",
+          "scope": "whole-chart",
+          "source": "user-nomination"
+        },
+        {
+          "chartId": "tempestissimo:beyond",
+          "title": "Tempestissimo BYD",
+          "scope": "whole-chart",
+          "source": "user-nomination"
+        },
+        {
+          "chartId": "heavensdoor:beyond",
+          "title": "Heavensdoor BYD",
+          "scope": "whole-chart",
+          "source": "user-nomination"
+        }
+      ]
+    }
+  },
+  "baseCalibration": "runtime/risk-repair/paired/formula-learned.json",
+  "selectedAxes": [
+    "aim",
+    "burst",
+    "multi"
+  ],
+  "localPolish": false,
+  "fixedFormulaParameters": {
+    "aimTimeExponent": 0
+  },
+  "confirmedAnchorOrders": [
+    "aspect-compact-008>aspect-compact-007",
+    "aspect-compact-014>aspect-compact-013",
+    "aspect-nominated-001>aspect-compact-001",
+    "aspect-nominated-003>aspect-compact-005",
+    "aspect-nominated-005>aspect-compact-015",
+    "aspect-rhythm-review-001>aspect-compact-009"
+  ],
+  "evidenceTimePolicy": "Ordinary endurance clips retain full preceding chart history; explicitly cold comparisons start at their declared prefix",
+  "officialLabelsUsed": false,
+  "communityLabelsUsed": false,
+  "elapsedSeconds": 14.350852379982825,
+  "stateParameterTrainingSource": "runtime/risk-study/formula-E-saturation-physical.json",
+  "learningObservation": "Capacity parameters trained through state times frozen physical challenge; standalone state exported without fitting.",
+  "observationDiagnostics": {
+    "unitBefore": 1.35081698026219,
+    "unitAfter": 0.973383233464748,
+    "before": [
+      {
+        "taskId": "02709ec8ca9d9b0ed6d83730",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.5659408384153077,
+        "right": 0.1357302415607496,
+        "delta": 0.2541789925103739,
+        "loss": 0.001735929540613912
+      },
+      {
+        "taskId": "1418f2213319f79616cddde0",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.15191291564957,
+        "right": 1.1275662395982406,
+        "delta": 0.009775674381838462,
+        "loss": 0.43920433149037197
+      },
+      {
+        "taskId": "16745aa1a20ae0652823bc21",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.6971024830810433,
+        "right": 0.8431391978882129,
+        "delta": -0.0688820062932568,
+        "loss": 0.15160727888107828
+      },
+      {
+        "taskId": "77767bc7aa2e1ebb48d27a93",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.3540959989335315,
+        "right": 0.7748001360206511,
+        "delta": 0.24100757354943408,
+        "loss": 0.002411265619179759
+      },
+      {
+        "taskId": "b9ff8be6b05f67526aa5e86e",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.33952664562338464,
+        "right": 0.700643261151811,
+        "delta": -0.1936200152679483,
+        "loss": 0.00784112927916708
+      },
+      {
+        "taskId": "c6f76232ce55464a14503a35",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.7435672187832236,
+        "right": 1.543477037931635,
+        "delta": 0.06684770112634286,
+        "loss": 0.15826524864256297
+      },
+      {
+        "taskId": "d23e712d478ace322ae0c361",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.1799611126481957,
+        "right": 0.33075899872721176,
+        "delta": 0.40879536563923574,
+        "loss": 3.6437190829796684e-05
+      },
+      {
+        "taskId": "f46522dfaa5dfa7b9b574445",
+        "kind": "pair",
+        "answer": "right",
+        "left": 1.1204061747141258,
+        "right": 2.77169649446829,
+        "delta": -0.5117498115180805,
+        "loss": 2.7780868071536347e-06
+      },
+      {
+        "taskId": "f809bca0d3b46f3ae09dcf8a",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.3758104439449967,
+        "right": 0.36728291225031406,
+        "delta": 0.004951073527934918,
+        "loss": 0.5309047627232432
+      },
+      {
+        "taskId": "f809bca0d3b46f3ae09dcf8a",
+        "kind": "zero",
+        "side": "left",
+        "value": 0.3758104439449967,
+        "loss": 0.07740066069901178
+      },
+      {
+        "taskId": "fc2d0fd12bf8af495f5b9df4",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.4492117657991047,
+        "right": 1.0164499146664863,
+        "delta": -0.2739334459905044,
+        "loss": 0.001060094941938483
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "pair",
+        "answer": "tie",
+        "left": 0.0,
+        "right": 0.0,
+        "delta": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "zero",
+        "side": "left",
+        "value": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "zero",
+        "side": "right",
+        "value": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-002",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.18449600370257283,
+        "right": 0.14219097059518604,
+        "delta": 0.027941414636663192,
+        "loss": 0.33213703601587935
+      },
+      {
+        "taskId": "fatigue-focused-003",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.00907096266736105,
+        "right": 0.0,
+        "delta": 0.006692721475511012,
+        "loss": 0.541732195751359
+      },
+      {
+        "taskId": "fatigue-focused-004",
+        "kind": "pair",
+        "answer": "tie",
+        "left": 0.09142421584255345,
+        "right": 0.0,
+        "delta": 0.06548870988495377,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-005",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.0,
+        "right": 0.14434991755846396,
+        "delta": -0.10152825797683479,
+        "loss": 0.07322279281886979
+      },
+      {
+        "taskId": "fatigue-focused-006",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.11782734611690379,
+        "right": 0.028905346646350805,
+        "delta": 0.06245748178666786,
+        "loss": 0.1734405371637
+      },
+      {
+        "taskId": "aspect-nominated-002>aspect-compact-004",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.5869515068414142,
+        "right": 0.2590728555941366,
+        "delta": 0.6014845234373005,
+        "loss": 2.947573443101703e-07
+      },
+      {
+        "taskId": "aspect-nominated-002>aspect-compact-003",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.5869515068414142,
+        "right": 0.18174976507423712,
+        "delta": 0.6507063340413333,
+        "loss": 8.610843721390538e-08
+      }
+    ],
+    "after": [
+      {
+        "taskId": "02709ec8ca9d9b0ed6d83730",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.30753096097882204,
+        "right": 0.06415451372624525,
+        "delta": 0.21072368211526032,
+        "loss": 0.005127011961892414
+      },
+      {
+        "taskId": "1418f2213319f79616cddde0",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.711756781641214,
+        "right": 0.6595661998780962,
+        "delta": 0.03146080735895296,
+        "loss": 0.31291634133367413
+      },
+      {
+        "taskId": "16745aa1a20ae0652823bc21",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.37463319111311333,
+        "right": 0.5190172428560305,
+        "delta": -0.10175168470827184,
+        "loss": 0.07284464500550558
+      },
+      {
+        "taskId": "77767bc7aa2e1ebb48d27a93",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.9644686667092478,
+        "right": 0.5060460144951078,
+        "delta": 0.26992372152346805,
+        "loss": 0.0011717399886834734
+      },
+      {
+        "taskId": "b9ff8be6b05f67526aa5e86e",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.14077357901404336,
+        "right": 0.45318662793926223,
+        "delta": -0.2471749676274505,
+        "loss": 0.0020674407865887146
+      },
+      {
+        "taskId": "c6f76232ce55464a14503a35",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.236661628871821,
+        "right": 0.9656990676609902,
+        "delta": 0.13079799452405727,
+        "loss": 0.03661659685369473
+      },
+      {
+        "taskId": "d23e712d478ace322ae0c361",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.852252893357553,
+        "right": 0.1421450616403072,
+        "delta": 0.4926003889729977,
+        "loss": 4.483914107566989e-06
+      },
+      {
+        "taskId": "f46522dfaa5dfa7b9b574445",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.7873651168165888,
+        "right": 2.0733180278434036,
+        "delta": -0.5483205339465719,
+        "loss": 1.1134865134931893e-06
+      },
+      {
+        "taskId": "f809bca0d3b46f3ae09dcf8a",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.13780768260570184,
+        "right": 0.18263270243343352,
+        "delta": -0.03954721799224015,
+        "loss": 0.2711727922954315
+      },
+      {
+        "taskId": "f809bca0d3b46f3ae09dcf8a",
+        "kind": "zero",
+        "side": "left",
+        "value": 0.13780768260570184,
+        "loss": 0.02004375736023021
+      },
+      {
+        "taskId": "fc2d0fd12bf8af495f5b9df4",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.24035140791918838,
+        "right": 0.6620888473325428,
+        "delta": -0.29822941041734463,
+        "loss": 0.0005777824120968833
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "pair",
+        "answer": "tie",
+        "left": 0.0,
+        "right": 0.0,
+        "delta": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "zero",
+        "side": "left",
+        "value": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-001",
+        "kind": "zero",
+        "side": "right",
+        "value": 0.0,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-002",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.07587452502578947,
+        "right": 0.042009251895695446,
+        "delta": 0.03280779468996808,
+        "loss": 0.30572229654940986
+      },
+      {
+        "taskId": "fatigue-focused-003",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.0,
+        "right": 0.0,
+        "delta": 0.0,
+        "loss": 0.5
+      },
+      {
+        "taskId": "fatigue-focused-004",
+        "kind": "pair",
+        "answer": "tie",
+        "left": 0.03333148371685786,
+        "right": 0.0,
+        "delta": 0.03366968032286463,
+        "loss": 0.0
+      },
+      {
+        "taskId": "fatigue-focused-005",
+        "kind": "pair",
+        "answer": "right",
+        "left": 0.0,
+        "right": 0.052690142493211925,
+        "delta": -0.0527166671633564,
+        "loss": 0.21116511260674092
+      },
+      {
+        "taskId": "fatigue-focused-006",
+        "kind": "pair",
+        "answer": "left",
+        "left": 0.04127627176782982,
+        "right": 0.0008549911774736591,
+        "delta": 0.04065251481222953,
+        "loss": 0.26574623066238023
+      },
+      {
+        "taskId": "aspect-nominated-002>aspect-compact-004",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.094857937955018,
+        "right": 0.14143972073661876,
+        "delta": 0.6180029636209907,
+        "loss": 1.9503744219662167e-07
+      },
+      {
+        "taskId": "aspect-nominated-002>aspect-compact-003",
+        "kind": "pair",
+        "answer": "left",
+        "left": 1.094857937955018,
+        "right": 0.06525657868732858,
+        "delta": 0.6887865862453666,
+        "loss": 3.323492059337241e-08
+      }
+    ],
+    "optimization": {
+      "parameters": [
+        1.0035068295243714,
+        3.403259483148692,
+        4.0,
+        0.05,
+        0.1
+      ],
+      "objective": 0.09553768162820694,
+      "objectiveBefore": 0.11861918379573304,
+      "success": true,
+      "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH",
+      "retainedPrior": false,
+      "globalSearchEvaluations": 1040,
+      "parameterNames": [
+        "fatigueThreshold",
+        "fatigueRecoverySeconds",
+        "workMovementWeight",
+        "workArcWeight",
+        "workConstraintWeight"
+      ],
+      "parameterBounds": [
+        [
+          0.2,
+          2.5
+        ],
+        [
+          3,
+          30
+        ],
+        [
+          0.05,
+          4.0
+        ],
+        [
+          0.05,
+          4.0
+        ],
+        [
+          0.1,
+          4.0
+        ]
+      ]
+    }
+  },
+  "observationReference": 0.973383233464748,
+  "headLossDefinitions": {
+    "burst": {
+      "pairLoss": "bounded-hinge",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15,
+      "rankingMargin": 0.02
+    },
+    "endurance": {
+      "pairLoss": "bounded-ordinal",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15
+    },
+    "aim": {
+      "pairLoss": "bounded-hinge",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15,
+      "rankingMargin": 0.02
+    },
+    "arc": {
+      "pairLoss": "bounded-ordinal",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15
+    },
+    "rhythm": {
+      "pairLoss": "bounded-ordinal",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15
+    },
+    "coordination": {
+      "pairLoss": "bounded-ordinal",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15
+    },
+    "multi": {
+      "pairLoss": "bounded-hinge",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15,
+      "rankingMargin": 0.02
+    },
+    "reading": {
+      "pairLoss": "bounded-ordinal",
+      "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+      "rankingTemperature": 0.08,
+      "tieTolerance": 0.08,
+      "tieScale": 0.2,
+      "priorPenalty": 0.002,
+      "globalPopulationMultiplier": 5,
+      "globalIterations": 15
+    }
+  },
+  "headSources": {
+    "burst": "runtime/risk-repair/paired/formula-learned.json",
+    "endurance": "runtime/risk-study/saturation-inputs.npz",
+    "aim": "runtime/risk-repair/paired/formula-learned.json",
+    "arc": "runtime/risk-study/saturation-inputs.npz",
+    "rhythm": "runtime/risk-study/saturation-inputs.npz",
+    "coordination": "runtime/risk-study/saturation-inputs.npz",
+    "multi": "runtime/risk-repair/paired/formula-learned.json",
+    "reading": "runtime/risk-study/saturation-inputs.npz"
+  },
+  "repairDefinition": {
+    "aim": "Target precision uses target type; projection already enters distance and tolerance",
+    "burst": "Short runs have interval-weighted support from the same run",
+    "multi": "Relative independence and speed belong to the same hand and finger pair"
+  },
+  "selectionSource": "runtime/risk-repair/selection.json"
+}

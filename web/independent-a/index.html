@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Arcaea · 模型 A</title>
+  <script>(()=>{try{const t=localStorage.getItem('arcaea-a-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}})();</script>
+  <link rel="stylesheet" href="/a/style.css">
+  <script type="module" src="/a/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <a class="brand" href="/">Arcaea <span>模型 A</span></a>
+      <span id="coverage" class="coverage-pill">正在连接模型…</span>
+    </div>
+    <div class="header-right">
+      <code id="model-version" class="model-pill" title="当前选中模型">—</code>
+      <button id="theme-toggle" type="button" class="theme-btn" aria-label="切换亮暗主题" title="切换亮色 / 暗色主题">☀ 亮色</button>
+      <nav>
+        <a href="/formulas.html">公式与参数</a>
+        <a href="/legacy.html">原分析页</a>
+        <a href="/manage.html">谱面与标注</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="workspace">
+      <aside>
+        <div class="search-box">
+          <input id="search" type="search" aria-label="查找谱面" placeholder="搜索曲名、难度或谱面 ID…">
+        </div>
+        <div class="filters">
+          <select id="coverage-filter" aria-label="模型覆盖">
+            <option value="all">全部谱面</option>
+            <option value="covered">模型 A 已覆盖</option>
+            <option value="legacy">仅原分析页</option>
+          </select>
+          <select id="difficulty-filter" aria-label="难度">
+            <option value="">全部难度</option>
+          </select>
+          <select id="quality-filter" aria-label="手序质量">
+            <option value="">全部手序</option>
+          </select>
+        </div>
+        <div id="library-count" class="muted count-line"></div>
+        <div id="library" aria-label="谱面库"></div>
+        <label class="upload" for="upload">
+          <span>匹配冻结 AFF 文件</span>
+          <input id="upload" type="file" accept=".aff">
+        </label>
+      </aside>
+
+      <article>
+        <p id="error" role="alert" hidden></p>
+        <div id="empty" class="empty">选择左侧谱面，查看八项难度雷达、定数估计与谱段依据。</div>
+
+        <div id="result" hidden>
+          <div class="result-heading">
+            <div class="heading-main">
+              <div class="meta-row">
+                <span id="diff-badge" class="diff-badge"></span>
+                <p id="chart-meta" class="eyebrow"></p>
+              </div>
+              <h2 id="chart-title"></h2>
+              <p id="quality" class="quality-line"></p>
+            </div>
+            <div class="estimate">
+              <small>预测定数</small>
+              <strong id="estimate">—</strong>
+              <span id="official"></span>
+            </div>
+          </div>
+
+          <section class="panel profile-panel">
+            <div class="section-head">
+              <div>
+                <h3>八项能力画像（雷达图）</h3>
+                <p id="profile-summary" class="muted compact-note">按当前谱面物理指标映射为 0–10 相对分与 S–F 等级，直观展示谱面核心难点。</p>
+              </div>
+              <div id="profile-tags" class="profile-tags"></div>
+            </div>
+            <div class="profile-grid">
+              <div class="radar-column">
+                <div id="attribute-radar" class="attribute-radar"></div>
+                <p id="radar-legend" class="muted radar-legend"></p>
+              </div>
+              <div id="attribute-bars" class="attribute-bars" aria-label="八项能力分项条"></div>
+            </div>
+          </section>
+
+          <div class="kpi-strip">
+            <div class="kpi-card">
+              <small>综合密度</small>
+              <strong id="density-kpi">—</strong>
+              <span class="muted">AFF 独立需求指数 S = <b id="s-kpi">—</b></span>
+            </div>
+            <div class="kpi-card">
+              <small>实测 vs 插补占比</small>
+              <div id="split-bar" class="split-bar" aria-label="实测与插补构成条"></div>
+              <span id="split-caption" class="muted"></span>
+            </div>
+            <div class="kpi-card kpi-actions">
+              <small>溯源与导出</small>
+              <div class="links">
+                <a id="legacy-link" href="/legacy.html">原分析页</a>
+                <a id="aff-link">AFF</a>
+                <a id="json-link">预测 JSON</a>
+                <a id="trace-link">谱段解释</a>
+              </div>
+            </div>
+          </div>
+
+          <section class="panel">
+            <div class="section-head">
+              <h3>谱段贡献时间线与手序依据</h3>
+              <span id="trace-status" role="status">正在读取…</span>
+            </div>
+            <div id="timeline" aria-label="谱段贡献时间线"></div>
+            <div id="segments" class="segments"></div>
+            <div id="segment-detail" hidden></div>
+          </section>
+
+          <section class="panel calc-panel">
+            <div class="section-head">
+              <div>
+                <h3>预测定数是如何算出来的</h3>
+                <p id="calc-subtitle" class="muted compact-note">由基础起点与各项难度加分直接累加得到最终预测定数。</p>
+              </div>
+              <div class="table-tools">
+                <label class="toggle-chip"><input id="sort-by-contrib" type="checkbox" checked>按加分排序</label>
+                <label class="toggle-chip"><input id="show-zero" type="checkbox">显示未加分维度</label>
+              </div>
+            </div>
+
+            <div id="calc-equation" class="calc-equation" aria-label="预测定数加法拆解"></div>
+            <div id="calc-stack" class="calc-stack" aria-label="各项加分构成条"></div>
+            <div id="calc-legend" class="calc-legend"></div>
+
+            <div class="table-wrap calc-table-wrap">
+              <table class="calc-table">
+                <thead>
+                  <tr>
+                    <th>维度</th>
+                    <th>输入与压缩刻度</th>
+                    <th>本项算式（分段线性）</th>
+                    <th>定数加分</th>
+                    <th>当前斜率 / 边际占比</th>
+                    <th>来源</th>
+                  </tr>
+                </thead>
+                <tbody id="terms"></tbody>
+              </table>
+            </div>
+            <p id="accounting" class="accounting"></p>
+            <p id="unused" class="muted compact-note"></p>
+          </section>
+
+          <section class="panel">
+            <div class="section-head">
+              <div>
+                <h3>各难度档位的斜率趋势（横轴：AFF 独立需求指数 S）</h3>
+                <p id="s-index" class="muted compact-note"></p>
+              </div>
+              <div class="trend-controls">
+                <select id="trend-axis" aria-label="查看维度"></select>
+                <select id="trend-metric" aria-label="纵轴指标">
+                  <option value="sensitivity">当前斜率（每增 1 刻度加分）</option>
+                  <option value="share">边际影响占比</option>
+                </select>
+              </div>
+            </div>
+            <div id="s-trend"></div>
+            <p id="trend-note" class="muted compact-note">正在读取分组趋势…</p>
+          </section>
+
+          <details class="scope-box">
+            <summary>模型边界与术语说明</summary>
+            <p><strong>关于手序状态：</strong>“已验证手序（代码 replay-only）”代表该谱物理手序已通过 0 错 0 歧义完整回放，实测手序指标（爆发、定位、Arc 控制、协调、多指、耐力）已全部生效；“待完善手序（unreliable）”则表示手序尚有未解约束，此时系统自动隐藏未实测手序值并改用训练集总体期望插补，绝不以零代替未知。</p>
+            <p>本页展示所选模型 A 的冻结需求、单调组合贡献与谱段对账，不启动 B 搜索。总边际为零时边际占比保持未定义。原分析页保留原模型、3D 预览与标注接口。</p>
+          </details>
+        </div>
+      </article>
+    </div>
+  </main>
+
+  <footer>参数读取当前所选快照 · 未知手序不填零 · 保留冻结 AFF、手序与谱段对账</footer>
+</body>
+</html>

@@ -1,0 +1,34 @@
+{
+  "format": "controlled-endurance-ablation/1",
+  "localCache": "runtime/local-study/extraction-cache/canonical-loads/sustained-state",
+  "anchorProtocol": "runtime/local-study/results/protocol.json",
+  "outerFolds": 5,
+  "innerFolds": 3,
+  "innerSalt": "global-weight-inner",
+  "taus": [
+    12,
+    30,
+    60
+  ],
+  "ridges": [
+    0,
+    0.0001,
+    0.001,
+    0.01,
+    0.1,
+    1
+  ],
+  "bootstrapReplicates": 2000,
+  "longCutoffSeconds": 144,
+  "officialMAERatioMax": 1.02,
+  "policy": "Preserve every non-endurance measurement, component, reference, hinge and coefficient degree of freedom from the working model. Cross no/legacy/counterfactual endurance with each other-axis omission. Same convex fit and folds for all arms. Counterfactual additive arms are diagnostic controls, not the final local fatigue interaction.",
+  "controls": [
+    "no-recovery",
+    "contact-only",
+    "anchor-unit",
+    "density",
+    "endurance-only"
+  ],
+  "selection": "Only tau and ridge selected inside inner folds. Experiment arms are all reported; no outer-score winner is promoted.",
+  "humanValidation": "Sealed; no study mutation, extra annotation, gamma calibration or release-condition change in this experiment."
+}

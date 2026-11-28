@@ -1,0 +1,310 @@
+{
+  "origin": "Synthetic deterministic counterexample search, seed20261126; not human/chart-label data",
+  "case": 10,
+  "notes": [
+    {
+      "time": 0,
+      "lane": 1
+    },
+    {
+      "time": 0,
+      "lane": 4
+    },
+    {
+      "time": 160,
+      "lane": 3
+    },
+    {
+      "time": 160,
+      "lane": 4
+    },
+    {
+      "time": 280,
+      "lane": 3
+    },
+    {
+      "time": 280,
+      "lane": 4
+    },
+    {
+      "time": 360,
+      "lane": 4
+    },
+    {
+      "time": 360,
+      "lane": 3
+    },
+    {
+      "time": 400,
+      "lane": 4
+    },
+    {
+      "time": 560,
+      "lane": 4
+    },
+    {
+      "time": 960,
+      "lane": 4
+    },
+    {
+      "time": 1000,
+      "lane": 3
+    },
+    {
+      "time": 1000,
+      "lane": 1
+    },
+    {
+      "time": 1120,
+      "lane": 3
+    },
+    {
+      "time": 1360,
+      "lane": 4
+    },
+    {
+      "time": 1760,
+      "lane": 4
+    },
+    {
+      "time": 1760,
+      "lane": 2
+    },
+    {
+      "time": 2000,
+      "lane": 1
+    },
+    {
+      "time": 2000,
+      "lane": 4
+    },
+    {
+      "time": 2120,
+      "lane": 4
+    },
+    {
+      "time": 2520,
+      "lane": 2
+    },
+    {
+      "time": 2640,
+      "lane": 2
+    },
+    {
+      "time": 2640,
+      "lane": 4
+    },
+    {
+      "time": 2880,
+      "lane": 2
+    },
+    {
+      "time": 2880,
+      "lane": 1
+    },
+    {
+      "time": 2920,
+      "lane": 1
+    },
+    {
+      "time": 2920,
+      "lane": 2
+    },
+    {
+      "time": 2960,
+      "lane": 3
+    },
+    {
+      "time": 2960,
+      "lane": 1
+    },
+    {
+      "time": 3360,
+      "lane": 4
+    },
+    {
+      "time": 3360,
+      "lane": 3
+    }
+  ],
+  "assignments": [
+    {
+      "time": 0.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 0.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 160.0,
+      "lane": 3,
+      "finger": "L.index"
+    },
+    {
+      "time": 160.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 280.0,
+      "lane": 3,
+      "finger": "L.index"
+    },
+    {
+      "time": 280.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 360.0,
+      "lane": 3,
+      "finger": "L.index"
+    },
+    {
+      "time": 360.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 400.0,
+      "lane": 4,
+      "finger": "L.index"
+    },
+    {
+      "time": 560.0,
+      "lane": 4,
+      "finger": "L.index"
+    },
+    {
+      "time": 960.0,
+      "lane": 4,
+      "finger": "L.index"
+    },
+    {
+      "time": 1000.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 1000.0,
+      "lane": 3,
+      "finger": "R.index"
+    },
+    {
+      "time": 1120.0,
+      "lane": 3,
+      "finger": "R.index"
+    },
+    {
+      "time": 1360.0,
+      "lane": 4,
+      "finger": "L.index"
+    },
+    {
+      "time": 1760.0,
+      "lane": 2,
+      "finger": "L.index"
+    },
+    {
+      "time": 1760.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 2000.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 2000.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 2120.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 2520.0,
+      "lane": 2,
+      "finger": "L.index"
+    },
+    {
+      "time": 2640.0,
+      "lane": 2,
+      "finger": "L.index"
+    },
+    {
+      "time": 2640.0,
+      "lane": 4,
+      "finger": "R.index"
+    },
+    {
+      "time": 2880.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 2880.0,
+      "lane": 2,
+      "finger": "R.index"
+    },
+    {
+      "time": 2920.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 2920.0,
+      "lane": 2,
+      "finger": "R.index"
+    },
+    {
+      "time": 2960.0,
+      "lane": 1,
+      "finger": "L.index"
+    },
+    {
+      "time": 2960.0,
+      "lane": 3,
+      "finger": "R.index"
+    },
+    {
+      "time": 3360.0,
+      "lane": 3,
+      "finger": "L.index"
+    },
+    {
+      "time": 3360.0,
+      "lane": 4,
+      "finger": "R.index"
+    }
+  ],
+  "result": {
+    "case": 10,
+    "tailBefore": 20.9713843107398,
+    "tailAfter": 18.517949632877624,
+    "workBefore": 124.83241635182823,
+    "workAfter": 128.0469235784451,
+    "replayExactlyEqual": true,
+    "accepted": [
+      {
+        "crossedAfter": 0,
+        "crossedBefore": 0,
+        "endComponentExclusive": 6,
+        "firstComponent": 4,
+        "previewTail": 18.517949632877624,
+        "previewWork": 128.0469235784451,
+        "round": 0,
+        "tailAfter": 18.517949632877624,
+        "tailBefore": 20.9713843107398,
+        "workAfter": 128.0469235784451,
+        "workBefore": 124.83241635182823
+      }
+    ]
+  }
+}

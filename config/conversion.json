@@ -1,0 +1,58 @@
+{
+  "effectiveTotal": {
+    "riskAggregation": "sum",
+    "normalization": "log-unit",
+    "continuousRiskExposureBounds": [
+      0.25,
+      16
+    ],
+    "fitLoss": "squared",
+    "huberDelta": 0.2,
+    "densityRateReference": 4,
+    "densityOccupationWeight": 0.15,
+    "initialCompoundWeight": 1,
+    "compoundBounds": [
+      1,
+      1
+    ],
+    "initialRiskExponent": 2,
+    "riskExponentBounds": [
+      1,
+      8
+    ],
+    "axisWeightBounds": [
+      0.25,
+      4
+    ],
+    "enduranceWeightBounds": [
+      0.25,
+      2
+    ],
+    "mechanismExponentBounds": [
+      0.25,
+      4
+    ],
+    "weightShrinkage": [
+      0.001,
+      0.01,
+      0.1
+    ],
+    "calibration": "a*log1p(risk/b), a>0, b>0",
+    "fatigueCoupling": "local-load",
+    "curvatureMode": "per-axis",
+    "fitMaxIterations": 700,
+    "fatigueNormalization": "raw",
+    "trainingBandLowerBounds": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "bandBiasPenalty": 0.0,
+    "bandWeightPower": 0.0,
+    "trainingBandBiasTolerance": 0.1,
+    "exposureNormalizationPower": 0.25
+  },
+  "reason": "Repaired target precision, partial short-run support and coherent same-pair multi control; fixed quarter-power task normalization, 19 free conversion parameters; five outer and three inner song folds in repair-final-nested.json."
+}

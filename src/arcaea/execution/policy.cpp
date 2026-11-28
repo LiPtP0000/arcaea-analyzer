@@ -1,0 +1,990 @@
+#include "arcaea/execution/policy.hpp"
+#include "arcaea/execution/schedule.hpp"
+#include <algorithm>
+#include <iostream>
+#include <cstdlib>
+#include <cmath>
+#include <limits>
+#include <functional>
+#include <numeric>
+#include <optional>
+
+namespace arcaea::schedule {
+namespace {
+constexpr double eps=1e-7;
+bool discrete(const judgment::Object &o){return o.kind=="tap"||o.kind=="sky";}
+struct Anchor {int color;double a,b,first_possible;std::size_t first,last;std::vector<std::size_t> sources;json geometry;bool global=true;};
+std::array<double,4> box(const judgment::Source &s,const judgment::Object &o,double a,double b){
+  // Supported easing functions are monotone on each AFF coordinate. Outside
+  // nominal time (special scroll), use the entire source box conservatively.
+  auto p=s.target(o,a>=o.time&&b<=o.end?a:o.time),q=s.target(o,a>=o.time&&b<=o.end?b:o.end);
+  return {std::min(p[0],q[0]),std::max(p[0],q[0]),std::min(p[1],q[1]),std::max(p[1],q[1])};
+}
+std::optional<json> no_release_bound(const judgment::Source &s,int color,double a,double b){
+  struct Row {std::size_t oi;std::vector<judgment::Interval> windows;};std::vector<Row> arcs;
+  for(std::size_t oi=0;oi<s.objects.size();++oi){const auto &o=s.objects[oi];if(o.kind!="arc"&&!o.auxiliary)continue;
+    auto windows=s.compute_windows(judgment::Tick{"",oi,a,b,0,{}});if(!windows.empty())arcs.push_back({oi,std::move(windows)});
+  }
+  const auto &g=judgment::definition("judgment").at("geometry");double scale=g.at("analyzerUnitScale"),radius=g.at("colorReleaseDistanceUnits");
+  json pairs=json::array();double minimum=std::numeric_limits<double>::infinity();
+  for(const auto &left:arcs){const auto &x=s.objects[left.oi];if(int(x.arc.color)!=color)continue;
+    for(const auto &right:arcs){const auto &y=s.objects[right.oi];if(y.arc.color==x.arc.color)continue;
+      for(auto u:left.windows)for(auto v:right.windows){double lo=std::max(u[0],v[0]),hi=std::min(u[1],v[1]);if(lo>hi)continue;
+        json leaves=json::array();
+        std::function<bool(double,double,int)> prove=[&](double lo,double hi,int depth){
+          auto p=box(s,x,lo,hi),q=box(s,y,lo,hi);
+          double dx=std::max({0.,p[0]-q[1],q[0]-p[1]}),dy=std::max({0.,p[2]-q[3],q[2]-p[3]});
+          double lower=compat::hypot(dx,dy)*scale;
+          if(lower>=radius+eps){
+            leaves.push_back({{"sources",{x.id,y.id}},{"intervalMs",{lo,hi}},{"sourceBoxes",{p,q}},{"minimumDistanceLowerBoundUnits",lower}});
+            return true;
+          }
+          if(depth>=5||hi-lo<=20)return false;
+          double mid=lo+(hi-lo)/2;
+          return mid>lo&&mid<hi&&prove(lo,mid,depth+1)&&prove(mid,hi,depth+1);
+        };
+        if(!prove(lo,hi,0))return {};
+        for(auto &leaf:leaves){minimum=std::min(minimum,leaf.at("minimumDistanceLowerBoundUnits").get<double>());pairs.push_back(std::move(leaf));}
+      }
+    }
+  }
+  return json{{"method","monotone-coordinate-rectangle-lower-bound"},{"intervalMs",{a,b}},
+    {"minimumDistanceLowerBoundUnits",std::isfinite(minimum)?json(minimum):json(nullptr)},{"pairs",pairs}};
+}
+// Conservative whole-interval separation: never infer a necessity lower bound
+// from this preference. Hold hitboxes are open at the lane boundary.
+bool ergonomic_separate(const judgment::Source &s,const judgment::Object &a,const judgment::Object &b,double lo,double hi,int depth=0){
+  if(a.kind=="arc"&&b.kind=="arc"&&a.arc.color!=b.arc.color)return true;
+  auto x=box(s,a,lo,hi),y=box(s,b,lo,hi);
+  double ax=a.kind=="hold"?.25:1.9/8.5,bx=b.kind=="hold"?.25:1.9/8.5;
+  double dx=std::max(x[0]-y[1],y[0]-x[1]);
+  if(dx>ax+bx+eps||(a.kind=="hold"&&b.kind=="hold"&&dx>=.5-eps))return true;
+  auto vertical=[](const judgment::Object &o,const std::array<double,4> &r){
+    if(o.kind=="hold")return std::array<double,2>{-1e9,(1+4.5*.4)/8.5};
+    return std::array<double,2>{r[2]-2.5/8.5,r[3]<=5.5/8.5+eps&&r[3]+2.5/8.5>=5.5/8.5-eps?1e9:r[3]+2.5/8.5};
+  };
+  auto u=vertical(a,x),v=vertical(b,y);if(u[0]>v[1]+eps||v[0]>u[1]+eps)return true;
+  if(depth==8||hi-lo<1)return false;double mid=(lo+hi)/2;
+  return ergonomic_separate(s,a,b,lo,mid,depth+1)&&ergonomic_separate(s,a,b,mid,hi,depth+1);
+}
+json ergonomic_contact(const judgment::Source &s,std::size_t oi,const std::string &finger){
+  const auto &o=s.objects[oi];double end=discrete(o)?o.time+8:o.end;
+  json path=json::array({json{{"timeMs",o.time},{"point",s.target(o,o.time)}}});
+  if(!discrete(o))for(double t:o.target_times)if(t>o.time&&t<end)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});
+  path.push_back({{"timeMs",end},{"point",s.target(o,end)}});
+  return {{"id","ergonomic-contact-"+o.id},{"finger",finger},{"startMs",o.time},{"endMs",end},
+    {"pressSource",discrete(o)?json(o.id):json(nullptr)},{"sources",{o.id}},{"method","source-ergonomic-candidate"},{"path",path}};
+}
+void ergonomic_certificates(const judgment::Source &s,Necessity &result){
+  std::size_t idx=0;
+  auto emit=[&](json proof,const std::vector<std::size_t> &objects){
+    proof["id"]="ergonomic-"+std::to_string(idx++);proof["basis"]="ergonomic";if(!proof.contains("controls"))proof["controls"]=json::array();
+    proof["startMs"]=proof["spanMs"][0];proof["endMs"]=proof["spanMs"][1];
+    proof["extraBeyondTwo"]=std::min(3,proof["minimumDistinctFingers"].get<int>()-2);
+    if(proof.at("kind")!="ergonomic-concurrent-occupancy")for(auto oi:objects){result.eligible_extra_sources.insert(oi);result.extra_limit[oi]=std::max(result.extra_limit[oi],proof["extraBeyondTwo"].get<std::size_t>());}
+    result.certificates.push_back(std::move(proof));
+  };
+  std::vector<std::size_t> continuous;std::vector<double> cuts;
+  for(std::size_t i=0;i<s.objects.size();++i){const auto &o=s.objects[i];
+    if((o.kind=="hold"||o.kind=="arc")&&!o.auxiliary&&!o.ticks.empty()&&o.end>o.time){continuous.push_back(i);cuts.push_back(o.time);cuts.push_back(o.end);}}
+  std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+  for(std::size_t k=1;k<cuts.size();++k){double a=cuts[k-1],b=cuts[k];if(b-a<150-eps)continue;
+    std::vector<std::size_t> active;
+    for(auto i:continuous)if(s.objects[i].time<=a&&s.objects[i].end>=b)active.push_back(i);
+    if(active.size()<3)continue;bool distinct=false;
+    // Moving Arcs may share a head and then diverge. Certify only a complete
+    // >=150ms separated suffix, never count the coincident head as distinct.
+    double original_start=a;
+    for(double lo=original_start;lo<=b-150+eps;lo+=10){bool separated=true;
+      for(std::size_t i=0;i<active.size();++i)for(std::size_t j=0;j<i;++j)if(!ergonomic_separate(s,s.objects[active[i]],s.objects[active[j]],lo,b))separated=false;
+      if(separated){a=lo;distinct=true;break;}
+    }
+    if(!distinct)continue;json ids=json::array(),downs=json::array(),all=json::array();auto eligible=active;
+    for(auto i:active){ids.push_back(s.objects[i].id);all.push_back(s.objects[i].id);}
+    for(auto i:s.discrete_order)if(s.objects[i].time>a&&s.objects[i].time<b){downs.push_back(s.objects[i].id);all.push_back(s.objects[i].id);eligible.push_back(i);}
+    emit({{"kind","ergonomic-sustained-overlap"},{"minimumDistinctFingers",std::min(4,int(active.size()))},{"spanMs",{a,b}},
+      {"sources",all},{"continuousSources",ids},{"downSources",downs}},eligible);
+  }
+  // Track 1 occupancy is a preference bound, separate from strict necessity.
+  const double pure=judgment::definition("judgment").at("parameters").at("bigPureMs");
+  for(std::size_t k=0;k<s.discrete_order.size();){
+    std::vector<std::size_t> downs{s.discrete_order[k++]};double t=s.objects[downs.front()].time;
+    while(k<s.discrete_order.size()&&s.objects[s.discrete_order[k]].time-t<=pure)downs.push_back(s.discrete_order[k++]);
+    double lo=t-pure,hi=s.objects[downs.back()].time+pure;
+    struct Control {std::size_t representative;std::vector<std::size_t> members;};
+    std::vector<Control> possible,independent;
+    // Nominal support is an ergonomic occupancy candidate, not a widened
+    // judgment window. The 2ms allowance covers integer-ms chain onsets.
+    std::map<int,std::vector<std::size_t>> colors;
+    for(std::size_t oi=0;oi<s.objects.size();++oi){const auto &o=s.objects[oi];
+      if(o.auxiliary||o.ticks.empty()||o.time>t+2||o.end<t+pure)continue;
+      if(o.kind=="hold")possible.push_back({oi,{oi}});
+      else if(o.kind=="arc")colors[o.arc.color].push_back(oi);
+    }
+    for(const auto &[color,members]:colors)possible.push_back({members.back(),members});
+    for(const auto &control:possible){
+      bool separate=true;
+      for(const auto &other:independent)
+        if(!ergonomic_separate(s,s.objects[control.representative],s.objects[other.representative],t,t+pure)){separate=false;break;}
+      if(separate)independent.push_back(control);
+    }
+    // A discrete Tap/Sky starting at the exact onset (<=2ms) whose center is
+    // accepted inside the Arc/Hold onset box is hit by the same single finger
+    // press (e.g. point-lock Tap/Sky on Arc head). A Sky at full sky height
+    // above a floor Arc (|dy| > ry) is NOT merged and stays a genuine multi-finger chord.
+    auto discrete_merges_with_onset=[&](const judgment::Object &d,const judgment::Object &c)->bool{
+      if(std::abs(c.time-d.time)>2.+eps)return false;
+      if(c.kind=="hold"&&d.kind=="tap")return std::abs(d.point[0]-c.point[0])<.25-eps;
+      return s.accepts(c,d.point,d.time);
+    };
+    std::vector<bool> onset_used(independent.size(),false);
+    std::vector<std::size_t> unmerged_downs;
+    for(auto di:downs){
+      bool merged=false;
+      for(std::size_t ci=0;ci<independent.size();++ci){
+        if(onset_used[ci])continue;
+        // Only a brand-new control starting at this packet can merge with a
+        // fresh onset press; an already-held Arc/Hold (including a same-color
+        // Arc chain continuing directly from an earlier segment) cannot re-down without lifting.
+        bool already_active=false;
+        for(auto oi:independent[ci].members){
+          const auto &co=s.objects[oi];
+          if(co.time<t-2.-eps){already_active=true;break;}
+          if(co.kind=="arc"){
+            for(auto prev_i:s.arc_objects){
+              const auto &po=s.objects[prev_i];
+              if(!po.auxiliary&&po.arc.color==co.arc.color&&po.time<t-2.-eps&&po.end>=t-2.-eps){already_active=true;break;}
+            }
+            if(already_active)break;
+          }
+        }
+        if(already_active)continue;
+        for(auto oi:independent[ci].members){
+          if(discrete_merges_with_onset(s.objects[di],s.objects[oi])){onset_used[ci]=true;merged=true;break;}
+        }
+        if(merged)break;
+      }
+      if(!merged)unmerged_downs.push_back(di);
+    }
+    const auto count=independent.size();
+    if(!((count>=1&&unmerged_downs.size()>=2&&count+unmerged_downs.size()>2)||(count>=2&&!unmerged_downs.empty())))continue;
+    json ids=json::array(),ds=json::array(),all=json::array();std::vector<std::size_t> eligible;
+    for(const auto &control:independent)for(auto oi:control.members){ids.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);eligible.push_back(oi);}
+    // Once a genuine >=3-finger chord is proven by unmerged counts, every down
+    // in the packet (including onset-merged taps on Arc heads) is eligible to
+    // be pressed by one of the certified fingers without double-counting.
+    for(auto oi:downs){ds.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);eligible.push_back(oi);}
+    json controls=json::array();
+    for(const auto &control:independent){json sources=json::array();for(auto oi:control.members)sources.push_back(s.objects[oi].id);
+      controls.push_back({{"sources",sources},{"nominalSupport",{t,t+pure}},{"extraEligible",false}});
+    }
+    emit({{"kind","ergonomic-concurrent-occupancy"},{"minimumDistinctFingers",std::min(5,int(independent.size()+unmerged_downs.size()))},
+      {"spanMs",{lo,hi}},{"sources",all},{"continuousSources",ids},{"downSources",ds},
+      {"continuousCount",independent.size()},{"discreteCount",unmerged_downs.size()},{"controls",controls}},eligible);
+  }
+  struct Packet {double t;std::vector<std::size_t> notes;};std::vector<Packet> packets;
+  for(auto i:s.discrete_order){double t=s.objects[i].time;if(packets.empty()||t-packets.back().t>15)packets.push_back({t,{}});packets.back().notes.push_back(i);}
+  auto centre=[&](const Packet &p){double x=0;for(auto i:p.notes)x+=s.objects[i].point[0];return x/p.notes.size();};
+  auto ordered=[&](const Packet &p){auto v=p.notes;std::sort(v.begin(),v.end(),[&](auto i,auto j){auto a=s.objects[i].point,b=s.objects[j].point;return a[1]!=b[1]?a[1]<b[1]:a[0]<b[0];});return v;};
+  auto compact=[&](const Packet &p,double dt){if(p.notes.size()!=2)return false;const auto &a=s.objects[p.notes[0]],&b=s.objects[p.notes[1]];
+    double dx=std::abs(a.point[0]-b.point[0]);return dx<=.65+eps||(dt<=115&&dx<=1+eps&&a.kind!=b.kind);};
+  auto linked=[&](const Packet &a,const Packet &b){double dt=b.t-a.t;if(dt<=0||dt>240||!compact(a,dt)||!compact(b,dt))return false;
+    double x=centre(a),y=centre(b);if((x-.5)*(y-.5)<0&&std::abs(x-y)>=.65-eps)return true;
+    auto u=ordered(a),v=ordered(b);double p=s.objects[u[0]].point[0],q=s.objects[v[0]].point[0];
+    return dt<=115&&(p-.5)*(q-.5)<0&&std::abs(p-q)>=.75-eps;
+  };
+  const auto &cost=judgment::definition("execution").at("cost");
+  auto edge=[&](const judgment::Object &a,const judgment::Object &b,int hand){double dt=(b.time-a.time)/1000;
+    double reach=cost.at("entryReachWeight").get<double>()*std::pow(std::max(0.,(hand==0?1.:-1.)*(b.point[0]-.5)),2.);
+    double r=std::pow(cost.at("repeatReferenceSeconds").get<double>()/std::max(cost.at("minimumTransferSeconds").get<double>(),dt),2.);
+    double dist=compat::hypot(a.point[0]-b.point[0],a.point[1]-b.point[1]);
+    double mr=cost.value("movingRepeatWeight",0.)*std::max(0.,r-1.)*std::max(0.,dist-cost.value("movingRepeatDeadzone",0.));
+    return 1+reach+r+mr+
+      dist/std::sqrt(std::max(cost.at("minimumTransferSeconds").get<double>(),dt-.008)+cost.at("movementTimeOffsetSeconds").get<double>());
+  };
+  for(std::size_t a=0;a<packets.size();){std::size_t b=a;while(b+1<packets.size()&&linked(packets[b],packets[b+1]))++b;
+    bool leading=a>0&&packets[a-1].notes.size()>=3&&packets[a-1].notes.size()<=4&&packets[a].t-packets[a-1].t<=240;
+    bool trailing=b+1<packets.size()&&packets[b+1].notes.size()>=3&&packets[b+1].notes.size()<=4&&packets[b+1].t-packets[b].t<=240;
+    if(b-a+1<3&&!((leading||trailing)&&b-a+1>=2)){++a;continue;}
+    json contacts=json::array(),ids=json::array();std::vector<std::size_t> eligible;double coordination=0;
+    std::array<double,2> dp{};
+    auto first=ordered(packets[a]);for(int r=0;r<2;++r){for(int h=0;h<2;++h){auto p=s.objects[first[h^r]].point;dp[r]+=1+cost.at("entryReachWeight").get<double>()*std::pow(std::max(0.,(h==0?1.:-1.)*(p[0]-.5)),2.);}}
+    for(std::size_t k=a;k<=b;++k){auto v=ordered(packets[k]);double x=s.objects[v[0]].point[0];std::string hand=x<.5?"L":"R";
+      for(int j=0;j<2;++j){contacts.push_back(ergonomic_contact(s,v[j],hand+(j?".index":".thumb")));ids.push_back(s.objects[v[j]].id);eligible.push_back(v[j]);}
+      auto p=s.objects[v[0]].point,q=s.objects[v[1]].point;
+      coordination+=cost.at("extraPressCost").get<double>()*std::pow(compat::hypot(p[0]-q[0],p[1]-q[1]),2.);
+      if(k>a){auto u=ordered(packets[k-1]);std::array<double,2> next{1e99,1e99};for(int r=0;r<2;++r)for(int old=0;old<2;++old){double c=dp[old];for(int h=0;h<2;++h)c+=edge(s.objects[u[h^old]],s.objects[v[h^r]],h);next[r]=std::min(next[r],c);}dp=next;}
+    }
+    double two=std::min(dp[0],dp[1]);double ergo=demands(s,json{{"contacts",contacts}}).at("cost").at("total").get<double>()+coordination;
+    double run_start=packets[a].t;
+    if(leading){
+      double common=0;auto v=ordered(packets[a-1]);
+      for(std::size_t j=0;j<v.size();++j){common+=1+(j>=2?cost.at("extraPressCost").get<double>():0);ids.push_back(s.objects[v[j]].id);eligible.push_back(v[j]);}
+      two+=common;ergo+=common;run_start=packets[a-1].t;
+    }
+    double run_end=packets[b].t+8;
+    if(trailing){double common=0;for(auto oi:packets[b+1].notes){common+=1;ids.push_back(s.objects[oi].id);eligible.push_back(oi);}two+=common;ergo+=common;run_end=packets[b+1].t+8;}
+    if(ergo<=.65*two)emit({{"kind","ergonomic-chord-alternation"},{"minimumDistinctFingers",4},{"spanMs",{run_start,run_end}},
+      {"sources",ids},{"continuousSources",json::array()},{"downSources",ids},{"twoIndexCost",two},{"ergonomicCost",ergo},
+      {"sameHandSpanCoordinationCost",coordination},{"costReductionRatio",1-ergo/two},{"candidateContacts",contacts}},eligible);
+    a=b+1;
+  }
+
+  // E3 compares the globally optimal two-index schedule on each maximal
+  // single-note run. Ties prefer fewer redlines, so ordinary triangles cannot
+  // acquire a certificate merely because one optimal labelling crosses.
+  const auto &e3=judgment::definition("execution").at("fingerPolicySchemeA").at("ergonomic-fast-roll");
+  for(std::size_t a=0;a<packets.size();){
+    if(packets[a].notes.size()!=1){++a;continue;}std::size_t b=a;
+    while(b+1<packets.size()&&packets[b+1].notes.size()==1&&packets[b+1].t-packets[b].t<=e3.at("maximumGapMs").get<double>())++b;
+    if(b-a<2){a=b+1;continue;}
+    std::vector<std::size_t> run;for(auto k=a;k<=b;++k)run.push_back(packets[k].notes[0]);
+    struct State {double cost;int red;int minimumRed;};std::map<std::pair<int,int>,State> dp;dp[{-1,-1}]={0,0,0};
+    for(int k=0;k<int(run.size());++k){std::map<std::pair<int,int>,State> next;
+      for(const auto &[last,v]:dp)for(int h=0;h<2;++h){int prev=h?last.second:last.first,other=h?last.first:last.second;
+        const auto &o=s.objects[run[k]];double c=1+cost.at("entryReachWeight").get<double>()*std::pow(std::max(0.,(h==0?1.:-1.)*(o.point[0]-.5)),2.);int red=v.red;
+        if(prev>=0){const auto &q=s.objects[run[prev]];double dt=o.time-q.time,dx=std::abs(o.point[0]-q.point[0]);c=edge(q,o,h);
+          bool jack=dt<=e3.at("maximumGapMs").get<double>()&&compat::hypot(o.point[0]-q.point[0],o.point[1]-q.point[1])>=e3.at("jackDistance").get<double>();
+          bool cross=false;if(other>=0){double ox=s.objects[run[other]].point[0];cross=(h==0?o.point[0]>ox+e3.at("crossoverSeparation").get<double>():ox>o.point[0]+e3.at("crossoverSeparation").get<double>())&&dx>=e3.at("crossoverJump").get<double>()&&dt<=e3.at("crossoverWindowMs").get<double>();}
+          red+=jack||cross;
+        }
+        auto key=h?std::make_pair(last.first,k):std::make_pair(k,last.second);State n{v.cost+c,red,v.minimumRed+red-v.red};auto it=next.find(key);
+        int minimumRed=it==next.end()?n.minimumRed:std::min(n.minimumRed,it->second.minimumRed);
+        if(it==next.end()||n.cost<it->second.cost-eps||(std::abs(n.cost-it->second.cost)<=eps&&n.red<it->second.red))next[key]=n;next[key].minimumRed=minimumRed;
+      }dp=std::move(next);
+    }
+    int minimumRed=1000000;for(const auto &[k,v]:dp)minimumRed=std::min(minimumRed,v.minimumRed);
+    State optimal{1e99,0,0};for(const auto &[k,v]:dp)if(v.cost<optimal.cost-eps||(std::abs(v.cost-optimal.cost)<=eps&&v.red<optimal.red))optimal=v;
+    if(!optimal.red||minimumRed==0){a=b+1;continue;}
+    struct Roll {double cost;std::vector<int> owners;};
+    std::map<std::array<int,4>,Roll> rolls;rolls[{-1,-1,-1,-1}]={0,{}};
+    for(int k=0;k<int(run.size());++k){std::map<std::array<int,4>,Roll> next;const auto &o=s.objects[run[k]];int h=o.point[0]<.5?0:1;
+      for(const auto &[last,v]:rolls)for(int f:{h,h+2}){int prev=last[f],peer=last[f<2?f+2:f-2];
+        if(peer>=0&&std::abs(o.point[0]-s.objects[run[peer]].point[0])>e3.at("maximumWithinHandSpan").get<double>())continue;
+        double c=1+cost.at("entryReachWeight").get<double>()*std::pow(std::max(0.,(h==0?1.:-1.)*(o.point[0]-.5)),2.);
+        if(prev>=0){const auto &q=s.objects[run[prev]];if(o.time-q.time<=e3.at("maximumGapMs").get<double>()&&compat::hypot(o.point[0]-q.point[0],o.point[1]-q.point[1])>=e3.at("jackDistance").get<double>())continue;c=edge(q,o,h);}
+        if(f>=2)c+=cost.at("extraPressCost").get<double>();auto key=last;key[f]=k;auto it=next.find(key);
+        if(it==next.end()||v.cost+c<it->second.cost){auto owners=v.owners;owners.push_back(f);next[key]={v.cost+c,std::move(owners)};}
+      }rolls=std::move(next);
+    }
+    Roll chosen{1e99,{}};for(const auto &[k,v]:rolls)if(v.cost<chosen.cost)chosen=v;
+    json contacts=json::array(),ids=json::array();bool safe=!chosen.owners.empty();double overhead=0;
+    if(safe)for(std::size_t k=0;k<run.size();++k){int f=chosen.owners[k];contacts.push_back(ergonomic_contact(s,run[k],std::string(f%2?"R":"L")+(f<2?".index":".thumb")));ids.push_back(s.objects[run[k]].id);}
+    double ergo=safe?demands(s,json{{"contacts",contacts}}).at("cost").at("total").get<double>():1e99;
+    if(safe&&ergo<=e3.at("maximumCostRatio").get<double>()*optimal.cost)emit({{"kind","ergonomic-fast-roll"},{"minimumDistinctFingers",4},{"spanMs",{packets[a].t,packets[b].t+8}},
+      {"sources",ids},{"continuousSources",json::array()},{"downSources",ids},{"twoIndexCost",optimal.cost},{"ergonomicCost",ergo},{"sameHandSpanCoordinationCost",overhead},
+      {"costReductionRatio",1-ergo/optimal.cost},{"twoIndexRedlines",optimal.red},{"candidateContacts",contacts}},run);
+    a=b+1;
+  }
+
+}
+
+// Joint certified portfolio: index carriers own exclusive color corridors,
+// while one thumb visits the certified Hold windows. No existing auxiliary
+// episode is relabelled. Every proposal is independently replayed as a whole.
+} // namespace
+json certified_arc_carriers(const judgment::Source &s,const json &input,const Necessity &necessity){
+  auto best=input;json audit=input.value("ergonomicCandidateAudit",json::array());
+  auto ledger=[](const json &r,const char *field,const char *key){std::set<std::string> v;for(const auto &h:r.at(field))v.insert(h.at(key));return v;};
+  auto risks=[](const json &r){std::set<std::string> v;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")v.insert(w.at("judgment"));return v;};
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  for(const auto &proof:necessity.certificates){
+    if(proof.at("kind")!="ergonomic-sustained-overlap")continue;
+    std::vector<std::vector<std::size_t>> chains;std::set<std::string> covered;bool missing=false;
+    for(const auto &id:proof.at("continuousSources")){
+      auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});if(it==s.objects.end()||it->kind!="arc")continue;
+      for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001"&&e.at("sources")[0]==id)missing=true;
+      std::vector<std::size_t> chain{std::size_t(it-s.objects.begin())};
+      for(std::size_t k=0;k<chain.size()&&chain.size()<128;++k)for(auto n:s.objects[chain[k]].successors){const auto &o=s.objects[n];
+        if(o.kind=="arc"&&!o.auxiliary&&o.arc.color==it->arc.color&&std::find(chain.begin(),chain.end(),n)==chain.end())chain.push_back(n);
+      }
+      std::sort(chain.begin(),chain.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
+      for(auto n:chain)covered.insert(s.objects[n].id);chains.push_back(std::move(chain));
+    }
+    if(!missing||chains.empty()||chains.size()>2||chains.size()>proof.at("extraBeyondTwo").get<std::size_t>())continue;
+    if(std::none_of(chains.begin(),chains.end(),[](const auto &chain){return chain.size()>1;}))continue;
+    auto make=[&](double shift){auto candidate=best;json retained=json::array();
+      for(const auto &c:best.at("contacts")){
+        std::set<std::string> actual;double last_other=-1e99;
+        for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")){
+          actual.insert(h.at("source"));if(!covered.count(h.at("source")))last_other=std::max(last_other,h.at("timeMs").get<double>());
+        }
+        bool affected=false;for(const auto &id:actual)affected|=covered.count(id)>0;for(const auto &id:c.value("sources",json::array()))affected|=covered.count(id)>0;
+        if(!affected){retained.push_back(c);continue;}
+        if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")return json(nullptr);
+        if(last_other< -1e90&&c.at("pressSource").is_null())continue;
+        auto d=c;double end=std::min(c.at("endMs").get<double>(),std::max(c.at("startMs").get<double>()+8,last_other+phase+4));
+        if(end<c.at("endMs").get<double>()){
+          d["endMs"]=end;json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<end)path.push_back(k);
+          // The retained prefix keeps its original input and non-carrier work.
+          if(path.empty())return json(nullptr);path.push_back({{"timeMs",end},{"point",path.back().at("point")}});d["path"]=path;
+        }retained.push_back(d);
+      }
+      for(std::size_t k=0;k<chains.size();++k){const auto &chain=chains[k];const auto &root=s.objects[chain.front()];double end=root.end;for(auto n:chain)end=std::max(end,s.objects[n].end);
+        double begin=root.time+shift,finish=end+phase+4+shift;if(finish-begin>16000)return json(nullptr);
+        json path=json::array(),ids=json::array();for(auto n:chain)ids.push_back(s.objects[n].id);
+        auto point=[&](double t){auto oi=chain.front();for(auto n:chain)if(s.objects[n].time<=t)oi=n;return s.target(s.objects[oi],t);};
+        for(double t=begin;t<finish;t+=4)path.push_back({{"timeMs",t},{"point",point(t)}});path.push_back({{"timeMs",finish},{"point",point(finish)}});
+        retained.push_back({{"id","certified-carrier-"+root.id},{"finger",k?"R.thumb":"L.thumb"},{"startMs",begin},{"endMs",finish},{"pressSource",nullptr},{"sources",ids},{"path",path},{"method","certified-same-color-carrier"}});
+      }candidate["contacts"]=retained;return candidate;
+    };
+    const auto &old=best.at("report");auto oldhits=ledger(old,"judgmentHits","judgment"),oldrisks=risks(old);
+    auto oldinputs=ledger(old.at("timelineAudit"),"physicalInputConsumptions","source");
+    auto admit=[&](json &p){if(p.is_null())return false;p["report"]=check(s,p);const auto &r=p.at("report");auto hits=ledger(r,"judgmentHits","judgment"),inputs=ledger(r.at("timelineAudit"),"physicalInputConsumptions","source"),risk=risks(r);
+      p["fingerPolicy"]=finger_policy(s,p,necessity);
+      std::set<std::string> old_constraints;
+      for(const auto &e:old.at("issues"))if(e.at("rule")!="E001")old_constraints.insert(json{e.at("rule"),e.at("sources"),e.at("reason")}.dump());
+      for(const auto &e:r.at("issues"))if(e.at("rule")!="E001"&&!old_constraints.count(json{e.at("rule"),e.at("sources"),e.at("reason")}.dump()))return false;
+      return r.at("issues").size()<old.at("issues").size()&&r.at("timelineAudit").at("ambiguities").size()<=old.at("timelineAudit").at("ambiguities").size()&&
+        std::includes(hits.begin(),hits.end(),oldhits.begin(),oldhits.end())&&std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end())&&std::includes(oldrisks.begin(),oldrisks.end(),risk.begin(),risk.end())&&p.at("fingerPolicy").at("fingerScopeSupported").get<bool>();};
+    auto candidate=make(0);bool accepted=admit(candidate);json phases=json::array();
+    if(accepted)for(double shift:{-phase,0.,phase}){auto variant=make(shift);bool pass=admit(variant);phases.push_back({{"endpointShiftMs",shift},{"passed",pass}});accepted&=pass;}
+    audit.push_back({{"certificateId",proof.at("id")},{"method","certified-same-color-carrier"},{"usedInPlan",accepted},{"phaseVariants",phases}});
+    if(accepted)best=std::move(candidate);
+  }
+  best["ergonomicCandidateAudit"]=audit;return best;
+}
+
+json BuildCertifiedContinuousPortfolio(const judgment::Source &s,const json &input,const Necessity &necessity){
+  const bool diagnostic=std::getenv("ARCAEA_REPAIR_DIAGNOSTICS")!=nullptr;
+  auto carriers=certified_arc_carriers(s,input,necessity);if(carriers.at("contacts")!=input.at("contacts"))return carriers;
+  if(input.at("report").at("issues").empty())return input;
+  std::set<std::string> certified;double lo=1e99,hi=-1e99;
+  for(const auto &p:necessity.certificates)if(p.at("kind")=="ergonomic-sustained-overlap")for(const auto &id:p.at("continuousSources"))certified.insert(id);
+  std::vector<const judgment::Object*> holds;
+  for(const auto &o:s.objects)if(o.kind=="hold"&&certified.count(o.id)){holds.push_back(&o);lo=std::min(lo,o.time);hi=std::max(hi,o.end);}
+  if(diagnostic)std::cerr<<"portfolio holds="<<holds.size()<<" lo="<<lo<<" hi="<<hi<<"\n";if(holds.size()<3||hi-lo>16000)return input;
+  const auto &cs=input.at("contacts");std::array<const json*,2> tails{};
+  for(const auto &c:cs){auto f=c.at("finger").get<std::string>();if(f!="L.index"&&f!="R.index")continue;int h=f=="R.index";
+    if(c.at("startMs").get<double>()>lo&&c.at("startMs").get<double>()<hi&&c.at("endMs").get<double>()>=hi&&c.at("pressSource").is_null())
+      if(!tails[h]||c.at("startMs").get<double>()<tails[h]->at("startMs").get<double>())tails[h]=&c;
+  }
+  if(!tails[0]||!tails[1]){if(diagnostic)std::cerr<<"portfolio missing tails\n";return input;}
+  double seam=std::min(tails[0]->at("startMs").get<double>(),tails[1]->at("startMs").get<double>());
+  double finish=std::min(tails[0]->at("endMs").get<double>(),tails[1]->at("endMs").get<double>());
+  std::vector<double> starts;for(const auto &c:cs)if(c.at("pressSource").is_null()&&c.at("startMs").get<double>()>=lo&&c.at("startMs").get<double>()<seam)starts.push_back(c.at("startMs"));
+  std::sort(starts.begin(),starts.end());if(starts.size()>3)starts.resize(3);
+  auto point=[](const json &c,double t){const auto &path=c.at("path");auto it=std::upper_bound(path.begin(),path.end(),t,[](double t,const json &k){return t<k.at("timeMs").get<double>();});if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();auto prev=std::prev(it);double w=(t-prev->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-prev->at("timeMs").get<double>());auto a=prev->at("point").get<judgment::Point>(),b=it->at("point").get<judgment::Point>();return judgment::Point{a[0]+w*(b[0]-a[0]),a[1]+w*(b[1]-a[1])};};
+  auto hits=[](const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;};auto oldhits=hits(input.at("report"));
+  auto risks=[](const json &r){std::set<std::string> out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;};auto oldrisks=risks(input.at("report"));
+  for(double begin:starts){double gray=1e99;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.at("timeMs").get<double>()>begin)gray=std::min(gray,e.at("timeMs").get<double>());
+    std::array<const json*,2> prefix{};bool blocked=false;
+    for(const auto &c:cs)if(c.at("startMs").get<double>()<=begin&&c.at("endMs").get<double>()>begin){auto f=c.at("finger").get<std::string>();if(f!="L.index"&&f!="R.index"){blocked=true;break;}prefix[f=="R.index"]=&c;}
+    if(blocked||!prefix[0]||!prefix[1])continue;
+    for(int orientation:{0,1}){
+      auto make=[&](double upShift,double entryShift,double thumbShift){auto out=input;json retained=json::array();double up=seam-44+upShift,entry=seam+16+entryShift;
+        for(const auto &c:cs){double a=c.at("startMs"),b=c.at("endMs");if(b<=begin||a>=finish){retained.push_back(c);continue;}if(!c.at("pressSource").is_null()&&a>=begin){blocked=true;return json(nullptr);}if(c.at("finger")!="L.index"&&c.at("finger")!="R.index"){blocked=true;return json(nullptr);}}
+        // ProjectExclusiveRoutesAfterGray: sample the Source clock and maximize
+        // separation with clamped top height; withdraw if no exclusive point.
+        auto route=[&](int color,double t){const judgment::Object *target=nullptr;for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(int(o.arc.color)==color&&s.present(o,t)&&(!target||o.time>target->time))target=&o;}if(!target)return judgment::Point{.5,-1};auto p=s.target(*target,t),best=p;double sep=-1e99;
+          for(double dx:{-.18,0.,.18})for(double dy:{-.22,0.,.22}){judgment::Point q{p[0]+dx,p[1]+dy};double d=1e99;
+            for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(int(o.arc.color)==color||!s.present(o,t))continue;auto r=s.target(o,t);d=std::min(d,std::max(std::abs(q[0]-r[0])/(1.9/8.5),std::abs(std::min(q[1],5.5/8.5)-r[1])/(2.5/8.5)));}if(d>sep){sep=d;best=q;}}
+          return sep>1.02?best:judgment::Point{.5,-1};};
+        for(int h=0;h<2;++h){auto c=*prefix[h];json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<begin)path.push_back(k);
+          for(double t=begin;t<up;t+=4)path.push_back({{"timeMs",t},{"point",route(h^orientation^(t>=gray),t)}});path.push_back({{"timeMs",up},{"point",route(h^orientation^(up>=gray),up)}});c["endMs"]=up;c["path"]=path;retained.push_back(c);
+          // CloseOwnerPermutationAtSuccessor: release both roles, leave a
+          // 60ms nominal gap, then rejoin the original successor calendars.
+          auto d=*tails[h];d["id"]=c.at("id").get<std::string>()+"/portfolio-successor";d["pressSource"]=nullptr;d["startMs"]=entry;path=json::array();double join=std::max(entry,d.at("startMs").get<double>());join=std::max(entry,tails[h]->at("startMs").get<double>());
+          for(double t=entry;t<join;t+=4)path.push_back({{"timeMs",t},{"point",route(1-h,t)}});path.push_back({{"timeMs",join},{"point",point(*tails[h],join)}});
+          for(const auto &k:tails[h]->at("path"))if(k.at("timeMs").get<double>()>join)path.push_back(k);d["path"]=path;retained.push_back(d);
+        }
+        struct Visit{double t;const judgment::Object *o;};std::vector<Visit> visits;for(auto o:holds)if(o->time>=begin&&o->time<seam)for(auto ti:o->ticks){const auto &tick=s.ticks[ti];if(!tick.contact_windows.empty())visits.push_back({tick.contact_windows.back()[1],o});}
+        std::stable_sort(visits.begin(),visits.end(),[](const auto &a,const auto &b){return a.t<b.t;});
+        std::stable_sort(visits.begin(),visits.end(),[&](const auto &a,const auto &b){auto first=[&](const auto &v){for(auto ti:v.o->ticks)if(!s.ticks[ti].contact_windows.empty()&&s.ticks[ti].contact_windows.back()[1]==v.t)return s.ticks[ti].contact_windows.back()[0];return v.t;};return first(a)<first(b);});json path=json::array();double last=begin+16;
+        for(const auto &v:visits){const judgment::Tick *tick=nullptr;for(auto ti:v.o->ticks)if(!s.ticks[ti].contact_windows.empty()&&s.ticks[ti].contact_windows.back()[1]==v.t)tick=&s.ticks[ti];if(!tick)continue;auto w=tick->contact_windows.back();double t=std::min(std::max(w[0]+28,last+64),w[1]-24)+thumbShift;if(t-22<=last&& !path.empty())continue;path.push_back({{"timeMs",t-22},{"point",v.o->point}});path.push_back({{"timeMs",t+22},{"point",v.o->point}});last=t-thumbShift;}
+        if(path.empty())return json(nullptr);retained.push_back({{"id","certified-continuous-portfolio"},{"finger","L.thumb"},{"startMs",path.front().at("timeMs")},{"endMs",path.back().at("timeMs")},{"path",path},{"pressSource",nullptr},{"sources",json::array()},{"method","BuildCertifiedContinuousPortfolio"}});out["contacts"]=retained;return out;};
+      auto candidate=make(0,0,0);if(candidate.is_null())continue;candidate["report"]=check(s,candidate);auto now=hits(candidate.at("report")); if(diagnostic)std::cerr<<"portfolio begin="<<begin<<" gray="<<gray<<" orientation="<<orientation<<" issues="<<candidate.at("report").at("issues").dump()<<" amb="<<candidate.at("report").at("timelineAudit").at("ambiguities").size()<<"\n";
+      if(!candidate.at("report").at("issues").empty()||!candidate.at("report").at("timelineAudit").at("ambiguities").empty()||!std::includes(now.begin(),now.end(),oldhits.begin(),oldhits.end()))continue;
+      candidate["fingerPolicy"]=finger_policy(s,candidate,necessity);auto risk=risks(candidate.at("report"));for(const auto &w:candidate.at("report").at("warnings"))if(w.at("rule")=="T002")for(const auto &h:candidate.at("report").at("judgmentHits"))if(h.at("judgment")==w.at("judgment"))if(diagnostic)std::cerr<<"portfolio risk hit="<<h<<"\n";if(diagnostic)std::cerr<<"portfolio scope="<<candidate.at("fingerPolicy").at("fingerScopeSupported")<<" accepted="<<candidate.at("fingerPolicy").at("accepted")<<" risk="<<json(risk)<<" old="<<json(oldrisks)<<" warnings="<<candidate.at("report").at("warnings")<<"\n";if(!candidate.at("fingerPolicy").at("accepted").get<bool>()||!std::includes(oldrisks.begin(),oldrisks.end(),risk.begin(),risk.end()))continue;
+      bool robust=true;for(double u:{-20.,0.,20.})for(double e:{-20.,0.,20.})for(double t:{-20.,0.,20.}){auto v=make(u,e,t);if(v.is_null()){robust=false;continue;}v["report"]=check(s,v);auto vr=risks(v.at("report"));if(v.at("report").at("status")!="valid"||!v.at("report").at("timelineAudit").at("ambiguities").empty()||!std::includes(oldrisks.begin(),oldrisks.end(),vr.begin(),vr.end())||!finger_policy(s,v,necessity).at("fingerScopeSupported").get<bool>())robust=false;}
+      if(diagnostic)std::cerr<<"portfolio robust="<<robust<<" cost="<<demands(s,candidate).at("cost").at("total")<<" old="<<demands(s,input).at("cost").at("total")<<"\n";if(robust&&demands(s,candidate).at("cost").at("total").get<double>()<demands(s,input).at("cost").at("total").get<double>()){candidate["continuousPortfolioAudit"]={{"method","BuildCertifiedContinuousPortfolio"},{"phaseVariants",27},{"accepted",true}};return candidate;}
+    }
+  }return input;
+}
+
+Necessity finger_necessity(const judgment::Source &s){
+  Necessity result;if(!s.issues.empty())return result;
+  double packet=judgment::definition("techniques").at("taxonomy").at("packetMs");
+  auto unprotected=[&](int color,double end,const std::vector<std::size_t> &members){
+    for(const auto &g:s.color_groups)if(g.color==color&&g.end<end+eps){
+      json ids=json::array();for(auto oi:members)ids.push_back(s.objects[oi].id);
+      json rejected={{"sources",ids},{"color",color},{"requiredUntilMs",end},{"priorGroupEndMs",g.end},
+        {"priorGroupLastSource",s.objects[g.last].id},{"reason","An earlier same-color whole-group end may leave next-up protection"}};
+      if(std::find(result.rejected_control_locks.begin(),result.rejected_control_locks.end(),rejected)==result.rejected_control_locks.end())result.rejected_control_locks.push_back(std::move(rejected));
+      return false;
+    }
+    return true;
+  };
+  std::vector<Anchor> anchors;
+  for(const auto &group:s.color_groups){const auto &members=group.members;
+    double a=std::numeric_limits<double>::infinity(),b=-std::numeric_limits<double>::infinity(),earliest=0;std::size_t first=0,last=0;
+    for(auto oi:members)for(auto ti:s.objects[oi].ticks){const auto &windows=s.windows(s.ticks[ti]);if(windows.empty())continue;
+      if(windows.back()[1]<a){a=windows.back()[1];earliest=windows.front()[0];first=ti;}
+      if(windows.front()[0]>b){b=windows.front()[0];last=ti;}
+    }
+    if(!(a+eps<b))continue;
+    int color=group.color;if(!unprotected(color,b,members))continue;
+    auto geometry=no_release_bound(s,color,earliest,b);
+    if(geometry)anchors.push_back({color,a,b,earliest,first,last,members,std::move(*geometry)});
+  }
+  auto export_lock=[&](const Anchor &anchor){
+    json ids=json::array();for(auto oi:anchor.sources)ids.push_back(s.objects[oi].id);
+    for(const auto &existing:result.control_locks)
+      if(existing.at("firstJudgment")==s.ticks[anchor.first].id&&existing.at("lastJudgment")==s.ticks[anchor.last].id)return;
+    result.control_locks.push_back({{"id","control-lock-"+std::to_string(result.control_locks.size())},
+      {"scope","registered-contiguous-color-family"},{"color",anchor.color},{"sources",ids},
+      {"generationBinding",anchor.global},
+      {"requiredSpanMs",{anchor.a,anchor.b}},{"firstJudgment",s.ticks[anchor.first].id},{"lastJudgment",s.ticks[anchor.last].id},
+      {"firstWindows",s.windows(s.ticks[anchor.first])},{"lastWindows",s.windows(s.ticks[anchor.last])},
+      {"noProximityRelease",anchor.geometry}});
+  };
+  for(const auto &anchor:anchors)export_lock(anchor);
+  auto certificate=[&](const std::vector<std::size_t> &downs,double a,double b,bool include_controls=true){
+    double allowed_a=a,allowed_b=b;
+    for(auto oi:downs)for(auto ti:s.objects[oi].ticks){
+      const auto &windows=s.windows(s.ticks[ti]);if(windows.empty())return;
+      allowed_a=std::min(allowed_a,windows.front()[0]);allowed_b=std::max(allowed_b,windows.back()[1]);
+    }
+    std::vector<Anchor> candidates=anchors;
+    if(include_controls&&!downs.empty())for(const auto &group:s.color_groups){const auto &members=group.members;
+      bool global=false;for(const auto &anchor:anchors)if(anchor.sources==members){global=true;break;}
+      if(global)continue;
+      std::optional<std::size_t> first,last;double prior=-std::numeric_limits<double>::infinity(),next=std::numeric_limits<double>::infinity();
+      for(auto oi:members)for(auto ti:s.objects[oi].ticks){const auto &windows=s.windows(s.ticks[ti]);if(windows.empty())continue;
+        if(windows.back()[1]<allowed_a-eps&&windows.back()[1]>prior){prior=windows.back()[1];first=ti;}
+        if(windows.front()[0]>allowed_b+eps&&windows.front()[0]<next){next=windows.front()[0];last=ti;}
+      }
+      if(!first||!last)continue;
+      int color=int(s.objects[members.front()].arc.color);double earliest=s.windows(s.ticks[*first]).front()[0];
+      if(!unprotected(color,next,members))continue;
+      auto geometry=no_release_bound(s,color,earliest,next);if(!geometry)continue;
+      Anchor local{color,prior,next,earliest,*first,*last,members,std::move(*geometry),false};
+      export_lock(local);candidates.push_back(std::move(local));
+    }
+    std::map<int,const Anchor*> locked;
+    if(include_controls)for(const auto &anchor:candidates)if(anchor.a<allowed_a-eps&&anchor.b>allowed_b+eps)locked.try_emplace(anchor.color,&anchor);
+    if(include_controls&&locked.empty()&&downs.size()>=3)return; // the independent packet core already covers this case
+    std::size_t minimum=downs.size()+locked.size();if(minimum<=2)return;
+    json sources=json::array(),controls=json::array(),all=json::array();
+    for(auto oi:downs){sources.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);result.eligible_extra_sources.insert(oi);result.extra_limit[oi]=std::max(result.extra_limit[oi],minimum-2);}
+    for(auto [color,anchor]:locked){json ids=json::array();for(auto oi:anchor->sources){ids.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);if(anchor->global){result.eligible_extra_sources.insert(oi);result.extra_limit[oi]=std::max(result.extra_limit[oi],minimum-2);}}
+      controls.push_back({{"color",color},{"sources",ids},{"requiredSpanMs",{anchor->a,anchor->b}},
+        {"extraEligible",anchor->global},
+        {"firstJudgment",s.ticks[anchor->first].id},{"lastJudgment",s.ticks[anchor->last].id},
+        {"firstWindows",s.windows(s.ticks[anchor->first])},{"lastWindows",s.windows(s.ticks[anchor->last])},{"noProximityRelease",anchor->geometry}});
+    }
+    result.certificates.push_back({{"id","necessity-"+std::to_string(result.certificates.size())},
+      {"kind",locked.empty()?"distinct-down-no-roll":"contiguous-color-control-and-downs"},
+      {"scope",locked.empty()?"registered-no-roll-family":"registered-contiguous-color-family"},
+      {"startMs",a},{"endMs",b},{"minimumDistinctFingers",minimum},{"extraBeyondTwo",minimum-2},
+      {"allowedDownIntervalMs",{allowed_a,allowed_b}},
+      {"downSources",sources},{"controls",controls},{"sources",all}});
+  };
+  for(std::size_t i=0;i<s.discrete_order.size();){
+    std::vector<std::size_t> downs;double a=s.objects[s.discrete_order[i]].time;std::size_t end=i;
+    while(end<s.discrete_order.size()&&s.objects[s.discrete_order[end]].time<=a+packet){downs.push_back(s.discrete_order[end]);++end;}
+    if(downs.size()>=3)certificate(downs,a,s.objects[downs.back()].time,false);
+    certificate(downs,a,s.objects[downs.back()].time);i=end;
+  }
+  for(std::size_t i=0;i<anchors.size();++i)for(std::size_t j=i+1;j<anchors.size();++j)for(std::size_t k=j+1;k<anchors.size();++k){
+    if(anchors[i].color==anchors[j].color||anchors[i].color==anchors[k].color||anchors[j].color==anchors[k].color)continue;
+    double a=std::max({anchors[i].a,anchors[j].a,anchors[k].a}),b=std::min({anchors[i].b,anchors[j].b,anchors[k].b});
+    if(a+eps<b)certificate({},(a+b)/2,(a+b)/2);
+  }
+  // A separate, conservative simulator-family proof: all possible unprotected
+  // lift times are covered by a full mandatory window before cooldown expiry.
+  struct BudgetGroup {Anchor anchor;std::vector<std::pair<double,double>> windows;};
+  std::vector<BudgetGroup> groups;
+  for(const auto &g:s.color_groups){
+    BudgetGroup bg;auto &a=bg.anchor;a.color=g.color;a.sources=g.members;
+    a.a=1e100;a.b=-1e100;a.first_possible=1e100;bool known=true;
+    for(auto oi:g.members)for(auto ti:s.objects[oi].ticks){const auto &ws=s.windows(s.ticks[ti]);
+      if(ws.size()!=1){known=false;break;}auto w=ws.front();bg.windows.push_back({w[0],w[1]});
+      if(w[1]<a.a){a.a=w[1];a.first=ti;a.first_possible=w[0];}
+      if(w[0]>a.b){a.b=w[0];a.last=ti;}
+    }
+    if(!known||a.a+eps>=a.b)continue;
+    std::sort(bg.windows.begin(),bg.windows.end());groups.push_back(std::move(bg));
+  }
+  double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  for(std::size_t i=0;i<groups.size();++i)for(std::size_t j=i;j<groups.size();++j){
+    const auto &x=groups[i],&y=groups[j];if(i!=j&&x.anchor.color==y.anchor.color)continue;
+    std::vector<const BudgetGroup*> locked{&x};if(i!=j)locked.push_back(&y);
+    double a=std::max(x.anchor.a,y.anchor.a),b=std::min(x.anchor.b,y.anchor.b);
+    double support=std::min(x.anchor.first_possible,y.anchor.first_possible);
+    if(a+eps>=b)continue;int tokens=0;bool sound=true;
+    for(const auto *group:locked){int col=group->anchor.color;bool earlier=false;
+      for(const auto &g:s.color_groups)if(g.color==col){
+        if(g.end<=support+eps)earlier=true;
+      }tokens+=earlier;
+    }if(!sound)continue;
+    struct Packet {double a,b;int multiplicity=1;};std::vector<Packet> packets;json downs=json::array();
+    for(auto oi:s.discrete_order){const auto &o=s.objects[oi];double lo=o.time-25,hi=o.time+25;
+      if(lo<=a+eps||hi>=b-eps)continue;downs.push_back(o.id);
+      if(packets.empty()||lo>packets.back().b+eps)packets.push_back({lo,hi});
+      else packets.back().b=std::max(packets.back().b,hi);
+    }if(packets.empty())continue;
+    // Union of (window.end-C, window.start) covers every possible up time
+    // from first acquisition to the final excursion. A gap means unknown.
+    // Prove only a supported prefix of excursions. Later packets and windows
+    // past a group end need not invalidate an earlier complete lower bound.
+    double support_end=support;
+    while(!packets.empty()){
+      sound=true;support_end=support;
+      for(const auto *g:locked){double covered=g->anchor.first_possible;
+        for(auto [w0,w1]:g->windows){
+          if(covered>packets.back().b+eps)break;
+          bool clears=false;for(const auto &end:s.color_groups)if(end.color==g->anchor.color&&end.end>support+eps&&end.end<w1-eps)clears=true;
+          if(clears)continue;double lo=w1-cooldown;
+          if(lo>=covered-eps)break;
+          if(w0>covered){covered=w0;support_end=std::max(support_end,w1);}
+        }if(covered<packets.back().b+eps)sound=false;
+      }
+      // H includes every complete mandatory window used by the cooldown
+      // cover. A clear after the last down but before H still invalidates it.
+      for(const auto *g:locked)for(const auto &end:s.color_groups)
+        if(end.color==g->anchor.color&&end.end>support+eps&&end.end<support_end-eps)sound=false;
+      if(sound)break;packets.pop_back();
+    }
+    if(packets.empty())continue;
+    downs=json::array();for(auto oi:s.discrete_order){const auto &o=s.objects[oi];double lo=o.time-25,hi=o.time+25;
+      if(lo<=a+eps||hi>=b-eps)continue;
+      for(auto packet:packets)if(lo>=packet.a-eps&&hi<=packet.b+eps){downs.push_back(o.id);break;}
+    }
+    auto gx=no_release_bound(s,x.anchor.color,support,support_end),gy=no_release_bound(s,y.anchor.color,support,support_end);
+    if(!gx||!gy)continue;
+    // Count only no-roll simultaneous inputs inside each complete down interval.
+    // Overlapping allowable down intervals form one packet, never extra excursions.
+    const double packet_ms=judgment::definition("techniques").at("taxonomy").at("packetMs");
+    for(auto &packet:packets)for(auto oi:s.discrete_order){const auto &o=s.objects[oi];
+      if(o.time-25<packet.a-eps||o.time+25>packet.b+eps)continue;
+      int mult=0;for(auto oj:s.discrete_order){const auto &other=s.objects[oj];
+        if(other.time>=o.time-eps&&other.time<=o.time+packet_ms+eps&&other.time-25>=packet.a-eps&&other.time+25<=packet.b+eps)++mult;
+      }packet.multiplicity=std::max(packet.multiplicity,mult);
+    }
+    auto lifts=[&](const Packet &p){return std::max(0,std::min(int(locked.size()),p.multiplicity-(2-int(locked.size()))));};
+    json separators=json::array(),multiplicities=json::array();int count=0,required_lifts=0;Packet prev{};bool selected=false;
+    for(const auto &packet:packets){
+      if(!lifts(packet))continue;
+      json witness=json::array();
+      if(selected){for(const auto *g:locked)for(auto [w0,w1]:g->windows)if(w0>prev.b+eps&&w1<packet.a-eps){
+        witness.push_back({{"color",g->anchor.color},{"windowMs",{w0,w1}}});break;
+      }if(witness.size()!=locked.size())continue;separators.push_back(witness);}
+      ++count;required_lifts+=lifts(packet);multiplicities.push_back(packet.multiplicity);prev=packet;selected=true;
+    }if(required_lifts<=tokens)continue;
+    json controls=json::array(),all=downs;
+    for(const auto *g:locked){const auto &anchor=g->anchor;json ids=json::array();
+      for(auto oi:anchor.sources){ids.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);}
+      std::size_t last=anchor.first;double last_required=anchor.a;
+      for(auto oi:anchor.sources)for(auto ti:s.objects[oi].ticks)for(auto w:s.windows(s.ticks[ti]))
+        if(w[1]<=support_end+eps&&w[0]>last_required){last=ti;last_required=w[0];}
+      controls.push_back({{"color",anchor.color},{"sources",ids},{"extraEligible",false},
+        {"firstJudgment",s.ticks[anchor.first].id},{"lastJudgment",s.ticks[last].id},
+        {"requiredSpanMs",{anchor.a,last_required}},{"noProximityRelease",anchor.color==x.anchor.color?*gx:*gy}});
+    }
+    result.certificates.push_back({{"id","necessity-"+std::to_string(result.certificates.size())},
+      {"kind","protection-budget-excursion-bound"},{"scope","registered-protection-budget-family"},
+      {"minimumDistinctFingers",3},{"extraBeyondTwo",1},{"startMs",a},{"endMs",packets.back().b},
+      {"supportSpanMs",{support,support_end}},{"simulatorCooldownMs",cooldown},
+      {"downSources",downs},{"sources",all},{"controls",controls},
+      {"separatedPacketCount",count},{"packetMultiplicities",multiplicities},{"requiredColoredLifts",required_lifts},{"lockedColorCount",locked.size()},{"tokenUpperBound",tokens},{"separatorWindows",separators}});
+    for(auto oi:s.discrete_order)if(std::find(downs.begin(),downs.end(),json(s.objects[oi].id))!=downs.end()){
+      result.eligible_extra_sources.insert(oi);result.extra_limit[oi]=std::max(result.extra_limit[oi],std::size_t(1));
+    }
+  }
+  for(auto &proof:result.certificates)proof["basis"]="necessary";
+  ergonomic_certificates(s,result);
+  return result;
+}
+json apply_ergonomic_candidates(const judgment::Source &s,const json &input,const Necessity &necessity){
+  auto best=BuildCertifiedContinuousPortfolio(s,input,necessity);json audit=input.value("ergonomicCandidateAudit",json::array());
+  auto hitset=[](const json &r){std::set<std::string> v;for(const auto &h:r.at("judgmentHits"))v.insert(h.at("judgment"));return v;};
+  auto failures=[](const json &r){std::set<std::string> v;for(const auto &e:r.at("issues"))v.insert(json{e.at("rule"),e.at("sources"),e.at("reason")}.dump());for(const auto &e:r.at("timelineAudit").at("ambiguities"))v.insert(e.dump());return v;};
+  auto risks=[](const json &r){std::set<std::string> v;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002"||w.at("rule")=="T003")v.insert(w.dump());return v;};
+  for(const auto &proof:necessity.certificates){if(proof.value("basis","")!="ergonomic")continue;
+    auto candidate=best;std::set<std::string> covered;for(const auto &id:proof.at("sources"))covered.insert(id);
+    json additions=json::array();
+    if(proof.contains("candidateContacts")){
+      additions=proof.at("candidateContacts");covered.clear();for(const auto &c:additions)covered.insert(c.at("pressSource"));
+    }
+    else {
+      std::vector<std::size_t> objects;for(std::size_t i=0;i<s.objects.size();++i)if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(s.objects[i].id))!=proof.at("continuousSources").end())objects.push_back(i);
+      if(objects.size()<3||objects.size()>4)continue;
+      std::sort(objects.begin(),objects.end(),[&](auto i,auto j){return s.target(s.objects[i],proof.at("startMs"))[0]<s.target(s.objects[j],proof.at("startMs"))[0];});
+      std::vector<std::string> owners(objects.size());owners.front()="L.index";owners.back()="R.index";owners[1]="L.thumb";if(objects.size()==4)owners[2]="R.thumb";
+      for(std::size_t j=0;j<objects.size();++j)additions.push_back(ergonomic_contact(s,objects[j],owners[j]));
+      // Discrete downs remain on their original base contacts. Full replay
+      // rejects busy-finger collisions instead of silently moving other inputs.
+      covered.clear();for(const auto &id:proof.at("continuousSources"))covered.insert(id);
+    }
+    std::map<std::string,std::set<std::string>> actual;
+    std::map<std::string,double> last_hit_time;
+    for(const auto &h:best.at("report").at("judgmentHits")){
+      actual[h.at("contact")].insert(h.at("source"));
+      auto &lt=last_hit_time[h.at("contact")];
+      lt=std::max(lt,h.at("timeMs").get<double>());
+    }
+    const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+    std::map<std::string,double> addition_first_start;
+    for(const auto &d:additions){
+      auto f=d.at("finger").get<std::string>();double st=d.at("startMs").get<double>();
+      auto it=addition_first_start.find(f);
+      if(it==addition_first_start.end()||st<it->second)addition_first_start[f]=st;
+    }
+    json retained=json::array();bool blocked=false;
+    for(const auto &c:best.at("contacts")){
+      bool affected=false;auto sources=actual[c.at("id")];for(const auto &id:c.value("sources",json::array()))sources.insert(id);
+      for(const auto &id:sources)if(covered.count(id))affected=true;
+      if(!affected){
+        auto it_add=addition_first_start.find(c.at("finger").get<std::string>());
+        if(proof.at("kind")=="ergonomic-sustained-overlap"&&it_add!=addition_first_start.end()){
+          double t_add=it_add->second;
+          double c_start=c.at("startMs").get<double>(),c_end=c.at("endMs").get<double>();
+          auto lt_it=last_hit_time.find(c.at("id"));
+          double lh=(lt_it==last_hit_time.end()?c_start:lt_it->second);
+          if(c_start<t_add&&c_end>t_add-phase-8&&lh+phase+4<=t_add-phase-4){
+            auto d=c;double trim_end=std::max(c_start+8,lh+phase+4);
+            d["endMs"]=trim_end;
+            const auto &path=c.at("path");
+            auto pt_at=[&](double t){auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
+              if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
+              auto prev=std::prev(it);double f=(t-prev->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-prev->at("timeMs").get<double>());
+              auto a=prev->at("point").get<judgment::Point>(),b=it->at("point").get<judgment::Point>();return judgment::Point{a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])};};
+            d["path"]=json::array();for(const auto &k:path)if(k.at("timeMs").get<double>()<trim_end)d["path"].push_back(k);
+            d["path"].push_back({{"timeMs",trim_end},{"point",pt_at(trim_end)}});
+            retained.push_back(std::move(d));continue;
+          }
+        }
+        retained.push_back(c);continue;
+      }
+      if(c.at("finger")!="L.index"&&c.at("finger")!="R.index"){blocked=true;break;}
+      bool mixed=false;for(const auto &id:sources)if(!covered.count(id))mixed=true;
+      if(mixed){
+        double lo=1e99,hi=-1e99;for(const auto &d:additions){lo=std::min(lo,d.at("startMs").get<double>());hi=std::max(hi,d.at("endMs").get<double>());}
+        lo-=phase+4;hi+=phase+4;
+        for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")&&!covered.count(h.at("source"))&&h.at("timeMs").get<double>()>lo&&h.at("timeMs").get<double>()<hi)blocked=true;
+        auto point_at=[&](double t){const auto &path=c.at("path");auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
+          if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
+          auto prev=std::prev(it);double f=(t-prev->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-prev->at("timeMs").get<double>());
+          auto a=prev->at("point").get<judgment::Point>(),b=it->at("point").get<judgment::Point>();return judgment::Point{a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])};};
+        auto crop=[&](double a,double b,bool suffix){if(b<=a)return;auto d=c;d["startMs"]=a;d["endMs"]=b;if(suffix){d["id"]=c.at("id").get<std::string>()+"-ergonomic-suffix";d["pressSource"]=nullptr;}
+          d["path"]=json::array({json{{"timeMs",a},{"point",point_at(a)}}});for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>a&&k.at("timeMs").get<double>()<b)d["path"].push_back(k);
+          d["path"].push_back({{"timeMs",b},{"point",point_at(b)}});d["sources"]=json::array();for(const auto &id:sources)if(!covered.count(id))d["sources"].push_back(id);retained.push_back(std::move(d));};
+        crop(c.at("startMs"),std::min(lo,c.at("endMs").get<double>()),false);crop(std::max(hi,c.at("startMs").get<double>()),c.at("endMs"),true);
+      }
+    }
+    if(blocked&&proof.at("kind")=="ergonomic-sustained-overlap"){
+      // Surgical Hold-to-Thumb offload when L.index/R.index carry ongoing Arcs
+      // across adjacent segments: keep index carriers intact (stripping only
+      // rapid up/down sweep detours to the non-mergeable ground Holds) and place
+      // dedicated stationary thumb contacts on the 1-2 non-mergeable Holds.
+      std::vector<std::size_t> holds_in_proof,arcs_in_proof;
+      for(std::size_t i=0;i<s.objects.size();++i){
+        const auto &o=s.objects[i];
+        if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(o.id))==proof.at("continuousSources").end())continue;
+        if(o.kind=="hold")holds_in_proof.push_back(i);
+        else if(o.kind=="arc")arcs_in_proof.push_back(i);
+      }
+      if(!holds_in_proof.empty()&&holds_in_proof.size()<=2&&!arcs_in_proof.empty()){
+        std::sort(holds_in_proof.begin(),holds_in_proof.end(),[&](auto i,auto j){return s.objects[i].point[0]<s.objects[j].point[0];});
+        std::vector<std::string> thumb_names;
+        if(holds_in_proof.size()==1)thumb_names.push_back(s.objects[holds_in_proof[0]].point[0]<.5?"L.thumb":"R.thumb");
+        else thumb_names={"L.thumb","R.thumb"};
+        json thumb_additions=json::array();std::set<std::string> offload_ids;
+        bool thumb_conflict=false;
+        for(std::size_t k=0;k<holds_in_proof.size();++k){
+          const auto &h=s.objects[holds_in_proof[k]];
+          const auto &tf=thumb_names[k];
+          for(const auto &c:best.at("contacts")){
+            if(c.at("finger")!=tf)continue;
+            if(c.at("startMs").get<double>()<h.end+phase+8&&c.at("endMs").get<double>()>h.time-phase-8){thumb_conflict=true;break;}
+          }
+          if(thumb_conflict)break;
+          auto tc=ergonomic_contact(s,holds_in_proof[k],tf);
+          double proof_a_t=proof.at("startMs").get<double>();
+          if(h.time+24<proof_a_t){
+            double start_t=proof_a_t;
+            tc["startMs"]=start_t;
+            tc["path"]=json::array({json{{"timeMs",start_t},{"point",s.target(h,start_t)}},json{{"timeMs",h.end},{"point",s.target(h,h.end)}}});
+          }
+          thumb_additions.push_back(std::move(tc));
+          offload_ids.insert(h.id);
+        }
+        if(!thumb_conflict&&!thumb_additions.empty()){
+          double h_lo=1e99,h_hi=-1e99;
+          for(auto hi_idx:holds_in_proof){h_lo=std::min(h_lo,s.objects[hi_idx].time);h_hi=std::max(h_hi,s.objects[hi_idx].end);}
+          // Map each index contact to its active non-hold Arc objects during [h_lo, h_hi]
+          std::map<std::string,std::vector<std::pair<double,std::size_t>>> contact_arc_hits;
+          std::map<std::string,std::size_t> obj_idx;
+          for(std::size_t i=0;i<s.objects.size();++i)obj_idx[s.objects[i].id]=i;
+          for(const auto &hit:best.at("report").at("judgmentHits")){
+            double ht=hit.at("timeMs").get<double>();
+            if(ht<h_lo-60||ht>h_hi+60)continue;
+            auto it=obj_idx.find(hit.at("source").get<std::string>());
+            if(it!=obj_idx.end()&&s.objects[it->second].kind=="arc")
+              contact_arc_hits[hit.at("contact").get<std::string>()].push_back({ht,it->second});
+          }
+          json surgical_retained=json::array();
+          for(const auto &c:best.at("contacts")){
+            auto d=c;
+            bool touches_hold=false;
+            for(const auto &sid:actual[c.at("id")])if(offload_ids.count(sid))touches_hold=true;
+            for(const auto &sid:c.value("sources",json::array()))if(offload_ids.count(sid))touches_hold=true;
+            if(touches_hold&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
+              // Strip offloaded Hold IDs from sources; if this index contact has
+              // no non-hold hits at all, drop it (thumb now owns the Hold exclusively).
+              bool has_other_hit=false;
+              for(const auto &sid:actual[c.at("id")])if(!offload_ids.count(sid))has_other_hit=true;
+              if(!has_other_hit&&c.at("pressSource").is_null())continue;
+              json new_srcs=json::array();
+              for(const auto &sid:c.value("sources",json::array()))if(!offload_ids.count(sid))new_srcs.push_back(sid);
+              d["sources"]=std::move(new_srcs);
+              // Smooth out rapid ground-Hold dips inside [h_lo, h_hi] onto the contact's own Arcs
+              auto &ah=contact_arc_hits[c.at("id").get<std::string>()];
+              if(!ah.empty()){
+                std::sort(ah.begin(),ah.end());
+                double c_start=d.at("startMs").get<double>(),c_end=d.at("endMs").get<double>();
+                double proof_a=proof.at("startMs").get<double>(),proof_b=proof.at("endMs").get<double>();
+                double eff_lo=std::max(h_lo,proof_a);
+                double win_lo=std::max(c_start,eff_lo-8),win_hi=std::min(c_end,std::max(h_hi,proof_b)+8);
+                // If an unrelated non-arc hit (e.g. an opening Tap at hold onset) lies before
+                // proof_a, clamp win_lo after that hit so we still smooth the sustained overlap!
+                bool has_other_non_arc_hit=false;
+                for(const auto &hit:best.at("report").at("judgmentHits")){
+                  if(hit.at("contact")!=c.at("id"))continue;
+                  double ht=hit.at("timeMs").get<double>();
+                  if(ht<win_lo-4||ht>win_hi+4)continue;
+                  auto sid=hit.at("source").get<std::string>();
+                  if(offload_ids.count(sid))continue;
+                  auto it=obj_idx.find(sid);
+                  if(it!=obj_idx.end()&&s.objects[it->second].kind!="arc"){
+                    if(ht+12<proof_a)win_lo=std::max(win_lo,ht+12);
+                    else if(ht-12>proof_b)win_hi=std::min(win_hi,ht-12);
+                    else {has_other_non_arc_hit=true;break;}
+                  }
+                }
+                if(!has_other_non_arc_hit&&win_hi>win_lo+4){
+                  auto arc_pt=[&](double t)->judgment::Point{
+                    std::size_t best_oi=ah.front().second;double best_dt=1e99;
+                    for(auto [ht,oi]:ah){
+                      const auto &ao=s.objects[oi];
+                      if(t>=ao.time-eps&&t<=ao.end+eps){best_oi=oi;best_dt=0;break;}
+                      double dd=std::abs(ht-t);if(dd<best_dt){best_dt=dd;best_oi=oi;}
+                    }
+                    return s.target(s.objects[best_oi],t);
+                  };
+                  json new_path=json::array();
+                  for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<win_lo-eps)new_path.push_back(k);
+                  std::vector<double> ts{win_lo,win_hi};
+                  for(double t=win_lo+20;t<win_hi-eps;t+=20)ts.push_back(t);
+                  for(auto [ht,oi]:ah){
+                    const auto &ao=s.objects[oi];
+                    for(double t:{ao.time,ao.end})if(t>win_lo&&t<win_hi)ts.push_back(t);
+                  }
+                  std::sort(ts.begin(),ts.end());ts.erase(std::unique(ts.begin(),ts.end(),[](double x,double y){return std::abs(x-y)<1e-6;}),ts.end());
+                  for(double t:ts)new_path.push_back({{"timeMs",t},{"point",arc_pt(t)}});
+                  for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>win_hi+eps)new_path.push_back(k);
+                  if(new_path.size()>=2)d["path"]=std::move(new_path);
+                }
+              }
+            }
+            surgical_retained.push_back(std::move(d));
+          }
+          additions=std::move(thumb_additions);
+          retained=std::move(surgical_retained);
+          blocked=false;
+        }
+      }
+    }
+    if(blocked){audit.push_back({{"certificateId",proof.at("id")},{"status","mixed-or-existing-extra-contact-preserved"}});continue;}
+    for(const auto &c:additions)retained.push_back(c);candidate["contacts"]=retained;candidate["report"]=check(s,candidate);
+    auto oldhits=hitset(best.at("report")),oldfail=failures(best.at("report")),oldrisks=risks(best.at("report"));
+    std::set<std::string> oldinputs;for(const auto &c:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))oldinputs.insert(c.at("source"));
+    auto admissible=[&](json &p){const auto &r=p.at("report");auto h=hitset(r),f=failures(r),w=risks(r);
+      std::set<std::string> inputs;for(const auto &c:r.at("timelineAudit").at("physicalInputConsumptions"))inputs.insert(c.at("source"));
+      if(!std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end()))return false;
+      if(!std::includes(h.begin(),h.end(),oldhits.begin(),oldhits.end())||!std::includes(oldfail.begin(),oldfail.end(),f.begin(),f.end())||!std::includes(oldrisks.begin(),oldrisks.end(),w.begin(),w.end()))return false;
+      if(r.at("physicalContactPeak").get<int>()>std::max(best.at("report").at("physicalContactPeak").get<int>(),proof.at("minimumDistinctFingers").get<int>()))return false;
+      p["fingerPolicy"]=finger_policy(s,p,necessity);return p.at("fingerPolicy").at("fingerScopeSupported").get<bool>();};
+    auto sweep_pressure=[](const json &plan){
+      double total=0.;constexpr double ref_speed=4.0;
+      for(const auto &c:plan.at("contacts")){
+        const auto &path=c.at("path");
+        for(std::size_t i=1;i<path.size();++i){
+          double dt=(path[i].at("timeMs").get<double>()-path[i-1].at("timeMs").get<double>())/1000.;
+          if(dt<=1e-6)continue;
+          auto p0=path[i-1].at("point").get<judgment::Point>(),p1=path[i].at("point").get<judgment::Point>();
+          double dist=compat::hypot(p1[0]-p0[0],p1[1]-p0[1]);
+          double speed=dist/dt;
+          if(speed>ref_speed)total+=dist*std::log2(speed/ref_speed);
+        }
+      }
+      return total;
+    };
+    auto before_dem=demands(s,best).at("cost"),after_dem=demands(s,candidate).at("cost");
+    double before=before_dem.at("total"),after=after_dem.at("total");
+    bool reduces_sustained_sweep=false;
+    if(proof.at("kind")=="ergonomic-sustained-overlap"){
+      double sb=sweep_pressure(best),sa=sweep_pressure(candidate);
+      before+=sb;after+=sa;
+      double tb=before_dem.value("continuousTravel",0.)+sb,ta=after_dem.value("continuousTravel",0.)+sa;
+      reduces_sustained_sweep=(ta+0.1<tb);
+    }
+    double overhead=proof.value("sameHandSpanCoordinationCost",0.);
+    bool accepted=(after+overhead<before||reduces_sustained_sweep||candidate.at("report").at("issues").size()<best.at("report").at("issues").size())&&admissible(candidate);
+    json phases=json::array();
+    if(accepted)for(double delta:{-20.,20.}){
+      auto v=candidate;for(auto &c:v["contacts"])if(c.value("method","")=="source-ergonomic-candidate"){
+        // Preserve plateau and motion clocks; move only continuous endpoints.
+        if(c.at("pressSource").is_null()){
+          double a=c.at("startMs").get<double>()+delta,b=c.at("endMs").get<double>()-delta;
+          c["startMs"]=a;c["endMs"]=b;c["path"].front()["timeMs"]=a;c["path"].back()["timeMs"]=b;
+        }else{double shift=delta/4; c["startMs"]=c.at("startMs").get<double>()+shift;c["endMs"]=c.at("endMs").get<double>()+shift;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+shift;}
+      }
+      v["report"]=check(s,v);bool pass=admissible(v);phases.push_back({{"endpointShiftMs",delta},{"passed",pass}});accepted&=pass;
+    }
+    audit.push_back({{"certificateId",proof.at("id")},{"twoIndexCost",before},{"ergonomicCost",after+overhead},{"usedInPlan",accepted},{"phaseVariants",phases}});
+    if(accepted){best=std::move(candidate);best["measurements"]=demands(s,best);}
+  }
+  best["ergonomicCandidateAudit"]=audit;best["fingerPolicy"]=finger_policy(s,best,necessity);return best;
+}
+json finger_policy(const judgment::Source &s,const json &plan,const Necessity &necessity){
+  json episodes=json::array(),family_issues=json::array();bool all=true;std::map<std::string,std::vector<std::string>> actual;
+  std::map<std::string,std::string> judgment_contact;
+  for(const auto &h:plan.at("report").at("judgmentHits")){actual[h.at("contact")].push_back(h.at("source"));judgment_contact[h.at("judgment")]=h.at("contact");}
+  // A down may consume a necessary physical Source while missing its target
+  // score window. It remains an execution error, not an absent physical input.
+  for(const auto &p:plan.at("report").at("timelineAudit").at("physicalInputConsumptions"))
+    if(!p.at("targetJudgmentHit").get<bool>())actual[p.at("contact")].push_back(p.at("source"));
+  std::map<std::string,bool> applicable;std::set<std::string> applied;
+  std::map<std::string,std::string> source_kinds;for(const auto &o:s.objects)source_kinds[o.id]=o.kind;
+  const int maximum=judgment::definition("execution").at("profile").at("maximumSimultaneousContacts");
+  for(const auto &proof:necessity.certificates){bool valid=proof.at("minimumDistinctFingers").get<int>()<=maximum;
+    for(const auto &control:proof.at("controls")){
+      if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!control.contains("firstJudgment"))continue;
+      auto first=judgment_contact.find(control.at("firstJudgment")),last=judgment_contact.find(control.at("lastJudgment"));
+      if(first==judgment_contact.end()||last==judgment_contact.end()||(proof.at("kind")!="protection-budget-excursion-bound"&&first->second!=last->second)){
+        valid=false;family_issues.push_back({{"certificate",proof.at("id")},{"sources",control.at("sources")},{"reason","No single actual episode witnesses the registered contiguous-color obligation"}});
+      }
+    }
+    applicable[proof.at("id")]=valid;
+  }
+  for(const auto &c:plan.at("contacts")){
+    auto name=c.at("finger").get<std::string>();if(name=="L.index"||name=="R.index")continue;
+    const auto &sources=actual[c.at("id")];std::set<std::string> unique(sources.begin(),sources.end()),covered,evidence_ids,incidental;
+    double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+    bool stationary=!c.at("path").empty();
+    for(const auto &k:c.at("path"))if(k.at("point")!=c.at("path").front().at("point"))stationary=false;
+    if(stationary&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()-c.at("startMs").get<double>()<=short_press+eps){
+      auto down=c.at("pressSource").get<std::string>();auto found=source_kinds.find(down);
+      if(unique.count(down)&&found!=source_kinds.end()&&(found->second=="tap"||found->second=="sky"))
+        for(auto it=unique.begin();it!=unique.end();)if(source_kinds.at(*it)!="tap"&&source_kinds.at(*it)!="sky"){incidental.insert(*it);it=unique.erase(it);}else ++it;
+    }
+    std::map<std::string,std::set<std::string>> closure;
+    for(const auto &proof:necessity.certificates)if(proof.value("basis","")=="ergonomic"&&
+      (proof.at("kind")=="ergonomic-sustained-overlap"||proof.at("kind")=="ergonomic-concurrent-occupancy")){
+      auto &allowed=closure[proof.at("id")];
+      for(const auto &root:proof.at("continuousSources"))if(unique.count(root)){
+        auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==root;});
+        if(it==s.objects.end()||it->kind!="arc")continue;
+        std::vector<std::size_t> pending{std::size_t(it-s.objects.begin())};std::set<std::size_t> visited;
+        double root_hit=1e99;for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")==root)root_hit=std::min(root_hit,h.at("timeMs").get<double>());
+        while(!pending.empty()){auto oi=pending.back();pending.pop_back();if(!visited.insert(oi).second)continue;
+          const auto &o=s.objects[oi];if(o.kind!="arc"||o.arc.color!=it->arc.color)continue;
+          if(o.id!=root&&unique.count(o.id)){
+            double last=-1e99;for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")==o.id)last=std::max(last,h.at("timeMs").get<double>());
+            bool uninterrupted=root_hit<=last;
+            for(const auto &e:plan.at("report").at("timelineAudit").at("dye"))if(e.at("color")==it->arc.color&&e.at("timeMs").get<double>()>root_hit&&e.at("timeMs").get<double>()<=last){
+              auto kind=e.at("kind").get<std::string>();
+              if(kind=="proximity-release"||kind=="cooldown-start"||kind=="protected-up"||(kind=="acquire"&&e.at("contact")!=c.at("id")))uninterrupted=false;
+            }
+            if(uninterrupted)allowed.insert(o.id);
+          }
+          for(auto next:o.successors)pending.push_back(next);
+        }
+      }
+    }
+    int entry_limit=maximum;
+    for(const auto &source:unique){const json *chosen=nullptr;
+      for(const auto &proof:necessity.certificates){if(!applicable.at(proof.at("id")))continue;
+        bool serves=std::find(proof.at("downSources").begin(),proof.at("downSources").end(),json(source))!=proof.at("downSources").end();
+        for(const auto &control:proof.at("controls"))if(control.value("extraEligible",true)&&c.at("startMs").get<double>()<proof.at("startMs").get<double>()&&c.at("endMs").get<double>()>proof.at("endMs").get<double>())
+          if(std::find(control.at("sources").begin(),control.at("sources").end(),json(source))!=control.at("sources").end())serves=true;
+        if(proof.value("basis","")=="ergonomic"){
+          if(name!="L.thumb"&&name!="R.thumb")continue;
+          double lo=proof.at("startMs"),hi=proof.at("endMs");
+          if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.at("startMs").get<double>()<=hi&&c.at("endMs").get<double>()>=lo;
+          else if(closure[proof.at("id")].count(source))serves=true;
+          else serves=serves&&c.at("startMs").get<double>()>=lo-5-eps&&c.at("endMs").get<double>()<=hi+5+eps;
+        }
+        if(!serves)continue;
+        if(!chosen||proof.at("extraBeyondTwo").get<int>()>chosen->at("extraBeyondTwo").get<int>()||
+           (proof.at("extraBeyondTwo")==chosen->at("extraBeyondTwo")&&proof.at("controls").empty()&&!chosen->at("controls").empty()))chosen=&proof;
+      }
+      if(chosen){covered.insert(source);evidence_ids.insert(chosen->at("id"));entry_limit=std::min(entry_limit,chosen->at("extraBeyondTwo").get<int>());}
+    }
+    json evidence=json::array();for(const auto &id:evidence_ids){evidence.push_back(id);applied.insert(id);}
+    std::set<std::string> active_extras;double start=c.at("startMs");
+    for(const auto &other:plan.at("contacts"))if(other.at("finger")!="L.index"&&other.at("finger")!="R.index"&&
+      other.at("startMs").get<double>()<=start+eps&&other.at("endMs").get<double>()>start+eps)active_extras.insert(other.at("finger"));
+    bool certified=!unique.empty()&&covered.size()==unique.size()&&active_extras.size()<=std::size_t(entry_limit);all=all&&certified;
+    episodes.push_back({{"contact",c.at("id")},{"finger",name},{"sources",sources},{"certificates",evidence},
+      {"admissionSources",unique},{"incidentalContinuousSources",incidental},
+      {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",active_extras.size()},
+      {"status",certified?"necessary-chord-certified":"two-index-search-unresolved"}});
+  }
+  bool legal=plan.at("report").at("status")=="valid";
+  for(const auto &proof:necessity.certificates){if(!applied.count(proof.at("id")))continue;std::size_t count=0;
+    for(const auto &episode:episodes)if(std::find(episode.at("certificates").begin(),episode.at("certificates").end(),proof.at("id"))!=episode.at("certificates").end())++count;
+    if(proof.at("kind")=="protection-budget-excursion-bound"||proof.value("basis","")=="ergonomic"){
+      std::set<std::string> ids;for(const auto &e:episodes)if(std::find(e.at("certificates").begin(),e.at("certificates").end(),proof.at("id"))!=e.at("certificates").end())ids.insert(e.at("contact"));
+      count=0;for(const auto &c:plan.at("contacts"))if(ids.count(c.at("id"))){double t=c.at("startMs");std::set<std::string> fingers;
+        for(const auto &d:plan.at("contacts"))if(ids.count(d.at("id"))&&d.at("startMs").get<double>()<=t&&d.at("endMs").get<double>()>t)fingers.insert(d.at("finger"));
+        count=std::max(count,fingers.size());
+      }
+    }
+    if(count>proof.at("extraBeyondTwo").get<std::size_t>()){
+      all=false;for(auto &episode:episodes)if(std::find(episode.at("certificates").begin(),episode.at("certificates").end(),proof.at("id"))!=episode.at("certificates").end())episode["status"]="two-index-search-unresolved";
+    }
+  }
+  std::string status=legal&&episodes.empty()?"two-index-witness":legal&&all?"necessary-chord-certified":"two-index-search-unresolved";
+  int local_lower_bound=0;json outside_profile=json::array();
+  for(const auto &proof:necessity.certificates){int lower=proof.at("minimumDistinctFingers");if(proof.value("basis","")=="necessary")local_lower_bound=std::max(local_lower_bound,lower);
+    if(lower>maximum)outside_profile.push_back(proof.at("id"));}
+  json segments=json::array();
+  for(const auto &proof:necessity.certificates){
+    double lo=proof.at("startMs"),hi=proof.at("endMs");std::set<std::string> fingers;int peak=0;
+    for(const auto &c:plan.at("contacts")){double t=std::max(lo,c.at("startMs").get<double>());if(t>hi||c.at("endMs").get<double>()<=lo)continue;
+      bool relevant=false;for(const auto &id:actual[c.at("id")])if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;
+      if(!relevant)continue;fingers.insert(c.at("finger"));std::set<std::string> simultaneous;
+      for(const auto &d:plan.at("contacts"))if(d.at("startMs").get<double>()<=t&&d.at("endMs").get<double>()>t)simultaneous.insert(d.at("finger"));
+      peak=std::max(peak,int(simultaneous.size()));
+    }
+    json segment={{"certificateId",proof.at("id")},{"basis",proof.at("basis")},{"kind",proof.at("kind")},{"startMs",lo},{"endMs",hi},
+      {"requiredFingers",proof.at("minimumDistinctFingers")},{"usedInPlan",applied.count(proof.at("id"))>0},{"peakFingersObserved",peak},{"fingersUsed",fingers}};
+    if(proof.at("basis")=="ergonomic")for(const char *key:{"twoIndexCost","ergonomicCost","costReductionRatio"})segment[key]=proof.contains(key)?proof.at(key):json(nullptr);
+    if(proof.at("basis")=="ergonomic"&&plan.contains("ergonomicCandidateAudit"))for(const auto &a:plan.at("ergonomicCandidateAudit"))
+      if(a.at("certificateId")==proof.at("id")&&a.contains("twoIndexCost")&&a.value("usedInPlan",false)){
+        // Chord certificates retain their local optimal-comparison evidence.
+        // Sustained spans use the actual two-index parent replay cost.
+        if(!proof.contains("twoIndexCost")){
+          segment["twoIndexCost"]=a.at("twoIndexCost");segment["ergonomicCost"]=a.at("ergonomicCost");
+          segment["costReductionRatio"]=1-a.at("ergonomicCost").get<double>()/a.at("twoIndexCost").get<double>();
+        }
+      }
+    segments.push_back(std::move(segment));
+  }
+  return {{"multiFingerSegments",segments},{"status",status},{"accepted",status!="two-index-search-unresolved"},{"certificates",necessity.certificates},{"extraEpisodes",episodes},
+    {"fingerScopeSupported",episodes.empty()||all},{"appliedCertificates",applied},
+    {"registeredRequirementScope",{{"method","source-registered-family-scope/1"},{"maximumSupportedPhysicalContacts",maximum},
+      {"maximumRegisteredLocalLowerBound",local_lower_bound?json(local_lower_bound):json(nullptr)},
+      {"outsideSupportedProfile",!outside_profile.empty()},{"unsupportedCertificates",outside_profile},
+      {"allNecessityFamiliesCovered",false},{"globalTwoIndexImpossibilityClaim",false}}},
+    {"familyIssuePolicy","Only applicable certificates used by actual extra sources authorize an episode; unrelated family failures remain diagnostic"},
+    {"controlLocks",necessity.control_locks},
+    {"rejectedControlLocks",necessity.rejected_control_locks},
+    {"scope","registered-ordinary-technique-families"},{"familyIssues",family_issues},{"globalTwoIndexImpossibilityClaim",false},
+    {"unmodeledNecessityFamilies",{"hold-only-locks","general-continuous-routing","stored-protection-swap"}},
+    {"judgmentSemantics",judgment::version}};
+}
+}

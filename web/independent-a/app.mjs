@@ -1,0 +1,630 @@
+const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
+const {apiUrl,assetUrl,pageUrl,connectPages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,connectPages:async()=>{}};
+const $=id=>document.getElementById(id);
+const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力'};
+const direct=new Set(['density','occupation','trajectory','rhythm','reading','multi_required','multi_geometry']);
+export const qualityNames={'replay-only':'已验证手序','explained':'有解释依据','unreliable':'待完善手序',trusted:'可信',usable:'可用',incomplete:'未完整'};
+const qualityDetails={
+ 'replay-only':'代码状态 replay-only：物理手序已通过 0 错 0 歧义完整回放，实测手序指标已全部启用（尚未附加额外人工逐段解释背书）。',
+ 'explained':'代码状态 explained：物理手序已完全合法通过回放，且已完成完整逐段解释追踪。',
+ 'unreliable':'代码状态 unreliable：手序尚有未解约束，系统不采用未实测手序特征，改用训练集总体期望插补。'
+};
+const ASPECT_META=[
+ {key:'aim',label:'定位',color:'#c5a4ff',hint:'空间移指与落点精度'},
+ {key:'endurance',label:'耐力',color:'#edb677',hint:'连续负荷累积与体力消耗'},
+ {key:'arc',label:'Arc 控制',color:'#70cdbf',hint:'蛇轨跟随与染色约束',fallbackKey:'trajectory'},
+ {key:'coordination',label:'双手协调',color:'#ed94b8',hint:'双手独立交互与节拍解耦'},
+ {key:'reading',label:'读谱',color:'#84b9f3',hint:'变速、遮挡与配置辨识'},
+ {key:'rhythm',label:'节奏',color:'#e2ca72',hint:'音程变化与非均匀节拍组织'},
+ {key:'burst',label:'爆发',color:'#ef917e',hint:'短时高频连打与交互强度'},
+ {key:'multi',label:'多指',color:'#acb9c9',hint:'三指及以上协同需求',fallbackKey:'multi_required'}
+];
+// Frozen positive-sample percentile knots (P0..P100) from the active reference snapshot:
+// scale-invariant 0..10 radar score = percentile/10, so S(>=9.5) / A(>=8.0) / B(>=6.0) / C(>=4.0) / D(>=2.0) / F(<2.0) align visually with grades.
+const P_KNOTS=[0,10,20,30,40,50,60,70,80,90,95,98,100];
+const REF_QUANTILES={
+ aim:[4.654598,9.690684,11.248094,12.586894,13.740696,15.413535,16.523433,17.964242,19.786594,22.031324,23.333016,26.754544,29.263187],
+ endurance:[0.017751,0.074235,0.090125,0.112268,0.127243,0.140371,0.152434,0.168836,0.190466,0.231456,0.255394,0.265364,0.291093],
+ arc:[0.427347,1.577175,1.860955,2.098853,2.283891,2.519174,2.695930,2.985612,3.252639,3.667457,3.923672,4.575769,5.575971],
+ coordination:[0.376538,0.970452,1.022914,1.058615,1.112949,1.168892,1.215598,1.269808,1.353055,1.517024,1.624700,1.774103,2.347499],
+ reading:[0.001767,0.054443,0.072884,0.083647,0.094613,0.109787,0.123727,0.149585,0.209731,0.387124,0.472860,0.860381,9.424291],
+ rhythm:[0.729681,1.251068,1.387785,1.469839,1.569230,1.643779,1.714346,1.781508,1.911648,2.068699,2.233232,2.389338,2.931955],
+ burst:[0.004290,0.012366,0.021513,0.036993,0.058861,0.074505,0.115892,0.179524,0.319480,0.476133,0.653339,0.736427,1.020940],
+ multi:[0.042369,0.060605,0.070163,0.080032,0.128462,0.169240,0.191279,0.251188,0.277693,0.340767,0.414632,0.574869,0.681694],
+ multi_required:[0.042369,0.060605,0.070163,0.080032,0.128462,0.169240,0.191279,0.251188,0.277693,0.340767,0.414632,0.574869,0.681694],
+ trajectory:[0.264726,0.956639,1.142722,1.275943,1.358506,1.459894,1.536724,1.612165,1.694248,1.818918,1.902137,1.992893,2.480015]
+};
+const f=(value,digits=4)=>value===null||value===undefined||Number.isNaN(Number(value))?'未定义':Number(value).toFixed(digits);
+const fmtTime=ms=>{const s=Math.max(0,Number(ms)||0)/1000;const m=Math.floor(s/60);const r=(s-m*60).toFixed(1).padStart(4,'0');return `${m}:${r}`;};
+export const findChart=(charts,key)=>charts.find(c=>c.id===key||c.key===key);
+export function matchesChart(c,{query='',coverage='all',difficulty='',quality=''}={}){
+ return `${c.title} ${c.id} ${c.key||''} ${c.difficulty} ${c.level}`.toLowerCase().includes(query.trim().toLowerCase())&&
+  (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&(!quality||c.qualityTier===quality);
+}
+export function debounce(callback,delay=150){let timer;return(...args)=>{clearTimeout(timer);timer=setTimeout(()=>callback(...args),delay);};}
+async function api(url,options){const response=await fetch(apiUrl(url),{...options,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});const data=await response.json();if(!response.ok){const error=Error(data.error||`HTTP ${response.status}`);error.status=response.status;error.data=data;throw error;}return data;}
+function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
+function error(message,legacyUrl){$('error').textContent=message;$('error').hidden=!message;if(legacyUrl&&!pagesMode){const link=node('a','打开原分析页');link.href=legacyUrl;$('error').append(node('br'),link);}}
+function formulaLink(key){const link=node('a',names[key]||key);link.href=pageUrl('/formulas.html#f-'+key);return link;}
+function equation(text){const el=node('div',undefined,'equation');try{if(!globalThis.katex)throw Error('Renderer unavailable');katex.render(text,el,{displayMode:true,throwOnError:true,strict:'error',trust:false});}catch(e){el.textContent=text;el.dataset.renderError=e.message;}return el;}
+
+function cssVar(name,fallback=''){
+ if(typeof getComputedStyle==='undefined')return fallback;
+ return getComputedStyle(document.documentElement).getPropertyValue(name).trim()||fallback;
+}
+function percentileFromKnots(raw,knots){
+ if(raw===null||raw===undefined||Number.isNaN(Number(raw))||!knots||knots.length!==P_KNOTS.length)return null;
+ const v=Number(raw);
+ if(v<=0)return 0;
+ if(v<=knots[0])return Math.max(0,P_KNOTS[0]*v/Math.max(1e-9,knots[0]));
+ if(v>=knots[knots.length-1])return 100;
+ for(let i=1;i<knots.length;i++){
+  if(v<=knots[i]){
+   const span=knots[i]-knots[i-1];
+   const frac=span>1e-12?(v-knots[i-1])/span:1;
+   return P_KNOTS[i-1]+frac*(P_KNOTS[i]-P_KNOTS[i-1]);
+  }
+ }
+ return 100;
+}
+function gradeFromPercentile(p){
+ if(p===null||p===undefined||Number.isNaN(p))return null;
+ if(p>=95)return 'S';
+ if(p>=80)return 'A';
+ if(p>=60)return 'B';
+ if(p>=40)return 'C';
+ if(p>=20)return 'D';
+ return 'F';
+}
+function gradeColor(grade){
+ const map={S:'--grade-s',A:'--grade-a',B:'--grade-b',C:'--grade-c',D:'--grade-d',F:'--grade-f'};
+ return cssVar(map[grade]||'--muted','#92909f');
+}
+function initTheme(onThemeChange){
+ const btn=$('theme-toggle');if(!btn)return;
+ const sync=()=>{
+  const dark=document.documentElement.dataset.theme!=='light';
+  btn.textContent=dark?'☀ 亮色':'☾ 暗色';
+  btn.setAttribute('aria-pressed',String(!dark));
+ };
+ sync();
+ btn.addEventListener('click',()=>{
+  const next=document.documentElement.dataset.theme==='light'?'dark':'light';
+  document.documentElement.dataset.theme=next;
+  try{localStorage.setItem('arcaea-a-theme',next);}catch{}
+  sync();
+  if(onThemeChange)onThemeChange();
+ });
+}
+
+function modelSlopes(model,i){
+ const k=model.features.length,p=model.parameters||[];
+ const b0=Number(p[i+1]||0),b1=Number(p[k+i+1]||0);
+ const floor=Number(model.upperSlopeFloor||0);
+ if(model.method==='additive')return [b0,b0];
+ if(model.method==='convex-spline')return [b0,b0+b1];
+ if(model.method==='floored-spline')return [b0,floor*b0+b1];
+ return [b0,b1];
+}
+
+function modelParametersFromBundle(model){
+ const knots=model.knots||model.features.map(()=>1);
+ const affAxes=model.affExpectation?.axes||{};
+ return model.features.map((key,i)=>{
+  const [lowSlope,upperSlope]=modelSlopes(model,i);
+  return {key,scale:model.scale[i],fallback:model.median[i],knot:knots[i]??1,lowSlope,upperSlope,expectation:Boolean(affAxes[key])};
+ });
+}
+
+function evaluateClient(features,model){
+ const k=model.features.length,knots=model.knots||model.features.map(()=>1),obs=model.observed||model.features.map(()=>true);
+ const aff=model.affExpectation;
+ const expected=key=>{
+  if(!aff?.axes?.[key])return null;
+  const inputs=aff.inputs||[],scales=aff.scale||[],coefs=aff.axes[key].coefficients||[];
+  let sum=Number(coefs[0]||0);
+  for(let j=0;j<inputs.length;j++){const v=features[inputs[j]];if(v===null||v===undefined)return null;sum+=Number(coefs[j+1]||0)*Math.log1p(Math.max(0,Number(v)))/Math.log1p(Number(scales[j]||1));}
+  return Math.max(0,sum);
+ };
+ const normalizedDemands={},activeSlopes={},axisContributions={},localSensitivity={},imputed=[];
+ let observedSum=0,imputedSum=0,sSum=0,sCount=0,sComplete=true;
+ const directKeys=model.features.filter(key=>direct.has(key));
+ for(let i=0;i<k;i++){
+  const key=model.features[i],raw=features[key],missing=raw===null||raw===undefined;
+  const fill=missing?(expected(key)??Number(model.median[i])):Number(raw);
+  const z=obs[i]?Math.log1p(Math.max(0,fill))/Math.log1p(Number(model.scale[i])):0;
+  const knot=Number(knots[i]??1);
+  const [lo,hi]=modelSlopes(model,i);
+  const contrib=obs[i]?(lo*Math.min(z,knot)+hi*Math.max(0,z-knot)):0;
+  const slope=obs[i]?(z>=knot?hi:lo):0;
+  normalizedDemands[key]=z;activeSlopes[key]=slope;axisContributions[key]=contrib;localSensitivity[key]=slope;
+  if(missing){imputed.push(key);imputedSum+=contrib;}else observedSum+=contrib;
+  if(direct.has(key)){if(missing)sComplete=false;else{sSum+=z;sCount++;}}
+ }
+ const totalM=Object.values(localSensitivity).reduce((a,b)=>a+b,0);
+ const marginalShareDefined=totalM>1e-12;
+ const marginalShares={};
+ for(const key of model.features)marginalShares[key]=marginalShareDefined?localSensitivity[key]/totalM:null;
+ const intercept=Number(model.parameters[0]||0);
+ return {
+  intercept,estimate:intercept+observedSum+imputedSum,normalizedDemands,activeSlopes,axisContributions,localSensitivity,marginalShares,
+  marginalShareDefined,affIndependentDemandIndex:(sComplete&&directKeys.length&&sCount===directKeys.length)?sSum/sCount:null,
+  observedDemandContributionSum:observedSum,imputedPopulationContributionSum:imputedSum,imputedPopulationAxes:imputed
+ };
+}
+
+function enrichPoint(result,model){
+ if(result.normalizedDemands&&result.localSensitivity&&result.marginalShares&&result.observedDemandContributionSum!==undefined)return result;
+ const calc=evaluateClient(result.features||{},model);
+ const imputedSet=new Set(result.imputedPopulationAxes||calc.imputedPopulationAxes);
+ let obsSum=0,impSum=0;
+ for(const key of model.features){const c=Number((result.axisContributions||calc.axisContributions)[key]||0);if(imputedSet.has(key))impSum+=c;else obsSum+=c;}
+ return {
+  ...calc,...result,
+  normalizedDemands:result.normalizedDemands||calc.normalizedDemands,
+  activeSlopes:result.activeSlopes||calc.activeSlopes,
+  localSensitivity:result.localSensitivity||calc.localSensitivity,
+  marginalShares:result.marginalShares||calc.marginalShares,
+  marginalShareDefined:result.marginalShareDefined??calc.marginalShareDefined,
+  affIndependentDemandIndex:result.affIndependentDemandIndex!==undefined?result.affIndependentDemandIndex:calc.affIndependentDemandIndex,
+  observedDemandContributionSum:result.observedDemandContributionSum??obsSum,
+  imputedPopulationContributionSum:result.imputedPopulationContributionSum??impSum,
+  imputedPopulationAxes:result.imputedPopulationAxes||calc.imputedPopulationAxes
+ };
+}
+
+function buildCapabilityProfile(result){
+ const feats=result.features||{};
+ return ASPECT_META.map(meta=>{
+  let sourceKey=meta.key,raw=feats[meta.key],sourceType=direct.has(meta.key)?'aff':'hand',imputed=false;
+  if(raw===null||raw===undefined){
+   if(meta.fallbackKey&&feats[meta.fallbackKey]!==null&&feats[meta.fallbackKey]!==undefined){
+    sourceKey=meta.fallbackKey;raw=feats[meta.fallbackKey];sourceType='aff-fallback';
+   }else{
+    return {...meta,score:null,grade:null,raw:null,sourceKey:meta.key,sourceType:'missing',imputed:true,sourceLabel:'手序待完善（未实测）'};
+   }
+  }
+  // For multi, if both observed multi and multi_required exist, reflect the higher signal cleanly.
+  if(meta.key==='multi'&&feats.multi_required!=null&&Number(feats.multi_required)>Number(raw||0)){
+   sourceKey='multi_required';raw=feats.multi_required;sourceType='aff';
+  }
+  const knots=REF_QUANTILES[sourceKey]||REF_QUANTILES[meta.key];
+  const pct=percentileFromKnots(raw,knots);
+  const score=pct===null?null:pct/10;
+  const grade=gradeFromPercentile(pct);
+  const sourceLabel=sourceType==='aff'?'AFF 直接指标':sourceType==='aff-fallback'?`AFF 参考（${names[sourceKey]||sourceKey}）`:'手序实测';
+  return {...meta,score,pct,grade,raw,sourceKey,sourceType,imputed,sourceLabel};
+ });
+}
+
+async function formulas(){
+ initTheme();
+ const {default:katexModule}=await import(assetUrl('/vendor/katex/katex.mjs'));globalThis.katex=katexModule;
+ const [catalog,model]=await Promise.all([api('/api/a/formulas'),api('/api/a/model')]);
+ $('model-version').textContent=catalog.modelVersion||model.modelVersion;
+ const intercept=catalog.intercept!==undefined?catalog.intercept:model.parameters[0];
+ $('intercept').textContent=`截距 b = ${f(intercept,8)} · 参数、尺度与节点均实时读取自当前选中模型。`;
+ for(const item of catalog.relation||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('combination').append(card);}
+ const params=Array.isArray(catalog.parameters)&&catalog.parameters.length?catalog.parameters:modelParametersFromBundle(model);
+ for(const p of params){const tr=node('tr');for(const value of [names[p.key]||p.key,f(p.scale,6),f(p.fallback,6),f(p.knot,6),f(p.lowSlope,6),f(p.upperSlope,6),p.expectation?'AFF 条件期望':'训练总体回退'])tr.append(node('td',value));$('parameters').append(tr);}
+ for(const item of catalog.aspects||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('formula-cards').append(card);}
+ $('formula-page').dataset.ready='true';
+}
+
+const ns='http://www.w3.org/2000/svg';
+function svgNode(tag,attrs={},text){const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));if(text!==undefined)el.textContent=text;return el;}
+
+async function analysis(){
+ const [model,library]=await Promise.all([api('/api/a/model'),api('/api/a/charts')]);
+ $('model-version').textContent=model.modelVersion;
+ $('coverage').textContent=`覆盖 ${library.supported}/${library.total} 张谱面`;
+ const charts=library.charts,buttons=new Map();
+ let selected='',sequence=0,point=null,trends=null,trendsUnavailable=false,currentSegments=[],activeSegmentIndex=-1,trendAxisTouched=false;
+
+ initTheme(()=>{
+  if(point){renderProfile();renderTrend();if(currentSegments.length)renderTimelineSvg(currentSegments);}
+ });
+
+ for(const [id,values] of [['difficulty-filter',[...new Set(charts.map(c=>String(c.difficulty)))]],['quality-filter',[...new Set(charts.map(c=>c.qualityTier).filter(Boolean))]]]){
+  for(const value of values.sort())$(id).append(new Option(qualityNames[value]||value,value));
+ }
+ const fragment=document.createDocumentFragment();
+ for(const chart of charts){
+  const button=node('button',undefined,`chart${chart.available?'':' unavailable'}`);
+  button.type='button';button.dataset.id=chart.id;button.setAttribute('aria-current','false');
+  const tierText=chart.qualityTier?` · ${qualityNames[chart.qualityTier]||chart.qualityTier}`:'';
+  button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level} · ${chart.available?'模型 A':'原分析页'}${tierText}`));
+  button.addEventListener('click',()=>select(chart));
+  buttons.set(chart.id,button);fragment.append(button);
+ }
+ $('library').append(fragment);
+
+ function filterLibrary(){
+  let count=0;const filters={query:$('search').value,coverage:$('coverage-filter').value,difficulty:$('difficulty-filter').value,quality:$('quality-filter').value};
+  for(const chart of charts){const show=matchesChart(chart,filters);buttons.get(chart.id).hidden=!show;count+=show;}
+  $('library-count').textContent=`显示 ${count} / ${charts.length} 张谱面`;
+ }
+ function markSelection(id){
+  const old=buttons.get(selected);if(old){old.classList.remove('selected');old.setAttribute('aria-current','false');}
+  selected=id;
+  const current=buttons.get(id);if(current){current.classList.add('selected');current.setAttribute('aria-current','true');}
+ }
+
+ async function select(chart,payload){
+  if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
+  const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
+  history.replaceState(null,'','/?chart='+encodeURIComponent(selected));
+  if(!chart.available){error('此谱面不在模型 A 的冻结输入中。','/legacy.html?chart='+encodeURIComponent(selected));return;}
+  $('empty').hidden=false;$('empty').textContent='正在读取预测…';
+  try{
+   const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
+   if(token!==sequence)return;
+   const enriched=enrichPoint(rawResult,model);
+   renderPoint(enriched,chart);
+   await trace(enriched,token);
+  }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
+ }
+
+ function renderRadar(items){
+  const size=320,c=size/2,r=98,n=items.length;
+  const ringColor=cssVar('--radar-ring','#302a3c'),outerColor=cssVar('--radar-outer','#4f4562');
+  const fillColor=cssVar('--radar-fill','rgba(195,166,250,.22)'),strokeColor=cssVar('--radar-stroke','#c9b0ed');
+  const dotRing=cssVar('--radar-dot-ring','#191922'),labelColor=cssVar('--radar-label','#c8bdd8');
+  const pt=(i,v)=>{const a=-Math.PI/2+i*2*Math.PI/n;return [c+Math.cos(a)*r*v/10,c+Math.sin(a)*r*v/10];};
+  const svg=svgNode('svg',{viewBox:`0 0 ${size} ${size}`,role:'img','aria-label':`八项能力雷达图：${items.map(it=>`${it.label} ${it.grade??'未知'}`).join('，')}`});
+  for(const ring of [2,4,6,8,10]){
+   svg.append(svgNode('polygon',{points:items.map((_,i)=>pt(i,ring).join(',')).join(' '),fill:'none',stroke:ring===10?outerColor:ringColor,'stroke-width':ring===10?1.2:1}));
+  }
+  items.forEach((_,i)=>{const [x,y]=pt(i,10);svg.append(svgNode('line',{x1:c,y1:c,x2:x,y2:y,stroke:ringColor,'stroke-width':1}));});
+  const pts=items.map((it,i)=>pt(i,it.score??0));
+  const hasImputed=items.some(it=>it.imputed);
+  svg.append(svgNode('polygon',{
+   points:pts.map(p=>p.join(',')).join(' '),
+   fill:fillColor,stroke:strokeColor,'stroke-width':2,'stroke-linejoin':'round',
+   ...(hasImputed?{'stroke-dasharray':'5 3'}:{})
+  }));
+  items.forEach((it,i)=>{
+   const gColor=gradeColor(it.grade);
+   const dot=svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:4.2,fill:it.score===null?ringColor:it.color,stroke:dotRing,'stroke-width':1.8});
+   dot.append(svgNode('title',{},`${it.label}：${it.score===null?'暂无实测':`${f(it.score,1)} / 10 (${it.grade})`} · ${it.sourceLabel}`));
+   svg.append(dot);
+   const [x,y]=pt(i,12.5),anchor=Math.abs(x-c)<10?'middle':x>c?'start':'end';
+   svg.append(
+    svgNode('text',{x,y:y-2,'text-anchor':anchor,'font-size':11.5,'font-weight':600,fill:labelColor},it.label),
+    svgNode('text',{x,y:y+13,'text-anchor':anchor,'font-size':13.5,'font-weight':750,fill:gColor},it.grade??'—')
+   );
+  });
+  $('attribute-radar').replaceChildren(svg);
+  $('radar-legend').textContent=hasImputed
+   ?'虚线多边形提示包含待实测手序维度；分数与等级均按参考库正样本分位一致映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0）。'
+   :'全部八项按参考库正样本分位等尺度映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0），分值与等级严格一致。';
+ }
+
+ function renderProfile(){
+  if(!point)return;
+  const items=buildCapabilityProfile(point);
+  renderRadar(items);
+  const rank={S:6,A:5,B:4,C:3,D:2,F:1};
+  const top=items.filter(it=>it.score!==null&&!it.imputed&&it.score>0).sort((a,b)=>((rank[b.grade]||0)-(rank[a.grade]||0))||(b.score-a.score)).slice(0,3);
+  const tags=$('profile-tags');tags.replaceChildren();
+  for(const it of top){
+   const tag=node('span',undefined,'profile-tag');
+   const dot=node('i');dot.style.background=it.color;
+   tag.append(dot,document.createTextNode(`${it.label} ${it.grade} (${f(it.score,1)})`));
+   tags.append(tag);
+  }
+  $('profile-summary').textContent=top.length
+   ?`核心难点偏向：${top.map(it=>`${it.label}（${it.grade}）`).join(' · ')}；下方 8 项条形图保留原始测量值与数据来源。`
+   :'当前谱面手序尚待完善，手序维度暂以训练期望展示，已用半透明条纹明确标注。';
+  const bars=$('attribute-bars');bars.replaceChildren();
+  for(const it of items){
+   const row=node('div',undefined,'attribute-row');row.title=it.hint;
+   const name=node('span',undefined,'attribute-name');
+   const dot=node('i');dot.style.background=it.color;
+   name.append(dot,document.createTextNode(it.label));
+   const grade=node('b',it.grade??'—',`attribute-grade grade-${it.grade??'none'}`);
+   const track=node('div',undefined,'attribute-track');
+   const fill=node('div',undefined,`attribute-fill${it.imputed?' imputed':''}`);
+   fill.style.width=`${it.score===null?0:Math.max(2,it.score*10)}%`;
+   fill.style.background=it.color;
+   track.append(fill);
+   const score=node('span',it.score===null?'—':`${f(it.score,1)}/10`,'attribute-score');
+   const sub=node('div',undefined,'attribute-sub');
+   sub.append(node('span',it.hint),node('span',`${it.raw===null||it.raw===undefined?'未知':`原始 ${f(it.raw,3)}`} · ${it.sourceLabel}`));
+   row.append(name,grade,track,score,sub);
+   bars.append(row);
+  }
+ }
+
+const AXIS_COLORS={
+ density:'#7acacc',occupation:'#64a8d1',trajectory:'#5ec4b6',rhythm:'#e2ca72',
+ reading:'#84b9f3',multi_required:'#acb9c9',burst:'#ef917e',aim:'#c5a4ff',
+ arc:'#70cdbf',coordination:'#ed94b8',multi:'#9aa8bd',multi_geometry:'#8fa2be',endurance:'#edb677'
+};
+
+function renderTerms(){
+  if(!point)return;
+  const sortByContrib=$('sort-by-contrib').checked,showZero=$('show-zero').checked;
+  const params=modelParametersFromBundle(model);
+  const paramMap=new Map(params.map(p=>[p.key,p]));
+  const allRows=model.features.map(key=>{
+   const missing=point.features[key]===null||point.features[key]===undefined;
+   const contrib=Number(point.axisContributions[key]||0);
+   const z=Number(point.normalizedDemands[key]||0);
+   const sens=Number(point.localSensitivity[key]||0);
+   const share=point.marginalShares[key];
+   const p=paramMap.get(key)||{scale:1,fallback:0,knot:1,lowSlope:0,upperSlope:0};
+   return {key,missing,contrib,z,sens,share,p,color:AXIS_COLORS[key]||'#c3a6fa'};
+  });
+
+  // 1) Render human-readable equation chips & stacked breakdown bar
+  const posRows=[...allRows].filter(r=>r.contrib>1e-5).sort((a,b)=>b.contrib-a.contrib);
+  const eq=$('calc-equation');eq.replaceChildren();
+  const baseChip=node('span',undefined,'eq-chip eq-base');
+  baseChip.append(document.createTextNode('基础起点 '),node('b',f(point.intercept,3)));
+  eq.append(baseChip);
+  const topChips=posRows.slice(0,5),restChips=posRows.slice(5);
+  for(const r of topChips){
+   eq.append(node('span','+','eq-op'));
+   const chip=node('span',undefined,'eq-chip');
+   const dot=node('i');dot.style.background=r.color;
+   chip.append(dot,document.createTextNode(`${names[r.key]||r.key} `),node('b',`+${f(r.contrib,3)}`));
+   eq.append(chip);
+  }
+  if(restChips.length){
+   const restSum=restChips.reduce((s,r)=>s+r.contrib,0);
+   eq.append(node('span','+','eq-op'));
+   const chip=node('span',undefined,'eq-chip');
+   chip.append(document.createTextNode(`其余 ${restChips.length} 项 `),node('b',`+${f(restSum,3)}`));
+   eq.append(chip);
+  }
+  eq.append(node('span','=','eq-op'));
+  const resChip=node('span',undefined,'eq-chip eq-result');
+  resChip.append(document.createTextNode('预测定数 '),node('b',f(point.estimate,3)));
+  eq.append(resChip);
+
+  const posTotal=posRows.reduce((s,r)=>s+r.contrib,0)||1;
+  const stack=$('calc-stack'),legend=$('calc-legend');
+  stack.replaceChildren();legend.replaceChildren();
+  for(const r of posRows){
+   const pct=100*r.contrib/posTotal;
+   const seg=node('div',undefined,'calc-seg');
+   seg.style.width=`${pct.toFixed(2)}%`;
+   seg.style.background=r.color;
+   seg.title=`${names[r.key]||r.key}：+${f(r.contrib,3)}（占总加分 ${pct.toFixed(1)}%）`;
+   stack.append(seg);
+   const item=node('span',undefined,'calc-legend-item');
+   const dot=node('i');dot.style.background=r.color;
+   item.append(dot,document.createTextNode(`${names[r.key]||r.key} +${f(r.contrib,2)} (${pct.toFixed(0)}%)`));
+   legend.append(item);
+  }
+  const top1=posRows[0];
+  $('calc-subtitle').textContent=top1
+   ?`计算方式：先将各物理指标按对数刻度压缩为 z = ln(1+x)/ln(1+尺度)，再按分段斜率累加加分。本谱最大加分项为「${names[top1.key]||top1.key}」（+${f(top1.contrib,2)}，占正加分 ${(100*top1.contrib/posTotal).toFixed(0)}%）。`
+   :'由基础起点与各项难度加分直接累加得到最终预测定数。';
+
+  // 2) Render detailed per-axis calculation table
+  let rows=[...allRows];
+  if(sortByContrib)rows.sort((a,b)=>b.contrib-a.contrib);
+  if(!showZero)rows=rows.filter(r=>Math.abs(r.contrib)>=1e-5||r.missing);
+  const maxC=Math.max(...allRows.map(r=>Math.abs(r.contrib)),1e-9);
+  $('terms').replaceChildren();
+  for(const r of rows){
+   const tr=node('tr');tr.dataset.axis=r.key;
+   if(Math.abs(r.contrib)<1e-5&&!r.missing)tr.classList.add('zero-row');
+   const nameCell=node('td');
+   const nameWrap=node('span',undefined,'axis-label-cell');
+   const dot=node('i');dot.style.background=r.color;
+   nameWrap.append(dot,formulaLink(r.key));
+   nameCell.append(nameWrap);tr.append(nameCell);
+
+   const rawCell=node('td');
+   rawCell.append(
+    document.createTextNode(r.missing?'未实测（按估算）':`原始 ${f(point.features[r.key],3)}`),
+    node('span',`压缩刻度 z = ${f(r.z,3)}（基准 ${f(r.p.scale,2)}）`,'sub-num')
+   );
+   tr.append(rawCell);
+
+   const exprCell=node('td',undefined,'formula-expr');
+   const knot=Number(r.p.knot??1),lo=Number(r.p.lowSlope||0),hi=Number(r.p.upperSlope||0);
+   if(Math.abs(lo)<1e-6&&Math.abs(hi)<1e-6){
+    exprCell.textContent='当前模型该项权重为 0';
+   }else if(r.z<=knot+1e-9){
+    exprCell.append(document.createTextNode(`${f(lo,2)} × ${f(r.z,3)} = `),node('b',`+${f(r.contrib,3)}`));
+   }else{
+    const hiPart=Math.max(0,r.z-knot);
+    exprCell.append(
+     document.createTextNode(`低段 ${f(lo,2)}×${f(knot,2)} + 高段 ${f(hi,2)}×${f(hiPart,3)} = `),
+     node('b',`+${f(r.contrib,3)}`)
+    );
+   }
+   tr.append(exprCell);
+
+   const cCell=node('td');const wrap=node('span',undefined,'contrib-cell');
+   wrap.append(node('span',r.contrib>=0?`+${f(r.contrib,3)}`:f(r.contrib,3)));
+   const bar=node('span',undefined,`contrib-bar${r.missing?' imputed':''}`);
+   bar.style.width=`${Math.min(86,Math.max(0,86*Math.abs(r.contrib)/maxC))}px`;
+   if(!r.missing)bar.style.background=r.color;
+   wrap.append(bar);cCell.append(wrap);tr.append(cCell);
+
+   const sensCell=node('td');
+   const shareText=r.share===null?'边际占比：未定义':`边际占比 ${(100*r.share).toFixed(1)}%`;
+   sensCell.append(document.createTextNode(`+${f(r.sens,3)} / 刻度`),node('span',shareText,'sub-num'));
+   tr.append(sensCell);
+
+   const srcCell=node('td');
+   const badge=node('span',r.missing?'期望估算':direct.has(r.key)?'谱面直接':'实测手序',`badge ${r.missing?'badge-imputed':direct.has(r.key)?'badge-aff':'badge-hand'}`);
+   srcCell.append(badge);tr.append(srcCell);
+   $('terms').append(tr);
+  }
+ }
+
+ function renderPoint(result,chart){
+  point=result;$('empty').hidden=true;$('result').hidden=false;
+  const badge=$('diff-badge');
+  badge.textContent=`${chart.difficulty} ${chart.level}`;
+  badge.className=`diff-badge ${chart.difficulty}`;
+  $('chart-title').textContent=chart.title;
+  $('chart-meta').textContent=chart.id;
+  $('estimate').textContent=f(result.estimate,3);
+  if(chart.official!=null){
+   const diff=result.estimate-Number(chart.official);
+   $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
+  }else $('official').textContent='';
+  const q=result.quality,qEl=$('quality');
+  qEl.className=`quality-line${q.usable?'':' quality-unreliable'}`;
+  qEl.title=qualityDetails[q.tier]||'';
+  qEl.textContent=`手序状态：${qualityNames[q.tier]||q.tier} · 覆盖 ${f(100*q.coverage,1)}% · ${q.usable?'实测手序指标已生效':'部分指标暂用期望插补'}`;
+  const dens=result.features?.density;
+  $('density-kpi').textContent=dens!=null?`${f(dens,2)} /s`:'—';
+  $('s-kpi').textContent=f(result.affIndependentDemandIndex,3);
+  const obsPos=Math.max(0,Number(result.observedDemandContributionSum||0)),impPos=Math.max(0,Number(result.imputedPopulationContributionSum||0));
+  const denom=obsPos+impPos||1;
+  const obsPct=(100*obsPos/denom),impPct=(100*impPos/denom);
+  $('split-bar').replaceChildren(
+   Object.assign(node('div',undefined,'split-obs'),{style:`width:${obsPct.toFixed(1)}%`}),
+   Object.assign(node('div',undefined,'split-imp'),{style:`width:${impPct.toFixed(1)}%`})
+  );
+  $('split-caption').textContent=`实测 ${obsPct.toFixed(0)}%（+${f(obsPos,2)}） · 插补 ${impPct.toFixed(0)}%（+${f(impPos,2)}）`;
+  $('legacy-link').href='/legacy.html?chart='+encodeURIComponent(chart.key||selected);
+  $('aff-link').href=result.affUrl;$('aff-link').download=selected.replaceAll(':','-')+'.aff';
+  $('json-link').href=apiUrl('/api/a/predict?id='+encodeURIComponent(selected));$('json-link').download='prediction.json';
+  $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download='explanation.json';
+  renderProfile();
+  renderTerms();
+  if(!trendAxisTouched){
+   const activeAxis=model.features.find(k=>Number(result.localSensitivity?.[k]||0)>1e-6);
+   if(activeAxis)$('trend-axis').value=activeAxis;
+  }
+  $('accounting').textContent=`完整对账：基础起点 ${f(result.intercept,4)} + 实测指标加分 ${f(result.observedDemandContributionSum,4)} + 估算指标加分 ${f(result.imputedPopulationContributionSum,4)} = 预测定数 ${f(result.estimate,4)}`;
+  $('unused').textContent=model.features.includes('endurance')?'耐力已按当前模型参数纳入定数回归。':'说明：耐力已在上方雷达图展示；默认仅展开产生加分的维度，可勾选右上角查看权重为 0 的维度。';
+  $('s-index').textContent=`横轴 S = ${f(result.affIndependentDemandIndex,3)}（由谱面本身计算，不依赖最终预测定数）。${result.marginalShareDefined?'':'此谱当前总斜率为零，边际占比保持未定义。'}`;
+  renderTrend();
+  $('timeline').replaceChildren();$('segments').replaceChildren();$('segment-detail').hidden=true;$('trace-status').textContent='正在读取谱段…';
+ }
+
+ function renderTrend(){
+  $('s-trend').replaceChildren();if(!point)return;
+  const key=$('trend-axis').value,share=$('trend-metric').value==='share',field=share?'marginalShares':'localSensitivity';
+  const barColor=cssVar('--accent','#c3a6fa'),hiColor=cssVar('--chart-highlight','#e8c872');
+  const axisLine=cssVar('--line','#30303d'),scatter=cssVar('--chart-scatter','#5d6c7a'),cyan=cssVar('--cyan','#7acacc');
+  if(trendsUnavailable){
+   const rows=model.features.map(k=>({k,v:point[field][k]})).filter(r=>r.v!=null).sort((a,b)=>b.v-a.v);
+   const ymax=Math.max(...rows.map(r=>r.v),1e-6);
+   const svg=svgNode('svg',{viewBox:`0 0 900 ${Math.max(190,rows.length*22+30)}`,role:'img','aria-label':'当前谱面各轴局部敏感度'});
+   rows.forEach((r,idx)=>{
+    const y=18+idx*22,w=560*r.v/ymax;
+    svg.append(svgNode('text',{x:8,y:y+12},names[r.k]||r.k),svgNode('rect',{x:150,y:y+2,width:Math.max(2,w),height:13,rx:4,fill:r.k===key?hiColor:barColor}),svgNode('text',{x:725,y:y+12},share?`${(100*r.v).toFixed(1)}%`:f(r.v,4)));
+   });
+   $('s-trend').append(svg);
+   $('trend-note').textContent='当前运行进程未开启 /api/a/trends 分组接口，已自动展示本谱各轴局部敏感度。';
+   return;
+  }
+  if(!trends)return;
+  if(!trends.points.length){$('trend-note').textContent='没有完整 AFF 直接需求可用于 S 横轴。';return;}
+  const valid=trends.points.filter(p=>p[field][key]!=null);
+  const allX=trends.points.map(p=>p.S);
+  const min=Math.min(...allX,point.affIndependentDemandIndex??Infinity),max=Math.max(...allX,point.affIndependentDemandIndex??0);
+  const ymax=Math.max(...valid.map(p=>p[field][key]),...trends.groups.map(g=>g[field][key]??0),point[field][key]??0,1e-6);
+  const x=s=>55+800*(s-min)/(max-min||1),y=v=>235-205*v/ymax;
+  const svg=svgNode('svg',{viewBox:'0 0 900 272',role:'img','aria-label':`AFF 独立 S 横轴上的${names[key]||key}${share?'边际占比':'局部敏感度'}`});
+  svg.append(svgNode('path',{d:'M55 15V235H865',fill:'none',stroke:axisLine}));
+  for(const p of valid){const dot=svgNode('circle',{cx:x(p.S),cy:y(p[field][key]),r:2.5,fill:scatter,opacity:.65});dot.append(svgNode('title',{},`${p.chartId} · S ${f(p.S)} · ${f(p[field][key])}`));svg.append(dot);}
+  const groups=trends.groups.filter(g=>g[field][key]!=null);
+  svg.append(svgNode('polyline',{points:groups.map(g=>`${x(g.meanS)},${y(g[field][key])}`).join(' '),fill:'none',stroke:cyan,'stroke-width':3}));
+  for(const g of groups){const dot=svgNode('circle',{cx:x(g.meanS),cy:y(g[field][key]),r:5,fill:cyan});dot.append(svgNode('title',{},`S ${f(g.lower)}–${f(g.upper)} · n=${g.count} · 均值 ${f(g[field][key])}`));svg.append(dot);}
+  if(point.affIndependentDemandIndex!=null&&point[field][key]!=null)svg.append(svgNode('circle',{cx:x(point.affIndependentDemandIndex),cy:y(point[field][key]),r:7,fill:hiColor,stroke:cssVar('--card','#191922'),'stroke-width':2}));
+  svg.append(svgNode('text',{x:55,y:252},f(min,2)),svgNode('text',{x:820,y:252},f(max,2)),svgNode('text',{x:385,y:266},'AFF 独立需求指数 S'),svgNode('text',{x:62,y:14},`${share?'边际占比':'局部敏感度 m'} · 上界 ${f(ymax,3)}`));
+  $('s-trend').append(svg);
+  $('trend-note').textContent=`青线为 S 分位组均值，金点为当前谱面，浅点为快照逐谱值。${share?'总边际为零的谱面不计入占比均值。':''}`;
+ }
+
+ function renderTimelineSvg(all){
+  $('timeline').replaceChildren();
+  const maximum=Math.max(...all.map(s=>s.totalContribution),1e-12);
+  const start=Math.min(...all.map(s=>s.startMs)),end=Math.max(...all.map(s=>s.endMs)),span=end-start||1;
+  const bar=cssVar('--chart-bar','#7acacc'),hi=cssVar('--chart-highlight','#e8c872'),line=cssVar('--line','#30303d');
+  const svg=svgNode('svg',{viewBox:'0 0 900 118',role:'img','aria-label':'按谱段分配的模型贡献'});
+  svg.append(svgNode('line',{x1:0,y1:98,x2:900,y2:98,stroke:line}));
+  all.forEach((segment,idx)=>{
+   const height=84*segment.totalContribution/maximum;
+   const rect=svgNode('rect',{x:900*(segment.startMs-start)/span,y:98-height,width:Math.max(1,900*(segment.endMs-segment.startMs)/span),height:Math.max(.5,height),fill:idx===activeSegmentIndex?hi:bar,'data-idx':idx});
+   rect.append(svgNode('title',{},`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)} · 贡献 ${f(segment.totalContribution,4)}`));
+   svg.append(rect);
+  });
+  svg.append(svgNode('text',{x:4,y:113},fmtTime(start)),svgNode('text',{x:432,y:113},fmtTime((start+end)/2)),svgNode('text',{x:852,y:113},fmtTime(end)));
+  svg.addEventListener('click',e=>{const idx=e.target?.dataset?.idx;if(idx!==undefined)detail(all[Number(idx)],Number(idx));});
+  $('timeline').append(svg);
+ }
+
+ for(const key of model.features)$('trend-axis').append(new Option(names[key]||key,key));
+ $('trend-axis').addEventListener('change',()=>{trendAxisTouched=true;renderTrend();});
+ $('trend-metric').addEventListener('change',renderTrend);
+ $('sort-by-contrib').addEventListener('change',renderTerms);
+ $('show-zero').addEventListener('change',renderTerms);
+ api('/api/a/trends').then(data=>{trends=data;renderTrend();}).catch(()=>{trendsUnavailable=true;renderTrend();});
+
+ async function trace(result,token){
+  try{
+   const explanation=await api(result.explanationUrl);if(token!==sequence)return;
+   const all=explanation.allSegments||[];currentSegments=all;activeSegmentIndex=-1;
+   if(!all.length){$('trace-status').textContent='无可用谱段';return;}
+   renderTimelineSvg(all);
+   for(const segment of explanation.segments||[]){
+    const topAxis=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1])[0];
+    const topLabel=topAxis&&topAxis[1]>1e-6?`${names[topAxis[0]]||topAxis[0]}主导`:'';
+    const button=node('button',undefined,'segment');button.type='button';
+    button.append(node('span',`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}`),node('small',`${topLabel} +${f(segment.totalContribution,3)}`));
+    button.addEventListener('click',()=>{const idx=all.findIndex(s=>s.startMs===segment.startMs&&s.endMs===segment.endMs);detail(segment,idx);});
+    $('segments').append(button);
+   }
+   $('trace-status').textContent=`${all.length} 段 · 已对账 ${f(explanation.accountedEstimate,6)}`;
+  }catch(e){if(token===sequence)$('trace-status').textContent='谱段读取失败：'+e.message;}
+ }
+
+ function detail(segment,idx=-1){
+  const svg=$('timeline').querySelector('svg');
+  const bar=cssVar('--chart-bar','#7acacc'),hi=cssVar('--chart-highlight','#e8c872');
+  if(svg&&activeSegmentIndex>=0){const prev=svg.querySelector(`rect[data-idx="${activeSegmentIndex}"]`);if(prev)prev.setAttribute('fill',bar);}
+  activeSegmentIndex=idx;
+  if(svg&&idx>=0){const curr=svg.querySelector(`rect[data-idx="${idx}"]`);if(curr)curr.setAttribute('fill',hi);}
+  const panel=$('segment-detail');panel.replaceChildren();panel.hidden=false;
+  panel.append(node('h4',`谱段 ${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}（${f(segment.startMs/1000,2)}–${f(segment.endMs/1000,2)} 秒）`),
+               node('p',`分配贡献 ${f(segment.totalContribution,6)} · 手序依据 ${qualityNames[segment.traceReliability]||segment.traceReliability}`,'muted compact-note'));
+  const list=node('dl');
+  const entries=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1]);
+  for(const [key,value] of entries){
+   const box=node('div',undefined,'dl-pair'),dt=node('dt');dt.append(formulaLink(key));box.append(dt,node('dd',f(value,5)));list.append(box);
+  }
+  panel.append(list);
+  panel.append(node('h4',`接触与手指（${(segment.contacts||[]).length}）`));
+  const table=node('table'),head=node('tr');['接触 ID','手指','开始（秒）','结束（秒）'].forEach(v=>head.append(node('th',v)));table.append(head);
+  for(const c of segment.contacts||[]){const tr=node('tr');[c.id,c.finger,f(c.startMs/1000,3),f(c.endMs/1000,3)].forEach(v=>tr.append(node('td',v)));table.append(tr);}
+  const wrap=node('div',undefined,'table-wrap');wrap.append(table);panel.append(wrap);
+  const srcList=(segment.sources||[]).map(s=>typeof s==='string'?s:JSON.stringify(s));
+  panel.append(node('h4',`Source 对象（${srcList.length}）`),node('p',srcList.join('、')||'无','compact-ids'));
+  const jList=segment.judgments||[];
+  panel.append(node('h4',`判定 ID（${jList.length}）`),node('p',jList.join('、')||'无','compact-ids'));
+  const raw=node('details');raw.append(node('summary','原始 JSON'),node('pre',JSON.stringify(segment,null,2)));panel.append(raw);
+ }
+
+ $('search').addEventListener('input',debounce(filterLibrary));
+ for(const id of ['coverage-filter','difficulty-filter','quality-filter'])$(id).addEventListener('change',filterLibrary);
+ $('upload').addEventListener('change',async event=>{
+  const input=event.target,file=input.files[0];if(!file)return;
+  const token=++sequence;error('');
+  try{
+   const result=await api('/api/a/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({aff:await file.text()})});
+   if(token!==sequence)return;
+   const chart=findChart(charts,result.chartId);await select(chart,result);
+  }catch(e){if(token===sequence)error(e.message,e.status===422?e.data?.legacyUrl||'/legacy.html':null);}
+  finally{input.value='';}
+ });
+
+ filterLibrary();
+ const requested=new URLSearchParams(location.search).get('chart');
+ const initial=findChart(charts,requested)||charts.find(c=>c.available);
+ if(initial)await select(initial);
+}
+
+if(typeof document!=='undefined'){try{await connectPages();if($('formula-page'))await formulas();else await analysis();}catch(e){error(e.message);}}

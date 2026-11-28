@@ -1,0 +1,2 @@
+source_image,source_row,source_bbox,source_label,value_under_total_weight,value_under_delta,value_under_missing_percent,value_under_vote_count,notes
+docs/11.PNG,60,"0,1518,1080,1543",数据总览,1189,0.011,16.32,995,Original summary-row values preserved without inferring participant-count or average-weight semantics

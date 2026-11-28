@@ -1,0 +1,106 @@
+# AI instructions, session notes and local assistant state (keep on this machine)
+AGENTS.md
+AGENTS.override.md
+agents.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+SKILL.md
+SESSION.md
+SESSION-*.md
+session-*.txt
+# Internal handoff/checkpoint records
+/docs/implementation-progress.md
+/docs/implementation-results.md
+/docs/migration.json
+.codex/
+.agents/
+.claude/
+.cursor/
+.openai/
+.windsurf/
+.aider*
+.cursorrules
+.windsurfrules
+.github/copilot-instructions.md
+.github/instructions/
+*.instructions.md
+
+# Build outputs, dependencies and generated browser deployment
+build/
+dist/
+node_modules/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+*.o
+*.a
+*.so
+
+# Local runs, corpus, annotations, caches and per-chart JSON
+runtime/
+runs/
+data/
+checkpoints/
+# Benchmark source CSVs and validation code remain versioned; reports stay local.
+/docs/benchmarks/*.json
+/docs/benchmarks/candidate-predictions.csv
+
+# Python environments and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+
+# Databases, trained binary weights and process output
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.sock
+*.pid
+*.log
+*.pt
+*.pth
+*.onnx
+*.npy
+*.npz
+core
+core.[0-9]*
+
+# Credentials and local environment; examples may be committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.netrc
+.npmrc
+.pypirc
+
+# Temporary files and editor/OS state
+/tmp/
+/temp/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

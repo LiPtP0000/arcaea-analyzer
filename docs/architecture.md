@@ -1,0 +1,63 @@
+# Processing stages
+
+```mermaid
+flowchart LR
+  AFF[AFF source] --> J[Judgment graph and windows]
+  J --> E[Joint finger schedule]
+  E --> R[Independent replay and J/E/T checks]
+  R -->|valid plan| D[Eight demand measurements]
+  D --> M[Explicitly calibrated difficulty model]
+```
+
+`aff` parses and canonicalizes inputs. `judgment` reconstructs score ticks and physical input obligations before any hand assignment. It retains auxiliary noinput Arc geometry, signed-scroll presence and all judgment connections. The judgment graph is independent of the color/ownership control graph.
+
+`execution` searches actual L/R index, thumb, middle and ring finger episodes, with two indices first and auxiliary generation in strict thumb > middle > ring order. The reference profile is a tablet with two index fingers. Extra fingers require a source necessity certificate and an actual episode witness; difficult movement or failed two-index search cannot authorize them. Capacity is five simultaneous physical contacts after valid sharing. Six source obligations are still searched; any uncovered obligation is reported, never deleted.
+
+An optional coupled phase can defer continuous entry after a discrete down, then rerun global index-role optimisation across the new idle boundaries. It changes contact topology before judging the final pressure, using one fixed input work budget and nine independent endpoint replays with the final role map. Whole-plan Source replay carries colour, cooldown, protection and outstanding obligations between phases; local chunks are not optimised independently and concatenated. The English entry point is `execution entries --file CHART.aff --plan PLAN.json`.
+
+`execution legalize` changes a bounded part of an existing index path to recover a missing Hold or constant-position Arc score. Original downs, ups and all inputs remain. It validates nine plateau endpoint variants after role optimisation and can retain original roles when a new role map fails the phase checks. `execution optimize` evaluates pure roles, this detailed legalization, deferred entry with roles, and verified handoff as alternatives from the same input. Constraint coverage comes first, followed by the existing tail/work objective under one fixed original work budget. This first bounded flow selects one experimental structural change per lineage; it does not claim that separately tested structural changes can be composed with arbitrary simultaneous perturbations.
+
+The source graph also derives same-color snake groups, their whole-group endings and stable last-source ties. Replay and necessity proofs use these same events. A possible earlier same-color end protection invalidates an uninterrupted-lock proof, with the rejection recorded explicitly. It does not invalidate the chart.
+
+Missing inputs in independently certified three-to-five-down packets can be completed on a partial index plan with short necessary presses. Only certificates applied to actual extra sources authorize those episodes. A necessary short down may automatically hit nearby continuous score judgments; those hits remain in the score ledger without authorizing an extended extra controller. Duplicate contact IDs cannot stand for distinct physical inputs.
+
+Each contact contains an owner, entry, release, continuous path and optional consumed discrete input. Entry and release are adjusted together. Replay recomputes continuous hits from paths and availability, and consumes each down once under game priority. A stored hit list is evidence, not authority. After replay, simultaneous-down labels are rebound to the actual consumption ledger and checked again; this does not change contact paths or time windows. Merged entries cannot rewind across an already finalized episode of the same finger. A failed plan does not enter demand extraction.
+
+Checking a supplied plan also recomputes current execution work and source/score counts. This prevents stale measurements from ranking otherwise freshly checked candidates. Repair witnesses retain the original opening downs, actual protected releases or color acquisitions, and every independent timing variant. Repeated dye ambiguities are recorded at each acquisition episode, with deduplication limited to one replay tick.
+
+Game legality (J/E) is distinct from normal precision/stability risk (T002). A shared suffix may preserve an earlier ordinary moving prefix; it does not force the entire episode to be stationary. Color transitions, rather than all historical prefix ticks, require an exchange witness. Registered shortcuts must also survive spatial-radius and phase perturbations (T003). The search first minimizes unresolved constraints. Among the fully replayed beam candidates, it keeps total work within 1.03 times the least candidate work and minimizes the upper 10% of active 100 ms samples of per-hand 2 s work pressure. Near ties prefer less work. Proposal ranking also has declared side/color preferences and extension increments in `search.proposal`; these guide beam generation and are separate from the reported final work. These are explicit fixed costs; they do not assert a global mathematical optimum or learn player labels.
+
+Work is activation plus same-finger repetition, transfer movement, additional-finger cost and continuous travel. Continuous travel is charged along its path rather than all at its entry. All measurements and hand assignments derive from the selected physical plan. There is no later independent hand reassignment.
+
+Two experimental role switches are independently disabled by default. `roleOptimization.frozenCertifiedExtras` rederives necessity from the current Source and actual replay, freezes complete extra-finger contacts and all their actual consumption (including incidental and zero-score hits), and optimizes the base-index graph. The full input/dye/protection/cooldown ledger must remain identical. Actual extra quota is rechecked, as are same-hand coordination seconds, exact integrated squared span and peak span; none may increase. These are ergonomic non-regression gates, not game illegality thresholds. A failed or optional extra certificate keeps the plan unresolved and untouched.
+
+`roleOptimization.globalOrientation` allows both initial hand orientations and preserves workload-first and sustained-posture-first histories within the original total beam width. It uses a fixed final tail-pressure band, measured from the minimum admitted finalist tail, under the unchanged work allowance. Within that band it prefers lower integrated base-index reach across the midline, then fewer crossed fresh packets, then lower work. All contact intervals and paths stay whole; no independently optimized segments are concatenated. A full native replay checks the final role map. These experiments do not establish global optimality or whole-B acceptance. Other structural-stage selectors retain their documented objective; integration into a common multi-stage selector requires separate validation.
+
+`execution-measurements/2` has additive `ergonomics` data with its own `execution-ergonomics/1` format: contact travel in analyzer coordinates, time moving and segment peak speed in seconds, exact same-hand span exposure, coordination overlap, and signed-midline side exposure. The public work sum and downstream eight-axis coefficients are unchanged. No speed value is treated as a human limit.
+
+`demands` adapts the selected plan to the existing eight measurement heads. Their current mathematical response functions remain separately inspectable. The altered judgment/hand semantics are recorded as `judgment/2`, `execution/2`, `demands/2`; this change calls for later axis-unit and total-score recalibration.
+
+`model` handles only downstream calibration and score conversion. Official constants may enter this stage explicitly. They cannot enter judgment construction or execution search. `app` owns the CLI, serial pipeline, optional server and shared-artifact index.
+
+## Artifact interfaces
+
+| Stage | Format | Main evidence |
+|---|---|---|
+| Judgment | `judgment-set/2` | Source objects, score weights, ticks, deadlines, available windows, connections, unsupported forms |
+| Execution | `execution-plan/2` | Named fingers, entry/release, paths, search settings, replay report, work measurements |
+| Replay | `rule-report/2` | Rule IDs, source/contact witnesses, full coverage, physical peak, risks and errors |
+| Demands | `arcaea-native-aff-features/1` with new semantics | Selected execution plan, independent axes/components and local/risk facts |
+| Run | `analysis-run/2` | Inputs, exact rule definitions, phase keys, statuses, counts, data directory |
+| B interface | `b-execution-interface/1` | Standalone AFF, JudgmentSet, ExecutionPlan, raw execution measurements, per-chart quality and full segment explanations; separate unknown/error/pending fields |
+
+`execution export --run RUN --output NEW_DIRECTORY --solver-snapshot FROZEN_SOLVER` performs fresh native Source construction and plan replay, then exports a database-independent interface. It never trusts supplied policy/cost/hit claims. It copies the frozen engine, rule decks and source archive when provided. `python NEW_DIRECTORY/replay.py charts/0001 --output RECHECKED.json` replays an exported chart without the repository or artifact DB. Chart-relative paths keep the evidence usable after relocation. Quality does not collapse into one `valid`: physical and scoring ledgers, errors, precision risk, dye ambiguity, necessity/scope, explanation, mechanism uncertainty and references remain separate. Pending inputs stay in the original denominator. This export does not accept B, integrate A, recompute calibrated feature data or change model selection.
+
+Cache keys use AFF content, explicit semantic versions, rule definitions, dependencies and search options. They identify shared cache content; source, executable and model digests are not authorization or release gates. Algorithm changes require a semantic-version change or `--fresh`. Model and human-label files are not execution cache dependencies.
+
+SQLite stores indexes and references. Large phase JSON is compressed once in the shared cache. Resume restores the original subset and options, preserves completed rows, and retries error rows. Changed rules/configuration require a new run; `--fresh` explicitly recalculates all rows of the unchanged run.
+
+Counterexample verification revision2 requires the true maximal three-event run, independent of the 8s presentation chunk bound. A final three-event fragment of a longer same-hand run cannot qualify. Full comparison segments and Source shape versus actual path motion are exported separately. Physical discrete input consumption and scoring weights also have independent ledgers; a zero-score physical down remains required.
+
+The optional `entryOptimization.frozenCertifiedExtras` and `pathLegalization.frozenCertifiedExtras` switches extend the fixed-extra boundary to actual contact splits, path detours and bridge polish. A shared native verifier reconstructs the original extra policy/consumption, keeps complete extra contacts present during proposal generation, and rechecks their actual hit records, certificate applicability/quotas and nonincreasing same-hand coordination/span for every final-role timing variant. Only base-index contacts can split or receive a detour. Every variant replays the full Source, including color, cooldown, protection, consumed inputs and unfinished judgments; no projected or independently optimized chunk is spliced back. Boundary metadata is historical search evidence, not an extra-finger certificate. Both switches are disabled by default.
+
+The portable interface also writes SegmentQuality.json.gz. Every Source object has an execution-source-quality/1 record, including wholly unhit controls and auxiliary noinput geometry. Full availability spans, expected/actual judgments, physical down consumption, scoring weight, actual controllers, issues/risks and unresolved motif links stay separate. Necessary-extra incidental hits are explicitly distinguished from admitted required inputs, and no source-local record grants whole-chart acceptance.

@@ -1,0 +1,359 @@
+"""Serve a selected frozen A snapshot and preserve the existing analysis backend.
+
+No training, execution search or database writes are performed by A endpoints.
+The legacy backend owns its existing API and state. Unknown AFFs never acquire
+predictions by silently substituting a different execution snapshot.
+"""
+from __future__ import annotations
+
+import argparse
+from functools import lru_cache
+import gzip
+import hashlib
+import http.client
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, urlsplit
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'src'))
+from arcaea.common import json_codec as json
+
+MAX_BODY = 4 * 1024 * 1024
+
+
+def read(path):
+    path = Path(path)
+    with (gzip.open(path, 'rt') if path.suffix == '.gz' else path.open()) as stream:
+        return json.load(stream)
+
+
+class Snapshot:
+    def __init__(self, directory, model=None):
+        self.directory = Path(directory).resolve()
+        self.model = model or read(self.directory / 'model.json')
+        self.estimate = self.predict_features
+        self.rows = {r['id']: r for r in read(self.directory / 'frozen-features.json.gz')['rows']}
+        self.contract = {r['id']: r for r in read(self.directory / 'contract.json')['rows']}
+        if self.rows.keys() != self.contract.keys():
+            raise ValueError('Snapshot feature and trace chart IDs differ')
+        program = "import fs from 'node:fs';import {independentAFormulas} from './formula-catalog.mjs';let data='';for await(const part of process.stdin)data+=part;console.log(JSON.stringify(independentAFormulas(JSON.parse(data),JSON.parse(fs.readFileSync('config/formulas.json')))));"
+        generated = subprocess.run(['node', '--single-threaded', '--input-type=module', '-e', program],
+                                   cwd=ROOT, input=json.dumps(self.model), text=True, capture_output=True, check=True, timeout=20)
+        self.formulas = json.loads(generated.stdout)
+        self._trends = None
+        self._trend_lock = threading.Lock()
+        self.aff_ids = {}
+        for chart_id, row in self.contract.items():
+            # Content IDs for upload lookup only; not integrity/release checks.
+            text = (Path(row['input']) / 'chart.aff').read_text()
+            self.aff_ids.setdefault(self.aff_key(text), chart_id)
+
+    @staticmethod
+    def aff_key(text):
+        return hashlib.sha256(text.replace('\r\n', '\n').strip().encode()).hexdigest()
+
+    @staticmethod
+    def predict_features(model, features):
+        from arcaea.model.independent import point_details
+        return dict(point_details(features, model), modelVersion=model['modelVersion'])
+
+    def trends(self):
+        with self._trend_lock:
+            if self._trends is None:
+                from arcaea.model.independent import grouped_s_trends
+                self._trends = grouped_s_trends([self.point(key) for key in self.rows])
+            return self._trends
+
+    def point(self, chart_id):
+        row = self.rows.get(chart_id)
+        if row is None:
+            raise ValueError('Chart is outside the deployed frozen A input contract')
+        features = row['features']
+        result = self.estimate(self.model, features)
+        result.update(chartId=chart_id, features=features,
+                      quality=self.contract[chart_id]['quality'], inputMode='frozen-AFF-and-B',
+                      explanationUrl='/api/a/explain?id=' + quote(chart_id),
+                      affUrl='/api/a/chart?id=' + quote(chart_id))
+        return result
+
+    @lru_cache(maxsize=32)
+    def explain(self, chart_id):
+        if chart_id not in self.rows:
+            raise ValueError('Chart is outside the deployed frozen A input contract')
+        from arcaea.model.independent import explain
+        result = explain(self.directory, chart_id, contract=self.contract, bundle=self.model)
+        expected = self.point(chart_id)['estimate']
+        if abs(result['estimate'] - expected) > 1e-8:
+            raise ValueError('Point prediction and segment explanation disagree')
+        result['modelVersion'] = self.model['modelVersion']
+        return result
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(self, address, snapshot, upstream):
+        self.snapshot = snapshot
+        self.upstream = urlsplit(upstream)
+        self.chart_library = None
+        self.library_lock = threading.Lock()
+        self.explanation_slots = threading.BoundedSemaphore(1)
+        super().__init__(address, Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'Arcaea-A/1'
+
+    def log_message(self, fmt, *args):
+        # Keep request bodies and uploaded features out of logs.
+        print('%s %s' % (self.log_date_time_string(), fmt % args), flush=True)
+
+    def send(self, status, data, content_type='application/json; charset=utf-8', cache_control=None):
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode() if isinstance(data, (dict, list)) else data
+        compress = False
+        if len(body) >= 1024:
+            for encoding in self.headers.get('Accept-Encoding', '').lower().split(','):
+                name, *parameters = encoding.split(';')
+                if name.strip() != 'gzip':
+                    continue
+                quality = 1.
+                for parameter in parameters:
+                    key, separator, value = parameter.strip().partition('=')
+                    if separator and key.strip() == 'q':
+                        try:
+                            quality = float(value)
+                        except ValueError:
+                            quality = 0.
+                compress = 0 < quality <= 1
+                break
+        if compress:
+            body = gzip.compress(body, compresslevel=5, mtime=0)
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Vary', 'Accept-Encoding')
+        if compress:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', cache_control or ('private, max-age=300, must-revalidate' if status == 200 and self.command in ('GET', 'HEAD') and self.path.startswith('/api/a/') else 'no-store'))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def upstream_request(self, path, body=None, method=None):
+        url = self.server.upstream
+        connection = http.client.HTTPConnection(url.hostname, url.port, timeout=180)
+        ignored = {'host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding'}
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in ignored}
+        # The incoming origin was checked against the public listener below.
+        # Translate it with Host so the preserved backend's mutation guard sees
+        # the same origin after forwarding to its private loopback port.
+        headers = {k: ('http://' + url.netloc if k.lower() == 'origin' else v)
+                   for k, v in headers.items()}
+        try:
+            connection.request(method or self.command, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            connection.close()
+
+    def body(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        if length < 0 or length > MAX_BODY:
+            raise ValueError('Request body exceeds the 4 MiB limit')
+        return self.rfile.read(length)
+
+    def do_HEAD(self):
+        self.handle_request()
+
+    def do_GET(self):
+        self.handle_request()
+
+    def do_POST(self):
+        self.handle_request()
+
+    def do_PUT(self):
+        self.handle_request()
+
+    def do_DELETE(self):
+        self.handle_request()
+
+    def handle_request(self):
+        try:
+            host = self.headers.get('Host', '')
+            suffix = ':' + str(self.server.server_port)
+            if host not in ('localhost' + suffix, '127.0.0.1' + suffix, '[::1]' + suffix):
+                self.send(403, dict(error='Local Host header required'))
+                return
+            origin = self.headers.get('Origin')
+            if self.command not in ('GET', 'HEAD') and origin and origin not in ('http://' + host, 'https://' + host):
+                self.send(403, dict(error='Cross-origin mutation rejected'))
+                return
+            self.route()
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            self.send(400, dict(error=str(error)))
+        except (ConnectionError, TimeoutError, OSError, http.client.HTTPException):
+            self.send(502, dict(error='The preserved analysis backend is temporarily unavailable'))
+        except Exception as error:
+            print('A endpoint failed: ' + repr(error), file=sys.stderr, flush=True)
+            self.send(500, dict(error='Model explanation failed; see service log'))
+
+    def route(self):
+        path = urlsplit(self.path)
+        query = parse_qs(path.query)
+        snapshot = self.server.snapshot
+        chart_id = query.get('id', [''])[0]
+        if path.path.startswith('/api/a/'):
+            if self.command == 'POST' and path.path == '/api/a/predict':
+                data = json.loads(self.body())
+                if 'aff' in data:
+                    chart_id = snapshot.aff_ids.get(snapshot.aff_key(data['aff']))
+                    if chart_id is None:
+                        self.send(422, dict(error='此 AFF 不在新模型的冻结输入中。请使用原分析页；新手序接入前需要单独校验。', legacyUrl='/legacy.html'))
+                        return
+                    self.send(200, snapshot.point(chart_id))
+                elif 'chartId' in data:
+                    self.send(200, snapshot.point(data['chartId']))
+                else:
+                    result = snapshot.estimate(snapshot.model, data['features'])
+                    result.update(inputMode='caller-supplied-features', traceAvailable=False)
+                    self.send(200, result)
+                return
+            if self.command not in ('GET', 'HEAD'):
+                self.send(405, dict(error='Method not allowed'))
+                return
+            if path.path == '/api/a/model':
+                self.send(200, snapshot.model)
+            elif path.path == '/api/a/formulas':
+                self.send(200, snapshot.formulas)
+            elif path.path == '/api/a/charts':
+                with self.server.library_lock:
+                    if self.server.chart_library is None:
+                        status, _, body = self.upstream_request('/api/charts', method='GET')
+                        if status != 200:
+                            self.send(502, dict(error='Chart library is temporarily unavailable'))
+                            return
+                        charts = json.loads(body)['charts']
+                        fields = ('id', 'key', 'title', 'artist', 'difficulty', 'level', 'official')
+                        rows = [dict({k: c.get(k) for k in fields}, available=c['id'] in snapshot.rows,
+                                     qualityTier=snapshot.contract[c['id']]['quality']['tier'] if c['id'] in snapshot.rows else None) for c in charts]
+                        self.server.chart_library = dict(modelVersion=snapshot.model['modelVersion'], charts=rows,
+                                                        supported=len(snapshot.rows), total=len(rows))
+                self.send(200, self.server.chart_library)
+            elif path.path == '/api/a/trends':
+                self.send(200, snapshot.trends())
+            elif path.path == '/api/a/predict':
+                self.send(200, snapshot.point(chart_id))
+            elif path.path == '/api/a/explain':
+                with self.server.explanation_slots:
+                    self.send(200, snapshot.explain(chart_id))
+            elif path.path == '/api/a/chart':
+                snapshot.point(chart_id)
+                self.send(200, (Path(snapshot.contract[chart_id]['input']) / 'chart.aff').read_bytes(), 'text/plain; charset=utf-8')
+            else:
+                self.send(404, dict(error='Unknown A endpoint'))
+            return
+        assets = {'/': 'index.html', '/index.html': 'index.html',
+                  '/formulas.html': 'formulas.html', '/a/app.mjs': 'app.mjs', '/a/style.css': 'style.css'}
+        if path.path in assets and self.command in ('GET', 'HEAD'):
+            name = assets[path.path]
+            types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
+            self.send(200, (ROOT / 'web/independent-a' / name).read_bytes(), types[Path(name).suffix], cache_control='public, max-age=0, must-revalidate')
+            return
+        if path.path == '/api/v1/health' and self.command in ('GET', 'HEAD'):
+            status, _, body = self.upstream_request('/api/v1/health', method='GET')
+            legacy = json.loads(body)
+            self.send(status, dict(status=legacy.get('status'), backend='independent-a+cpp17',
+                                   modelVersion=snapshot.model['modelVersion'],
+                                   featureVersion=snapshot.model['featureVersion'],
+                                   frozenCharts=len(snapshot.rows), legacyModelVersion=legacy.get('modelVersion')))
+            return
+        target = '/index.html' + ('?' + path.query if path.query else '') if path.path == '/legacy.html' else self.path
+        if path.path == '/legacy-formulas.html':
+            target = '/formulas.html'
+        body = self.body() if self.command in ('POST', 'PUT', 'DELETE') else None
+        status, headers, content = self.upstream_request(target, body)
+        if path.path == '/legacy.html' and status == 200:
+            banner = ('<div style="padding:12px;background:#fff3cb;color:#272318;text-align:center">'
+                      '原分析页：这里仍使用原模型。<a href="/">返回新模型 A</a></div>')
+            content = content.replace(b'<body>', ('<body>' + banner).encode(), 1)
+        self.send_response(status)
+        ignored = {'connection', 'content-length', 'transfer-encoding', 'server', 'date'}
+        for key, value in headers.items():
+            if key.lower() not in ignored:
+                self.send_header(key, value)
+        self.send_header('Content-Length', str(len(content)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(content)
+
+
+def serve(port=8796, snapshot=None, upstream=None):
+    child = None
+    if snapshot is None:
+        version = read(ROOT / 'models/active.json')['modelVersion']
+        selected = ROOT / 'models' / version
+        snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'], read(selected / 'model.json'))
+    else:
+        snapshot = Snapshot(snapshot)
+    server = None
+    try:
+        if upstream is None:
+            config = read(ROOT / 'config/frontend-a.json')
+            upstream = config['upstream']
+            command = [str(ROOT / a[2:]) if a.startswith('./') else a for a in config['legacyCommand']]
+            child = subprocess.Popen(command, cwd=ROOT)
+            for _ in range(100):
+                if child.poll() is not None:
+                    raise RuntimeError('Preserved backend exited during startup')
+                url = urlsplit(upstream)
+                try:
+                    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=1)
+                    connection.request('GET', '/api/v1/health')
+                    healthy = connection.getresponse().status == 200
+                    connection.close()
+                    if healthy:
+                        break
+                except OSError:
+                    pass
+                time.sleep(.1)
+            else:
+                raise RuntimeError('Preserved backend did not become healthy')
+        server = Server(('127.0.0.1', port), snapshot, upstream)
+
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, stop)
+        print(json.dumps(dict(event='ready', port=port, modelVersion=snapshot.model['modelVersion'],
+                              frozenCharts=len(snapshot.rows), pid=__import__('os').getpid()), ensure_ascii=False), flush=True)
+        server.serve_forever(poll_interval=.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if server:
+            server.server_close()
+        if child and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+    return 0
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Serve a frozen independent A snapshot with its original segment traces.')
+    parser.add_argument('--port', type=int, default=8796)
+    parser.add_argument('--snapshot', type=Path, help='Explicit frozen snapshot for staging; defaults to models/active.json.')
+    parser.add_argument('--upstream', help='Existing legacy HTTP backend; omit to start the preserved backend as an owned child.')
+    args = parser.parse_args()
+    sys.exit(serve(args.port, args.snapshot, args.upstream))

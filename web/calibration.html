@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>谱面校准 · Arcaea Analyzer</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="calibration.css"></head>
+<body>
+  <main class="calibration-main">
+    <nav class="calibration-nav"><a href="/">谱面分析</a><a href="/rankings.html">总榜单</a><a href="/docs/calibration-api.md">API说明</a></nav>
+    <h1>谱面校准</h1>
+    <p id="calibration-status" aria-live="polite">正在读取本轮问题…</p>
+    <p id="calibration-metrics"></p>
+    <p class="muted">每轮比较5张差距较大的谱面。不熟悉可以跳过，也可以只写文字说明。填写时自动保存草稿，点击底部“提交本轮反馈”后才进入校准。</p>
+    <div id="calibration-error" class="error" role="alert" hidden></div>
+    <p id="draft-status" class="muted" role="status"></p>
+    <form id="feedback-form"><div id="calibration-cases"></div><section class="calibration-question"><h2>补充问题或校准要求（可选）</h2><label for="question-text">可与本轮反馈一起提交；没有补充时留空即可。</label><textarea id="question-text" maxlength="4000" rows="3"></textarea></section><div class="calibration-actions"><button class="secondary" id="submit-feedback" type="submit">提交本轮反馈</button><button class="secondary" id="refresh-questions" type="button">加载最新一轮</button><button class="secondary" id="export-draft" type="button">导出草稿备份</button></div></form>
+    <p id="feedback-result" role="status" aria-live="polite"></p>
+    <details id="last-calibration" hidden><summary>上一轮处理结果（只读）</summary><div id="last-calibration-results" class="calibration-results-wrap"></div></details>
+    <section class="calibration-question"><h2>已记录的补充问题</h2><ul id="question-history"></ul></section>
+    <p class="muted">反馈会保留。提交后等待模型校准与重算，再进入下一轮；官方定数不会被反馈直接改写。</p>
+  </main>
+  <script type="module" src="calibration-page-v2.mjs"></script>
+</body></html>

@@ -1,0 +1,176 @@
+{
+  "format": "design-rules/2",
+  "group": "techniques",
+  "prefix": "T",
+  "policy": "legality-and-stability-are-separate",
+  "margin": {
+    "spatialRadiusFraction": 0.1,
+    "phaseMs": 20,
+    "method": "six finite perturbations of path and actual contact presence"
+  },
+  "allowedFamilies": [
+    "ordinary-two-index",
+    "necessary-extra-fingers",
+    "continuous-shared-contact",
+    "source-centre-following",
+    "robust-stationary-shortcut",
+    "registered-color-exchange",
+    "ordinary-contiguous-color-control",
+    "necessary-discrete-press-with-incidental-continuous-hit",
+    "robust-gray-release-ordered-reentry",
+    "actual-protected-owner-same-path-refresh",
+    "ergonomic-sustained-overlap",
+    "ergonomic-chord-alternation",
+    "ergonomic-fast-roll"
+  ],
+  "rules": [
+    {
+      "id": "T001",
+      "level": "hard",
+      "name": "Declared discrete technique",
+      "detector": "Do not reduce a simultaneous discrete packet to an unregistered millisecond one-finger roll.",
+      "witnesses": [
+        "rolled-chord"
+      ]
+    },
+    {
+      "id": "T002",
+      "level": "risk",
+      "name": "Absolute execution margin",
+      "detector": "Recompute continuous hit witnesses under perturbation; check discrete down timing directly. Ordinary difficult actions retain their precision risk.",
+      "witnesses": [
+        "absolute-margin",
+        "continuous-presence",
+        "intrinsic-precision"
+      ]
+    },
+    {
+      "id": "T003",
+      "level": "hard",
+      "name": "Stable simplification",
+      "detector": "Require stable concurrent shared/simplified control at each actual hit. Earlier shared prefixes do not turn later ordinary single-source suffixes into shortcuts. Broad-window partial sharing that relies on insufficient margin is unregistered. Ordinary following and intrinsically short windows retain their precision risk.",
+      "witnesses": [
+        "stable-sharing",
+        "edge-sharing",
+        "tail-only-incidental-hit",
+        "intrinsic-shared-following",
+        "sequential-unit-early-release",
+        "concurrent-arc-hold-tail-rescue"
+      ]
+    },
+    {
+      "id": "T004",
+      "level": "cost",
+      "name": "Execution effort",
+      "detector": "Report repeat, movement, extra-control and continuous-travel costs independently of legality.",
+      "witnesses": [
+        "free-hand-roll",
+        "forced-roll",
+        "burden-budget"
+      ]
+    },
+    {
+      "id": "T005",
+      "level": "policy",
+      "name": "Necessary additional fingers",
+      "detector": "Prefer a complete two-index witness. An extra episode needs a registered-family necessity certificate; failed search alone is unresolved.",
+      "witnesses": [
+        "two-index-witness",
+        "necessary-chord",
+        "optional-multi",
+        "uncertified-multi"
+      ]
+    },
+    {
+      "id": "T006",
+      "level": "acceptance",
+      "name": "Traceable technique explanation",
+      "detector": "Explain actual sources, hands, contacts, paths, timing and constraints. A complete native-reverified alternating counterexample may resolve exactly one three-event repetition; retain all remaining force and reference uncertainty.",
+      "witnesses": [
+        "alternation",
+        "jack",
+        "arc-plus-discrete",
+        "ground-sky-alternation",
+        "forced-mixed-repeat",
+        "transition",
+        "stable-alternating-counterexample"
+      ]
+    }
+  ],
+  "taxonomy": {
+    "method": "structured-techniques/1",
+    "packetMs": 2,
+    "runBreakMs": 1000,
+    "maximumRunMs": 8000,
+    "minimumAlternationDowns": 4,
+    "minimumRepetitionDowns": 3,
+    "stationaryTargetTolerance": 0.025,
+    "forceEvidence": "Within the registered two-index contiguous-color family, require a source-derived no-release lock whose actual first/last hits share one index episode; every discrete Pure window must lie strictly inside its required span. Mere selected occupation gives no force certificate.",
+    "alternativeEvidence": "Only a native-reverified full-Source nine-phase alternating counterexample for the exact complete maximal three-event motif can establish that selected repetition is avoidable. The parent execution stays selected; partial or claimed evidence never resolves necessity.",
+    "comparisonEvidenceRevision": "whole-maximal-hand-runs/1",
+    "maximumRunMsScope": "Presentation chunks only; full comparison segments and native counterexample eligibility do not break at this duration."
+  },
+  "necessity": {
+    "method": "source-bound-and-actual-episode/1",
+    "searchOrder": [
+      "two-index",
+      "certified-extra-sources",
+      "unadmitted-diagnostic"
+    ],
+    "proofScopes": [
+      "registered-no-roll-family",
+      "registered-contiguous-color-family"
+    ],
+    "ordinaryContiguousColorControl": "One physical episode carries the connected color obligation until proximity release or completion; continuous detours and stable sharing remain allowed. Stored end-protection color-swap tricks and repeated lift/reacquisition are outside this family.",
+    "noReleaseProof": "Conservative monotone-coordinate rectangle lower bounds across every relevant different-color pair, including noinput auxiliary geometry. An inconclusive bound grants no certificate.",
+    "unmodeled": [
+      "hold-only-locks",
+      "general-continuous-routing"
+    ],
+    "failureOfSearchIsProof": false
+  },
+  "implementationRevision": "whole-comparison-method-and-control-composition/1",
+  "featureAdmission": "Direct demands extraction independently recomputes source replay, finger admission and dye order, ignoring claimed reports and policies. Reject unadmitted extra fingers and ambiguous dye acquisition even when nominal game replay is valid.",
+  "necessaryPress": {
+    "maximumEpisodeMs": 8,
+    "path": "stationary",
+    "admission": "A certified necessary discrete down may incidentally satisfy continuous judgments during its short stationary contact. Preserve every score hit and replay all shared-control margins; this does not authorize an extended controller or unrelated movement."
+  },
+  "dualTrackMultiFinger": {
+    "necessary": "Existing mathematical lower bounds unchanged",
+    "ergonomic": "Source geometry/timing physical-cost preference; never a global two-index impossibility claim",
+    "extraPriority": [
+      "L.thumb",
+      "R.thumb",
+      "L.middle",
+      "R.middle",
+      "L.ring",
+      "R.ring"
+    ],
+    "tracks": {
+      "0": "necessary: unchanged mathematical lower bounds",
+      "1": "ergonomic-concurrent-occupancy: sustained overlap, continuous plus discrete, same-color same-contact carrier closure",
+      "2": "ergonomic-temporal-contention: chord alternation and fast roll"
+    },
+    "carrierClosure": "Only the already certified same physical contact may continue along connected same-color Source successors, with uninterrupted replayed owner; no unrelated episodes or discrete downs"
+  },
+  "ergonomicFastRoll": {
+    "maximumGapMs": 70,
+    "jackDistance": 0.4,
+    "crossoverSeparation": 0.35,
+    "crossoverJump": 1.25,
+    "crossoverWindowMs": 140,
+    "maximumWithinHandSpan": 1.0,
+    "maximumCostRatio": 0.6,
+    "semantics": "Maximal discrete singleton runs; optimal two-index assignment must incur a jack or true crossover redline. Same-hand thumb/index roll must remove redlines and reduce local cost at least 40% including auxiliary overhead; full replay and phase admission remain mandatory. A redline-free two-index assignment vetoes certification even if its cost exceeds the unconstrained optimum."
+  },
+  "ergonomicOccupancyRefinement": {
+    "basis": "ergonomic",
+    "packetMs": 25,
+    "nominalOnsetAllowanceMs": 2,
+    "support": "real-judgment non-auxiliary Arc/Hold spans firstDown+25ms; merge Arc colors; spatially separate controls",
+    "trigger": "(C>=1 && D>=2 && C+D>2) || (C>=2 && D>=1)",
+    "extraBeyondTwo": "min(3,C+D-2)",
+    "admission": "actual consumption, concurrent quota, owner and successor closure remain mandatory"
+  }
+}

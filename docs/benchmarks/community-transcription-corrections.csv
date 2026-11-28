@@ -1,0 +1,24 @@
+source_image,source_row,column_index,source_column,ocr_text,transcribed_text,reason
+docs/10low.PNG,18,5,未获取,55.75%%,55.75%,remove duplicate percent sign or OCR whitespace
+docs/10low.PNG,22,17,0.5,17,1.7,visual correction
+docs/10low.PNG,25,9,-0.3,冏1,1,visual correction
+docs/10low.PNG,43,5,未获取,42.05%%,42.05%,remove duplicate percent sign or OCR whitespace
+docs/10low.PNG,45,5,未获取,50. 14%,50.14%,remove duplicate percent sign or OCR whitespace
+docs/10low.PNG,46,16,0.4,　19,19,remove duplicate percent sign or OCR whitespace
+docs/10low.PNG,51,5,未获取,11. 92%,11.92%,remove duplicate percent sign or OCR whitespace
+docs/10high.PNG,17,9,-0.3,∞,8,visual correction
+docs/10high.PNG,19,14,0.2, 81,81,remove duplicate percent sign or OCR whitespace
+docs/10high.PNG,27,14,0.2, 5,5,remove duplicate percent sign or OCR whitespace
+docs/10high.PNG,31,14,0.2, 4,4,remove duplicate percent sign or OCR whitespace
+docs/10high.PNG,49,5,未获取,44.25%%,44.25%,remove duplicate percent sign or OCR whitespace
+docs/10high.PNG,56,9,-0.3,　10,10,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,1,5,未获取,8.49%%,8.49%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,9,6,票数,111,1111,visual correction
+docs/11.PNG,10,5,未获取,11. 10%,11.10%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,17,5,未获取,11. 02%,11.02%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,31,5,未获取,26. 49%,26.49%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,44,14,0.2, 17 ,17,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,46,5,未获取,35. 16%,35.16%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,51,5,未获取,6.394h,6.39%,visual correction
+docs/11.PNG,52,5,未获取,11. 10%,11.10%,remove duplicate percent sign or OCR whitespace
+docs/11.PNG,57,6,票数,111,1111,visual correction

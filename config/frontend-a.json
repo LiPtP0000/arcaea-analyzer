@@ -1,0 +1,14 @@
+{
+  "format": "independent-a-frontend/1",
+  "upstream": "http://127.0.0.1:18796",
+  "legacyCommand": [
+    "./runs/a-frontend-deploy-20261126/legacy-backend",
+    "serve",
+    "--root",
+    "./runtime/candidate-preview/source",
+    "--state",
+    "./runtime/candidate-preview/state",
+    "--port",
+    "18796"
+  ]
+}

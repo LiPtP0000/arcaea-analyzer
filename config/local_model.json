@@ -1,0 +1,55 @@
+{
+  "format": "local-model-protocol/1",
+  "candidateVersion": "m-0.42-candidate",
+  "references": {
+    "burst": 8,
+    "endurance": 1,
+    "aim": 4,
+    "arc": 2,
+    "rhythm": 1,
+    "coordination": 2,
+    "multi": 2,
+    "reading": 2
+  },
+  "anchorsConfirmed": false,
+  "parametersStatus": "provisional-design-units",
+  "exponents": [
+    1,
+    4
+  ],
+  "taus": [
+    12,
+    30,
+    60
+  ],
+  "ridges": [
+    0.001,
+    0.01,
+    0.1
+  ],
+  "outerFolds": 5,
+  "innerFolds": 3,
+  "officialMAERatioMax": 1.02,
+  "bootstrapReplicates": 2000,
+  "tasks": {
+    "anchors": 16,
+    "development": 0,
+    "validation": 24,
+    "repeats": 4
+  },
+  "validationPerAxis": {
+    "burst": 2,
+    "endurance": 6,
+    "aim": 3,
+    "arc": 2,
+    "rhythm": 2,
+    "coordination": 2,
+    "multi": 3,
+    "reading": 4
+  },
+  "longGroup": "Top quartile of effective duration, fixed before candidate scores",
+  "humanRule": "Sixteen representative medium/high developer anchors, five-point suitability ratings; separate song-held validation opens only after machine criteria pass",
+  "releaseRule": "Actual improvements required; confidence intervals reported but need not exclude zero",
+  "scope": "High-score stable execution; official labels never change measurements or anchors",
+  "studyId": "local-aspect-pilot-compact"
+}

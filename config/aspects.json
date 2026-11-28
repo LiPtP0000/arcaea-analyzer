@@ -1,0 +1,24 @@
+{
+  "version": "objective-demands/1",
+  "status": "definitions-confirmed-measurements-pending",
+  "reference": "Two primary fingers; compare localized plausible multi-finger alternatives only when substantially beneficial. All eight aspects of a segment must use the same chosen plan.",
+  "scale": "Frozen anchors and raw physical measurements; adding charts must not change old display scores.",
+  "aspects": {
+    "burst": {"name": "瞬时爆发", "definition": "Short-duration action intensity combining execution rate and effective movement.", "exclude": "Do not pair movement from a slow approach with a later fast stationary sequence."},
+    "endurance": {"name": "耐力", "definition": "Extra execution difficulty caused by preceding work after accounting for recovery; distinguish normalized persistence from the absolute fatigue increment.", "exclude": "Length or density alone is insufficient. Compare the same local load with full history versus a reset state; preserve preceding work/rest context."},
+    "aim": {"name": "定位", "definition": "Spatial target acquisition given displacement, direction, target tolerance and available movement time.", "exclude": "A stationary alternating jack is not high aim merely because it is fast. Continuous Arc tracking belongs to arc."},
+    "arc": {"name": "Arc 控制", "definition": "Legal continuous-path tracking, corrective turning and tolerance.", "exclude": "Discrete reacquisition belongs to aim. Covering judgment requests alone does not prove contact-state legality."},
+    "rhythm": {"name": "复杂节奏", "definition": "Temporal beat structure, subdivisions and pattern variation.", "exclude": "Execution timing control belongs to coordination. Uniform tempo scaling alone does not increase structural complexity."},
+    "coordination": {"name": "手序协调", "definition": "Bimanual timing cooperation, task independence, role handover and mutual interference.", "include": ["Alternating-jack rate control", "Different concurrent hand rhythms", "Independently varying tracking and pressing tasks", "Verified role constraints and hand interference"], "exclude": "No generic ground/sky-switch bonus. Single-hand reuse alone is insufficient evidence. Single-hand repetition rate belongs to burst/endurance."},
+    "multi": {"name": "多指处理", "definition": "Additional-contact control burden under a mandatory or substantially cheaper plausible multi-finger plan.", "exclude": "Do not classify ordinary two-finger segments as multi-finger simply because extra fingers can be assigned.", "candidates": ["Mandatory additional contacts", "Fast repeated double chords", "Specific irregular interactions with a large verified benefit"]},
+    "reading": {"name": "读谱", "definition": "Visual identification and anticipation under frozen reference display conditions.", "include": ["Visible lead time", "Occlusion", "Scroll variation and inversion", "Layout discrimination"], "scrollPolicy": "user-confirmed-low-bpm-scroll/1"}
+  },
+  "hardRules": [
+    "A colored Arc cannot be arbitrarily left and reacquired without accounting for red/broken contact state.",
+    "Preserve confirmed short-Arc, eighth-note boundary and continuation-head rules.",
+    "A visually remaining tail with no further effective judgment must not automatically reserve a finger.",
+    "Unknown legality is unresolved, not proof of mandatory multi-finger play.",
+    "Chart titles are development references only and never runtime scoring branches.",
+    "Do not optimize eight-aspect meanings by forcing low correlation or backpropagating official constants."
+  ]
+}

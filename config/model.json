@@ -1,0 +1,97 @@
+{
+  "format": "calibrated-risk-protocol/1",
+  "scope": "Fixed high-score stable execution reference",
+  "factsVersion": "execution-risk-facts/4",
+  "formulaCalibration": {
+    "pairLoss": "bounded-ordinal",
+    "prototypeOrder": "Confirmed accepted high demand ranks above confirmed accepted medium demand; suitability ratings are not severity numbers",
+    "rankingTemperature": 0.08,
+    "tieTolerance": 0.08,
+    "tieScale": 0.2,
+    "priorPenalty": 0.002,
+    "globalPopulationMultiplier": 5,
+    "globalIterations": 15
+  },
+  "formulas": {
+    "burstThreshold": 3,
+    "burstExponent": 2,
+    "aimTimeExponent": 1,
+    "arcTurnWeight": 0.15,
+    "coordMotionWeight": 0.5,
+    "rhythmVariationWeight": 0.5,
+    "multiWeights": [
+      0.12,
+      0.8,
+      0.5
+    ],
+    "readingSVWeight": 1,
+    "readingArcWeight": 0.5,
+    "workReference": 12,
+    "workMovementWeight": 1,
+    "workArcWeight": 1,
+    "workConstraintWeight": 1,
+    "fatigueThreshold": 0.8,
+    "fatigueTauSeconds": 30,
+    "freshWindowSeconds": 3
+  },
+  "total": {
+    "riskAggregation": "sum",
+    "normalization": "log-unit",
+    "continuousRiskExposureBounds": [
+      0.25,
+      16
+    ],
+    "fitLoss": "squared",
+    "huberDelta": 0.2,
+    "densityRateReference": 4,
+    "densityOccupationWeight": 0.15,
+    "initialCompoundWeight": 0.25,
+    "compoundBounds": [
+      0,
+      0.5
+    ],
+    "initialRiskExponent": 2,
+    "riskExponentBounds": [
+      1,
+      8
+    ],
+    "axisWeightBounds": [
+      0.5,
+      2
+    ],
+    "enduranceWeightBounds": [
+      0.5,
+      1
+    ],
+    "mechanismExponentBounds": [
+      0.5,
+      2
+    ],
+    "weightShrinkage": [
+      0.001,
+      0.01,
+      0.1
+    ],
+    "calibration": "a*log1p(risk/b), a>0, b>0",
+    "fitMaxIterations": 700
+  },
+  "dataPolicy": {
+    "annotations": "Train explicit formula parameters; repeat pairs counted once",
+    "official": "Fit total conversion only, five song groups and three inner folds; 7.x interval [7,8]",
+    "community": "Diagnostic only; no fitting or hyperparameter selection",
+    "references": "Confirmed high clips, with nominated high-endurance whole charts; recompute and freeze with the selected model",
+    "gradePercentiles": [
+      95,
+      80,
+      60,
+      40,
+      20
+    ]
+  },
+  "limits": {
+    "supplementaryQuestions": 0,
+    "deadlineUTC": "2026-11-25T03:00:00Z"
+  },
+  "defaultFormulaCalibration": "config/risk-formulas.json",
+  "defaultTotalProtocol": "config/risk-total.json"
+}

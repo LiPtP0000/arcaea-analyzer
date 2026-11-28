@@ -1,0 +1,1157 @@
+{
+  "version": "aff-model-formulas/native-1",
+  "aspects": [
+    {
+      "id": "aim",
+      "title": "定位",
+      "equations": [
+        "A_i=\\frac{p_i}{\\Delta t_i}\\log_2\\!\\left(1+\\frac{d_i}{0.5}\\right)\\left[1+0.2\\left(\\ln\\frac{0.75}{\\max(0.05,v_i)}\\right)_+\\right]",
+        "X_{\\rm aim}=\\frac{\\sum_i q_iA_i}{0.1\\sum_i\\Delta t_i},\\quad\\sum_iq_i=0.1\\sum_i\\Delta t_i"
+      ],
+      "note": "d为合法同指路径、屏幕投影和判定容差后的有效位移，Δt为前次释放到下次到达的可用时间。按负荷从高到低分配q，取最难10%移动时间的平均；p为地面1、天键0.98、Arc 0.96。未解转移单独标记，不伪造成已知速度。"
+    },
+    {
+      "id": "endurance",
+      "title": "耐力",
+      "equations": [
+        "D_h(t)=r_h(t)+n_h(t)/t_{\\rm ref},\\quad t_{\\rm ref}=1\\,\\mathrm{s}",
+        "F_h(t+\\Delta)=e^{-\\Delta/\\tau}F_h(t)+D_h(t)(1-e^{-\\Delta/\\tau}),\\quad F_h(t_0)=0",
+        "X_{\\rm end}=\\max_{h,t}F_h(t)"
+      ],
+      "note": "r_h 是 2 秒窗内的每手接触动作率；n_h 是该步内已确认的持续占用手指数，同指重叠区间先合并。1 秒参考值仅用于统一单位。步长 250ms，末步按实际时长。时间常数由训练子集内的验证选择。镜像平均后的负荷用于评分，逐段证据仍按原方向显示。"
+    },
+    {
+      "id": "arc",
+      "title": "Arc 控制",
+      "equations": [
+        "U=N_{\\rm short}+0.05(N_{\\rm strict\\ head}+N_{\\rm long})",
+        "\\begin{aligned}h&=1-e^{-U/100}\\\\X_{\\rm arc}&=\\left[M+0.35\\cdot2\\ln(1+T_{\\rm turn}/2)\\right]\\\\&\\quad\\cdot(1+0.15h)h\\end{aligned}",
+        "v_{\\rm arc,move}=M(1+0.15h)h,\\quad v_{\\rm arc,turn}=0.35\\cdot2\\ln(1+T_{\\rm turn}/2)(1+0.15h)h"
+      ],
+      "note": "M=√(平均移动需求×峰值移动需求)，转向强度采用同样的均值与峰值聚合。按原控制强度选择最难一只手，再作转向递减与数量饱和修正。普通蛇沿中心运动，只有已通过判定窗口验证的例外允许简化；少量宽松长蛇不直接获得满强度。 两个子项相加仍等于原Arc原始负荷；模型分别拟合其贡献。"
+    },
+    {
+      "id": "coordination",
+      "title": "协调",
+      "equations": [
+        "\\begin{aligned}X_{\\rm coord}={}&C_{\\rm cross}+0.65C_{\\rm triangle}+0.5C_{\\rm reach}\\\\&+0.55C_{\\rm layer}+0.8C_{\\rm async}\\\\&+0.8C_{\\rm motion}+C_{\\rm stable}\\end{aligned}",
+        "C_{\\rm event}=\\sqrt{\\overline{\\rho}\\,\\rho^{\\rm peak}_{4s}}",
+        "\\begin{aligned}C_{\\rm stable}={}&2\\max_r\\!\\left[(1-e^{-(n_r-8)/16})\\min(2,b_r/160)\\right]\\\\&\\cdot\\sqrt{1-e^{-\\sum_r(n_r-8)/80}}\\end{aligned}",
+        "v_{{\\rm coord},j}=\\omega_j C_j,\\quad v_{{\\rm coord},stable}=C_{\\rm stable}"
+      ],
+      "note": "分别衡量交叉、三角、出张、天地配置变化、双手节奏差、双手运动形状差和长交互稳定性。高速交叉实际节奏>120 BPM；稳定性交互需n>8、等效16分BPM≥130、间隔CV≤0.15。跨未解区间、辅助动作和同步双押不拼成长交互；Arc出张和运动异步另计持续暴露。 子项保留上述七项现有物理贡献，分别通过非负曲线，不把它们提前压成一个数。"
+    },
+    {
+      "id": "reading",
+      "title": "读谱",
+      "equations": [
+        "v_{\\rm base}=\\begin{cases}0.55,&B_{\\rm AFF}<100\\\\1,&B_{\\rm AFF}\\ge100\\end{cases},\\quad v_g(t)=v_{\\rm base}\\frac{B_g(t)}{B_{\\rm AFF}},\\quad B_{\\rm AFF}=\\arg\\max_B\\left|\\{t\\in[t_0,t_1]:B_0(t)=B\\}\\right|",
+        "X_{\\rm read}=A_{\\rm div}\\sum_{j\\in\\{\\rm slow,SV,occ\\}}\\frac{2(c_j/r_j)}{1+c_j/r_j}",
+        "c_{\\rm slow}=\\operatorname{mean}_i\\left(\\ln\\frac{0.75}{\\operatorname{median}_{[t_i-0.5,t_i]}|v_g(t)|}\\right)_+",
+        "A_{\\rm div}=1+0.25\\left(\\frac{\\log_2(1+N_{\\rm distinct}/50)}{2.449}-0.5\\right)_+",
+        "v_{{\\rm read},j}=A_{\\rm div}\\frac{2(c_j/r_j)}{1+c_j/r_j}"
+      ],
+      "note": "SV取判定前500ms的剩余时间预测偏差，并加2×后到先显对数/目标数；遮挡为被遮住且最后500ms内才露出的压力。三个参考量依次为0.0738、0.0753、0.0448。零速停顿归入SV，不当作无限慢速；配置合并镜像与重复。透视遮挡是数值近似，不是官方渲染。 慢速、变速、遮挡三项分别拟合，55%流速规则保留。 基准 BPM 取根组在可游玩区间 [t₀,t₁] 内持续最久的 BPM；配置去重的两拍网格以首个根组 timing 为原点。"
+    },
+    {
+      "id": "rhythm",
+      "title": "复杂节奏",
+      "equations": [
+        "\\begin{aligned}X_{\\rm rhythm}={}&0.35H+0.85H_{\\rm ctx}+0.5V_{\\rm unexp}\\\\&+2\\sqrt{\\bar u\\,\\overline u_{\\rm top\\ 20\\%}}(1-e^{-N_u/48})\\end{aligned}",
+        "u_i=\\min\\!\\left(1,\\frac{\\left(\\left|\\log_2\\frac{\\Delta b_i}{2^{\\operatorname{round}(\\log_2\\Delta b_i)}}\\right|-\\frac{2}{\\Delta t_i\\ln2}\\right)_+}{0.4}\\right)",
+        "v_{\\rm rhythm,pattern}=0.35H+0.85H_{\\rm ctx}+0.5V_{\\rm unexp},\\quad v_{\\rm rhythm,metrical}=X_{\\rm rhythm}-v_{\\rm rhythm,pattern}"
+      ],
+      "note": "Δb为拍长间隔，Δt单位为毫秒。H为间隔熵；Hctx使用最长8阶且至少4次支持的上下文；V为不可预测的间隔变化。重复不取消非均分击打的要求，2ms时间戳误差不额外加分。只使用AFF节奏参考，不能推断音频重音。 节奏型与非均分节奏分别拟合。"
+    },
+    {
+      "id": "burst",
+      "title": "瞬时爆发",
+      "equations": [
+        "w(b)=\\begin{cases}0,&b<200\\\\(b/225)^{4},&200\\le b<225\\\\1+0.35\\ln(b/225),&b\\ge225\\end{cases}",
+        "I_e=w(b_e)\\left[0.25+0.75\\log_2^2\\left(1+\\frac{d_e}{0.25}\\right)\\right],\\quad I_i=\\max_{e\\ni i}I_e",
+        "X_{\\rm burst}=\\frac{1+0.15(1-e^{-N/80})}{40}\\sum_{i\\in\\operatorname{Top}_{40}}I_i"
+      ],
+      "note": "b为实际同手等效16分速度，d为快间隔内已求解的有效位移；慢速入段大跳不计作短爆发位移。位移占基础强度75%，225处速度倍率1，以下惩罚、以上对数缓增。每个动作取同一条相邻快边的完整强度，不拼接两边的速度与位移。",
+      "speedCurve": [
+        {
+          "bpm": 150,
+          "weight": 0
+        },
+        {
+          "bpm": 155,
+          "weight": 0
+        },
+        {
+          "bpm": 160,
+          "weight": 0
+        },
+        {
+          "bpm": 165,
+          "weight": 0
+        },
+        {
+          "bpm": 170,
+          "weight": 0
+        },
+        {
+          "bpm": 175,
+          "weight": 0
+        },
+        {
+          "bpm": 180,
+          "weight": 0
+        },
+        {
+          "bpm": 185,
+          "weight": 0
+        },
+        {
+          "bpm": 190,
+          "weight": 0
+        },
+        {
+          "bpm": 195,
+          "weight": 0
+        },
+        {
+          "bpm": 200,
+          "weight": 0.624295076969974
+        },
+        {
+          "bpm": 205,
+          "weight": 0.6891049535131839
+        },
+        {
+          "bpm": 210,
+          "weight": 0.7588345679012346
+        },
+        {
+          "bpm": 215,
+          "weight": 0.8337268099375097
+        },
+        {
+          "bpm": 220,
+          "weight": 0.9140304221917389
+        },
+        {
+          "bpm": 225,
+          "weight": 1
+        },
+        {
+          "bpm": 230,
+          "weight": 1.0076926173515712
+        },
+        {
+          "bpm": 235,
+          "weight": 1.0152197891789085
+        },
+        {
+          "bpm": 240,
+          "weight": 1.02258848239815
+        },
+        {
+          "bpm": 245,
+          "weight": 1.0298052329191074
+        },
+        {
+          "bpm": 250,
+          "weight": 1.036876180480239
+        },
+        {
+          "bpm": 255,
+          "weight": 1.0438071000339022
+        },
+        {
+          "bpm": 260,
+          "weight": 1.0506034300838876
+        },
+        {
+          "bpm": 265,
+          "weight": 1.0572702983236308
+        },
+        {
+          "bpm": 270,
+          "weight": 1.0638125448778841
+        },
+        {
+          "bpm": 275,
+          "weight": 1.070234743411753
+        },
+        {
+          "bpm": 280,
+          "weight": 1.0765412203376903
+        },
+        {
+          "bpm": 285,
+          "weight": 1.0827360723224806
+        },
+        {
+          "bpm": 290,
+          "weight": 1.0888231822716348
+        },
+        {
+          "bpm": 295,
+          "weight": 1.0948062339473899
+        },
+        {
+          "bpm": 300,
+          "weight": 1.1006887253581232
+        },
+        {
+          "bpm": 305,
+          "weight": 1.106473981041047
+        },
+        {
+          "bpm": 310,
+          "weight": 1.1121651633461702
+        },
+        {
+          "bpm": 315,
+          "weight": 1.1177652828174245
+        },
+        {
+          "bpm": 320,
+          "weight": 1.1232772077562732
+        },
+        {
+          "bpm": 325,
+          "weight": 1.128703673043861
+        },
+        {
+          "bpm": 330,
+          "weight": 1.134047288289637
+        },
+        {
+          "bpm": 335,
+          "weight": 1.139310545367226
+        },
+        {
+          "bpm": 340,
+          "weight": 1.1444958253920254
+        },
+        {
+          "bpm": 345,
+          "weight": 1.1496054051894289
+        },
+        {
+          "bpm": 350,
+          "weight": 1.1546414632976638
+        },
+        {
+          "bpm": 355,
+          "weight": 1.1596060855448485
+        },
+        {
+          "bpm": 360,
+          "weight": 1.1645012702360074
+        },
+        {
+          "bpm": 365,
+          "weight": 1.1693289329823249
+        },
+        {
+          "bpm": 370,
+          "weight": 1.1740909112018474
+        },
+        {
+          "bpm": 375,
+          "weight": 1.1787889683180968
+        },
+        {
+          "bpm": 380,
+          "weight": 1.183424797680604
+        },
+        {
+          "bpm": 385,
+          "weight": 1.1880000262291774
+        },
+        {
+          "bpm": 390,
+          "weight": 1.1925162179217452
+        },
+        {
+          "bpm": 395,
+          "weight": 1.1969748769438455
+        },
+        {
+          "bpm": 400,
+          "weight": 1.2013774507162467
+        },
+        {
+          "bpm": 405,
+          "weight": 1.2057253327157418
+        },
+        {
+          "bpm": 410,
+          "weight": 1.2100198651228766
+        },
+        {
+          "bpm": 415,
+          "weight": 1.2142623413091973
+        },
+        {
+          "bpm": 420,
+          "weight": 1.2184540081755477
+        },
+        {
+          "bpm": 425,
+          "weight": 1.2225960683519987
+        },
+        {
+          "bpm": 430,
+          "weight": 1.2266896822691158
+        },
+        {
+          "bpm": 435,
+          "weight": 1.2307359701094924
+        },
+        {
+          "bpm": 440,
+          "weight": 1.2347360136477603
+        },
+        {
+          "bpm": 445,
+          "weight": 1.238690857986637
+        },
+        {
+          "bpm": 450,
+          "weight": 1.242601513195981
+        },
+        {
+          "bpm": 455,
+          "weight": 1.2464689558612856
+        },
+        {
+          "bpm": 460,
+          "weight": 1.2502941305475521
+        },
+        {
+          "bpm": 465,
+          "weight": 1.2540779511840277
+        },
+        {
+          "bpm": 470,
+          "weight": 1.2578213023748894
+        },
+        {
+          "bpm": 475,
+          "weight": 1.2615250406405774
+        },
+        {
+          "bpm": 480,
+          "weight": 1.2651899955941308
+        },
+        {
+          "bpm": 485,
+          "weight": 1.268816971056572
+        },
+        {
+          "bpm": 490,
+          "weight": 1.272406746115088
+        },
+        {
+          "bpm": 495,
+          "weight": 1.2759600761274945
+        },
+        {
+          "bpm": 500,
+          "weight": 1.27947769367622
+        },
+        {
+          "bpm": 505,
+          "weight": 1.282960309474829
+        },
+        {
+          "bpm": 510,
+          "weight": 1.2864086132298829
+        },
+        {
+          "bpm": 515,
+          "weight": 1.2898232744607605
+        },
+        {
+          "bpm": 520,
+          "weight": 1.2932049432798685
+        },
+        {
+          "bpm": 525,
+          "weight": 1.2965542511355213
+        },
+        {
+          "bpm": 530,
+          "weight": 1.2998718115196115
+        },
+        {
+          "bpm": 535,
+          "weight": 1.303158220642055
+        },
+        {
+          "bpm": 540,
+          "weight": 1.306414058073865
+        },
+        {
+          "bpm": 545,
+          "weight": 1.3096398873605883
+        },
+        {
+          "bpm": 550,
+          "weight": 1.3128362566077336
+        },
+        {
+          "bpm": 555,
+          "weight": 1.316003699039705
+        },
+        {
+          "bpm": 560,
+          "weight": 1.3191427335336712
+        },
+        {
+          "bpm": 565,
+          "weight": 1.3222538651297073
+        },
+        {
+          "bpm": 570,
+          "weight": 1.3253375855184615
+        },
+        {
+          "bpm": 575,
+          "weight": 1.3283943735075256
+        },
+        {
+          "bpm": 580,
+          "weight": 1.3314246954676157
+        },
+        {
+          "bpm": 585,
+          "weight": 1.3344290057596027
+        },
+        {
+          "bpm": 590,
+          "weight": 1.3374077471433707
+        },
+        {
+          "bpm": 595,
+          "weight": 1.3403613511694235
+        },
+        {
+          "bpm": 600,
+          "weight": 1.3432902385541041
+        }
+      ]
+    },
+    {
+      "id": "multi",
+      "title": "多指处理",
+      "equations": [
+        "G_t=\\overline{\\operatorname{Intersect}(\\mathcal B_t)},\\quad D_t=[G_t\\ \\mathrm{is\\ not\\ bipartite}]\\lor D_{\\rm anchored}(t)",
+        "X_{\\rm multi}=P_{\\rm onset}+H+C_{\\rm motion}+A_{\\rm anchored}",
+        "P_{\\rm onset}=\\max_t\\sum_{p\\in[t,t+1s)} e_p w_p,\\quad e_p=E(H_p\\cup F_p)-E(H_p),\\quad E(S)=\\max((|S|-2)_+,A(S))",
+        "H=\\sqrt{P E}\\sqrt{1+R/8}\\left[0.25+0.75\\min\\left(1,\\frac{\\int_{E(H(t))>0}v_{\\rm rms}(t)dt}{1}\\right)\\right]",
+        "\\begin{aligned}J(t)&=E(H(t))\\log_2(1+v_{\\rm rms}/0.5)(1+0.5I)(1+0.25\\min(1,s/0.5))\\\\C_{\\rm motion}&=\\frac1{2}\\int_{\\operatorname{Top}\\ 2s}J(t)dt\\end{aligned}",
+        "\\begin{aligned}a_i={}&\\log_2(1+\\mathrm{NPS}/4)\\\\&\\cdot[1+0.5\\log_2(1+r_i/0.25)+\\log_2(1+d_i/0.25)]\\\\&\\cdot[1+0.25\\log_2(1+v_{\\rm anchor}/0.5)]\\\\A_{\\rm anchored}={}&\\frac{1+0.15(1-e^{-N_a/80})}{40}\\sum_{i\\in\\operatorname{Top}_{40}}a_i\\end{aligned}",
+        "w_p=\\begin{cases}1,&\\operatorname{arcHead}(p)\\\\\\min(1,0.25+0.25[m_p+\\ell_p+h_p+q_p]),&\\mathrm{otherwise}\\end{cases}",
+        "\\ell_p=\\min(1,\\|c_p-c_{p-1}\\|/0.5),\\quad v_{\\rm rms}=\\sqrt{\\frac1n\\sum_i\\|\\mathbf v_i\\|^2}",
+        "I=\\max_{i,j:\\,h_i=h_j}\\frac{\\|\\mathbf v_i-\\mathbf v_j\\|}{\\|\\mathbf v_i\\|+\\|\\mathbf v_j\\|+0.1},\\qquad s=\\max_{i,j:\\,h_i=h_j}\\|\\mathbf p_i-\\mathbf p_j\\|",
+        "\\mathcal H(t)=\\{p:\\ |x_p-x_{\\rm lane}|\\le 0.25,\\ y_{\\rm AFF}(p)<0.4\\}",
+        "\\Delta_h=\\frac{|B_h|<255?30000:60000}{|B_h|F},\\quad R_j=[t_j,\\min(t_{\\rm end},t_j+2\\min(\\Delta_h,250))]"
+      ],
+      "note": "P/E/R为额外持续触点峰值、额外指秒和最长持续段；vrms统计所有正在保持的手指，以20ms采样，最难2秒不足部分补0。m/h/q分别表示混层、已有锚点、背景Arc运动，c为额外接触包的中心，首包布局变化为0；背景位移超过0.002即计运动。I为同手两触点的速度差比，s为同手出张。锚定工作量只在必需额外接触时计入：同手一指保持，另一指连续击打或移动；即使持续触点只有两个也可成立。NPS/位移只取同一锚点下20～400ms的相邻动作，每个动作取相邻边中最高的完整强度；r为工作手指与锚点距离，d为相邻工作位置距离。不把可选辅助当必需多指。 长条首次按下后，同横向轨道且AFF纵坐标严格小于0.4的已验证Arc触点，可在后续各判定窗口内接续长条；中间离开不自动变成独立持续占用。F为TimingPointDensityFactor；短于两个间隔的长条使用起点至中点的单窗口，长条按半拍（BPM≥255时一拍）生成count−1个请求。有合格触点的窗口不另占手指，未覆盖窗口保守保留独立占用；完全没有可共享触点时沿用原方案。原始长条头仍计一次按压，重新接续不制造新的长条头。起判保留2ms只是接触分配的数值占位；窗口沿用ArcCreate社区参考实现，不宣称等同官游逐帧规则。 多指计数先对实际输入需求复核，不以分配出的finger编号作为必需多指证据。地键与同横坐标天键可共享一次按压，不同位置的两个天键保持两次独立按压，即使判定框重叠。蛇身使用原始AFF轨迹和既有Arc矩形判定范围；长条身使用既有同轨道覆盖范围。把同时约束化成矩形不相交图，二分图表示可用两个触点覆盖。段首在真实首判窗口内最多推迟一个蛇头接入，另一个触点保留锚定；不把瞬时蛇头点锁直接算作第三指。零时长长条不产生额外按压。短暂颜色宽容不跨时间无限拼接：同一对非重合异色蛇下，至少4次天键以20ms至较小蛇判定间隔之间的间隔连续重按时保留点锁负荷。所有负荷子项、局部多指负荷和界面多指区间使用同一过滤结果。规则只读取AFF及接触计划，不读取曲名、ID、官方定数或人工标签；人工结果仅用于回归核对。空间范围沿用当前判定近似，不宣称是官游逐帧模拟。"
+    }
+  ],
+  "reference": {
+    "burst": 5.243314626082329,
+    "endurance": 45.29657182580261,
+    "aim": 10.145572352949571,
+    "arc": 4.753486592880214,
+    "rhythm": 4.24195330076289,
+    "coordination": 5.420179723203107,
+    "multi": 27.890533810282484,
+    "reading": 4.241729647383841,
+    "arc.movement": 3.7082731221859446,
+    "arc.turn": 1.3385153214874235,
+    "coordination.cross": 1.6150379625735187,
+    "coordination.triangle": 0.9222215660225095,
+    "coordination.reach": 1.3736490466650362,
+    "coordination.layers": 1.3975970262269122,
+    "coordination.rhythm": 0.7126030184453539,
+    "coordination.motion": 0.44957809802158827,
+    "coordination.stability": 2.3260513210095013,
+    "reading.slow": 2.0845558646130855,
+    "reading.sv": 1.853955253383433,
+    "reading.occlusion": 1.342055452204207,
+    "rhythm.pattern": 2.8042287110733297,
+    "rhythm.metrical": 1.9244719746054904,
+    "multi.onsets": 18,
+    "multi.holding": 9.870785543714339,
+    "multi.motion": 5.660724075362992,
+    "multi.anchored": 8.931454715510016
+  },
+  "coefficientRefit": {
+    "normalizationNote": "每个测量项只进入模型一次。新耐力的归一化参考值从每个训练子集确定，最终全量拟合后冻结；其余项沿用历史参考单位。需求指数 S 只作图表横轴，独立于最终估计和背景类别。",
+    "fittingNote": "使用歌曲分组的外层五折、内层三折，联合选择耐力时间常数和 L2 正则强度。7.x 标签按 [7,8] 区间训练，其他标签使用记录值。背景修正不参与官方定数拟合。"
+  },
+  "extractionSemantics": "invariant",
+  "extraction": {
+    "id": "extraction",
+    "title": "谱面预处理",
+    "equations": [
+      "t_0=\\min_{i\\in\\mathcal P}t_i,\\quad t_1=\\max_{i\\in\\mathcal P}\\max(t_i,e_i),\\quad \\mathcal P=\\{i:\\operatorname{playable}(i)\\}",
+      "x_k^*(\\mathcal A)=\\begin{cases}\\tfrac12[x_k(\\mathcal A)+x_k(\\mathcal M\\mathcal A)],&\\operatorname{lanes}(\\mathcal A)=4\\\\x_k(\\mathcal A),&\\operatorname{lanes}(\\mathcal A)=6\\end{cases}"
+    ],
+    "note": "计算前先做三步预处理。① 删除 noinput 组内的语句（玩家不需要击打）。② 同一时刻的音符按内容排序，timing 与显示指令保持组内原顺序；因此 AFF 语句顺序和等价的 timinggroup 拆分不改变结果。③ 所有时间从首个可游玩输入 t₀ 起算，开头空白或整体平移不改变结果。4k 谱（没有扩展轨道和 0/5 轨音符）再计算一次镜像谱：轨道 ℓ→5−ℓ、横坐标 x→1−x、蓝红 Arc 互换，八项数值取两次的平均；6k 谱直接使用原谱。分析页的逐段证据与接触计划按原谱方向显示。"
+  },
+  "report": {
+    "extraction": {
+      "why": "整谱一次提取，局部段保留接触、手序和前置状态；4k 两种镜像各自评分后取平均。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "normalization": {
+      "why": "各测量项的单位和量级差别很大（耐力最高约 45，交叉约 1.6）。取对数让大值的增量递减——负荷翻倍不等于难度翻倍；再除以参考值，让所有项落在约 0～1 的同一尺度上，后面的权重才能直接比较。",
+      "parameters": "新耐力 r 由每个训练子集的最大负荷确定，最终全量拟合后冻结；其余 r 保持历史单位。R 是需求指数的固定参考值，新耐力使用该模型冻结的参考。历史参考和特征开发已接触本库，不称为全新盲测。",
+      "training": "不参与训练，固定不变。"
+    },
+    "component-curves": {
+      "why": "每项贡献 = 非负斜率 × 归一化负荷，八项贡献直接相加，再加一个截距。斜率非负保证“任何一项更难，定数都不会下降”；加和形式让每张谱的定数都能逐项拆开，配比由测量结果决定，没有预设比例。",
+      "parameters": "1 个截距与所选测量项的非负斜率，由训练拟合得到；确切数量与数值从模型定义和参数表读取。",
+      "training": "数据为 728 张谱（552 首歌）的官方定数。损失为区间平方误差：8 以上与官方值比较，7.x 只要落在 [7, 8] 内即为零误差。先按歌曲分 5 折，在每折的训练歌曲内再分 3 折，从 {0, 10⁻⁴, 10⁻³, 10⁻², 0.1, 1} 中选 L2 正则强度；5 折选择的众数为 10⁻⁴。最后用这个强度在全部 728 张谱上拟合，用带非负约束的 L-BFGS-B 求解。"
+    },
+    "final-map": {
+      "why": "训练集中最低的谱是 7.x，低于 7 的预测没有数据支撑，因此记为 7。",
+      "parameters": "唯一的常数是下界 7。",
+      "training": "不参与训练。"
+    },
+    "sensitivity": {
+      "why": "回答“这张谱的定数主要由哪一项撑起”：把某一项的负荷同比例小幅增加，其余不变，看估计定数变化多少，再把八项的变化量归一化成占比。",
+      "parameters": "没有参数，直接由模型计算。",
+      "training": "不参与训练。占比描述的是模型如何使用各项测量，不代表玩家需要的能力比例。"
+    },
+    "aim": {
+      "why": "d 是相同选定手序下考虑目标容差后的有效位移；原地操作不产生定位负荷。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "endurance": {
+      "why": "reset 仅保留最近3秒。零做功时归零。状态差除以整谱最大单手做功率；恢复时状态回落。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "arc": {
+      "why": "仅使用验证过的连续接触路径，每20ms采样，不计离散定位。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "coordination": {
+      "why": "c 是经过手序校验的交叉、布局切换与单手复用事件；每手不足3个动作时不推断节律差异。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "reading": {
+      "why": "沿用参考显示条件和可见时间测量，取消无条件配置多样性底座。三个参考单位为待复核历史约定，不宣称已获人工验证。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "rhythm": {
+      "why": "四秒拍点窗内计算非二进制细分偏离和有至少4次支持的条件熵，去掉无条件谱面底座。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "burst": {
+      "why": "r 为每手接触动作率；v 为按参考位移换算的做功代理。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。"
+    },
+    "multi": {
+      "why": "加权额外按压、实际额外持续接触、独立运动和锚定动作均保留发生位置，先合并为一个轴。 多指计数先对实际输入需求复核，不以分配出的finger编号作为必需多指证据。地键与同横坐标天键可共享一次按压，不同位置的两个天键保持两次独立按压，即使判定框重叠。蛇身使用原始AFF轨迹和既有Arc矩形判定范围；长条身使用既有同轨道覆盖范围。把同时约束化成矩形不相交图，二分图表示可用两个触点覆盖。段首在真实首判窗口内最多推迟一个蛇头接入，另一个触点保留锚定；不把瞬时蛇头点锁直接算作第三指。零时长长条不产生额外按压。短暂颜色宽容不跨时间无限拼接：同一对非重合异色蛇下，至少4次天键以20ms至较小蛇判定间隔之间的间隔连续重按时保留点锁负荷。所有负荷子项、局部多指负荷和界面多指区间使用同一过滤结果。规则只读取AFF及接触计划，不读取曲名、ID、官方定数或人工标签；人工结果仅用于回归核对。空间范围沿用当前判定近似，不宣称是官游逐帧模拟。",
+      "parameters": "窗口、步长、位移和子项单位是明确的设计约定；config/local-model.json 中的参考值尚待人工锚点确认。",
+      "training": "官方定数仅拟合总分的非负轴级权重，不反向改写测量。新增开发题用于确认定义与尺度，保留题不参与开发。 无学习分类器或逐曲豁免。范围来自现有判定几何；4次连续动作是与连续速率一致的结构支持要求；时间界限取当前谱面的判定间隔。74张人工复核是本次开发验收集，不能当作未见谱面的独立验证。"
+    },
+    "environment": {
+      "why": "背景会影响实际辨识，但本轮没有对背景幅度的新人工标注。把它作为独立、可关闭的经验设置，分别展示修正前后结果，避免把官方标签误当作背景监督。",
+      "parameters": "光侧类默认系数 1.10，暗侧和未知为 1.00；可在 1.00～2.00 范围调整。默认值由本次开发需求约定，未经实证校准；不表示定数增加 10%。不模拟角色换背景或动态演出。",
+      "training": "官方定数训练与误差统计只使用修正前特征和估计。背景系数不由官方定数拟合，不把社区 benchmark 自动混入训练。"
+    }
+  },
+  "environment": {
+    "id": "environment",
+    "title": "背景读谱修正",
+    "equations": [
+      "v_j^{\\prime}=\\begin{cases}g_bv_j,&j\\in\\mathcal C_{\\rm read}\\\\v_j,&j\\notin\\mathcal C_{\\rm read}\\end{cases}",
+      "\\widehat c_0=f(\\mathbf v),\\quad\\widehat c=f(\\mathbf v^{\\prime}),\\quad\\Delta_b=\\widehat c-\\widehat c_0"
+    ],
+    "note": "原始侧别与读谱类别分别保存。光侧、Lephon、消色侧归为光侧类；暗侧、Dark Lephon 归为暗侧类。元数据冲突和缺失保留未知，可人工覆盖。仅修正读谱输入，不放大其他七项，也不改写基础 AFF 记录。"
+  },
+  "densitySeparationStudy": [
+    {
+      "id": "density-split",
+      "title": "显式密度与旧状态残差",
+      "equations": [
+        "D_i=T_i^{-1}\\int\\sum_h r_h(t)\\,dt,\\quad d_i=\\ln(1+D_i),\\quad s_i=\\ln(1+S_i)",
+        "(a,b)=\\arg\\min_{a,\\,b\\ge0}\\sum_{i\\in\\mathcal T}(s_i-a-bd_i)^2,\\quad R_i=s_i-a-bd_i",
+        "s_i=a+bd_i+R_i,\\quad R_i^+=\\max(0,R_i)"
+      ],
+      "note": "投影只用当前内／外层训练输入，不用官方标签。R是有正负的统计余量，R=0不是生理零点；R+是另一个控制，不能与完整残差混写。密度单列，保留密度＋旧状态、占用量和时长对照。"
+    },
+    {
+      "id": "sustained-remainder",
+      "title": "原始输入中的持续累积",
+      "equations": [
+        "u_h(t)=r_h(t)+n_h(t)/(1\\,\\mathrm{s}),\\quad F_h(t+\\Delta)=e^{-\\Delta/\\tau}F_h(t)+(1-e^{-\\Delta/\\tau})u_h(t)",
+        "E=\\max_{t\\in\\mathcal I,h\\,\\mathrm{active}}\\frac{[F_h(t)-F_h^{\\mathrm{fresh},3s}(t)]u_h(t)}{u_{\\mathrm{peak}}^2},\\quad\\mathcal I_{\\mathrm{human}}=[t_{\\mathrm{end}}-8s,t_{\\mathrm{end}}]"
+      ],
+      "note": "旧结构输入保留多指区域中的接触及已确认持续占用，和只计普通接触的控制分开；新轨迹不声称精确复现历史标量。整谱实验I为全部有效时刻，人工题只取最后8秒，状态仍从比较段开始累积。人工题也重置2秒接触窗，用原8个250ms窗口的计数差分恢复段内事件，防止引入未显示的前段接触；匹配密度用段内接触数／段长。3秒内无历史项；休息有衰减；全部输入u同比缩放时比值不变。原方向／镜像独立计算后取均值。人工比较固定30秒，12／60秒仅作敏感性检查；本轮不标定gamma。"
+    },
+    {
+      "id": "density-separated-axes",
+      "title": "逐轴重建，列数保持一致",
+      "equations": [
+        "A=\\tfrac12\\operatorname{Mean}(\\mathrm{ID}_i)+\\tfrac12\\operatorname{TailMean}_{10\\%}(\\mathrm{ID}_i)",
+        "V_k=\\frac{\\sum_t\\Delta t_{\\mathrm{active}}\\operatorname{Mean}_{i\\in(t-2s,t)}v_{ik}}{\\sum_t\\Delta t_{\\mathrm{active}}},\\quad k\\in\\{\\mathrm{slow},\\mathrm{sv},\\mathrm{occ}\\}",
+        "Q_1=\\operatorname{Mean}_{8s}(\\mathrm{irregularity}),\\quad Q_2=\\operatorname{Mean}_{8s}[H(g)+H(g_i\\mid g_{i-2},g_{i-1})]"
+      ],
+      "note": "定位使用每次转移的Fitts信息量，排除超过2秒的转移间隔，不再乘动作率；均值与尾均值固定各半，保持原拟合的一列。读谱三列沿用局部每音符压力和既有设计单位，改为有效时长均值，取消峰值及多样性底座。节奏只取真实离散音符的起点，排除noinput、2ms内去重，沿用已接受音乐节拍锚点；8秒窗、4秒步长，条件上下文至少3次，不把持续接触采样当音符。三轴分别从0.41修改，不混合优胜分支。"
+    }
+  ],
+  "controlledEnduranceStudy": [
+    {
+      "id": "counterfactual-endurance-control",
+      "title": "固定其它测量的耐力输入替换",
+      "equations": [
+        "e_{i,\\tau}=\\max_{t,h\\,\\mathrm{active}} E_h(t)P_h(t)/P_{\\mathrm{peak}}",
+        "z_{E,i}=\\ln(1+e_{i,\\tau})/\\ln(1+r_{E,\\tau})"
+      ],
+      "note": "旧耐力与反事实耐力只替换同一个输入列；其它测量、子项、参考单位和折内拟合流程保持一致。参考值由当前训练子集最大值确定；人工高锚点单位作为单独对照。"
+    },
+    {
+      "id": "controlled-global-additive",
+      "title": "同一凸拟合框架的交叉消融",
+      "equations": [
+        "L_i=b+\\sum_{j\\in\\mathcal J}\\beta_jz_{ij},\\quad\\beta_j\\ge0",
+        "\\min_{b,\\beta}\\;\\frac1n\\sum_i [L_i-\\operatorname{clip}(L_i,\\ell_i,u_i)]^2+\\lambda\\lVert\\beta\\rVert_2^2"
+      ],
+      "note": "保留工作基线的完整子项基底，按轴移除其全部直接评分列后重拟合。该加法控制用于隔离输入变化，不代表最终的局部疲劳交互；没有γ标定。"
+    },
+    {
+      "id": "conditional-endurance-value",
+      "title": "耐力与其它轴的条件增益",
+      "equations": [
+        "G=\\operatorname{MAE}(\\mathrm{without}\\ E)-\\operatorname{MAE}(\\mathrm{with}\\ E)",
+        "C_k=G_{\\mathrm{without}\\ k}-G_{\\mathrm{all}}"
+      ],
+      "note": "G为正表示耐力降低留出误差；C为正表示移除某轴后耐力更有增量预测价值，可能存在冗余，不作因果判定。时间常数与正则只在内层选择，所有实验分支均报告，不按外层赢家自动发布。"
+    }
+  ],
+  "local": {
+    "fittingImplementation": "拟合串行执行，使用与Python参考实现一致的原生批量评分和解析梯度；只缓存不依赖标签的编码，不改变损失、梯度约定、候选集合或优化预算。达到迭代上限的候选记为数值失败，不作为有效成绩。",
+    "anchorPolicy": "各轴采用人工认可的高需求参考来源。七项基础需求的参考数值在拟合前冻结；耐力按候选τ在同一确认锚点上重算，不按官方误差另挑尺度。补充轮引用原始提交与版本号；用户提名本身不等同片段评分，负评不能改记为通过。尺度归一化不能修复轴内排序错误。",
+    "extraction": {
+      "id": "extraction",
+      "title": "同一手序下的局部测量",
+      "equations": [
+        "\\Delta t=0.25\\,\\mathrm{s},\\quad W=2\\,\\mathrm{s}"
+      ],
+      "note": "整谱一次提取，局部段保留接触、手序和前置状态；4k 两种镜像各自评分后取平均。"
+    },
+    "aspects": [
+      {
+        "id": "burst",
+        "title": "瞬时爆发",
+        "equations": [
+          "x_{\\rm burst}=\\max_h r_h\\,[1+\\ln(1+v_L+v_R)]"
+        ],
+        "note": "r 为每手接触动作率；v 为按参考位移换算的做功代理。"
+      },
+      {
+        "id": "endurance",
+        "title": "耐力：前置积累的额外需求",
+        "equations": [
+          "F_h(t+\\Delta t)=e^{-\\Delta t/\\tau}F_h(t)+(1-e^{-\\Delta t/\\tau})P_h(t)",
+          "E_h(t)=\\frac{F_h(t)-F_h^{\\rm reset}(t)}{\\max_{h,u}P_h(u)}",
+          "x_{\\rm end}=\\max_{h,t}\\frac{P_h(t)E_h(t)}{\\max_{h,u}P_h(u)}"
+        ],
+        "note": "reset 仅保留最近3秒。零做功时归零。状态差除以整谱最大单手做功率；恢复时状态回落。"
+      },
+      {
+        "id": "aim",
+        "title": "定位：离散目标获取",
+        "equations": [
+          "x_{\\rm aim}=\\frac{1}{W}\\sum_{i\\in W}\\log_2(1+d_i/w_i)"
+        ],
+        "note": "d 是相同选定手序下考虑目标容差后的有效位移；原地操作不产生定位负荷。"
+      },
+      {
+        "id": "arc",
+        "title": "Arc控制：连续路径与转向",
+        "equations": [
+          "x_{\\rm arc}=\\frac{\\ell_W}{W}+0.1\\sum_{i\\in W}(1-\\cos\\theta_i)"
+        ],
+        "note": "仅使用验证过的连续接触路径，每20ms采样，不计离散定位。"
+      },
+      {
+        "id": "rhythm",
+        "title": "节奏：拍点偏离与不确定性",
+        "equations": [
+          "x_{\\rm rhythm}=\\overline{q}_{W_4}+H(g_i\\mid g_{i-2},g_{i-1})"
+        ],
+        "note": "四秒拍点窗内计算非二进制细分偏离和有至少4次支持的条件熵，去掉无条件谱面底座。"
+      },
+      {
+        "id": "coordination",
+        "title": "协调：手序干扰与左右节律差异",
+        "equations": [
+          "x_{\\rm coord}=\\frac{\\sum_{i\\in W}c_i}{W}+\\left|\\log_2\\frac{\\mu_L}{\\mu_R}\\right|+0.5|CV_L-CV_R|"
+        ],
+        "note": "c 是经过手序校验的交叉、布局切换与单手复用事件；每手不足3个动作时不推断节律差异。"
+      },
+      {
+        "id": "multi",
+        "title": "多指：额外接触与控制",
+        "equations": [
+          "G_t=\\overline{\\operatorname{Intersect}(\\mathcal B_t)},\\quad D_t=[G_t\\ \\mathrm{is\\ not\\ bipartite}]\\lor D_{\\rm anchored}(t)",
+          "x_{\\rm multi}=\\frac{S_W}{W}+\\frac{1}{W}\\int_W(n_{\\rm extra}+m)\\,dt+\\frac{A_W}{8}"
+        ],
+        "note": "加权额外按压、实际额外持续接触、独立运动和锚定动作均保留发生位置，先合并为一个轴。 多指计数先对实际输入需求复核，不以分配出的finger编号作为必需多指证据。地键与同横坐标天键可共享一次按压，不同位置的两个天键保持两次独立按压，即使判定框重叠。蛇身使用原始AFF轨迹和既有Arc矩形判定范围；长条身使用既有同轨道覆盖范围。把同时约束化成矩形不相交图，二分图表示可用两个触点覆盖。段首在真实首判窗口内最多推迟一个蛇头接入，另一个触点保留锚定；不把瞬时蛇头点锁直接算作第三指。零时长长条不产生额外按压。短暂颜色宽容不跨时间无限拼接：同一对非重合异色蛇下，至少4次天键以20ms至较小蛇判定间隔之间的间隔连续重按时保留点锁负荷。所有负荷子项、局部多指负荷和界面多指区间使用同一过滤结果。规则只读取AFF及接触计划，不读取曲名、ID、官方定数或人工标签；人工结果仅用于回归核对。空间范围沿用当前判定近似，不宣称是官游逐帧模拟。 局部有效时长包含实际发生必需多指按压或持续占用的帧；即使该帧没有常规双指动作，也不视为休息。"
+      },
+      {
+        "id": "reading",
+        "title": "读谱：慢速、变速与遮挡",
+        "equations": [
+          "x_{\\rm read}=\\frac{1}{N_W}\\sum_{i\\in W}\\left(\\frac{s_i}{0.0738}+\\frac{v_i}{0.0753}+\\frac{o_i}{0.0448}\\right)"
+        ],
+        "note": "沿用参考显示条件和可见时间测量，取消无条件配置多样性底座。三个参考单位为待复核历史约定，不宣称已获人工验证。"
+      }
+    ]
+  },
+  "multiDetection": {
+    "method": "judgement-contact-cover/1",
+    "note": "多指计数先对实际输入需求复核，不以分配出的finger编号作为必需多指证据。一次落指只能消费一个离散输入；同坐标天地键仍须分别落指。连续长条和蛇身可在通过全部判定回放的条件下共享触点。蛇身使用原始AFF轨迹和既有Arc矩形判定范围；长条身使用既有同轨道覆盖范围。把同时约束化成矩形不相交图，二分图表示可用两个触点覆盖。段首是否可推迟由联合接入与释放排程确定；一个完整有效的双触点回放直接排除必需多指。零时长长条不产生额外按压。短暂颜色宽容不跨时间无限拼接：同一对非重合异色蛇下，至少4次天键以20ms至较小蛇判定间隔之间的间隔连续重按时保留点锁负荷。所有负荷子项、局部多指负荷和界面多指区间使用同一过滤结果。规则只读取AFF及接触计划，不读取曲名、ID、官方定数或人工标签；本轮执行训练与检查不读取人工结果。空间范围沿用当前判定近似，不宣称是官游逐帧模拟。 物理手指按独立回放的ExecutionPlan明确名称区分，拇指与同手食指独立；默认辅助指偏好不构成必要多指证明，负荷系数保持不变，实际辅助接触计数按下述 E(S) 计算。 对超出当前五触点支持范围的六输入，保留全部实际输入的未验收诊断轨迹，容量错误与不支持状态不被数值代价抵消；注册手法族的局部下界与所选轨迹实际触点数分别导出，不宣称全局双指不可能。此项修正输入保留与质量说明，不改变负荷方程或系数。 执行计划中的辅助指实际负荷另行计入：令 A(S) 为活动 thumb/middle/ring 数，E(S)=max((|S|-2)+,A(S))；落指增量为 E(H∪F)-E(H)，持续负荷使用 E(H)。因此同手 thumb+index 双点交替有实际多指负荷，纯双 index 为零。这是实际执行统计，不是双指不可能的证据；独立 multi_geometry 的注册必要性下界仍单独说明。",
+    "training": "无学习分类器或逐曲豁免。范围来自现有判定几何；4次连续动作是与连续速率一致的结构支持要求；时间界限取当前谱面的判定间隔。74张人工复核是本次开发验收集，不能当作未见谱面的独立验证。"
+  },
+  "risk": {
+    "method": "calibrated-risk",
+    "extraction": "全部机制使用同一可行分手与接触计划。计真实离散按压和接触工作段的初次落指；连续Arc接续不重复记按压。动作率底座和爆发仅在当前有按压时计入。持续控制按秒积分；一个全局正系数只换算它的风险单位。做功率按所选模型声明的任务门控或连续两秒窗估计；没有任务时风险暴露为零，休息不增加风险，细分采样不增加暴露。4k原谱与镜像的风险取平均。 若模型声明基础任务成本，则按每单位真实执行机会计入基础项，独立于八项机制；密度的动作率和占用项仍显式保留。 若模型声明按任务分别累计，则按压、Arc控制、其它持续控制和定位转移分别计实际次数或时间，各任务只组合它涉及的机制；疲劳仍沿原始时间轴计算一次。 若模型只声明Arc按控制任务计价，则仅切断Arc代价对离散按压机会的额外计费，保留其它机制、总任务量与历史状态。 分手规划在占用、颜色和同时接触约束内搜索，重复击打代价为(0.13/max(0.035,同指按压间隔秒))²，与位移和交叉代价共同累计；长条头与点击均计入按压历史。平方响应是固定的凸执行代价，防止为省位移而制造高速同手连击，不读取官方定数或最终爆发得分。双手自由也不强制所有音符交替；仍保留真实占手和进出段路径。",
+    "units": "强度为该机制实际执行机会加权的均方根：定位按转移、弧线按控制秒数、爆发和节奏按真实按压，其余按相应任务。累计负担为局部强度乘统一暴露的积分。尺度从确认的高需求片段重算后冻结；原始零保留。",
+    "combination": "基础密度参考点的系数固定为1。机制换算保留自然零点和人工参考点；基础需求权重向1收缩，分项响应向共同形状和线性形状收缩。疲劳只作用于物理需求，节奏与读谱保持原值。",
+    "calibration": "官方定数只拟合总分换算，不回传修改各轴公式。耐力计入同一执行需求在疲劳状态下相对无疲劳基准增加的风险，非负换算与单调组合使各项难度增加时总分不下降。全谱执行风险使用同一个正参数对数映射；零风险对应零定数。7.x官方标签按[7,8]区间拟合。 若协议声明训练分档均值约束，约束仅用于每折8+点标签的训练歌曲，控制低估与高估的系统偏差；7.x仍保留区间，推理不按定数标签分档。",
+    "equivalents": "单项等效定数排除基础密度，八项使用相同风险幂和定数映射。耐力使用历史状态增加的风险。单项等效值不相加；基础密度在雷达外单列。贡献对账中，耐力等于最终定数减无疲劳基准定数，其余七项和基础项分配无疲劳基准定数。",
+    "sensitivity": "固定其他局部测量，解析计算同一比例改变该轴时的导数；耐力改变历史状态。零导数总和时占比未定义。需求指数来自AFF强度与冻结单位，不从预测定数反推。",
+    "parameters": "数值从所选模型读取。已有单项标注校准原始需求公式；接触分类、几何容差和接触合法性固定。耐力学习三种相对做功权重、做功响应尺度和恢复时间，按压单位与累积时间固定。冻结公式和人工参考单位后，官方定数拟合执行代价、疲劳交互、风险幂、持续控制单位和最终定数映射。固定参数不计入ML自由参数。多指独立控制可声明按同手同对指计算相对运动与速度，再按额外触点份额合并，避免跨手拼接速度和独立性。可对指定轴使用零点斜率有限、零点和参考点保持不变的单调响应，避免小负荷经低次幂变成背景代价；保留原有曲率参数，不增加数量。若模型声明逐轴响应范围，边界按该轴的人工单位约束；固定线性响应保留自然零值与强弱差异，不再自由压成近似有无。定位可声明只按目标类型计精度，缩放由投影距离和宽度体现；爆发可声明按同一连段的真实间隔数给予部分或完整支持。弧线可声明使用现有空间容差简化后的几何拐点，并以六组路径扰动损失比例表示跟踪精度，保留实际控制秒数和既有合法路径。 定位可采用中心间距与平滑容量比例，移动幅度和目标宽度分别表示距离与容差；同位置为零，增加可用时间只降低需求。多指可分别学习连续独立运动与锚定启用率的系数，既有姿势系数保持固定，不改变多指分类。",
+    "training": "已有成对标注校准公式的排序和平手，明确零需求另外约束零值，确认片段提供参考单位。重复换边题不重复计权。每项训练协议从所选模型读取：有界间隔损失在方向与间隔已满足后停止奖励继续拉开差距，对单个方向冲突的损失设上限；平手与零需求保留各自约束。官方定数只训练冻结公式之后的总分换算，验证按歌曲分组留出；社区标签在拟合完成后用于诊断。累计风险可按模型声明除以原始任务量的固定次幂，原始任务量不含学习的持续控制换算系数，休息不进入分母。"
+  },
+  "executionOptimization": {
+    "method": "full-path-fatigue-tail",
+    "status": "offline-candidate",
+    "pressure": "候选手法先重建完整接触路径，再用人工校准的机制公式与参考单位计算按压、定位、弧线、协调和额外接触的物理压力。疲劳沿同一候选的完整历史重算；不使用官方定数换算权重。读谱和节奏的原谱属性保留。",
+    "selection": "用户允许累计执行代价小幅增加以降低最难段压力。当前离线协议以最难部分真实执行机会的疲劳压力加权平均为主目标；接近同分时还要求累计疲劳负担下降，否则保持原计划。累计未疲劳负担增加受协议预算限制，单次未疲劳压力不得增加。参数从执行协议读取，尚未激活到默认模型。",
+    "safety": "必须保留输入覆盖与所需多指类别，不能新增未解转移身份、未知接触所有权、未验证路径或失败的空间／时间扰动见证。输入分手还检查持续占用和颜色约束，保留常用交替双押与交替连打类别。仅接受常用、有充分余量的抄近路及站桩，排除擦边与卡极限首尾。所有八项来自同一套最终执行计划。"
+  },
+  "jointExecution": {
+    "method": "joint-source-replay/2",
+    "semantics": {
+      "judgment": "judgment/2",
+      "execution": "execution/2",
+      "demands": "demands/2"
+    },
+    "note": "本轮离线需求只读取联合计划的真实手指、接入、释放和连续路径。J/E 逐判定检查硬约束，T 将普通低余量风险与不稳定简化分开。旧模型须保持原输入或重新校准，不能直接混用新判定与旧权重。 直接需求提取也独立复算指法准入与染色顺序，不信任外部提供的通过状态。",
+    "cost": "固定物理代价：接触启动、同指重复、同指高速横移连打耦合项（movingRepeatWeight·max(0, r−1)·max(0, d−movingRepeatDeadzone)，仅当同指间隔短于 repeatReferenceSeconds 且位移超过 deadzone 时生效；慢速转移与原地纵连均为 0，仅抑制交互中夹带的同指快速大位移硬抗）、转移位移、额外手指和沿时间分布的连续移动。参数来自 rules/execution.json，不从官方定数或人工标注学习。 候选实验增加入场时越过中线的单手伸手代价：k·max(0,s_h(x−x_mid))²，L/R 的 s_h 为 +1/−1，参数由 execution 规则明确给出；跨手仍合法，也不能据此启用多指。",
+    "selection": "在逐判定回放合格的有限束搜索候选内，保留累计代价不超过最小候选代价给定倍数的方案，再最小化每手两秒压力中最高十分之一的平均值。近似平局选累计代价较低者。 最终候选先比较判定失败、源问题和真实染色顺序歧义；未解决时只在有指法范围证据的候选中选取默认方案，完整保留未获准的诊断备选。",
+    "margin": "站桩及共享必须在 techniques 规定的位置半径比例和时间扰动下保留全部源判定。异色 Arc 按游戏平面距离小于200解除染色；AFF的横纵比例分别为850和450，分析器归一单位为850。接触框重叠本身不构成解除染色条件，辅助 noinput 蛇参与距离判断。 共享是否稳定由真实回放命中归属决定；大窗口中的尾端部分共享不能靠低余量自动获准，正常跟随和本来很短的判定窗口仍保留精度风险。 这里的共享指同时存在的控制需求；相邻连续单元按顺序跟随不因此被视为共享化简，普通提前释放的低余量保留为精度风险。",
+    "dye": {
+      "method": "chronological-global-dye/1",
+      "description": "One owner per color; oldest-touch acquisition; proximity clears matching colors globally; touch-up cooldown is bounded by 1000 ms and same-color source-group ends. Replay uses exact events and at most 1 ms steps while geometry is active. Geometry-free intervals may jump to the next exact event. Unknown separation grace and source/version ambiguities remain explicit for Arc-bearing sources; they are inapplicable to sources without Arcs.",
+      "search": "Colored candidates retain nominal unit tails and may bridge same-color gaps without a new down. Voluntary lifts with future same-color connected ticks need a released color or completed obligation; early release is independently replayed rather than universally forbidden."
+    },
+    "proposalRanking": "Partial plans use the same activation, repeat, transfer, extra-contact and encoded-path travel work as finalW. A finalized per-finger ledger plus active episodes reconciles the work; side/color priors only guide proposals. Distinct ownership/routes receive beam slots before phase duplicates at the same minimum unresolved count. Source event ordering is a strict canonical content order, independent of display IDs. Bounded prefix replay is an opt-in experimental heuristic, default disabled after the fixed two-chart regression; it never proves necessity.",
+    "fingerAdmission": {
+      "method": "source-bound-and-actual-episode/1",
+      "order": [
+        "two-index",
+        "certified-extra-sources",
+        "unadmitted-diagnostic"
+      ],
+      "proof": "Distinct no-roll downs and ordinary contiguous colored obligations with conservative no-proximity rectangle bounds. Proofs are scoped to registered families; search failure and high pressure do not certify extra fingers. Independent fresh-packet cores do not inherit unrelated Arc-family failures. Actual extra sources select applicable certificates; entry and applied-proof quotas remain explicit. Full source replay is still required for acceptance. A registered short stationary necessary press can incidentally hit continuous judgments without a second physical action; longer controllers still need their own source evidence.",
+      "limits": [
+        "hold-only-locks",
+        "general-continuous-routing",
+        "stored-protection-swap"
+      ],
+      "schemeA": "Track 0 保留严格必要性下界。Track 1 合并持续重叠、连续加离散并发占用及同色同接触 carrier 闭合；异色 Arc 即使框重叠仍独立，连续控制须有覆盖 Pure 窗口的有效判定义务，extra=min(3,K-2)。Track 2 保留 E2 交替双押及 E3 最优双 index 红线和含辅助开销40%降幅。门槛读取 execution.fingerPolicySchemeA；完整回放、账本、范围、并发配额和相位均须验收。"
+    },
+    "replayRepair": "Inside native search, bounded continuous-track stitching and suffix-path/role exchange are proposed from global dye failures. Every candidate replays all sources; preserve existing hits, forbid new structural errors/fragile hits and peak/ambiguity increases, then apply the existing physicalW/tail objective. Failure remains unresolved. Mid-episode reacquisition proposals preserve both original prefixes and opening downs; only the complete suffix paths and future roles exchange. 对真实无源空档中的旧色延续，保留原按下和前缀，尝试释放后重新接入；九组抬手/接入时间扰动必须保留全部新旧命中，不允许切断尚未结束的连续色组。 空档由真实可接触区间确认；特殊滚动下名义尾点不作为空档证明。",
+    "capacity": "Count complete intersecting finalized history plus active episodes. Preserve per-source certified extra quotas and actual discrete-to-continuous carry. Arc entry can precede nominal head by early-Lost plus phase margin; all actual consumption is independently checked. Carried paths use source-free time to transfer continuously between the last completed endpoint and next head; their actual encoded paths determine travel cost. 连续判定可按真实窗口分给释放前的接触和按键后的返回接触。Hold 不因整条物件被虚拟锁手；Arc 的中途释放只在已验证无色阶段提议，完整回放保留原按键和每个判定。",
+    "controlLocks": "Source-only first/last windows and no-proximity bounds define a mandatory span within the registered contiguous-color family. Actual endpoint hits must identify one index episode. A full discrete Pure window strictly inside an opposite-hand lock certifies forced repetition only within the two-index family. Candidate generation retains the source-proved connected owner; nominal unit completion alone cannot close a still-needed color episode. 必要多押同样检查完整 Pure 区间。早期曾无色的色组可用局部首尾判定窗口和全几何距离界证明后续占用；局部证据仅允许该按键增加必要手指，不授权整条蛇增加手指，也不绑定早期所有者。",
+    "roleOptimization": "在两根食指都空闲的边界重新优化左右手角色，首次全局手身份固定。实际重叠的接触和名义多押包保持为完整块，块内不换指；仅交换整块 L/R。路径、按下、颜色和判定逐项回放保持一致，公开 W 与尾部压力决定候选；未学习参数。 在原累计代价预算内，尾部压力近似相同时先选较少交叉的离散多押，再比较累计代价；最低代价束搜索后，最多尝试规则登记数量的完整空闲块翻转；尾部容差始终参照修整前的同一个值，不能逐次累加。交叉仍合法，连续忙碌块内部不换手，也不增加手指。",
+    "placement": "主搜索默认保留中心点；直接扩展触点的实验因丢失束搜索路线而被拒绝。最终方案只在真实无连续及辅助几何的独立短按上尝试框内两倍空间余量位置，保留原方案，按实际路径重新优化左右手。实际输入、命中、风险、染色时间线和接触峰值必须逐项一致。"
+  },
+  "independentA": {
+    "featureVersion": "independent-demand-timeline/6",
+    "method": "independent-offline-A",
+    "missing": "不可靠手序的原始需求保留null。先使用训练集中可观测中位数；手序轴的中位数若为0，则用训练观测分布的均值作为非零期望；没有可观测变化的轴显式停用，不把未知填成已知0。尺度用训练正值p90或训练歌曲的人工开发锚点。缺失指示器、B代价、质量数值和谱名不进入预测。期望贡献不是观测需求。",
+    "training": "社区定数为主目标；社区缺失时使用官方定数辅助项。按冻结歌曲关系分组。候选、消融、预处理均只在训练组重训，验证组用于选择，最终保留组只在锁定后打开一次。人工标注用于开发校准，不称为独立验证。 Part A结构改进预注册 3×2 网格：upperSlopeFloor∈{0.2,0.35,0.5}，knotQuantile∈{0.75,0.80}；510训练拟合、100验证选择。13轴endurance仅在验证MAE与Spearman均保持或改善时保留，118封存标签不读取。",
+    "demands": [
+      {
+        "id": "density",
+        "title": "密度",
+        "definition": "AFF新任务起点率：tap、sky、hold头以及无前驱的Arc头；它不等于固定手序中的实际落手次数。",
+        "unit": "Source task onsets/s",
+        "zero": "窗口中没有新Source任务起点",
+        "local": "2秒后向窗计数，起点包含tap、sky、hold和无前驱的Arc。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "与B实际动作率分开。拖入hold或接续Arc可能没有新down；当前仍是直接AFF任务率，不能解释成已验证的手指动作需求。",
+        "equations": [
+          "D(t)=N_{onset}([t-2,t))/2"
+        ]
+      },
+      {
+        "id": "occupation",
+        "title": "持续 Source 对象暴露",
+        "definition": "逐对象累加Arc和hold的覆盖时间，是当前Source暴露代理；不等于物理接触占用，也不是其下界。",
+        "unit": "covered Source objects",
+        "zero": "没有持续对象",
+        "local": "逐250ms计算对象覆盖时间之和除以步长。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "重叠对象可能由同一接触消费；此项尚未通过重复/重叠表示不变性检验。当前耐力驱动使用该代理，因此对应耐力公式仍需校准。",
+        "equations": [
+          "O(t)=\\sum_o |[t,t+\\Delta]\\cap[s_o,e_o]|/\\Delta"
+        ]
+      },
+      {
+        "id": "trajectory",
+        "title": "Arc编写中心轨迹",
+        "definition": "AFF编写的中心轨迹移动描述，独立于B；不是实际必要控制移动的下界。",
+        "unit": "log movement units",
+        "zero": "静止轨迹",
+        "local": "按原Arc曲线计算中心速度，屏幕坐标投影；每个活动Arc为log2(1+v/width)。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "判定容差内的中心移动可能不要求手指移动。它与固定手序的Arc控制分开报告，当前作为待验证的几何代理，不能声称已经量出了必要控制需求。",
+        "equations": [
+          "T(t)=\\sum_{o\\ active}\\log_2(1+v_o/w)"
+        ]
+      },
+      {
+        "id": "burst",
+        "title": "瞬时爆发",
+        "definition": "超过固定舒适动作率的同手短时动作要求。",
+        "unit": "excess starts/s",
+        "zero": "每手2秒窗接触起点率均不超过门槛",
+        "local": "按B接触起点分手统计，减burstRate并截正。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "它仍可能与密度相关，必须用控制样例和重训消融判断；不是额外的全谱忙碌度。",
+        "equations": [
+          "B(t)=\\max_h[r_h(t)-r_{burst}]_+"
+        ]
+      },
+      {
+        "id": "aim",
+        "title": "定位",
+        "definition": "每次同指接触之间的有效移动时间内，所需位移和目标精度。",
+        "unit": "bits/s per move",
+        "zero": "接触间位移为0",
+        "local": "Fitts型bits=log2(1+d/w)，除以前次释放至下次落手的时间；时间设设计下界；sky/Arc目标宽度另乘类型因子。",
+        "aggregation": "按移动机会取最高20%均值，至少8次移动证据；不按全谱动作总数加和。",
+        "boundary": "连续Arc轨迹不进入接触间aim；没有直接用密度乘定位；设计时间下界不是人体上限。",
+        "equations": [
+          "A_i=\\log_2(1+d_i/w_i)/\\max(t_{floor},t_{down,i}-t_{up,i-1})"
+        ]
+      },
+      {
+        "id": "arc",
+        "title": "Arc控制",
+        "definition": "实际Arc控制中的速度和法向加速度要求。",
+        "unit": "log control units",
+        "zero": "静止控制路径",
+        "local": "只在该接触确实消费Arc判定且位于Arc活动区间时计算；速度对目标宽度取log；法向加速度另加固定小系数。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "不算进入Arc之前的定位；不把双手轨迹差加进单手Arc；宽度及曲线近似仍是设计单位。",
+        "equations": [
+          "C_{arc}=\\log_2(1+v/w)+0.15\\log_2(1+a_{normal})"
+        ]
+      },
+      {
+        "id": "rhythm",
+        "title": "复杂节奏",
+        "definition": "拍长间隔的条件不可预测性与非二分音型要求。",
+        "unit": "bits plus metrical deviation",
+        "zero": "等间隔二分节奏",
+        "local": "AFF-only音乐拍长参考过滤纯视觉BPM变化。最近32个间隔按每octave 12格分箱；采用最长8阶且至少4次支持的上下文。保留非二分音型偏差，2ms时间戳误差不计额外要求。长休止重置词段。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "动作率不直接进入公式；重复异型音值仍有节拍要求；不是音频重音分析。",
+        "equations": [
+          "R=\\min(1,n/16)mean(H(q_i\\mid q_{i-k:i-1}))+mean(u_i)",
+          "k=\\max\\{k\\le8: support(context_k)\\ge4\\}",
+          "u_i=\\min(1,[|\\log_2 b_i-round(\\log_2 b_i)|-2/(\\Delta t_i\\ln2)]_+/0.4)"
+        ]
+      },
+      {
+        "id": "reading",
+        "title": "读谱",
+        "definition": "AFF实际滚动与投影可见性造成的额外识别时间要求。",
+        "unit": "dimensionless presentation proxy",
+        "zero": "正常恒速且最后500ms有充分清晰可见时间，无滚速预测误差，且蓝左红右无颜色侧冲突",
+        "local": "每窗 slow 与最后清晰提前量损失取目标均值，SV 误差取 RMS；叠加 playable 蓝红 Arc 的颜色侧冲突时间均值。冲突 C=max(0,maxBlueX-0.5,0.5-minRedX,maxBlueX-minRedX)，缺失颜色忽略对应项。25ms 物理时间采样，保留小数12位，权重均为1；标准侧精确为零。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "只从AFF和呈现计算，不读B。遮挡通过丢失的最后清晰时间计入，早期遮挡不会再重复加一次；仍是投影近似，不是官方渲染，特殊提示黑线等语义未完整建模。",
+        "equations": [
+          "C(t)=\\max(0,x_B^{max}-.5,.5-x_R^{min},x_B^{max}-x_R^{min})",
+          "V(t)=mean_i(slow_i+[1-T_{clear,i}/500]_+)+\\sqrt{mean_i(SVerror_i^2)}+mean_{time}(C)"
+        ]
+      },
+      {
+        "id": "coordination",
+        "title": "协调",
+        "definition": "双手交叉关系、交叉关系改变与共同活动时的相对运动要求。",
+        "unit": "dimensionless joint dependency",
+        "zero": "没有双手依赖，且没有交叉或相对运动要求",
+        "local": "持续段门控双手活动，计算交叉距离和归一化相对运动；离散输入在实际输入时刻补测交叉及转换，避免250ms中点漏采。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "不累加左右手各自的速度；当前未覆盖所有衔接与节奏依赖，不能称为完整协调真值。",
+        "equations": [
+          "C=I_{both}(cross+0.5\\,relative\\_motion)+event\\_cross\\_transition"
+        ]
+      },
+      {
+        "id": "multi_required",
+        "title": "必要多指",
+        "definition": "保留固定B快照中从Source几何产生的必要额外手指证明。",
+        "unit": "certified extra contacts",
+        "zero": "没有已证明的必要额外接触；不是证明不存在多指需求",
+        "local": "只读取fingerPolicy.certificates，不用求解失败数或B代价。稀疏零长度证书保留一个采样步，不漏掉瞬间五指。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "该项是已证明需求下界，手序不可靠仍保留。证书不存在不等于两指可解。",
+        "equations": [
+          "M_{required}(t)=\\max_{certificate\\ active}(n_{min}-2)_+"
+        ]
+      },
+      {
+        "id": "multi",
+        "title": "多指强度增量",
+        "definition": "必要多指事件中，已知手序造成的同手跨度、相对运动、精度和进出衔接。",
+        "unit": "extra-contact control units",
+        "zero": "无必要多指证书，或额外接触没有附加强度",
+        "local": "在证书实际时段取接触，而非仅采250ms中点；同手接触对量跨度/速度差，加入实际目标类型宽度与进出接触暴露。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "必要数量基线已由multi_required进入，强度增量不再重复加固定1。整谱不可靠时，仅当全部已知证书时段已有完整命中、额外手指已获证书准入且附近2秒内无固定回放错误/歧义/风险，才补入这部分已证明需求；其他手序项仍为null，部分可用片段只作诊断。",
+        "equations": [
+          "M_{extra}=e[\\log_2(1+span/w)+\\log_2(1+relative\\_v)+precision+transition]"
+        ]
+      },
+      {
+        "id": "endurance",
+        "title": "耐力交互",
+        "definition": "相同困难片段在有前序历史与局部冷启动时，累积负担造成的额外要求。",
+        "unit": "local physical challenge increment",
+        "zero": "没有局部困难、没有超过freshSeconds的前序负担、或充分恢复后趋近0",
+        "local": "以动作率和持续占用驱动饱和状态，负荷时长tauLoad、恢复tauRecovery；对每个端点按同一最近3秒驱动从0重算，再用状态差乘该段物理难度。",
+        "aggregation": "全谱取最高20%时长的均值，至少要求4秒证据；没有单点最大值项。局部值和AFF原始时间均保存。",
+        "boundary": "认知项不乘疲劳；不是全谱固定时长奖励，也不是状态峰值代替忙碌度。该交互强度的单位仍依赖所声明物理挑战定义。",
+        "equations": [
+          "\\dot S=(u-S)/\\tau,\\quad u=P/(r+P)",
+          "E(t)=[S_{history}(t)-S_{cold,recent}(t)]_+L_{physical}(t)"
+        ]
+      },
+      {
+        "id": "multi_geometry",
+        "title": "注册多指任务的几何下界",
+        "definition": "注册家族与冻结手指配置下的任务空间范围和额外精度下界。",
+        "unit": "dimensionless geometry/precision bits",
+        "zero": "该注册家族的几何下界为0，不代表实际多指需求已观测为0",
+        "local": "对最多五个必要任务枚举两个抽象手组，使用Source接受区包络。",
+        "aggregation": "沿用冻结时间支撑与尾均值，不把包覆盖宽度解释为实际占用。",
+        "boundary": "不读取B实际分指或风险，不替代缺失的实际multi特征。",
+        "equations": []
+      }
+    ],
+    "localEvidence": {
+      "method": "fixed-replay-local-support/1",
+      "definition": "在固定B回放上测量局部需求，不运行或更改B。",
+      "scope": "Source判定ID与命中逐项对账；保存的错误与歧义、未准入额外手指及畸形路径在前后2秒内保持未知。普通精度风险单列，不当作漏判或难度输入。",
+      "zero": "只有已知、完整覆盖的片段才允许为0；未知片段保持null。耐力还要求此前全部历史可用。",
+      "aggregation": "人工固定片段须全部局部支持；未知不进均值，不补0，不把局部可测片段称为整谱或最优手序通过。"
+    },
+    "combinerVariants": {
+      "spline": "Nonnegative slopes below/above one frozen training reference unit.",
+      "convexSpline": "Nonnegative base slope plus nonnegative upper hinge, so upper log-unit slope cannot shrink below the base slope.",
+      "endpointConstraints": "Training-only target-band mean bias bounds, read from the explicit candidate; no label-dependent inference branch."
+    },
+    "unresolvedSemantics": [
+      "Source onset rate is not actual press rate",
+      "Object coverage and authored-centre trajectory are descriptive proxies, not physical lower bounds",
+      "Further formula acceptance needs representation invariance and Source tolerance-aware required-motion evidence"
+    ],
+    "supportedFeatureVersions": [
+      "independent-demand-timeline/6",
+      "independent-demand-timeline/7",
+      "independent-demand-timeline/8",
+      "independent-demand-timeline/9",
+      "independent-demand-timeline/10",
+      "independent-demand-timeline/11",
+      "independent-demand-timeline/12",
+      "independent-demand-timeline/13",
+      "independent-demand-timeline/14",
+      "independent-demand-timeline/15"
+    ],
+    "residualCombination": "固定基底残差组合保留所有旧轴的尺度与系数。新几何为零时预测与基底完全一致；单斜率版本约束上下段系数相等。端点约束、非负性和训练数据范围不变。",
+    "explainability": {
+      "index": "S = arithmetic mean of log1p(x_k)/log1p(r_k) over model AFF-direct axes only. No labels, hand expectations or final estimate. Unknown direct input makes S null.",
+      "sensitivity": "m_k = partial c_hat / partial z_k, holding other normalized coordinates fixed; right derivative at knots, equal-maximum subgradient for specialist ties. This is not the total derivative through conditional missing-feature expectations.",
+      "share": "p_k = m_k / sum(m); all shares are null when sum(m) = 0. Group means include only defined shares and report their count.",
+      "accounting": "Intercept + observedDemandContributionSum + imputedPopulationContributionSum = estimate. Raw missing physical features remain null.",
+      "training": "Optional nonnegative linear AFF-conditioned raw feature expectation is fitted to observed training features only; no labels, quality, or missingness indicators. Optional 7.x auxiliary target uses squared distance to [7,8]. Spline nodes may use a training raw quantile independent of anchor units; floor alpha is declared in the model, never inferred from scores."
+    }
+  },
+  "independentAimWitness": {
+    "method": "source-required-aim-witness/1",
+    "definition": "在固定B接触中，以前次实际释放点到本次首个Source消费所需接受区的最近距离衡量必要位移；同时消费多个Source时取接受区交集。",
+    "boundary": "接受区来自已固定的judgment/2标准几何；移动Arc在原始区间之外的滚速位置未实现时保持未知。此算子不更改判定规则、不求解B。",
+    "zero": "已位于目标接受区时必要位移为0；纯竖直落入地面区虽没有有限竖直精度要求，仍有位移负担，不能仅用Fitts精度项记为0。",
+    "aggregation": "按移动机会取最高20%，至少8次证据。到落手和到首判消费的可用时间作为两个分开的实验。",
+    "status": "开发试验，尚未合入总分候选。仅精度变体被竖直位移构造样例否决；首判时间变体还须与Arc进段/控制边界一致。"
+  },
+  "independentCoordinationWitness": {
+    "method": "fixed-path-coordination-geometry/1",
+    "definition": "固定B路径的单因素几何检查：落指事件使用另一只手当时的插值位置，已释放但仍在原近邻窗内的接触用末端位置。单位为归一化屏幕坐标；无交叉及交叉变化时事件项为0。局部与全谱仍沿用有支持的时间尾均值，未知保持null。",
+    "boundary": "不改变连续速度项、历史交叉状态、事件排序、B和可靠性掩码；仅修正已知坐标的读取时刻。",
+    "status": "几何修正不能代表协调需求有效：独立双手相向速度仍产生正值，休息后交叉状态仍未重置。暂不替换总分模型。"
+  },
+  "independentBurstWitness": {
+    "method": "source-press-supported-cadence/1",
+    "definition": "爆发表示单手连续快速新按下的超额频率，单位activations/s；单个动作或频率不超过门槛时为0。每个动作取包含它的连续短串中最大受支持值，短串的速率与支持数量来自同一段。全谱主版本取按下动作最高20%的均值，至少8个动作支持。参数均从候选公式覆盖读取。",
+    "variants": {
+      "contact-supported-time": "诊断1：保持所有接触起点，局部连续短串替换2秒动作率；仍按时间尾均值聚合。",
+      "contact-supported-opportunity": "诊断2：保持接触起点和局部值，改按动作尾均值聚合。",
+      "press-supported-opportunity": "诊断3：只保留Source证明需要fresh down的tap/sky，持续Arc与hold接触不计。",
+      "packet-press-supported-opportunity": "语义主版本：在诊断3上合并同手同时按下，多个手指的数量负担归multi。"
+    },
+    "boundary": "不计定位距离、节奏组织或历史疲劳；同全局密度但不同手序可以得到不同爆发。不可靠手序和缺失按下来源保持null；局部可信值不能补齐全谱未知。人工对照用于开发而非独立验证；当前仅部分符合。"
+  },
+  "independentEnduranceWitness": {
+    "method": "fixed-path-bounded-endurance/1",
+    "definition": "耐力是同一当前需求在有前序活动与最近3秒局部从零开始时的额外历史交互，单位为无量纲活动需求指数。活动由每手必需tap/sky新按下、按物理手指合并的接触占用与固定路径上的位移构成。占用按区间并集计一次，路径不重复累加兼容接触，不读AFF对象数量。主版本用每只手自己的状态和局部活动相乘，再取双手最大与全谱有支持时间尾均值。",
+    "variants": {
+      "legacy-bounded": "对照：旧Source对象/2秒接触计数驱动与旧局部读数不变，只引入未知历史区间。",
+      "activity-global": "诊断1：活动取双手最大后积分，保留旧局部需求读数。",
+      "activity-per-hand": "诊断2：双手分别积分，保留旧局部需求读数。",
+      "activity-local-interaction": "主版本：每只手的额外历史只与该手当前活动需求相乘，移除旧Source对象/需求读数。"
+    },
+    "zero": "总历史不超过fresh窗口时两条历史相同；当前没有活动则交互为0；从零开始没有任何活动时状态也为0。",
+    "boundary": "这是活动代理，不是力或生理能耗测量；不覆盖离屏自由移动或全部定位精度。已知局部片段不恢复未知前序：饱和驱动的未知量按[0,1]传播上下界，未知当前需求不填0，区间中点和端点不进入点预测。聚焦人工题从其所看片段起点重算，只评分目标区间；开发题不称独立验证。参数均从候选读取。"
+  },
+  "independentEntryControl": {
+    "method": "source-obligation-entry-control/3",
+    "definition": "定位按单手相邻Source空间义务的位移、方向精度与有效移动时间计算，单位为定位指数/s，按动作机会的有支持上尾聚合。最低位移和参考姿态是两个明确不同的模型；参考姿态不是必需移动下界。参考点在有界坐标上取接受区中点，无界坐标取编写的Source参考位置；上一点也从上一Source义务取得，避免因B在区内的任意停靠位置给重复同目标制造定位量。相同参考目标位移为0，宽度和时间固定时位移增大提高需求，其他因素固定时更窄或更短时间提高需求。",
+    "control": "Arc控制只使用连续消费同一连接控制域、期间没有其他Source目标切换的区间。零间隔、位置兼容且无新按下要求的控制接触内部合并计量，保留全部原始接触ID。进入目标的区间归定位，后续连续轨迹归控制，按重叠时间分摊到250ms帧；不重复计量进入段。此处测量固定B轨迹上的控制运动，并不证明其为全局最少必要移动。",
+    "variants": {
+      "prior-source-consumption": "先前对照：接受区最低移动与椭圆方向宽度近似，采用首次消费时刻；编写区间外移动Arc仍可能未知。",
+      "contact-source-entry": "最低位移对照：冻结Source滚动积分和矩形接受区；从实际释放位置计算到首次消费区的距离与正向穿越宽度。",
+      "obligation-partition": "最低位移加共享区间对照：空间义务之间包括同一接触内部的目标切换；Arc控制区间与定位区间分开。",
+      "contact-preferred-source": "参考姿态对照：使用相邻Source参考目标和完整直线穿越宽度，时间仍按接触释放至首次消费。",
+      "preferred-obligation-partition": "语义主版本：使用相邻Source参考目标和有效义务间隔，并与Arc控制采用共同区间划分。"
+    },
+    "boundary": "矩形与滚动积分复现冻结Source源码，不修改游戏判定。有限宽度使用沿定位方向的矩形线段长度；不是把矩形当椭圆。首次目标无既定初始手位时允许预定位，不增加任意初始位置常数。未知几何、手序或时间预算保持null。人工开发对照重复用于调整，不能称独立验证；参考姿态只是明确的瞄准模型，不是人体误差分布测量。"
+  },
+  "independentCoordinationDependency": {
+    "method": "source-interhand-dependency/1",
+    "definition": "协调项只描述两手之间的关系：当前手部位置的左右次序约束、同一工作段内的交叉变化，以及必要按键在另一手相邻按键周期内的相位。两手各自的速度、动作率、定位及Arc负荷不再通过相对速度重复加入。",
+    "units": "空间项是屏幕坐标的次序倒置量；相位项是0至1的无量纲交错结构指数。两者按声明参考组合，不解释为生理代价或定数。",
+    "zero": "单手独立工作、没有手部次序干涉的同步按键，相位交错增量为0；互不干涉的两条连续移动轨迹不会仅因速度不同加分。",
+    "state": "接触区间并集之间的休息超过候选eventRecencyMs时，交叉记忆归零。同时开始的触点先一起更新，再观察两手，避免新手位置与旧手位置混合。保留原始B触点。",
+    "phase": "同手packetMs内的必要tap/sky按键合并。相邻另一手按键a、b括住本手按键t时，φ=(t-a)/(b-a)，I=4φ(1-φ)；近同步取φ=0。每周期内先平均，再对同时有效的周期逐时刻平均并精确积分。没有动作率或速度乘数。",
+    "boundary": "此相位项只测交错结构，不完整覆盖同步精度、角色交接或双手不同连续控制。最大周期和显示上下文从候选参数读取；缺失手序和无按键来源证据不填0。既有人工作答只用于开发校准。",
+    "variants": {
+      "current-time": "仅把旧触点起点改为当前已知位置，其余旧代理保留。",
+      "rest-reset": "仅清除完整休息前遗留的交叉状态。",
+      "spatial-only": "再移除没有双手依赖证据的连续相对速度项。",
+      "batch-spatial": "再同时观察一组同刻新触点，按物理手指保留最近姿态，消除更新顺序造成的假交叉。",
+      "spatial-phase": "在批次空间约束上加入必要按键的交错相位结构。"
+    }
+  },
+  "independentMultiEvidence": {
+    "method": "fixed-source-local-multi-evidence/3",
+    "definition": "保留固定Source必要多指证明，分别定位硬失败、歧义和风险。只有相关注册家族的全部已知必要区间通过本地验证，才给出该家族的全谱强度；部分区间只作局部观测，其他手序需求仍可缺失。已采纳的人体工学多指段落（basis=ergonomic 且 usedInPlan=true）在局部无硬失败时按同一控制强度方程与 E(S)=max((|S|-2)+,A(S)) 并入实际多指负荷，未采纳候选不计分也不阻断全谱可用性。",
+    "units": "条件控制指数：同手跨度以归一化屏幕距离计，手指相对速度以每秒屏幕距离计；跨度、相对运动、旧宽度精度和接触衔接代理经声明的对数和系数组合。不是力、能量或完整人体难度。",
+    "zero": "已知可回放的双指谱且没有必要额外接触时为0。没有证明且执行不可靠时仍是null，不能当作已知双指零负担。",
+    "source": "按Source原始判定ID检查唯一消费、新按下与时间窗、实际触点寿命、实际接受区域、不同物理手指和额外手指准入。连续控制要求同一触点覆盖首末判与必要区间，并检查保存的注册无接近解染几何前提；不声称重新证明了所有全局保护状态或必要性。",
+    "occupation": "纯持续控制证明使用各控制requiredSpanMs的交集；持续控制加新按下只在必要按下包处形成额外手指需求，不能把整段双手占用记成持续多指。现有样本缺少通过验证的纯三控制持续多指样本。",
+    "boundary": "风险只用于分层、训练权重或敏感性，不进入难度公式。250ms包覆盖、宽度类别精度和衔接计数仍为旧代理；本轮不声称完成其生理或完整动作校准。必要家族外的多指需求未获证明，不填0。 支持 protection-budget-excursion-bound：保留 Source 预算前提，核验连续 controls、全部 downSources 几何与新按下、额外接触的必要证书或 admissionSources 归属、实际不同手指与 requiredSpan；分散按键不套用2ms同押条件。 保护预算类允许受保护的松手重抓，不声称同一接触持续占据整个区间；每个保存的命中都核验。若 firstWindows/lastWindows 未保存，使用 Source 的实际窗口校验 requiredSpan；不重新证明 Source 全局必要性。",
+    "variants": {
+      "localized-risk-gate": "仅正确定位时间点、区间、触点及Source关联问题；仍排除邻近风险。",
+      "localized-hard-gate": "仅将风险从硬排除改为单独分层。",
+      "verified-source-gate": "再要求完整Source包或连续控制实际执行证据与支撑上下文。",
+      "required-interval": "仅将纯连续控制的中点证据扩展到已证明的共同必要区间。",
+      "packet-only": "再将全部强度项限制在实际消费该必要任务的触点，含被验证的持续控制；不叠加无关轨迹或普通双指邻接动作。"
+    }
+  },
+  "independentMultiGeometry": {
+    "method": "registered-multi-geometry-bound/1",
+    "definition": "每项任务用包含所有所需目标的Source接受区包络表示。枚举冻结配置允许的两手任务分组，以接受区对间最近距离给同手任务空间范围的下界；扣除每手一个基准任务后，对额外目标精度给下界。二者在同一分组内组合。 已采纳 E1/E2/E3 的辅助指与最近同手 index 接触（重叠或间隔不超过140ms）另计实际参考跨度 log2(1+两接触首点距离/0.5)，在辅助接触覆盖的帧内与注册必要性几何下界取最大；纯双 index 为0。实际项不是必要性下界，系数未训练。",
+    "units": "对数归一化的任务空间范围加额外目标精度位；不是同时人体手指跨度、实际动作时长或完整多指难度。",
+    "zero": "没有注册证明或包络足够宽而得到0，仅表示此下界不提供正约束。实际手序的multi缺失仍保持null。",
+    "proof": "任意可行目标点之间的距离不小于接受包络间距离；每手精度和减去最大项对各任务精度单调。对允许分组取最小值仍不超过该任务模型下的实际值。包络及配对距离的松弛可能很宽。",
+    "scope": "注册Source前提与冻结平板手指配置下的条件下界；抽象分组不是真实手序或全局必要性证明。Arc采用整段单调坐标包络以保持保守，可能低估局部要求。 已采纳 E1/E2/E3 的辅助指与最近同手 index 接触（重叠或间隔不超过140ms）另计实际参考跨度 log2(1+两接触首点距离/0.5)，在辅助接触覆盖的帧内与注册必要性几何下界取最大；纯双 index 为0。实际项不是必要性下界，系数未训练。 原生 demands.evidence.multi_geometry 只导出已执行人体工学项的接触对与最大参考跨度；Python 独立描述符按上述帧曲线和既有尾部聚合合并必要项。",
+    "variants": {
+      "count-only": "仅保留已有必要手指数基线，不添加几何项。",
+      "acceptance-span": "只加入接受区间的最小同手任务空间范围下界。",
+      "extra-precision": "只加入每手一个基准任务之外的目标精度下界。",
+      "joint-bound": "空间范围和精度使用同一个最小化任务分组。",
+      "preferred-reference": "参考目标姿态范围敏感性，不声称为必要下界。",
+      "margin-sensitivity": "声明的有限容差收缩敏感性，不是无条件必要下界。"
+    }
+  },
+  "independentCoordinationMemory": {
+    "method": "joint-supported-coordination-memory/1",
+    "definition": "协调为保存手序上的双手空间约束与不乘动作率的必要按键交错相位；连续相对速度保持移除。交叉状态只有在双手可用上下文连续时才形成历史变化量。",
+    "variants": {
+      "episode-memory": "保留旧工作段记忆作匹配对照，长时间单手期间仍可能陈旧。",
+      "joint-memory": "任一手可用上下文过期就清除历史；首次或重新获得双手上下文只计当前交叉，不虚构从零的过渡。",
+      "visible-context": "在双手连续支持之外，片段测量清除展示起点前的状态；全谱数值与joint-memory一致。",
+      "cross-only": "删除交叉变化项的独立敏感性对照；不据分数替换预定主公式。"
+    },
+    "zero": "单位是归一化屏幕横向约束加无量纲相位的声明指数；无双手空间约束且无交错相位时为零，未知手序仍缺失。",
+    "boundary": "相位不是同步精度；交叉变化仍是代理，尚未覆盖角色转接或不同连续任务的耦合。它不等于个体移动、肌力或完整人类协调难度。",
+    "sampling": "按所选模型的stepSeconds分帧；连续空间项只在每帧中点观察实际同时活动的两手，事件项在触点起点观察。空间帧值取中点交叉与同帧事件“交叉加变化”的最大值，不是两者相加或时间积分。相位曲线按帧精确积分后除以帧长，再与空间帧值相加。最后按同一总曲线选取有时长支持的尾部；不能先分别对三个分量取尾部再相加。",
+    "pose": "事件先批量更新同刻新触点，每个物理手指只保留最近接触；已释放但不超过eventRecencyMs的接触用末端位置。每手用这些接触的算术平均横坐标，不是实际手掌位置。当前空间项仅用x；连续相对速度已移除，y位移和速度不直接进入该项。",
+    "phase": "必要tap/sky按键按手聚成packet；取另一手相邻按键之间的相位I=4φ(1-φ)，近同步为0。规律左右交替落在对手周期中点时I=1；这描述交错结构，不表示节奏复杂、同步精度或人类协调难度已经得到验证。",
+    "knownFailure": "更新的节奏协调零点要求是：规律左右交互和同步双押均不加分。当前部署的交错相位把规律交互计成高值，时间项不满足这一要求，需在新定义和新校准中替换。旧拟合结果不能证明该定义有效。"
+  },
+  "independentArcReference": {
+    "method": "sampled-arc-reference-region-travel/1",
+    "definition": "在谱面时刻的采样Source接受矩形中，逐轴求通过有序区间的最小总变差，再以两轴变差的欧氏范数给出参考轨迹总位移下界。连通Arc角色的分支取包含矩形作保守松弛。",
+    "scope": "这是固定谱面时刻、单参考角色和有限采样的几何下界。它不等于完整合法执行的最低代价，也不补齐未知的实际Arc手序；判定时间窗、换手、额外Source选择与谱尾外呈现仍可能放松此参考任务。",
+    "units": "局部速度单位为归一化Source坐标距离/秒，取对数后是无量纲参考需求。每帧按实际角色活动占比加权，再跨角色取最大，避免以对象数量重复累计兼容控制。",
+    "zero": "采样接受区允许不移动时为真零；没有Arc角色为该参考量的已知零。任何不支持的接受区保持缺失。零下界不证明完整Arc控制难度为零。逐窗为零不保证整条参考角色存在同一静止解；R12慢速长Arc样例已据此拒绝完整替代。",
+    "controls": "固定中心线对照、参考角色归并、时间窗测量、和改取最大聚合逐项保留；末项才替换为接受区下界。不按预测误差选择定义。"
+  },
+  "independentArcRoleContext": {
+    "method": "whole-role-arc-reference-context/1",
+    "definition": "保留局部一秒接受区几何，在同一参考角色的完整可见上下文中计算采样轨迹总位移下界，再除以该角色持续时间。",
+    "allocation": "整角色平均约束只作为上下文指标按活动区间分配，不声称每个局部时刻都必须以此速度移动；Source坐标下的参考量不替代实际手序。",
+    "zero": "局部和整段松弛都允许静止时为该下界的真零。分支包含矩形仍是保守松弛，零不证明实际人类控制难度为零。未知实际Arc仍缺失。",
+    "scope": "完整角色必须限制在展示片段的上下文内；不能带入片段外未来或历史。固定谱面时刻、单角色和有限采样的限制不变；判定时间窗、换手和额外Source选择没有据此获得证明。",
+    "variants": {
+      "center-control": "保留原中心线逐对象瞬时速度，作为匹配旧参考。",
+      "local-only": "保留R12局部接受区版本及其慢速长Arc遗漏，不改写该退步结果。",
+      "role-mean-only": "只采用完整可见角色的平均参考约束，检查持续范围的贡献。",
+      "local-role-max": "预定主项：局部与整角色约束取最大，其余采样、聚合、Source和标签不变。"
+    }
+  },
+  "independentTemporalCooccurrence": {
+    "method": "aff-frame-pair-cooccurrence/1",
+    "axes": [
+      "density",
+      "occupation",
+      "trajectory",
+      "rhythm",
+      "reading"
+    ],
+    "definition": "250ms AFF-only frame log normalization in frozen training anchor units; mean pairwise geometric mean before duration-weighted tail pooling. Coordinatewise monotone. Simultaneous peaks exceed disjoint single-axis peaks.",
+    "status": "Development diagnostic only; not promoted when community validation MAE regresses. No B missingness indicator or sealed labels."
+  },
+  "independentIrregularCoordination": {
+    "method": "source-interhand-irregular-timing/1",
+    "definition": "节奏协调候选只度量偏离同步与均匀左右交互的双手按键配合。对另一手相邻任务之间的相位，取到0、1/2、1三个中性相位的最小距离，再线性归一化；不把交替本身作为负担。",
+    "zero": "规律左右交互、同步双押必须为0；即使双押的共同节奏不均匀，也不因双方共同的节奏增加双手协调。单手节奏不均匀单独不增加本项。",
+    "timing": "B只提供原生重放的实际Source到手别映射；节奏使用Source标称任务时刻，不用B为判定而微调的落手时刻。同手成包、最大支撑周期和中性容差由候选参数声明。物理输入含零分输入；缺失或重复消费保持未知。",
+    "boundary": "本定义只计双手时间配合，空间交叉与交叉变化不进入协调项。长短交替、不同手别序列等正值是候选假设，不能用软件测试宣布人类协调难度有效；不把双手节奏不均匀与共同节奏的难度混为一项。",
+    "status": "采用本定义的A必须仅从训练集重新计算尺度、节点与全部单调系数，不能直接套用旧协调权重。重训结果是开发候选，实际启用以models/active.json为准。"
+  }
+}

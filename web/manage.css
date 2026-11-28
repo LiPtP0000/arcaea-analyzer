@@ -1,0 +1,11 @@
+.manager{max-width:1100px;margin:0 auto;padding:32px 20px 80px}.manager section{margin-top:30px;padding:22px;border:1px solid #514959;border-radius:16px;background:#211e26}.manager-tabs,.manager-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.manager-tabs{margin:20px 0}.manager a{color:#b9a4dd}.manager button,.manager input,.manager select,.manager textarea{font:inherit}.manager button,.manager input,.manager select{padding:9px 12px;border-radius:8px;border:1px solid #655770;background:#322b39;color:#eee8f2}.manager button{cursor:pointer}.manager button:disabled{opacity:.5;cursor:wait}.manager table{width:100%;border-collapse:collapse}.manager th,.manager td{text-align:left;padding:10px 8px;border-bottom:1px solid #433b4b}.manager-scroll{max-height:440px;overflow:auto}.manager-upload{cursor:pointer}.manager-upload input{max-width:210px}.manager fieldset{display:flex;gap:18px;flex-wrap:wrap;margin:20px 0}.manager textarea{display:block;width:100%;box-sizing:border-box;background:#18161d;color:#eee8f2;padding:12px;border-radius:8px;border:1px solid #655770}.comparison{display:grid;grid-template-columns:1fr 1fr;gap:18px}.comparison>div,.job-row{border:1px solid #514959;border-radius:10px;padding:14px;margin:10px 0}.job-row p{overflow-wrap:anywhere}.manager pre{overflow:auto;max-height:260px;padding:12px;background:#18161d;font-size:12px}.manager [hidden]{display:none!important}#manager-error{padding:14px;background:#633544;border-radius:10px}#draft-status{min-height:1.5em;color:#c4b4d2}@media(max-width:640px){.comparison{grid-template-columns:1fr}.manager{padding:20px 12px}.manager section{padding:14px}.manager fieldset{gap:10px}.manager th,.manager td{font-size:13px}}
+
+.annotation-difficulty{font-weight:600;color:#e5d7fa}
+/* Review mode uses an isolated data flow; the regular chart UI is hidden. */
+[hidden]{display:none!important}
+.review-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin:20px 0}
+#review-form label{display:block;margin:10px 0}
+#review-form input:not([type=checkbox]),#review-form select,#review-form textarea{display:block;width:100%;box-sizing:border-box;margin-top:7px}
+#review-tags{display:flex;flex-wrap:wrap;gap:14px;margin:16px 0}
+#review-tags label{display:flex;align-items:center;gap:7px}
+#expert-review{max-width:960px;margin-inline:auto}

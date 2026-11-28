@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+ANALYZER_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ANALYZER_PYTHON=${ANALYZER_PYTHON:-/home/liptp/miniconda3/envs/minerU/bin/python}
+unset PYTHONPATH LD_LIBRARY_PATH
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+exec "$ANALYZER_PYTHON" -s -B "$ANALYZER_ROOT/src/arcaea/app/cli.py" "$@"

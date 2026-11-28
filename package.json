@@ -1,0 +1,24 @@
+{
+  "name": "arcaea-analyzer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "configure": "cmake -S . -B build/current -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/g++ -DARCAEA_ENABLE_LTO=OFF",
+    "build": "./analyzer build",
+    "start": "./analyzer serve",
+    "test": "./analyzer test --suite product && ./analyzer test --suite model",
+    "features": "./analyzer demands extract",
+    "execution": "./analyzer execution",
+    "recompute": "./analyzer run",
+    "check:browser": "./analyzer test --suite browser",
+    "explain:model": "node --single-threaded src/arcaea/app/explain.mjs",
+    "test:research": "./analyzer test --suite research",
+    "check:formulas": "./analyzer test --suite formulas",
+    "ci": "./analyzer test --suite all",
+    "test:list": "./analyzer test --list",
+    "check:benchmark": "src/arcaea/app/python.sh docs/benchmarks/validate.py",
+    "build:pages": "./analyzer pages",
+    "share": "./analyzer share",
+    "check:pages": "npm run build:pages && node --single-threaded src/arcaea/app/pages_browser.mjs"
+  }
+}

@@ -1,0 +1,22 @@
+# Adriunk development-reference execution tuning
+
+The C++ execution solver remains a bounded planner/replay system; these experiments do not train an ML hand policy. Video observations describe logical hand channels, not physical finger identity, necessity or25ms Pure timing. Runtime code contains no song/reference-hand table. Development observations, frozen inputs, isolated configurations and unresolved source lookup live under `runs/b-adriunk-20261126`. Cataclysm Cry INS is outside video tuning. The new Ringed Genesis reference reserve stays unviewed until a final candidate is frozen.
+
+`execution roles` accepts optional rules under `search.roleOptimization.globalOrientation`:
+
+- `sustainedPosture.enabled` ranks complete common-idle component flips by existing integrated side exposure within the same one-component exact proposal budget. B110's pilot reduced exposure but regressed development hands; it is not promoted.
+- `colorContinuity.enabled` retains work-first and Source-convention-first beam histories at the same total width. Fresh actual dye acquisitions and consumed playable Arc objects derive initial-side anchors; no fixed color-to-hand mapping is used. H counts acquisitions opposite a known anchor; S counts same-color handovers; E is existing coordinate-squared-seconds side exposure. Within fixed W and feasible-tail bands the objective is H,S,E,crossed packets,W. Initial heads on the midline, incompatible heads and ambiguous acquisitions stay unknown. When the initial orientation is entirely unknown, observations are reported and this objective/frontier is unused. Merely minimizing handovers cannot resolve an unknown orientation. B111's earlier unknown-anchor behavior is retained as rejected evidence.
+
+These are style preferences, not game laws or extra-finger proofs. A legal role can disagree with its convention when a repair exceeds the public work budget. Moving across the midline does not itself require swapping hands.
+
+`execution entries` also accepts `search.entryOptimization.shortCarry.enabled`. This optional family considers at most two earliest actual carried-down contacts with first-control gap g in `(4p+d,6p+3d)`, where p is the registered20ms phase and d is the8ms down dwell. The compact proposal releases at down+p+d and enters the separate controller at firstHit-p. Its entry uses the unique first actually consumed controller Source's target, follows it to firstHit and joins the retained path at firstHit+p+d. Full replay decides whether that bridge is permissible; nominal tails do not truncate contact availability. The original required down is bound from actual replay, including zero-score inputs, not pressSource declarations.
+
+`compactTiming.enabled` selects this timing instead of the legacy timing in controlled ablations. `preferEarlierControl.enabled` exposes a separate precision/convenience objective:
+
+`D = sum(max(0, actualHitMs - nominalJudgmentMs)) / 1000`
+
+D has units of seconds and includes actually consumed Arc/Hold requirements irrespective of score weight. Missing judgments remain a separate higher-priority gate; removing them cannot lower this cost. A late hit inside its available window remains legal. D does not modify game deadlines, difficulty labels, W coefficients or eight-axis difficulty formulas. The entry audit reports D before/after independently of W and pressure.
+
+`allowUnresolvedParent.enabled` permits an explicitly unresolved diagnostic boundary, preserving all old actual hits, issue signatures, precision-risk judgments, dye episodes and physical peak. Malformed physical schedules still block the family. All extra contact records and actual consumption stay fixed, and an unproved extra-finger policy remains exactly unchanged and unaccepted. Every candidate is independently replayed; all nine endpoint variants use its final nominal hand assignments. These finite variants keep older structural clocks fixed and do not establish arbitrary combined timing robustness. One new structural split is allowed per lineage.
+
+All new flags default OFF. Independent software tests, development-role agreement, full728 coverage/scope and heldout evaluation are separate gates. Neither the new descriptors nor these diagnostic operators imply full B acceptance or authorize A integration/deployment. `comparisonMethods` describes the complete selected maximal output and actual controller episodes while retaining all existing force uncertainty and missing discrete inputs.

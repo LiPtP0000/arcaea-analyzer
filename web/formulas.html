@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>公式报告 · Arcaea Analyzer</title>
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="formulas.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="report-top">
+    <a class="brand" href="/">ARCAEA ANALYZER</a>
+    <nav aria-label="站内页面"><a href="/">谱面分析</a><a href="/rankings.html">榜单</a><a href="/formulas.html" aria-current="page">公式报告</a></nav>
+  </header>
+  <div class="report-shell">
+    <aside class="toc" aria-label="目录">
+      <p class="toc-title">目录</p>
+      <ol id="toc">
+        <li><a href="#overview">总览</a></li>
+        <li><a href="#preprocess">谱面预处理</a></li>
+        <li><a href="#aspects">八项测量</a><ol id="toc-aspects"></ol></li>
+        <li><a href="#model">从测量到定数</a></li>
+        <li><a href="#shares">如何读配比</a></li>
+        <li><a href="#training">训练与验证</a></li>
+        <li><a href="#limits">结果说明</a></li>
+      </ol>
+    </aside>
+    <main id="main" class="report" data-ready="false">
+      <section class="hero" id="overview">
+        <p class="kicker">MODEL REPORT</p>
+        <h1>从谱面到定数</h1>
+        <p class="lede">这份报告说明当前模型如何从一张 AFF 谱面算出估计定数。每个公式都回答三个问题：<b>为什么这样算</b>、<b>参数从哪里来</b>、<b>怎样训练</b>。</p>
+        <div class="stats" id="stats" aria-live="polite">
+          <div><span>模型</span><strong id="stat-model">—</strong></div>
+          <div><span>参考谱面</span><strong id="stat-charts">—</strong></div>
+          <div><span>留出 MAE</span><strong id="stat-mae">—</strong></div>
+          <div><span>Spearman ρ</span><strong id="stat-rho">—</strong></div>
+        </div>
+        <ol class="pipeline" aria-label="计算流程">
+          <li><b>AFF 谱面</b><span>音符、Arc、timing</span></li>
+          <li><b>预处理</b><span>标准形式 · 镜像平均</span></li>
+          <li><b>八项测量</b><span id="measurement-count">从模型读取</span></li>
+          <li><b>归一化</b><span>对数 ÷ 参考值</span></li>
+          <li><b>加和</b><span>截距 + Σ 斜率 × 负荷</span></li>
+          <li><b>估计定数</b><span>不低于 7</span></li>
+        </ol>
+        <p class="status" id="status" role="status">正在加载模型与公式…</p>
+      </section>
+
+      <section id="preprocess" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">01</span><div><h2>谱面预处理</h2><p>先把谱面整理成唯一的标准形式，再开始测量。</p></div></header>
+        <div id="cards-preprocess"></div>
+      </section>
+
+      <section id="aspects" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">02</span><div><h2>八项测量</h2><p>每项依据共同执行计划与时间结构计算，定义、参数来源和训练方法见下方。</p></div></header>
+        <div id="cards-aspects"></div>
+      </section>
+
+      <section id="model" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">03</span><div><h2>从测量到定数</h2><p>需求的组合、全谱聚合和定数刻度由当前模型确定。</p></div></header>
+        <div id="cards-model"></div>
+        <details class="param-table" open><summary>参数表：参考单位与总分换算</summary><div class="table-wrap"><table id="param-table"><thead><tr><th scope="col">维度</th><th scope="col">测量项</th><th scope="col">参考值 r</th><th scope="col">换算系数</th></tr></thead><tbody></tbody></table></div><p class="table-note" id="intercept-note"></p></details>
+      </section>
+
+      <section id="shares" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">04</span><div><h2>如何读配比</h2><p>分析页“配比随 AFF 需求变化”图使用下面的定义。</p></div></header>
+        <div id="cards-shares"></div>
+      </section>
+
+      <section id="training" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">05</span><div><h2>训练与验证</h2><p>所有误差都来自“该谱所在歌曲不参与训练”的留出预测。</p></div></header>
+        <div class="validation-grid">
+          <div class="panel"><h3>按官方定数分段</h3><div class="table-wrap"><table id="band-table"><thead><tr><th scope="col">官方定数</th><th scope="col">谱面数</th><th scope="col">官方均值</th><th scope="col">留出均值</th><th scope="col">偏差</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="panel"><h3>流程</h3><ol class="steps">
+            <li><b>数据</b><span id="training-cohort">从模型读取</span>，官方定数只作训练目标和评估。</li>
+            <li><b>分组</b>按歌曲分 5 折；同一首歌的所有难度总在同一折，避免“见过同曲”。</li>
+            <li><b>选正则</b>每折训练歌曲内再分 3 折，选 L2 强度；只看内层误差。</li>
+            <li><b>评估</b>用选好的强度在外层训练歌曲上拟合，预测外层歌曲，得到留出误差。</li>
+            <li><b>发布权重</b><span id="training-parameters">从模型读取</span>。</li>
+          </ol></div>
+        </div>
+      </section>
+
+      <section id="limits" class="chapter">
+        <header class="chapter-head"><span class="chapter-no">06</span><div><h2>结果说明</h2><p>参考范围、数据来源与图表含义。</p></div></header>
+        <div class="limits-grid">
+          <div class="panel good"><h3>适用范围</h3><ul>
+            <li>官方风格的 4k / 6k 谱面，估计范围 7.0～12.0；训练集中 8～11 的谱面最多，这一段最可靠。</li>
+            <li>只需要 AFF 文件，不读取曲名、官方定数或曲库；任何新谱都可以单独计算。</li>
+            <li>每张谱的定数都能拆成八项贡献，可以逐项核对“难在哪里”。</li>
+            <li>写法不同、玩法相同的谱（语句顺序、开头空白、timing 组拆分、noinput 装饰、4k 镜像）得到完全相同的结果。</li>
+          </ul></div>
+          <div class="panel warn"><h3>数据与解释</h3><ul id="limits-list">
+            <li>留出平均误差约 <b id="limit-mae">—</b>，尚未达到 0.15 的长期目标。</li>
+            <li id="limit-bias">预测向中间压缩：低档偏高、高档偏低（见上方分段表）。</li>
+            <li>耐力已改为单一持续负荷与恢复状态；八项仍可能相关，贡献大小不能证明指标独立或等同玩家能力。<span id="contribution-summary"></span></li>
+            <li><span id="limit-coverage">高难段样本较少，分段数量见上表；训练范围之外属于外推。</span></li>
+            <li>以 AFF 为基础，并可加入背景类别的经验读谱修正；不包含音频与大部分动态视觉特效。透视遮挡按参考相机计算，与游戏画面可能有出入；背景幅度尚未经验证。</li>
+            <li>各项内部的设计常数和测量项是在历史参考库上逐版开发的，留出误差不是全新数据上的盲测。</li>
+            <li>八项能力的定义尚未经过人工对照验证；配比描述的是模型，不是玩家能力。</li>
+          </ul></div>
+        </div>
+      </section>
+      <footer class="report-foot">公式由当前模型的实际参数生成 · <a id="model-download" href="/api/model">下载模型 JSON</a></footer>
+    </main>
+  </div>
+  <script type="module" src="formulas.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101018">
+  <title>Arcaea Analyzer · 谱面结构分析</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23c7b8f5' d='M20 1 39 20 20 39 1 20Zm0 8L9 20l11 11 11-11Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="model-explanation.css">
+  <link rel="stylesheet" href="validation-trend.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="./"><span class="brand-icon">◇</span><span>ARCAEA<span class="brand-sub">ANALYZER / 01</span></span></a>
+    <div class="side-title">谱面库 <span id="library-count">本地</span></div>
+    <label class="search"><span>⌕</span><input id="search" placeholder="曲名或歌曲 ID" aria-label="搜索曲目" type="search"></label>
+    <div class="difficulty-filters" id="filters" role="group" aria-label="筛选难度">
+      <button class="active" data-diff="">全部</button><button data-diff="FTR">FTR</button><button data-diff="ETR">ETR</button><button data-diff="BYD">BYD</button><button data-diff="INS">INS</button>
+    </div>
+    <div id="library" class="library" aria-label="本地谱面"></div>
+    <div class="sidebar-bottom"><button class="import-button" id="import-button"><span>＋</span> 导入 AFF 文件</button><input id="file" type="file" accept=".aff,.txt" hidden><p>本机处理 · 不发送到外网</p></div>
+  </aside>
+  <main>
+    <header class="topbar"><span>谱面结构分析 <span class="muted">/</span> <span class="muted">分手、结构与定数趋势</span></span><a href="#model-explanation" style="color:var(--text);font-size:13px">配比 ↓</a><a href="/formulas.html" style="color:var(--text);font-size:13px">公式报告 ↗</a><a href="/rankings.html" style="color:var(--text);font-size:13px">总分与八项榜单 ↗</a><a href="/calibration.html" style="color:var(--text);font-size:13px">体感校准 ↗</a><span class="prototype"><i></i> MODEL</span></header>
+    <div class="workspace">
+      <section class="hero">
+        <div><div class="eyebrow">CHART ANATOMY</div><h1 id="chart-title">间歇输出</h1><div class="chart-meta"><span id="difficulty" class="badge FTR">DEMO</span><span id="chart-description">240 次点击 · 60 秒结构示例</span></div></div>
+        <button class="secondary" id="export">导出分析 JSON <span>↗</span></button>
+      </section>
+      <div class="demo-bar"><span>试一试相同物量的不同结构</span><div><button data-demo="steady">持续输出</button><button data-demo="rests" class="selected">间歇输出</button><button data-demo="arcs">仅 Arc</button></div></div>
+      <div id="error" class="error" role="alert" hidden></div>
+      <div class="scope-bar"><span id="scope">全谱概览</span><button id="clear-selection" hidden>取消选段 ×</button><span class="muted" id="duration-label"></span></div>
+      <section class="metrics" aria-label="密度统计">
+        <article class="metric"><div class="metric-label">全程点击密度 <span>01</span></div><div class="metric-value"><strong id="mean">—</strong><span>次 / 秒</span></div><p>点击数 ÷ 全曲时长，含休息段</p><div class="metric-line"></div></article>
+        <article class="metric accent"><div class="metric-label">点击段密度 <span>02</span></div><div class="metric-value"><strong id="active-mean">—</strong><span>次 / 秒</span></div><p id="active-caption">只在点击覆盖的时间内计算</p><div class="metric-line"></div></article>
+        <article class="metric"><div class="metric-label"><span id="peak-label">连续速率 · ≤1 秒</span><span>03</span></div><div class="metric-value"><strong id="peak">—</strong><span>次 / 秒</span></div><p id="peak-bpm">等效 — BPM 16 分交互</p><p id="peak-span"></p><p id="peak-window"></p><button class="text-link" id="peak-jump">定位峰值 ↗</button><div class="metric-line cyan"></div></article>
+        <article class="metric"><div class="metric-label">完全休息 <span>04</span></div><div class="metric-value"><strong id="rest-percent">—</strong><span>%</span></div><p id="rest-caption">没有点击、Arc 或长按占用</p><div class="metric-line gray"></div></article>
+      </section>
+      <section class="hand-metrics panel" aria-label="左右手与单手密度">
+        <div><span class="hand-label left-hand">LEFT / 左手动作速率</span><strong id="left-peak">—</strong><small id="left-bpm">—</small></div>
+        <div><span class="hand-label right-hand">RIGHT / 右手动作速率</span><strong id="right-peak">—</strong><small id="right-bpm">—</small></div>
+        <div><span class="hand-label">蛇占手时的单手速率</span><strong id="single-peak">—</strong><small id="single-caption">整条连续蛇固定由同一指接住</small></div>
+        <div><span class="hand-label">常规段 / 必需多指段点击</span><strong id="main-counts">—</strong><small>多指段单独统计</small></div>
+      </section>
+      <section class="panel timeline-panel">
+        <div class="panel-heading"><div><h2>沿时间展开</h2><p>拖动查看片段 · 双击恢复全谱</p></div><div><select id="curve-mode" aria-label="时间线显示方式"><option value="hands">左右手密度</option><option value="notes">点击类型</option></select><div class="legend" id="curve-legend"><span><i style="background:#bfb6ca"></i>合计</span><span><i class="purple"></i>左手</span><span><i class="cyan"></i>右手</span><span><i style="background:#d4a96d"></i>特殊段</span></div></div></div>
+        <div class="chart-wrap" id="chart-wrap"><canvas id="timeline" tabindex="0" role="img" aria-label="点击密度、音弧和长按占用、累计负荷时间线；拖动选择区间"></canvas><div id="tooltip" class="tooltip" hidden></div></div>
+        <div class="timeline-footer"><span><i class="little-dot"></i> 淡金区域为多指段</span><button class="text-link" id="zoom-selection" disabled>放大所选段 ↗</button><button class="text-link" id="reset-zoom" hidden>恢复全谱 ↶</button></div>
+      </section>
+      <section class="panel special-panel"><div class="panel-heading"><div><div class="eyebrow">SEGMENT ATTRIBUTES</div><h2>多指段落</h2><p id="special-description"></p></div><button id="toggle-regions" class="text-link" hidden>展开全部</button></div><div id="special-regions"></div></section>
+      
+      <section class="panel special-panel"><div class="panel-heading"><div><div class="eyebrow">BIMANUAL COORDINATION</div><h2>协调与定位</h2><p id="handwork-summary"></p></div></div><div id="handwork-regions"></div></section>
+      
+      <section class="panel special-panel reading-panel"><div class="panel-heading"><div><div class="eyebrow">PLAYER VIEW</div><h2>读谱 · 玩家视角</h2><p id="reading-summary"></p></div></div>
+        <div class="player-view-wrap"><canvas id="player-view" width="960" height="540" role="img" aria-label="参考透视下的玩家视角：音符、音弧与被遮挡的音符"></canvas></div>
+        <div class="reading-controls"><input id="view-time" type="range" min="0" max="1000" step="10" value="0" aria-label="玩家视角时刻"><output id="view-time-label">00:00.0</output></div>
+        <div class="reading-jumps" id="reading-jumps"></div>
+        <p class="footnote">橙色描边 = 此刻被更近的音弧遮住的音符。参考相机 (0, 9, 9)，基准速度下音符提前 1 秒出现。</p></section>
+      <section class="model-grid">
+        <article class="panel attributes"><div class="panel-heading"><div><div class="eyebrow">STRUCTURAL PROFILE</div><h2>谱面要素</h2><p id="radar-caption">八项统一为 0–10</p></div><span class="small-tag">可解释指标</span></div><div id="attribute-radar" class="attribute-radar"></div><div id="risk-radar-legend" class="risk-radar-legend" hidden><span>● 强度</span><span>● 累计负担</span></div><div id="equivalent-radar-panel" hidden><h3>单项等效定数</h3><p class="footnote">各项单独换算，数值不相加。耐力轴换算的是额外风险；它实际抬高的定数见下方。基础密度单列。</p><div id="equivalent-radar" class="attribute-radar"></div></div><div id="risk-base" class="risk-base" hidden></div><div id="attribute-bars"></div><p class="footnote">参考单位和评级分布随模型冻结；新增谱面不改变旧谱分数。超过雷达上限时保留实际数值。</p></article>
+        <article class="panel reference-panel"><div class="panel-heading"><div><div class="eyebrow">REFERENCE CHECK</div><h2>与定数分布对照</h2></div><span class="small-tag">按歌曲留出验证</span></div><div class="reference-values"><div><span>估计定数</span><strong id="estimated-constant">—</strong></div><div><span>参考定数</span><strong id="actual-constant">—</strong></div></div><p class="footnote" id="weighted-total"></p><div id="validation-stats"></div><div id="trend-chart" aria-label="按歌曲分组留出验证的定数分布趋势"></div><p class="footnote" id="model-note">正在加载参考模型。</p></article>
+      </section>
+      <section class="panel" id="score-calculation" aria-label="估计定数计算过程"></section>
+      <section class="panel model-explanation" id="model-explanation" aria-label="AFF需求、模型配比与数学公式">
+        <div class="explanation-heading"><div><div class="eyebrow">MODEL ATLAS</div><h2>从 AFF 到定数 · 配比</h2><p>图表与公式均由当前模型的实际参数生成。</p></div><span class="explanation-version" id="model-explanation-version">正在加载</span></div>
+        <div class="model-flow"><span>AFF 接触与时序</span><i>→</i><span>八项负荷</span><i>→</i><span>按当前模型组合</span><i>→</i><span>估计定数</span></div>
+        <div class="weight-chart-panel"><h3>配比随 AFF 需求变化</h3><p id="model-graph-caption">正在生成参考趋势…</p><div class="weight-legend" id="weight-legend" aria-label="选择要素或查看全部"></div><div class="model-weight-graph" id="model-weight-graph"></div><p class="weight-bin-detail" id="weight-bin-detail">悬停或键盘聚焦图中分组，查看具体配比。选择单个要素可查看逐谱分布。</p><p class="current-demand" id="model-current-demand"></p><div class="current-model-shares" id="current-model-shares"></div><p>占比 = 该项负荷小幅增加时，估计定数变化中该项所占的比例。同一 S 的不同谱面占比可以不同。</p></div>
+        <div class="model-math-section-title"><h3>分段验证</h3><span>按歌曲留出 · MAE 与平均偏差</span></div><div class="formula-scroll" id="model-validation-bands"></div>
+        <a class="formula-report-link" href="/formulas.html"><b>公式报告 ↗</b><span>全部公式、每个公式的设计理由、参数来源与训练方法，以及适用范围与局限。</span></a>
+        <details><summary>查看本版本的分段参数</summary><p>表格数值已四舍五入，完整数值见模型 JSON。</p><div class="formula-scroll" id="model-curve-parameters"></div></details>
+        <a class="model-explanation-download" id="model-explanation-download" href="/api/model">下载当前模型与完整参数 ↗</a><p class="model-explanation-status" id="model-explanation-status" role="status">模型加载后显示绑定的图表与公式。</p>
+      </section>
+      <details class="method panel" id="feature-method"><summary>8 项要素如何量化 <span>原始值 → 固定尺度 → 总分</span></summary><div class="method-body"><div class="formula-scroll"><table class="formula-table"><thead><tr><th>要素</th><th>定义与当前数值</th></tr></thead><tbody id="feature-formulas"></tbody></table></div></div></details>
+      <section class="lower-grid">
+        <article class="panel contacts-panel"><div class="panel-heading"><div><div class="eyebrow">BEYOND TAPS</div><h2>零点击，不一定在休息</h2></div><span class="small-tag">持续接触</span></div>
+          <div class="contact-stats"><div><strong id="arc-time">—</strong><span>Arc 覆盖时间</span></div><div><strong id="arc-only">—</strong><span>无点击的 Arc 时间</span></div><div><strong id="longest">—</strong><span>最长连续操作段</span></div></div>
+          <div class="composition" id="composition" aria-label="时间组成"></div><div class="composition-labels" id="composition-labels"></div>
+          <div class="detail-row"><span>地键 / 天键</span><b id="note-counts">—</b></div><div class="detail-row"><span>长按覆盖时间</span><b id="hold-time">—</b></div><div class="detail-row"><span>Arc 几何路径长度</span><b id="arc-distance">—</b></div><div class="detail-row"><span>分手转移速度 P95 / 总距离</span><b id="hand-movement">—</b></div>
+                  </article>
+        <article class="panel parameters"><div class="panel-heading"><div><div class="eyebrow">MODEL CONTROLS</div><h2>调整观察尺度</h2></div><button id="reset-options" class="text-link">重置</button></div>
+          <label class="control-row"><span>背景读谱类别<small>可覆盖元数据分类</small></span><select id="reading-background"><option value="auto">自动 / 未知</option><option value="light">光侧类</option><option value="dark">暗侧类</option><option value="unknown">未知</option></select></label>
+          <label class="control-row"><span>光侧读谱系数<small>未经验证的经验设置</small></span><input id="reading-factor" type="number" min="1" max="2" step="0.01" value="1.10"></label>
+          <p id="background-effect" class="footnote"></p>
+          <label class="control-row"><span>密度窗口<small>同一尺度比较爆发</small></span><select id="window"><option value="500">0.5 秒</option><option value="1000" selected>1 秒</option><option value="2000">2 秒</option><option value="5000">5 秒</option></select></label>
+          <label class="slider-label" for="rest-gap"><span>点击活跃间隔<small>每次点击前后各覆盖间隔的一半</small></span><output id="rest-gap-value">1.0 秒</output></label><input id="rest-gap" type="range" min="250" max="2000" step="50" value="1000"><div class="range-labels"><span>0.25s · 细分休息</span><span>2s · 连接乐句</span></div>
+          <label class="control-row duration-control"><span>完整时长<small>已知音频时长时，可纳入尾奏</small></span><div><input id="duration" type="number" min="0" step="0.1" placeholder="自动" aria-label="完整时长，秒"><span>秒</span></div></label>
+          <p id="risk-history-policy" class="footnote" hidden></p>
+          <details id="observation-history-controls"><summary>累计负荷曲线参数 <span>仅时间线</span></summary><label class="control-row"><span>Arc 移动权重</span><input id="arc-weight" type="number" min="0" max="10" step="0.1" value="1"></label><label class="control-row"><span>恢复时间常数（秒）</span><input id="tau" type="number" min="1" max="120" step="1" value="12"></label><p class="footnote">调整时间线上的累计负荷曲线，估计定数不变。</p></details>
+        </article>
+      </section>
+      <details class="method panel"><summary>统计口径与解析提示 <span id="parse-status">本地分析</span></summary><div class="method-body"><p>全程密度 = 点击数 ÷ 时长；点击段密度只在点击前后各半个活跃间隔覆盖的时间内计算；完全休息为没有点击、Arc 或长按占用的时间。双押计两次点击。连续速率 = (N−1) ÷ 首尾跨度，至少 4 个时刻。单手 NPS × 30 = 等效 16 分交互 BPM。</p><p>分手：连续蛇固定由同一指接住，左蓝右红为软偏好；容量不足的段落自动归为多指段。时间统一为 AFF 时钟；noinput 音符与装饰事件不计入。</p><ul id="warnings"></ul></div></details>
+      <footer>ARCAEA ANALYZER <span>由谱面结构估计的定数</span><span id="source-label">LOCAL</span></footer>
+    </div>
+  </main>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

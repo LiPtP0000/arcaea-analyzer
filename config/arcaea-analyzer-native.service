@@ -1,0 +1,18 @@
+[Unit]
+Description=Arcaea Analyzer C++17 backend
+
+[Service]
+Type=simple
+WorkingDirectory=/home/liptp/sjq/arcaea-analyzer-model-next
+ExecStart=/home/liptp/sjq/arcaea-analyzer-model-next/analyzer serve --deployment current --port 8796
+Environment=ANALYZER_PYTHON=/home/liptp/miniconda3/envs/minerU/bin/python
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+CPUAffinity=4 8
+UnsetEnvironment=LD_LIBRARY_PATH PYTHONPATH
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

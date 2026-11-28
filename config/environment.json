@@ -1,0 +1,11 @@
+{
+  "format": "arcaea-python-lock/1",
+  "interpreter": "/home/liptp/miniconda3/envs/minerU/bin/python",
+  "python": "3.10.16",
+  "torch": "2.3.1+cu121",
+  "cudaBuild": "12.1",
+  "cudnnRuntime": 8906,
+  "numpy": "1.26.4",
+  "scipy": "1.15.2",
+  "policy": "Reuse minerU; do not upgrade core packages for model experiments. Record full installed NVIDIA packages in each environment verification."
+}

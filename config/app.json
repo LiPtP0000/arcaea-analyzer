@@ -1,0 +1,25 @@
+{
+  "format": "analyzer-application/2",
+  "engine": "build/current/analyzer-engine",
+  "server": "build/current/analyzer-server",
+  "data": "data",
+  "corpusManifest": "data/corpus.json",
+  "rules": "rules",
+  "defaultPort": 8796,
+  "workers": 1,
+  "timeoutSeconds": 180,
+  "deployment": {
+    "engine": "runtime/candidate-preview/bin/analyzer",
+    "source": "runtime/candidate-preview/source",
+    "state": "runtime/candidate-preview/state"
+  },
+  "host": "127.0.0.1",
+  "python": "/home/liptp/miniconda3/envs/minerU/bin/python",
+  "corpus": "/home/liptp/sjq/arcaea-b50/build/aff-research/current",
+  "catalog": "/home/liptp/sjq/arcaea-b50/Resources/chart-constants.json",
+  "torchThreads": 1,
+  "jobTimeoutSeconds": 600,
+  "maxUploadBytes": 4194304,
+  "port": 8796,
+  "state": "data/state"
+}

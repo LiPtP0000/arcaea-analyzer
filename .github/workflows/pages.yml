@@ -1,0 +1,41 @@
+name: Deploy frontend to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build browser assets only
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -c 'from arcaea.app.pages import build; build()'
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload frontend only
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist/pages
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

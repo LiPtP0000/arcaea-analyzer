@@ -1,0 +1,22 @@
+#trend-chart{margin:0 24px 22px;min-width:0}
+.validation-trend{border:1px solid #ffffff0c;border-radius:14px;background:#1b1a25;overflow:hidden}
+.validation-trend-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:17px 18px 4px}
+.validation-trend-heading h3{margin:0 0 6px;font-size:13px;font-weight:600;color:#e2ddec}
+.validation-trend-caption{font-size:10px;color:#9690a4}
+.validation-trend-legend{display:flex;flex-wrap:wrap;gap:15px;font-size:11px}
+.validation-trend-legend>span{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.validation-trend .official{color:#85cdd0}.validation-trend .predicted{color:#c8acf4}
+.validation-trend-legend i{position:relative;width:19px;height:0;border-top:2px solid currentColor}
+.validation-trend-legend i::after{content:'';position:absolute;width:6px;height:6px;left:6px;top:-4px;border-radius:50%;background:currentColor}
+.validation-trend-legend .predicted i{border-top-style:dashed}.validation-trend-legend .predicted i::after{background:#1b1a25;border:1.5px solid #c8acf4}
+.validation-trend-plot{padding:0 12px 0 4px;min-width:0}
+#trend-chart .validation-trend-plot svg{display:block;width:100%;height:auto;overflow:hidden}
+.validation-trend .trend-axis{fill:#9b95aa;font-size:11px;font-variant-numeric:tabular-nums}
+.validation-trend [role=button]{cursor:pointer;outline:none}
+.validation-trend [role=button]:focus-visible{stroke:#c8acf4;stroke-width:1;rx:8}
+.validation-trend-detail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:14px 18px 17px;border-top:1px solid #ffffff09;background:#ffffff02;font-variant-numeric:tabular-nums}
+.validation-trend-band{grid-column:1/-1;color:#b1a9bf;font-size:11px}
+.validation-trend-value{min-width:0}.validation-trend-value>span{display:block;color:#9e96ac;font-size:10px;margin-bottom:6px}
+.validation-trend-value>strong{font-weight:500;font-size:17px;letter-spacing:.15px}
+.validation-trend .difference{color:#e4dceb}
+@media(max-width:600px){#trend-chart{margin-left:18px;margin-right:18px}.validation-trend-head{padding:15px 14px 4px}.validation-trend-detail{padding:13px 14px 15px;gap:10px}.validation-trend-value>strong{font-size:16px}}
