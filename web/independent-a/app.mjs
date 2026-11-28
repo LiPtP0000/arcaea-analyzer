@@ -1,5 +1,5 @@
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,connectPages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,connectPages:async()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力'};
 const direct=new Set(['density','occupation','trajectory','rhythm','reading','multi_required','multi_geometry']);
@@ -627,4 +627,4 @@ function renderTerms(){
  if(initial)await select(initial);
 }
 
-if(typeof document!=='undefined'){try{await connectPages();if($('formula-page'))await formulas();else await analysis();}catch(e){error(e.message);}}
+if(typeof document!=='undefined'){try{preparePages();if(!pagesMode){if($('formula-page'))await formulas();else await analysis();}}catch(e){error(e.message);}}

@@ -614,6 +614,4 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(
   #timeline svg{height:98px}
 }
 
-.share-panel{margin:1rem;padding:1rem;border:1px solid currentColor;border-radius:.5rem;font-size:1rem}
-.share-panel p{margin:.5rem 0}.share-panel input{width:min(100%,42rem);padding:.6rem;font:inherit}.share-panel button{padding:.6rem;margin:.3rem;font:inherit}
 [hidden]{display:none!important}

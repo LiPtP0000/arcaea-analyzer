@@ -5,7 +5,7 @@
 
 ## 工作区边界
 
-- `web/independent-a/`：当前主页、公式页、连接逻辑；本机与 Pages 共用。
+- `web/independent-a/`：当前主页、公式页、静态页面适配；本机与 Pages 共用。
 - `src/arcaea/app/pages.py`：按明确文件清单打包前端。
 - `src/arcaea/app/sharing.py`：独立、默认不启动的只读 JSON 网关。
 - `dist/pages/`：可重建的 Pages 发布目录，已忽略，不含模型、JSON 数据、数据库、AFF、runs 或 runtime。
@@ -32,7 +32,7 @@ npm run build:pages
 所有资源和页面导航使用相对路径，KaTeX 也在包内。发布时仅复制这个生成目录。
 
 本地构建只生成文件，不自动推送或更改已有站点。
-Pages 打开后先显示连接栏，不自动请求数据，不把本机地址写入发布产物。
+Pages 仅展示静态前端，不显示分享连接栏，也不请求分析数据。本机分析仍通过本机服务使用。
 
 ## 手动开启分享
 
@@ -61,15 +61,7 @@ cloudflared tunnel --url http://127.0.0.1:8797
 当前环境未安装 cloudflared；网关不会安装隧道、自动开放防火墙或创建公网域名。
 如使用反向代理，禁用该入口的缓存，保留完整 `/share/随机串/...` 路径。
 
-将终端打印的路径拼到 HTTPS 隧道域名后，填入前端连接栏：
-
-```text
-https://临时域名/share/随机串
-```
-
-点“连接只读接口”后，页面读取该分享进程提供的数据；“复制 AI 入口”复制可交给网页版 AI 的 index.json 链接。地址只保存在当前标签页的 sessionStorage，
-不写入网页 URL 或 Git；“断开本页连接”只清除本页连接，**不会停止网关**。
-公式页需点一次连接按钮。公开模式隐藏本机管理、原分析页和 AFF 上传/下载。
+分享网关独立供 AI 或其他只读客户端使用，Pages 不提供连接入口。公开页面隐藏本机管理、原分析页和 AFF 上传/下载。
 
 ## 给网页版 AI 的入口
 
@@ -116,4 +108,4 @@ PYTHONPATH=src python3 -m unittest tests.app.test_independent_frontend -v
 传输测试使用临时端口和合成上游，不写生产数据库，也不训练或运行 B 搜索。
 
 已有本机分析服务和 `build/browser-tools` 下 Playwright/Chromium 时，可运行 `npm run check:pages`。
-它在浏览器中模拟目标 HTTPS 来源和子路径，并访问本机临时网关，不创建公网隧道；退出时清理网关及浏览器。
+它在浏览器中模拟目标 HTTPS 来源和子路径，检查分享面板已移除、没有 API 请求以及静态资源和导航可用；退出时清理浏览器。
