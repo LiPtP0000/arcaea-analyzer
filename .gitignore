@@ -8,6 +8,16 @@
 !/a/app.mjs
 !/a/transport.mjs
 !/a/style.css
+!/pages-data/
+!/pages-data/manifest.json
+!/pages-data/model.json
+!/pages-data/formulas.json
+!/pages-data/charts.json
+!/pages-data/trends.json
+!/pages-data/predict/
+!/pages-data/predict/*.json
+!/pages-data/explain/
+!/pages-data/explain/*.json.gz
 !/vendor/
 !/vendor/katex/
 !/vendor/katex/katex.mjs

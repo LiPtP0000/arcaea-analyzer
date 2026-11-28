@@ -1,5 +1,5 @@
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,connectPages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,connectPages:async()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力'};
 const direct=new Set(['density','occupation','trajectory','rhythm','reading','multi_required','multi_geometry']);
@@ -42,7 +42,20 @@ export function matchesChart(c,{query='',coverage='all',difficulty='',quality=''
   (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&(!quality||c.qualityTier===quality);
 }
 export function debounce(callback,delay=150){let timer;return(...args)=>{clearTimeout(timer);timer=setTimeout(()=>callback(...args),delay);};}
-async function api(url,options){const response=await fetch(apiUrl(url),{...options,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});const data=await response.json();if(!response.ok){const error=Error(data.error||`HTTP ${response.status}`);error.status=response.status;error.data=data;throw error;}return data;}
+async function api(url,options){
+ const target=apiUrl(url);
+ const response=await fetch(target,{...options,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
+ let data;
+ if(target.endsWith('.json.gz')&&response.ok){
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  // Hosts may serve the gzip file verbatim or decode it through Content-Encoding.
+  data=bytes[0]===0x1f&&bytes[1]===0x8b
+   ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+   :JSON.parse(new TextDecoder().decode(bytes));
+ }else data=await response.json();
+ if(!response.ok){const error=Error(data.error||`HTTP ${response.status}`);error.status=response.status;error.data=data;throw error;}
+ return data;
+}
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
 function error(message,legacyUrl){$('error').textContent=message;$('error').hidden=!message;if(legacyUrl&&!pagesMode){const link=node('a','打开原分析页');link.href=legacyUrl;$('error').append(node('br'),link);}}
 function formulaLink(key){const link=node('a',names[key]||key);link.href=pageUrl('/formulas.html#f-'+key);return link;}
@@ -203,7 +216,7 @@ async function formulas(){
  const [catalog,model]=await Promise.all([api('/api/a/formulas'),api('/api/a/model')]);
  $('model-version').textContent=catalog.modelVersion||model.modelVersion;
  const intercept=catalog.intercept!==undefined?catalog.intercept:model.parameters[0];
- $('intercept').textContent=`截距 b = ${f(intercept,8)} · 参数、尺度与节点均实时读取自当前选中模型。`;
+ $('intercept').textContent=`截距 b = ${f(intercept,8)} · 参数、尺度与节点均读取自${pagesMode?'发布快照中的':'当前选中'}模型。`;
  for(const item of catalog.relation||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('combination').append(card);}
  const params=Array.isArray(catalog.parameters)&&catalog.parameters.length?catalog.parameters:modelParametersFromBundle(model);
  for(const p of params){const tr=node('tr');for(const value of [names[p.key]||p.key,f(p.scale,6),f(p.fallback,6),f(p.knot,6),f(p.lowSlope,6),f(p.upperSlope,6),p.expectation?'AFF 条件期望':'训练总体回退'])tr.append(node('td',value));$('parameters').append(tr);}
@@ -233,7 +246,7 @@ async function analysis(){
   const button=node('button',undefined,`chart${chart.available?'':' unavailable'}`);
   button.type='button';button.dataset.id=chart.id;button.setAttribute('aria-current','false');
   const tierText=chart.qualityTier?` · ${qualityNames[chart.qualityTier]||chart.qualityTier}`:'';
-  button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level} · ${chart.available?'模型 A':'原分析页'}${tierText}`));
+  button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level} · ${chart.available?'模型 A':(pagesMode?'暂无分析结果':'原分析页')}${tierText}`));
   button.addEventListener('click',()=>select(chart));
   buttons.set(chart.id,button);fragment.append(button);
  }
@@ -253,8 +266,8 @@ async function analysis(){
  async function select(chart,payload){
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
-  history.replaceState(null,'','/?chart='+encodeURIComponent(selected));
-  if(!chart.available){error('此谱面不在模型 A 的冻结输入中。','/legacy.html?chart='+encodeURIComponent(selected));return;}
+  history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected));
+  if(!chart.available){error('此谱面不在模型 A 的冻结输入中。',pagesMode?undefined:'/legacy.html?chart='+encodeURIComponent(selected));return;}
   $('empty').hidden=false;$('empty').textContent='正在读取预测…';
   try{
    const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
@@ -489,7 +502,7 @@ function renderTerms(){
   $('legacy-link').href='/legacy.html?chart='+encodeURIComponent(chart.key||selected);
   $('aff-link').href=result.affUrl;$('aff-link').download=selected.replaceAll(':','-')+'.aff';
   $('json-link').href=apiUrl('/api/a/predict?id='+encodeURIComponent(selected));$('json-link').download='prediction.json';
-  $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download='explanation.json';
+  $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download=pagesMode?'explanation.json.gz':'explanation.json';
   renderProfile();
   renderTerms();
   if(!trendAxisTouched){
@@ -627,4 +640,4 @@ function renderTerms(){
  if(initial)await select(initial);
 }
 
-if(typeof document!=='undefined'){try{await connectPages();if($('formula-page'))await formulas();else await analysis();}catch(e){error(e.message);}}
+if(typeof document!=='undefined'){try{preparePages();if($('formula-page'))await formulas();else await analysis();}catch(e){error(e.message);}}
