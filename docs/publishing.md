@@ -33,7 +33,20 @@ git push -u origin publish:main
 
 推送后打开 GitHub 仓库的 Settings → Pages，将 Source 设为 **GitHub Actions**。
 首次推送若因未启用 Pages 而失败，设置完成后在 Actions 中重跑部署工作流。
-工作流也可手动运行；后续推送到远端 `main` 会自动部署。
+工作流也可手动运行；后续推送到远端 `main` 或 `publish` 会自动部署。
+
+## 直接发布已构建的界面
+
+本地 `gh-pages` 分支只包含已构建的前端，根目录直接有 `index.html`、`formulas.html`、`a/` 和 `vendor/`。
+它使用当前 8796 服务的主页、公式页、脚本和样式，只做 Pages 子路径与临时接口连接适配，没有 README 首页或开发文档。
+
+```sh
+git push -u origin gh-pages
+```
+
+然后在 Settings → Pages 选择 **Deploy from a branch → gh-pages → / (root)**。
+这是直接部署界面的一种方式。若改用 GitHub Actions，则使用源码分支；工作流同时监听 `main` 和 `publish`。
+两种发布方式选择其一。前端的数据仍需连接你启动的只读分享接口。
 
 ## Pages 只发布前端
 
