@@ -34,7 +34,7 @@ def read(path):
 
 
 class Snapshot:
-    def __init__(self, directory, model=None):
+    def __init__(self, directory, model=None, *, index_aff=True):
         self.directory = Path(directory).resolve()
         self.model = model or read(self.directory / 'model.json')
         self.estimate = self.predict_features
@@ -49,7 +49,7 @@ class Snapshot:
         self._trends = None
         self._trend_lock = threading.Lock()
         self.aff_ids = {}
-        for chart_id, row in self.contract.items():
+        for chart_id, row in (self.contract.items() if index_aff else ()):
             # Content IDs for upload lookup only; not integrity/release checks.
             text = (Path(row['input']) / 'chart.aff').read_text()
             self.aff_ids.setdefault(self.aff_key(text), chart_id)

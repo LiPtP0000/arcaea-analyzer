@@ -31,22 +31,24 @@ jobs:
           PYTHONPATH: src
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          python3 -m unittest tests.app.test_independent_frontend.PagesPackaging -q
+          python3 -m unittest tests.app.test_independent_frontend.PagesPackaging tests.app.test_independent_frontend.PublicPagesData -q
           node --single-threaded src/arcaea/app/pages_publish_test.mjs
-      - name: Build browser assets only
+      - name: Build frontend and public analysis snapshot
         env:
           PYTHONPATH: src
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -c 'from arcaea.app.pages import build; build()'
+        run: python3 -c 'from arcaea.app.pages import build; build(require_data=True)'
       - name: Update generated gh-pages branch
+        env:
+          PAGES_PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: actions/github-script@v8
         with:
           script: |
             const publishPages = require('./.github/scripts/publish-pages.cjs');
-            await publishPages({ github, context, core });
+            await publishPages({ context, core, token: process.env.PAGES_PUSH_TOKEN });
       - name: Configure Pages
         uses: actions/configure-pages@v5
-      - name: Upload frontend only
+      - name: Upload frontend and public analysis JSON
         uses: actions/upload-pages-artifact@v4
         with:
           path: dist/pages

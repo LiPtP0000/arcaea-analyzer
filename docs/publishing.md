@@ -6,10 +6,10 @@
 ## 上传边界
 
 上传源码、测试、前端静态资产、公式、规则、应用配置、模型参数，以及使用文档和 benchmark 源 CSV。
-`AGENTS.md`、`SESSION.md` 等 AI 指令/会话文件、内部接续进度记录，本机曲库与标注、逐谱 JSON、构建中间结果、运行目录、数据库、
+`AGENTS.md`、`SESSION.md` 等 AI 指令/会话文件、内部接续进度记录，本机曲库与标注、原始逐谱调试 JSON、构建中间结果、运行目录、数据库、
 生成报告、凭据和编辑器状态都由 `.gitignore` 排除。本地文件仍保留。
 `models/` 中的 JSON 是项目模型参数，`config/` 中的 JSON 是应用配置，二者有意随源码公开；
-它们不是本机临时 GET 网关所控制的逐谱调试数据。
+另有 `public/pages-data/` 展示快照，按用户选择随源码公开；原始逐谱调试数据仍留本机。
 
 本机现有 Git 历史包含 AI 会话记录和构建产物，因此本次发布采用独立的 `publish` 分支，
 从当前源码创建一个没有父提交的起点。原 detached HEAD 由本地 `local-before-publish` 分支保留，
@@ -36,13 +36,13 @@ git push origin publish
 
 推送 `publish` 或 `main` 后，工作流依次执行：
 
-1. 使用系统 Python 构建 `dist/pages/`，不依赖本机 Conda、模型、数据或后端。
-2. 检查前端文件白名单，通过 GitHub API 创建或更新 `gh-pages` 分支，只提交完整的本次产物。旧文件从新树中移除。
+1. 使用系统 Python 构建 `dist/pages/`，使用已提交的公开分析快照，不依赖本机 Conda 或运行中的后端。
+2. 检查前端文件白名单，通过 Git 推送创建或更新 `gh-pages` 分支，只提交完整的本次产物。旧文件从新树中移除。
 3. 上传 `dist/pages/`，直接通过 Pages Actions 部署网站。
 
-`gh-pages` 的根目录包含 `index.html`、`formulas.html`、`a/`、`vendor/`、`.nojekyll` 和自动生成的 `.gitignore`。
-生成分支的忽略规则默认排除所有文件，只允许前端文件及字体，防止切换到该分支后误加本地数据。
-它不包含开发文档、源码、模型、JSON、凭据或 AI 指令文件。
+`gh-pages` 的根目录包含 `index.html`、`formulas.html`、`a/`、`vendor/`、`pages-data/`、`.nojekyll` 和自动生成的 `.gitignore`。
+生成分支的忽略规则默认排除所有文件，只允许前端文件、字体和公开分析快照，防止切换到该分支后误加本地数据。
+它包含展示所需的模型和分析 JSON，不包含开发文档、后端源码、原始 AFF、数据库、凭据或 AI 指令文件。
 
 不需要本地创建、切换、合并或 push `gh-pages`。它由工作流生成和维护；修改界面应回到源码分支。
 不要向生成分支手写文件；下一次构建会替换整个文件树。
@@ -53,7 +53,7 @@ git push origin publish
 工作流也能从 Actions 页面手动运行，选择 `publish` 或 `main` 源码分支。
 本地运行 `npm run build:pages` 仅用于预览，`dist/` 继续由源码分支的 `.gitignore` 排除。
 
-前端数据仍需连接你显式启动的只读分享接口；自动部署不会开启 JSON 公网分享。
+前端自动读取随站点发布的分析快照。更新本机结果时先运行 `./analyzer pages --export-data`，再提交 `public/pages-data/`。
 操作见 [Pages 与分享说明](pages-and-sharing.md)。
 
 ## 本地数据与复现

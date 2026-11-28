@@ -114,7 +114,8 @@ def parser():
     q.add_argument('--directory', type=Path, default=ROOT/'build/current')
     q = commands.add_parser('serve', help='Serve the selected model; frozen A deployments preserve the existing analysis API.')
     q.add_argument('--deployment', choices=('current',), default='current'); q.add_argument('--port', type=int, default=8796)
-    q = commands.add_parser('pages', help='Build a static browser-only GitHub Pages directory.')
+    q = commands.add_parser('pages', help='Build GitHub Pages with exported analysis data.')
+    q.add_argument('--export-data', action='store_true', help='Refresh public analysis JSON from the selected local snapshot first.')
     q = commands.add_parser('share', help='Explicitly enable an expiring read-only JSON gateway; Ctrl+C revokes it.')
     q.add_argument('--port', type=int, default=8797)
     q.add_argument('--upstream', default='http://127.0.0.1:8796')
@@ -194,8 +195,9 @@ def main():
             if not binary.is_file(): raise ValueError('The preserved deployment binary is missing.')
             os.execv(str(binary), [str(binary),'serve','--root',str(ROOT/config['source']),'--state',str(ROOT/config['state']),'--port',str(args.port)])
         if args.command=='pages':
-            from arcaea.app.pages import build
-            return build()
+            from arcaea.app.pages import build, export_data
+            if args.export_data: export_data()
+            return build(require_data=True)
         if args.command=='share':
             from arcaea.app.sharing import serve as share
             return share(args.port, args.upstream, args.minutes)

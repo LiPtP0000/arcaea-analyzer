@@ -1,11 +1,13 @@
-"""Package only browser assets; never copy snapshots, runs or private state."""
+"""Package browser assets and explicitly exported public presentation JSON."""
+import json
+from arcaea.app.pages_data import chart_file, export_data
 from pathlib import Path
 import shutil
 
 from arcaea.common.paths import ROOT
 
 
-def build():
+def build(require_data=False):
     output = ROOT / 'dist/pages'
     # This directory is exclusively owned by this builder.
     if output.exists():
@@ -28,6 +30,22 @@ def build():
     (vendor / 'fonts').mkdir()
     for font in sorted((ROOT / 'vendor/katex/fonts').glob('*.woff2')):
         shutil.copyfile(font, vendor / 'fonts' / font.name)
+    source = ROOT / 'public/pages-data'
+    if source.exists():
+        manifest = json.loads((source / 'manifest.json').read_text())
+        if manifest.get('format') != 'arcaea-pages-data/1' or not manifest.get('chartIds'):
+            raise ValueError('Invalid public analysis manifest')
+        files = ['manifest.json', 'model.json', 'formulas.json', 'charts.json', 'trends.json']
+        files += [route + '/' + chart_file(chart_id) + ('.gz' if route == 'explain' else '') for chart_id in manifest['chartIds'] for route in ('predict', 'explain')]
+        for name in files:
+            origin = source / name
+            if origin.is_symlink() or any(parent.is_symlink() for parent in origin.parents):
+                raise ValueError('Public data must not contain symlinks')
+            target = output / 'pages-data' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(origin, target)
+    elif require_data:
+        raise ValueError('No public analysis snapshot. Run ./analyzer pages --export-data locally first.')
     # The generated branch is an output directory, never a source workspace.
     (output / '.gitignore').write_text("""# Generated frontend only. Edit the source branch.
 *
@@ -39,6 +57,16 @@ def build():
 !/a/app.mjs
 !/a/transport.mjs
 !/a/style.css
+!/pages-data/
+!/pages-data/manifest.json
+!/pages-data/model.json
+!/pages-data/formulas.json
+!/pages-data/charts.json
+!/pages-data/trends.json
+!/pages-data/predict/
+!/pages-data/predict/*.json
+!/pages-data/explain/
+!/pages-data/explain/*.json.gz
 !/vendor/
 !/vendor/katex/
 !/vendor/katex/katex.mjs

@@ -29,6 +29,7 @@ session-*.txt
 # Build outputs, dependencies and generated browser deployment
 build/
 dist/
+/public/.pages-data-staging/
 node_modules/
 CMakeFiles/
 CMakeCache.txt

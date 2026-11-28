@@ -1,0 +1,88 @@
+"""Export public presentation JSON from the selected frozen model, serially."""
+import json
+import gzip
+import re
+import shutil
+import sqlite3
+from datetime import datetime, timezone
+
+from arcaea.common.paths import ROOT
+from arcaea.app.sharing import sanitize
+
+
+def chart_file(chart_id):
+    if not re.fullmatch(r'[A-Za-z0-9_-]+:[A-Za-z0-9_-]+', chart_id):
+        raise ValueError('Unsupported public chart ID: ' + chart_id)
+    return chart_id.replace(':', '--') + '.json'
+
+
+def public_value(value):
+    value = sanitize(value, '')
+    if isinstance(value, dict):
+        return {k: public_value(v) for k, v in value.items() if k not in ('sourceARun', 'sourceBRun')}
+    if isinstance(value, list):
+        return [public_value(v) for v in value]
+    if isinstance(value, str) and re.match(r'^(?:/(?:home|mnt|tmp|Users)/|[A-Za-z]:[\\/])', value):
+        return '[local path omitted]'
+    return value
+
+
+def export_data():
+    from arcaea.app.independent_frontend import Snapshot, read
+    version = read(ROOT / 'models/active.json')['modelVersion']
+    selected = ROOT / 'models' / version
+    snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'],
+                        read(selected / 'model.json'), index_aff=False)
+    command = read(ROOT / 'config/frontend-a.json')['legacyCommand']
+    database = ROOT / command[command.index('--state') + 1] / 'analyzer.sqlite3'
+    with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as db:
+        db.row_factory = sqlite3.Row
+        charts = []
+        for row in db.execute('SELECT id, song_id, difficulty, title, official, metadata FROM charts WHERE deleted=0 ORDER BY id'):
+            meta = json.loads(row['metadata'])
+            available = row['id'] in snapshot.rows
+            charts.append(dict(id=row['id'], key=row['id'], title=row['title'],
+                               artist=meta.get('artist', ''), difficulty=row['difficulty'],
+                               level=meta.get('level', row['official']), official=row['official'],
+                               available=available,
+                               qualityTier=snapshot.contract[row['id']]['quality']['tier'] if available else None))
+    if {c['id'] for c in charts if c['available']} != snapshot.rows.keys():
+        raise ValueError('Local chart catalog is missing snapshot charts')
+    output = ROOT / 'public/pages-data'
+    staging = ROOT / 'public/.pages-data-staging'
+    if staging.exists():
+        raise ValueError('An unfinished export exists: ' + str(staging))
+    staging.mkdir(parents=True)
+    written = 0
+
+    def write(name, value):
+        nonlocal written
+        file = staging / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        body = json.dumps(public_value(value), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        payload = (body + '\n').encode()
+        if name.endswith('.gz'):
+            payload = gzip.compress(payload, mtime=0)
+        written += len(payload)
+        if written > 500 * 1024 * 1024:
+            raise ValueError('Public JSON exceeds the 500 MiB export budget')
+        file.write_bytes(payload)
+
+    write('model.json', snapshot.model)
+    write('formulas.json', snapshot.formulas)
+    write('charts.json', dict(modelVersion=version, charts=charts, supported=len(snapshot.rows), total=len(charts)))
+    write('trends.json', snapshot.trends())
+    for i, chart_id in enumerate(sorted(snapshot.rows), 1):
+        name = chart_file(chart_id)
+        write('predict/' + name, snapshot.point(chart_id))
+        write('explain/' + name + '.gz', snapshot.explain(chart_id))
+        snapshot.explain.cache_clear()
+        if i == 1 or i % 50 == 0:
+            print(f'Exported {i}/{len(snapshot.rows)} charts, {written / 1024**2:.1f} MiB', flush=True)
+    write('manifest.json', dict(format='arcaea-pages-data/1', modelVersion=version,
+                                exportedAt=datetime.now(timezone.utc).isoformat(),
+                                chartIds=sorted(snapshot.rows)))
+    if output.exists():
+        shutil.rmtree(output)
+    staging.rename(output)
+    print(f'Public analysis JSON: {output} ({written / 1024**2:.1f} MiB)', flush=True)

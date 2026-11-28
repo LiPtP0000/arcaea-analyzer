@@ -242,3 +242,41 @@ class PagesPackaging(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(),blocked)
             for name in ('index.html','a/app.mjs','vendor/katex/katex.mjs','vendor/katex/fonts/KaTeX_Main-Regular.woff2'):
                 self.assertEqual(subprocess.run(['git','check-ignore','-q',name],cwd=output).returncode,1,name)
+
+
+class PublicPagesData(unittest.TestCase):
+    def test_public_data_keeps_nulls_and_numerical_trace_without_machine_locations(self):
+        from arcaea.app.pages_data import public_value
+        value = public_value(dict(sourceARun='/home/user/runs/private', affUrl='/api/a/chart',
+                                  features=dict(aim=None, arc=0), segments=[dict(contribution=1.25)],
+                                  nested=dict(path='/mnt/d/private/input', executionArtifact='runs/private')))
+        self.assertEqual(value['features'], dict(aim=None, arc=0))
+        self.assertEqual(value['segments'], [dict(contribution=1.25)])
+        self.assertNotIn('affUrl', value)
+        self.assertNotIn('sourceARun', value)
+        self.assertNotIn('/mnt/', str(value))
+        self.assertNotIn('executionArtifact', value['nested'])
+
+    def test_snapshot_packaging_requires_all_chart_files(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from arcaea.app.pages import build
+        import json
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'web/independent-a').mkdir(parents=True)
+            for name in ('index.html','formulas.html','app.mjs','transport.mjs','style.css'):
+                (root/'web/independent-a'/name).write_text('<head></head>')
+            (root/'vendor/katex/fonts').mkdir(parents=True)
+            data=root/'public/pages-data';data.mkdir(parents=True)
+            (data/'manifest.json').write_text(json.dumps(dict(format='arcaea-pages-data/1',chartIds=['test:future'])))
+            for name in ('model','formulas','charts','trends'):(data/(name+'.json')).write_text('{}')
+            with patch('arcaea.app.pages.ROOT',root):
+                with self.assertRaises(FileNotFoundError):build(require_data=True)
+                (data/'predict').mkdir();(data/'predict/test--future.json').write_text('{}')
+                (data/'explain').mkdir();(data/'explain/test--future.json.gz').write_bytes(b'fixture')
+                (data/'private.json').write_text('secret')
+                build(require_data=True)
+                self.assertTrue((root/'dist/pages/pages-data/explain/test--future.json.gz').exists())
+                self.assertFalse((root/'dist/pages/pages-data/private.json').exists())
