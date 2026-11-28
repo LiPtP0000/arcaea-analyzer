@@ -19,6 +19,7 @@
     "check:benchmark": "src/arcaea/app/python.sh docs/benchmarks/validate.py",
     "build:pages": "./analyzer pages",
     "share": "./analyzer share",
-    "check:pages": "npm run build:pages && node --single-threaded src/arcaea/app/pages_browser.mjs"
+    "check:pages": "npm run build:pages && node --single-threaded src/arcaea/app/pages_browser.mjs",
+    "check:pages-publish": "node --single-threaded src/arcaea/app/pages_publish_test.mjs"
   }
 }

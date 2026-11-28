@@ -15,47 +15,46 @@
 从当前源码创建一个没有父提交的起点。原 detached HEAD 由本地 `local-before-publish` 分支保留，
 原来的 `master` 和另一个 worktree 不变。本机工作目录中的研究源码改动也包含在这个源码快照中。
 
-## 你来 push
+## 只推送源码分支
 
-在 GitHub 创建空的 `arcaea-analyzer` 仓库（不额外初始化 README），然后在当前工作区执行：
+日常停留在 `publish` 源码分支：
 
 ```sh
 cd /home/liptp/sjq/arcaea-analyzer-model-next
-git branch --show-current
-# 应显示 publish
-git remote add origin git@github.com:liptp0000/arcaea-analyzer.git
-git push -u origin publish:main
+git switch publish
+git push origin publish
 ```
 
-如果已有 origin，用 `git remote set-url origin ...` 设置正确地址。
-只推送 `publish:main`；不要使用 `--all` 或 `--mirror`，否则会把保留的本地旧历史一起上传。
-已有远端 main 时先检查远端内容并按需整合，不强制覆盖。
+已配置的 origin 指向 `liptp0000/arcaea-analyzer`。新克隆可设置自己的 origin。
+只推送源码分支，不使用 `--all` 或 `--mirror`，避免把本地旧历史一起上传。
 
-推送后打开 GitHub 仓库的 Settings → Pages，将 Source 设为 **GitHub Actions**。
-首次推送若因未启用 Pages 而失败，设置完成后在 Actions 中重跑部署工作流。
-工作流也可手动运行；后续推送到远端 `main` 或 `publish` 会自动部署。
+在仓库 Settings → Pages 中将 Source 设为 **GitHub Actions**，仅需设置一次。
+不要再选 Deploy from a branch；机器人推送 `gh-pages` 不会触发那种部署。
+如果首次运行因 Pages 未启用失败，设置完成后重跑 Actions 工作流。
 
-## 直接发布已构建的界面
+## 自动生成 gh-pages 并部署
 
-本地 `gh-pages` 分支只包含已构建的前端，根目录直接有 `index.html`、`formulas.html`、`a/` 和 `vendor/`。
-它使用当前 8796 服务的主页、公式页、脚本和样式，只做 Pages 子路径与临时接口连接适配，没有 README 首页或开发文档。
+推送 `publish` 或 `main` 后，工作流依次执行：
 
-```sh
-git push -u origin gh-pages
-```
+1. 使用系统 Python 构建 `dist/pages/`，不依赖本机 Conda、模型、数据或后端。
+2. 检查前端文件白名单，通过 GitHub API 创建或更新 `gh-pages` 分支，只提交完整的本次产物。旧文件从新树中移除。
+3. 上传 `dist/pages/`，直接通过 Pages Actions 部署网站。
 
-然后在 Settings → Pages 选择 **Deploy from a branch → gh-pages → / (root)**。
-这是直接部署界面的一种方式。若改用 GitHub Actions，则使用源码分支；工作流同时监听 `main` 和 `publish`。
-两种发布方式选择其一。前端的数据仍需连接你启动的只读分享接口。
+`gh-pages` 的根目录包含 `index.html`、`formulas.html`、`a/`、`vendor/`、`.nojekyll` 和自动生成的 `.gitignore`。
+生成分支的忽略规则默认排除所有文件，只允许前端文件及字体，防止切换到该分支后误加本地数据。
+它不包含开发文档、源码、模型、JSON、凭据或 AI 指令文件。
 
-## Pages 只发布前端
+不需要本地创建、切换、合并或 push `gh-pages`。它由工作流生成和维护；修改界面应回到源码分支。
+不要向生成分支手写文件；下一次构建会替换整个文件树。
+分支更新使用内置 `GITHUB_TOKEN`，不需要自己创建 PAT。
+同一工作流随后直接部署产物，因此不依赖机器人提交触发另一个 Pages 构建。
+若分支规则限制 GitHub Actions 写入 `gh-pages`，该步骤会明确失败，需要在仓库中调整对应规则。
 
-工作流使用系统 Python，直接调用标准库前端打包模块，不依赖本机 Conda、模型或原始数据。
-上传路径固定为 `dist/pages`，不会把整个仓库根目录作为网站发布。
-本地也可以运行 `npm run build:pages`，但生成目录不提交到源码分支。
+工作流也能从 Actions 页面手动运行，选择 `publish` 或 `main` 源码分支。
+本地运行 `npm run build:pages` 仅用于预览，`dist/` 继续由源码分支的 `.gitignore` 排除。
 
-前端不会自动开放本机数据。临时 JSON GET 分享仍需显式执行 `./analyzer share` 并配置 HTTPS 隧道。
-分享范围、过期及关闭方式见 [Pages 与分享说明](pages-and-sharing.md)。
+前端数据仍需连接你显式启动的只读分享接口；自动部署不会开启 JSON 公网分享。
+操作见 [Pages 与分享说明](pages-and-sharing.md)。
 
 ## 本地数据与复现
 

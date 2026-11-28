@@ -6,16 +6,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
 concurrency:
   group: github-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/publish'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -25,11 +26,24 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Validate publication rules
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest tests.app.test_independent_frontend.PagesPackaging -q
+          node --single-threaded src/arcaea/app/pages_publish_test.mjs
       - name: Build browser assets only
         env:
           PYTHONPATH: src
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -c 'from arcaea.app.pages import build; build()'
+      - name: Update generated gh-pages branch
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const publishPages = require('./.github/scripts/publish-pages.cjs');
+            await publishPages({ github, context, core });
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload frontend only

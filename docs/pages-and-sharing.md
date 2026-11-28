@@ -15,8 +15,9 @@
 
 ## 自动部署（推荐）
 
-将源码推送到 `liptp0000/arcaea-analyzer` 仓库的 `main` 分支，并在仓库 Settings → Pages 中选择 GitHub Actions。
-`.github/workflows/pages.yml` 使用系统 Python 按文件清单构建，只上传 `dist/pages/`。
+将源码推送到 `liptp0000/arcaea-analyzer` 仓库的 `publish` 或 `main` 分支，并在仓库 Settings → Pages 中选择 GitHub Actions。
+`.github/workflows/pages.yml` 使用系统 Python 按文件清单构建，自动创建/更新 `gh-pages` 分支并直接部署 `dist/pages/`。
+生成分支含自动生成的 `.gitignore`，无需在本地切换或手动 push。
 它不启动分析服务、分享网关或隧道，也不发布仓库内的模型参数与配置。
 完整推送命令见 [发布说明](publishing.md)。
 
@@ -30,7 +31,7 @@ npm run build:pages
 或发布到仓库名为 `arcaea-analyzer` 的项目 Pages 根目录。两种方式均对应目标路径；不要再嵌套一层 `pages/`。
 所有资源和页面导航使用相对路径，KaTeX 也在包内。发布时仅复制这个生成目录。
 
-当前工作区未配置 Git remote；此步骤只生成文件，不自动推送或更改已有站点。
+本地构建只生成文件，不自动推送或更改已有站点。
 Pages 打开后先显示连接栏，不自动请求数据，不把本机地址写入发布产物。
 
 ## 手动开启分享

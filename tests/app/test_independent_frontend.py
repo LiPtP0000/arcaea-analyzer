@@ -223,6 +223,7 @@ class PagesPackaging(unittest.TestCase):
                 (root/'web/independent-a'/name).write_text('fixture')
             (root/'vendor/katex').mkdir(parents=True)
             (root/'vendor/katex/katex.mjs').write_text('fixture')
+            (root/'vendor/katex/private.json').write_text('{}')
             (root/'runs').mkdir();(root/'runs/secret.json').write_text('{}')
             with patch('arcaea.app.pages.ROOT',root): build()
             output=root/'dist/pages'
@@ -232,3 +233,12 @@ class PagesPackaging(unittest.TestCase):
             self.assertIn('href="./formulas.html"',html)
             self.assertTrue((output/'a/transport.mjs').exists())
             self.assertTrue((output/'vendor/katex/katex.mjs').exists())
+            self.assertFalse((output/'vendor/katex/private.json').exists())
+            self.assertTrue((output/'.gitignore').exists())
+            import subprocess
+            subprocess.run(['git','init','-q',str(output)],check=True)
+            blocked=['AGENTS.md','SESSION.md','src/secret.py','data/debug.json','a/debug.json','vendor/katex/private.json','notes.tmp']
+            result=subprocess.run(['git','check-ignore','--stdin'],input='\n'.join(blocked)+'\n',cwd=output,text=True,capture_output=True,check=True)
+            self.assertEqual(result.stdout.splitlines(),blocked)
+            for name in ('index.html','a/app.mjs','vendor/katex/katex.mjs','vendor/katex/fonts/KaTeX_Main-Regular.woff2'):
+                self.assertEqual(subprocess.run(['git','check-ignore','-q',name],cwd=output).returncode,1,name)
