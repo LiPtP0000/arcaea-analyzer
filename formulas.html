@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta name="arcaea-pages" content="true">
+  <meta name="referrer" content="no-referrer">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>模型 A · 公式与参数</title>
+  <script>(()=>{try{const t=localStorage.getItem('arcaea-a-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}})();</script>
+  <link rel="stylesheet" href="./a/style.css">
+  <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+  <script type="module" src="./a/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <a class="brand" href="./">Arcaea <span>模型 A</span></a>
+      <span class="coverage-pill">公式与当前参数</span>
+    </div>
+    <div class="header-right">
+      <code id="model-version" class="model-pill">—</code>
+      <button id="theme-toggle" type="button" class="theme-btn" aria-label="切换亮暗主题" title="切换亮色 / 暗色主题">☀ 亮色</button>
+      <nav>
+        <a href="./">返回预测</a>
+        <a href="./legacy.html">原分析页</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="formula-page">
+    <p id="error" role="alert" hidden></p>
+    <section class="panel">
+      <div class="section-head">
+        <h2>组合方法与模型参数</h2>
+        <div class="links">
+          <a href="./api/a/model" download="model.json">下载模型 JSON</a>
+          <a href="./api/a/formulas" download="formulas.json">下载公式 JSON</a>
+        </div>
+      </div>
+      <div id="combination"></div>
+      <p id="intercept" class="accounting"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>特征</th>
+              <th>训练尺度</th>
+              <th>缺失回退</th>
+              <th>独立节点 z</th>
+              <th>低段斜率</th>
+              <th>高段斜率</th>
+              <th>缺失期望</th>
+            </tr>
+          </thead>
+          <tbody id="parameters"></tbody>
+        </table>
+      </div>
+    </section>
+    <div id="formula-cards"></div>
+  </main>
+
+  <footer>公式、训练尺度和系数均实时读取当前选中模型。</footer>
+</body>
+</html>

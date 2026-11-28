@@ -1,0 +1,17 @@
+# Generated frontend only. Edit the source branch.
+*
+!/.gitignore
+!/.nojekyll
+!/index.html
+!/formulas.html
+!/a/
+!/a/app.mjs
+!/a/transport.mjs
+!/a/style.css
+!/vendor/
+!/vendor/katex/
+!/vendor/katex/katex.mjs
+!/vendor/katex/katex.min.css
+!/vendor/katex/LICENSE
+!/vendor/katex/fonts/
+!/vendor/katex/fonts/*.woff2
