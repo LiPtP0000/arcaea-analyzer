@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Arcaea · 模型 A</title>
   <script>(()=>{try{const t=localStorage.getItem('arcaea-a-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}})();</script>
-  <link rel="stylesheet" href="./a/style.css">
-  <script type="module" src="./a/app.mjs"></script>
+  <link rel="stylesheet" href="./a/style.css?v=a-p8d-20261129-2026-11-29T03%3A50%3A15.674384%2B00%3A00">
+  <script type="module" src="./a/app.mjs?v=a-p8d-20261129-2026-11-29T03%3A50%3A15.674384%2B00%3A00"></script>
 </head>
 <body>
   <header>
@@ -78,8 +78,9 @@
           <section class="panel profile-panel">
             <div class="section-head">
               <div>
-                <h3>八项能力画像（雷达图）</h3>
-                <p id="profile-summary" class="muted compact-note">按当前谱面物理指标映射为 0–10 相对分与 S–F 等级，直观展示谱面核心难点。</p>
+                <h3>八维负荷画像（雷达图）</h3>
+                <div id="multi-bonus" class="multi-bonus" hidden></div>
+                <p id="profile-summary" class="muted compact-note">按所选模型八维分组贡献在开发参考库中的正样本分位，展示 0–10 相对分与 S–F 等级；密度和多指 Bonus 外置。</p>
               </div>
               <div id="profile-tags" class="profile-tags"></div>
             </div>
@@ -88,7 +89,7 @@
                 <div id="attribute-radar" class="attribute-radar"></div>
                 <p id="radar-legend" class="muted radar-legend"></p>
               </div>
-              <div id="attribute-bars" class="attribute-bars" aria-label="八项能力分项条"></div>
+              <div id="attribute-bars" class="attribute-bars" aria-label="八维负荷分项条"></div>
             </div>
           </section>
 
