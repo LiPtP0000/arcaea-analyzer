@@ -710,3 +710,9 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(
  .anomaly-skin[data-anomaly-theme="tempest"]{background:repeating-linear-gradient(125deg,transparent 0 24px,#ef44441c 25px 26px,transparent 27px 48px),#1f1e33}
  .anomaly-skin[data-anomaly-theme="insight"]{background:repeating-linear-gradient(45deg,transparent 0 34px,#fde04716 35px 36px,transparent 37px 70px),repeating-linear-gradient(-45deg,transparent 0 34px,#fde04716 35px 36px,transparent 37px 70px),#0d0718}
 }
+/* Dual-track load profile: keep both ledgers readable on narrow screens. */
+.attribute-sub{display:flex;flex-direction:column;align-items:flex-start;gap:4px;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+.attribute-sub span{white-space:normal}
+.attribute-grade.grade-—{color:var(--muted,#94a3b8);background:rgba(148,163,184,.1)}
+.radar-legend{font-size:13px;line-height:1.65;text-align:left}
+.attribute-radar>svg{max-width:420px}
