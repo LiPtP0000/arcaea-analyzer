@@ -1,0 +1,138 @@
+{
+  "lamentrain:future": {
+    "normal": {
+      "judgments": 1374,
+      "scoreCount": 1374.0,
+      "replayPassed": true,
+      "featureChanges": {
+        "aim_transfer": {
+          "before": 12.9222647135,
+          "after": 12.8165348696
+        },
+        "coordination": {
+          "before": 0.4420274588,
+          "after": 0.423486233
+        },
+        "rhythm": {
+          "before": 1.5835032897,
+          "after": 1.5862786666
+        },
+        "tech_side": {
+          "before": 0.6224772568,
+          "after": 0.6136953134
+        },
+        "coord_context": {
+          "before": 0.9007412344,
+          "after": 0.8396890607
+        },
+        "tech_event": {
+          "before": 1.3282764166,
+          "after": 1.3351012777
+        },
+        "aim_pure": {
+          "before": 12.8282104627,
+          "after": 12.7216603783
+        },
+        "arc_fixed": {
+          "before": 13.791242349523102,
+          "after": 13.790016663524407
+        },
+        "coord_async_switch": {
+          "before": 0.4384362182792412,
+          "after": 0.4415656189990034
+        },
+        "rhythm_entropy": {
+          "before": 0.4066700145149265,
+          "after": 0.4009435370531459
+        }
+      }
+    },
+    "anomaly": {
+      "judgments": 1388,
+      "scoreCount": 1374.0,
+      "replayPassed": true,
+      "featureChanges": {
+        "visual_scroll": {
+          "before": 0.4093613721,
+          "after": 0.4107272445
+        },
+        "visual_occlusion": {
+          "before": 0.1778145893,
+          "after": 0.1770581993
+        }
+      }
+    }
+  },
+  "lamentrain:beyond": {
+    "normal": {
+      "judgments": 1635,
+      "scoreCount": 1635.0,
+      "replayPassed": true,
+      "featureChanges": {
+        "input_rate": {
+          "before": 10.9410446608,
+          "after": 10.9333178798
+        },
+        "burst_same_finger": {
+          "before": 0.682073868,
+          "after": 0.673960748
+        },
+        "aim_transfer": {
+          "before": 18.9813484605,
+          "after": 19.080915061
+        },
+        "multi_count": {
+          "before": 0.054303817,
+          "after": 0.0525730181
+        },
+        "multi_geometry": {
+          "before": 0.0816624078,
+          "after": 0.079077322
+        },
+        "tech_side": {
+          "before": 0.8251223242,
+          "after": 0.7600310387
+        },
+        "tech_crowd": {
+          "before": 0.2325548294,
+          "after": 0.2325375728
+        },
+        "coord_context": {
+          "before": 0.9557767543,
+          "after": 0.9561869947
+        },
+        "tech_event": {
+          "before": 1.1359422873,
+          "after": 1.1143150546
+        },
+        "aim_pure": {
+          "before": 18.4871532193,
+          "after": 18.5820408029
+        },
+        "coord_async_switch": {
+          "before": 0.40224034852729174,
+          "after": 0.414303938976142
+        },
+        "rhythm_entropy": {
+          "before": 0.5039852458178515,
+          "after": 0.5019818999145869
+        }
+      }
+    },
+    "anomaly": {
+      "judgments": 1649,
+      "scoreCount": 1635.0,
+      "replayPassed": true,
+      "featureChanges": {
+        "visual_scroll": {
+          "before": 0.3740276124,
+          "after": 0.3978409561
+        },
+        "visual_occlusion": {
+          "before": 0.1672308019,
+          "after": 0.1640636723
+        }
+      }
+    }
+  }
+}

@@ -131,7 +131,7 @@ std::vector<Target> targets(const json &parsed) {
     if (kind == "tap" || kind == "hold") {
       out.push_back({id++, group, time, .5 * e.at("lane").get<double>() - .75, 0, e.at("end"), 0,
                      false, kind, nullptr});
-    } else if (kind == "arc" && e.at("type") != "designant") {
+    } else if (kind == "arc" && (e.at("type") != "designant" || parsed.value("designantMode", "") == "anomaly")) {
       auto add = [&](double t, double x, double y) {
         out.push_back({id++, group, t, x, y, 0, 0, true, "arctap", &e});
       };

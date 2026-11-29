@@ -9,21 +9,32 @@
     "connectionMs": 10,
     "bigPureMs": 25,
     "earlyLostMs": 120,
-    "lateWindowMs": 100
+    "lateWindowMs": 100,
+    "designantInputPolicy": {
+      "defaultMode": "authored",
+      "header": "DesignantMode",
+      "modes": [
+        "normal",
+        "anomaly"
+      ],
+      "normal": "Exclude Designant ArcTaps from physical input requests",
+      "anomaly": "Require Designant ArcTaps; preserve zero-score ledger; black paths do not require tracking",
+      "noHeader": "Preserve authored input and timinggroup noinput semantics; optional previews require an explicit header"
+    }
   },
   "sources": [
     {
-      "title": "\u7269\u91cf\u4e0e\u5224\u5b9a\u673a\u5236",
+      "title": "物量与判定机制",
       "revision": 92617,
       "url": "https://wiki.arcaea.cn/index.php?oldid=92617"
     },
     {
-      "title": "\u8c31\u9762\u683c\u5f0f",
+      "title": "谱面格式",
       "revision": 91526,
       "url": "https://wiki.arcaea.cn/index.php?oldid=91526"
     },
     {
-      "title": "\u673a\u5236",
+      "title": "机制",
       "revision": 94870,
       "url": "https://wiki.arcaea.cn/index.php?oldid=94870"
     }

@@ -1,6 +1,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 
 #include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/timeline.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair.hpp"
@@ -227,11 +228,11 @@ bool safe_color_lift(const Source &s,const Contact &c,double time) {
 double episode_work(const Source &s,const Contact &c,const std::optional<Finalized> &before) {
   double dt=before?(c.start-before->start)/1000:1e6;
   double r=std::pow(cost_parameter("repeatReferenceSeconds")/std::max(cost_parameter("minimumTransferSeconds"),dt),2.);
-  double value=1+r+entry_reach(c.owner,at(s,c,c.start));
+  double value=1+profile_repeat(r,dt)+entry_reach(c.owner,at(s,c,c.start));
   if(c.owner>=2)value+=cost_parameter("extraPressCost");
   if(before){
     double dist=distance(before->point,at(s,c,c.start));
-    value+=cost_parameter("movingRepeatWeight")*std::max(0.,r-1.)*std::max(0.,dist-cost_parameter("movingRepeatDeadzone"));
+    value+=profile_moving_repeat(cost_parameter("movingRepeatWeight")*std::max(0.,r-1.)*std::max(0.,dist-cost_parameter("movingRepeatDeadzone")));
     value+=dist/std::sqrt(std::max(cost_parameter("minimumTransferSeconds"),(c.start-before->end)/1000)+cost_parameter("movementTimeOffsetSeconds"));
   }
   if(!c.stationary){
@@ -1023,8 +1024,9 @@ static json measure_demands(const Source &s,const json &plan,bool detailed) {
     int f=finger(c->at("finger"));if(f<0)continue;double t=c->at("startMs");
     double r=std::pow(cost_parameter("repeatReferenceSeconds")/std::max(cost_parameter("minimumTransferSeconds"),(t-previous[f])/1000),2.),mr=0,m=0;
     if(last[f]){double end=last[f]->at("endMs");double dist=distance(path_at(*last[f],end),path_at(*c,t));
-      mr=cost_parameter("movingRepeatWeight")*std::max(0.,r-1.)*std::max(0.,dist-cost_parameter("movingRepeatDeadzone"));
+      mr=profile_moving_repeat(cost_parameter("movingRepeatWeight")*std::max(0.,r-1.)*std::max(0.,dist-cost_parameter("movingRepeatDeadzone")));
       m=dist/std::sqrt(std::max(cost_parameter("minimumTransferSeconds"),(t-end)/1000)+cost_parameter("movementTimeOffsetSeconds"));}
+    r=profile_repeat(r,(t-previous[f])/1000);
     double d=0;const auto &path=c->at("path");for(std::size_t i=1;i<path.size();++i) {
       double part=distance(path[i-1].at("point").get<Point>(),path[i].at("point").get<Point>());d+=part;
       if(part>0)work_events.push_back({path[i].at("timeMs"),part,f%2});

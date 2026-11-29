@@ -1,0 +1,545 @@
+{
+  "selected": "Base-P10",
+  "independentWinners": [],
+  "joint": [],
+  "variants": [
+    "Original-P8D",
+    "Ref-P8D-clean",
+    "Base-P10",
+    "B1f-q18",
+    "B1f-q16",
+    "burst_165",
+    "burst_180",
+    "aim_gate_r35",
+    "aim_gate_r45"
+  ],
+  "gates": {
+    "B1f-q18": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": true,
+      "lowMaeCap": false,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": true
+    },
+    "B1f-q16": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": true,
+      "lowMaeCap": false,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": true
+    },
+    "burst_165": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": false,
+      "lowMaeCap": true,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": true
+    },
+    "burst_180": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": false,
+      "lowMaeCap": true,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": true
+    },
+    "aim_gate_r35": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": false,
+      "lowMaeCap": false,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": false
+    },
+    "aim_gate_r45": {
+      "benefit": false,
+      "firewall": true,
+      "communityTail": false,
+      "lowMaeCap": true,
+      "endpointBias": false,
+      "collinearity": true,
+      "passed": false,
+      "statisticalL2": false,
+      "physicalEligibility": false
+    }
+  },
+  "diagnostics": {
+    "Base-P10": {
+      "vif": {
+        "input_rate": {
+          "min": 2.5362689634196594,
+          "median": 2.5999564353100233,
+          "max": 2.7843690223400905
+        },
+        "aim_pure": {
+          "min": 2.604574693385837,
+          "median": 2.6845120556562865,
+          "max": 2.855328111161255
+        },
+        "burst_same_finger": {
+          "min": 1.7924996579823402,
+          "median": 1.8317132513694723,
+          "max": 1.9416861780975987
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 1.4456023387648005,
+            "median": 1.6702241996589586,
+            "max": 1.8901723585811563
+          },
+          {
+            "min": 0.643953194103489,
+            "median": 0.7622387829497006,
+            "max": 0.9658194245657701
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.3648290580285283,
+            "median": 1.5637797927270292,
+            "max": 1.669561789837643
+          },
+          {
+            "min": 0.0,
+            "median": 8.834890201167382e-19,
+            "max": 0.09238379054025819
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.07673851528881116,
+            "median": 0.131707876051633,
+            "max": 0.20921827570845333
+          },
+          {
+            "min": 0.37264098611539453,
+            "median": 0.4739137523739903,
+            "max": 0.5450127146664683
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "B1f-q18": {
+      "vif": {
+        "input_rate": {
+          "min": 2.538801426244598,
+          "median": 2.600857227871918,
+          "max": 2.770307318000984
+        },
+        "aim_pure": {
+          "min": 2.811067857158259,
+          "median": 2.8885354279438937,
+          "max": 3.0576687995215655
+        },
+        "burst_same_finger": {
+          "min": 1.833584453501111,
+          "median": 1.8790380402750015,
+          "max": 1.9719577704302969
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 1.538173445168522,
+            "median": 1.785965216465955,
+            "max": 1.9825809698296322
+          },
+          {
+            "min": 0.7451820189229622,
+            "median": 0.9134317172438995,
+            "max": 1.1132781514926617
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.2950207598290553,
+            "median": 1.5126742652743077,
+            "max": 1.6234230590816414
+          },
+          {
+            "min": 0.0,
+            "median": 3.598076183240671e-19,
+            "max": 0.11998363572145995
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.062125777686979716,
+            "median": 0.11277743626712478,
+            "max": 0.17204308170209878
+          },
+          {
+            "min": 0.2494739522212124,
+            "median": 0.36423478885848104,
+            "max": 0.4175093308923552
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "B1f-q16": {
+      "vif": {
+        "input_rate": {
+          "min": 2.5305410340039773,
+          "median": 2.591291182377259,
+          "max": 2.780833608042821
+        },
+        "aim_pure": {
+          "min": 2.823854881276464,
+          "median": 2.8935226206619813,
+          "max": 3.0569304697996786
+        },
+        "burst_same_finger": {
+          "min": 1.8071641314237419,
+          "median": 1.8491890950117096,
+          "max": 1.9400000015513525
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 1.5245970231494588,
+            "median": 1.7877255830750423,
+            "max": 1.9838827566395152
+          },
+          {
+            "min": 0.7184186623076642,
+            "median": 0.8871554331732525,
+            "max": 1.098357884408426
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.262549721491121,
+            "median": 1.4976494580864101,
+            "max": 1.6060588011618326
+          },
+          {
+            "min": 0.0,
+            "median": 2.0706614797084047e-19,
+            "max": 0.135500904554133
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.09356581420901276,
+            "median": 0.1320436353780381,
+            "max": 0.1931508971120848
+          },
+          {
+            "min": 0.21490489344225158,
+            "median": 0.340798841496939,
+            "max": 0.39758003210357207
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "burst_165": {
+      "vif": {
+        "input_rate": {
+          "min": 2.724833491938142,
+          "median": 2.81752999174233,
+          "max": 2.987589744926966
+        },
+        "aim_pure": {
+          "min": 2.6624700242901698,
+          "median": 2.736229391329654,
+          "max": 2.906952213692472
+        },
+        "burst_same_finger": {
+          "min": 2.265636715353934,
+          "median": 2.338457919473231,
+          "max": 2.389931079945266
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 1.2370947905400989,
+            "median": 1.4965669378809043,
+            "max": 1.7548045225267457
+          },
+          {
+            "min": 0.3899338601207192,
+            "median": 0.5537922325056599,
+            "max": 0.7997610642878661
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.2902504472206084,
+            "median": 1.4706164495596354,
+            "max": 1.622195726831327
+          },
+          {
+            "min": 0.0,
+            "median": 7.103635699963041e-20,
+            "max": 0.1251871870774305
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.14220332348781256,
+            "median": 0.2256809558713982,
+            "max": 0.32698890283749343
+          },
+          {
+            "min": 0.45396179123983277,
+            "median": 0.5934183691883292,
+            "max": 0.7334132482223562
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "burst_180": {
+      "vif": {
+        "input_rate": {
+          "min": 3.075641584858603,
+          "median": 3.182329393248079,
+          "max": 3.3472080370625252
+        },
+        "aim_pure": {
+          "min": 2.7138014124177396,
+          "median": 2.79160784213619,
+          "max": 2.9512268181476533
+        },
+        "burst_same_finger": {
+          "min": 2.9155120679895257,
+          "median": 3.0362205283852743,
+          "max": 3.0787529242766194
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 1.0604826561559504,
+            "median": 1.3685103484062024,
+            "max": 1.6586048954486454
+          },
+          {
+            "min": 0.20752703812135367,
+            "median": 0.4060877066852588,
+            "max": 0.6441985944307715
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.2370369982726994,
+            "median": 1.410573696852814,
+            "max": 1.5648752679117148
+          },
+          {
+            "min": 0.0,
+            "median": 1.0593206433153466e-18,
+            "max": 0.1477651511420366
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.20114609713376988,
+            "median": 0.3050039611795442,
+            "max": 0.4363803335907456
+          },
+          {
+            "min": 0.5536232736477992,
+            "median": 0.6815506504818598,
+            "max": 0.8367471213943026
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "aim_gate_r35": {
+      "vif": {
+        "input_rate": {
+          "min": 3.699749925955213,
+          "median": 3.8515112321239693,
+          "max": 4.114200578690283
+        },
+        "aim_pure": {
+          "min": 4.065847536062161,
+          "median": 4.276666268659842,
+          "max": 4.60234807434001
+        },
+        "burst_same_finger": {
+          "min": 1.7822141104511253,
+          "median": 1.818130219243863,
+          "max": 1.9221655795909196
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 0.8909019881517042,
+            "median": 1.0475316651834574,
+            "max": 1.2693477876997536
+          },
+          {
+            "min": 0.6923295089731546,
+            "median": 0.8067929677049364,
+            "max": 1.0499032598051008
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.2453527163574758,
+            "median": 1.4363064571299935,
+            "max": 1.6171643231966137
+          },
+          {
+            "min": 0.0,
+            "median": 0.04753125855377606,
+            "max": 0.3306233788109856
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.09157784695946086,
+            "median": 0.13041192686829672,
+            "max": 0.20211104461472207
+          },
+          {
+            "min": 0.3575015882873417,
+            "median": 0.4653209176762696,
+            "max": 0.5517847783041947
+          }
+        ]
+      },
+      "nonnegative": true
+    },
+    "aim_gate_r45": {
+      "vif": {
+        "input_rate": {
+          "min": 4.602599514886831,
+          "median": 4.821491337042461,
+          "max": 5.089405453578842
+        },
+        "aim_pure": {
+          "min": 5.179145765930213,
+          "median": 5.489558337143969,
+          "max": 5.842234477865731
+        },
+        "burst_same_finger": {
+          "min": 1.7834769667737602,
+          "median": 1.8198095900604443,
+          "max": 1.924413267612061
+        }
+      },
+      "weights": {
+        "input_rate": [
+          {
+            "min": 0.6272021515383055,
+            "median": 0.7502171109263913,
+            "max": 0.9693428739321496
+          },
+          {
+            "min": 0.6624715971941916,
+            "median": 0.8134369582361889,
+            "max": 1.040827635619186
+          }
+        ],
+        "aim_pure": [
+          {
+            "min": 1.2901873942946631,
+            "median": 1.4620473257999835,
+            "max": 1.6335148079258595
+          },
+          {
+            "min": 0.011540735171136324,
+            "median": 0.09866807465405072,
+            "max": 0.36188203417002746
+          }
+        ],
+        "burst_same_finger": [
+          {
+            "min": 0.09502730836654828,
+            "median": 0.12947216832551944,
+            "max": 0.19680064806828398
+          },
+          {
+            "min": 0.3550380199538559,
+            "median": 0.45931320827413563,
+            "max": 0.5381883805278621
+          }
+        ]
+      },
+      "nonnegative": true
+    }
+  },
+  "physicalExclusions": {
+    "aim_gate_r35": {
+      "quantiles": {
+        "ge11": [
+          8.85295512255,
+          12.02705749335,
+          14.649124434259999
+        ],
+        "9to10": [
+          4.68710673895,
+          6.1732606969,
+          8.519173192360002
+        ],
+        "lt9": [
+          2.3091102078,
+          4.0640889488,
+          5.4207186172
+        ]
+      },
+      "ge10InputRateSpearman": 0.31249240881648976,
+      "ge10InputRatePearson": 0.3609260861818719,
+      "oldSpearmanGe10": 0.8700353659843533,
+      "tempestSayonaraRatio": 1.5956023260000942,
+      "oldRatio": 1.1811851695575433,
+      "passed": false
+    },
+    "aim_gate_r45": {
+      "quantiles": {
+        "ge11": [
+          8.1107087885,
+          10.968123558350001,
+          13.66473769069
+        ],
+        "9to10": [
+          3.71865467104,
+          5.444725844500001,
+          7.46590726365
+        ],
+        "lt9": [
+          1.6578285334,
+          3.31233418605,
+          4.60841435
+        ]
+      },
+      "ge10InputRateSpearman": 0.4391824146512818,
+      "ge10InputRatePearson": 0.48682215384273364,
+      "oldSpearmanGe10": 0.7851331880589194,
+      "tempestSayonaraRatio": 1.9581078073155294,
+      "oldRatio": 1.1811851695575433,
+      "passed": false
+    }
+  },
+  "selectionScope": "610 development OOF only; 118 test not used; no independent confirmation claim"
+}

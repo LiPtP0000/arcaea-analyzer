@@ -57,6 +57,16 @@
         <div id="empty" class="empty">选择左侧谱面，查看八项难度雷达、定数估计与谱段依据。</div>
 
         <div id="result" hidden>
+          <section id="designant-panel" class="designant-panel" hidden aria-label="普通与异象预览模式">
+            <div>
+              <strong id="designant-mode-title">普通预览</strong>
+              <p id="designant-mode-note"></p>
+            </div>
+            <div class="designant-switch" role="group" aria-label="切换普通或异象">
+              <button id="designant-normal" type="button" aria-pressed="true">普通</button>
+              <button id="designant-anomaly" type="button" aria-pressed="false">异象</button>
+            </div>
+          </section>
           <div class="result-heading">
             <div class="heading-main">
               <div class="meta-row">
@@ -67,7 +77,7 @@
               <p id="quality" class="quality-line"></p>
             </div>
             <div class="estimate">
-              <small>预测定数</small>
+              <small id="estimate-label">预测定数</small>
               <strong id="estimate">—</strong>
               <span id="official"></span>
             </div>

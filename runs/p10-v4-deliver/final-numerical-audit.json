@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "trainingRows": 610,
+  "testRows": 118,
+  "allFitIdsExcludeTest": true,
+  "independentAFFCoordinates": true,
+  "productionPredictions": 728,
+  "previewModePairs": 6,
+  "maxInferenceError": 3.552713678800501e-15,
+  "maxPreviewInferenceError": 3.552713678800501e-15,
+  "protectedArchivesChanged": []
+}

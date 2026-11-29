@@ -1,4 +1,5 @@
 #include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/policy.hpp"
@@ -244,10 +245,10 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
     const Episode *before=last<0?nullptr:&episodes[std::size_t(last)];
     double dt=(e.start-(before?before->start:-1e9))/1000.;
     double r=std::pow(reference/std::max(minimum,dt),2.);
-    double value=1+e.travel+r;
+    double value=1+e.travel+profile_repeat(r,dt);
     if(before){
       double dist=distance(before->exit,e.entry);
-      value+=moving_repeat_weight*std::max(0.,r-1.)*std::max(0.,dist-moving_repeat_deadzone);
+      value+=profile_moving_repeat(moving_repeat_weight*std::max(0.,r-1.)*std::max(0.,dist-moving_repeat_deadzone));
       value+=dist/std::sqrt(std::max(minimum,(e.start-before->end)/1000)+offset);
     }
     value+=reach*std::pow(std::max(0.,(owner==0?1.:-1.)*(e.entry[0]-midline)),2.);return value;

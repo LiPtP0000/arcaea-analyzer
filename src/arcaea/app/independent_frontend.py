@@ -49,6 +49,8 @@ class Snapshot:
         self._trends = None
         self._trend_lock = threading.Lock()
         self.aff_ids = {}
+        self.preview_inputs = {}
+        self.preview_catalog = []
         for chart_id, row in (self.contract.items() if index_aff else ()):
             # Content IDs for upload lookup only; not integrity/release checks.
             text = (Path(row['input']) / 'chart.aff').read_text()
@@ -79,6 +81,9 @@ class Snapshot:
             return self._trends
 
     def point(self, chart_id):
+        if chart_id in getattr(self, 'preview_inputs', {}):
+            previews = {mode: self.preview_point(chart_id, mode) for mode in ('normal', 'anomaly')}
+            return dict(previews['normal'], previews=previews)
         row = self.rows.get(chart_id)
         if row is None:
             raise ValueError('Chart is outside the deployed frozen A input contract')
@@ -92,8 +97,30 @@ class Snapshot:
                       affUrl='/api/a/chart?id=' + quote(chart_id))
         return result
 
+    def preview_point(self, chart_id, mode):
+        row = self.preview_inputs[chart_id][mode]
+        result = self.estimate(self.model, row['features'])
+        result.update(chartId=chart_id, features=row['features'], quality=row['quality'],
+                      previewMode=mode, officialComparable=mode == 'normal',
+                      affIndependentDemandIndex=self.rows.get(chart_id, {}).get('affIndependentDemandIndex') if mode == 'normal' else None, inputMode='mode-specific-AFF-and-B',
+                      explanationUrl='/api/a/explain?id=' + quote(chart_id),
+                      affUrl='/api/a/chart?id=' + quote(chart_id) + '&mode=' + mode)
+        return result
+
     @lru_cache(maxsize=32)
     def explain(self, chart_id):
+        if chart_id in getattr(self, 'preview_inputs', {}):
+            from arcaea.model.independent import join_trace
+            previews = {}
+            for mode, row in self.preview_inputs[chart_id].items():
+                point = self.preview_point(chart_id, mode)
+                plan = read(Path(row['input']) / 'execution.json.gz')
+                local = read(Path(row['input']) / 'evidence.json.gz')['evidence']
+                join_trace(local, plan, row['quality']['tier'])
+                previews[mode] = dict(point, id=chart_id, allSegments=local, segments=local[:10],
+                    accountedEstimate=point['estimate'], segmentContributionsAvailable=False,
+                    unallocatedObservedContribution=point['observedDemandContributionSum'])
+            return dict(previews['normal'], previews=previews)
         if chart_id not in self.rows:
             raise ValueError('Chart is outside the deployed frozen A input contract')
         if self.model.get('presentation', {}).get('method') == 'eight-loads-plus-bonus/1':
@@ -129,22 +156,16 @@ def selected_snapshot(*, index_aff=True):
     untouched. Reproduce every development feature before accepting this cache.
     No label, fitter or execution solver is used here.
     """
-    import math
     version = read(ROOT / 'models/active.json')['modelVersion']
     selected = ROOT / 'models' / version
     snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'],
                         read(selected / 'model.json'), index_aff=False)
     extra = read(ROOT / 'config/frontend-a.json').get('additionalInputs')
     if extra:
-        if snapshot.model.get('p8dSpecification', {}).get('method') != 'p8d-synthesis/1':
+        if snapshot.model.get('presentation', {}).get('method') != 'eight-loads-plus-bonus/1':
             raise ValueError('Additional raw input cache requires the selected preprocessing contract')
-        state = snapshot.model['preprocessing']
-        def transform(raw):
-            values = dict(raw)
-            values['burst_same_finger'] = math.sqrt(raw['burst_same_finger'])
-            values['bonus_instant'] = max(0., math.log1p(raw['bonus_event']) - math.log1p(
-                state['bonusComponentRawGates'][0])) / math.log1p(state['bonusComponentScales'][0])
-            return {key: values[key] for key in snapshot.model['features']}
+        from arcaea.model.input_transform import transform_raw
+        def transform(raw):return transform_raw(raw, snapshot.model)
         development = read(ROOT / extra['developmentRaw'])
         for cid, row in snapshot.rows.items():
             if transform(development[cid]) != row['features']:
@@ -169,9 +190,29 @@ def selected_snapshot(*, index_aff=True):
             snapshot.contract[cid] = row
             snapshot.rows[cid] = dict(id=cid, features=transform(values),
                                       affIndependentDemandIndex=coordinates[cid])
+    previews = read(ROOT / 'config/frontend-a.json').get('previewInputs')
+    if previews:
+        manifest = read(ROOT / previews)
+        for entry in manifest['charts']:
+            cid = entry['id']
+            modes = {}
+            for mode in ('normal', 'anomaly'):
+                row = dict(entry['previews'][mode])
+                raw = row.pop('raw')
+                from arcaea.model.input_transform import transform_raw
+                row['features'] = transform_raw(raw, snapshot.model)
+                modes[mode] = row
+            snapshot.preview_inputs[cid] = modes
+            snapshot.preview_catalog.append(entry['catalog'])
+            snapshot.rows[cid] = dict(id=cid, features=modes['normal']['features'], affIndependentDemandIndex=snapshot.rows.get(cid, {}).get('affIndependentDemandIndex'))
+            snapshot.contract[cid] = dict(modes['normal'])
     if index_aff:
         for cid, row in snapshot.contract.items():
             snapshot.aff_ids.setdefault(snapshot.aff_key((Path(row['input']) / 'chart.aff').read_text()), cid)
+        if previews:
+            for entry in manifest['charts']:
+                for path in [entry['originalAff'], *(str(Path(r['input']) / 'chart.aff') for r in entry['previews'].values())]:
+                    snapshot.aff_ids.setdefault(snapshot.aff_key(Path(path).read_text()), entry['id'])
     return snapshot
 
 
@@ -324,6 +365,9 @@ class Handler(BaseHTTPRequestHandler):
                         fields = ('id', 'key', 'title', 'artist', 'difficulty', 'level', 'official')
                         rows = [dict({k: c.get(k) for k in fields}, available=c['id'] in snapshot.rows,
                                      qualityTier=snapshot.contract[c['id']]['quality']['tier'] if c['id'] in snapshot.rows else None) for c in charts]
+                        existing = {r['id'] for r in rows}
+                        rows.extend(dict(c, available=True, qualityTier=snapshot.contract[c['id']]['quality']['tier'])
+                                    for c in getattr(snapshot, 'preview_catalog', []) if c['id'] not in existing)
                         self.server.chart_library = dict(modelVersion=snapshot.model['modelVersion'], charts=rows,
                                                         supported=len(snapshot.rows), total=len(rows))
                 self.send(200, self.server.chart_library)
@@ -336,7 +380,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, snapshot.explain(chart_id))
             elif path.path == '/api/a/chart':
                 snapshot.point(chart_id)
-                self.send(200, (Path(snapshot.contract[chart_id]['input']) / 'chart.aff').read_bytes(), 'text/plain; charset=utf-8')
+                row = snapshot.preview_inputs[chart_id][query.get('mode', ['normal'])[0]] if chart_id in snapshot.preview_inputs else snapshot.contract[chart_id]
+                self.send(200, (Path(row['input']) / 'chart.aff').read_bytes(), 'text/plain; charset=utf-8')
             else:
                 self.send(404, dict(error='Unknown A endpoint'))
             return

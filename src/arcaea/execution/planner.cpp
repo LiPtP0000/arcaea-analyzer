@@ -138,6 +138,7 @@ Prepared prepare(json parsed, bool rebase) {
   };
   for (auto &e : chart.parsed.at("events")) {
     const auto index = source++;
+    if (e.value("designant", false)) ++chart.designant;
     if (e.at("noinput").get<bool>()) {
       ++chart.skipped;
       if(e.value("kind","")=="arc"&&e.value("type","")=="false"&&e.at("end").get<double>()>e.at("time").get<double>())
@@ -152,7 +153,6 @@ Prepared prepare(json parsed, bool rebase) {
       chart.holds.push_back({t, e.at("end"), e.at("lane"), index});
     if (kind == "arc") {
       if (e.at("type") == "designant") {
-        ++chart.designant;
         auto arc=geometry::make_arc(e,index);
         for(const auto &tap:e.at("taps"))click(tap,true,geometry::position(arc,tap));
         continue;

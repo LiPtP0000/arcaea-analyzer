@@ -1,0 +1,56 @@
+{
+  "nativeCore": {
+    "passed": true,
+    "tests": 1
+  },
+  "product": {
+    "passed": true,
+    "tests": 17,
+    "skipped": 0
+  },
+  "model": {
+    "passed": true,
+    "tests": 15,
+    "skipped": 0
+  },
+  "research": {
+    "passed": true,
+    "tests": 4,
+    "skipped": 0
+  },
+  "formulas": {
+    "passed": true,
+    "modelVersion": "a-p10-clean-20261129",
+    "cards": 14,
+    "executionCards": 5
+  },
+  "staticData": {
+    "passed": true,
+    "charts": 730
+  },
+  "modeReplays": {
+    "passed": true,
+    "modePairs": 6,
+    "regressionCases": 14
+  },
+  "browserStatic": {
+    "passed": true,
+    "modePairs": 6,
+    "anomalyRedBorder": true,
+    "noAnomalyOfficialDelta": true
+  },
+  "browserAPI": {
+    "passed": true,
+    "desktop": true,
+    "mobile": true
+  },
+  "inference": {
+    "productionMaxError": 3.552713678800501e-15,
+    "previewMaxError": 3.552713678800501e-15,
+    "baselineMaxError": 0.0
+  },
+  "historicalArchives": {
+    "changed": 0,
+    "newBaselineReadOnly": true
+  }
+}

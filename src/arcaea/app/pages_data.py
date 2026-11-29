@@ -46,6 +46,9 @@ def export_data():
                                level=meta.get('level', row['official']), official=row['official'],
                                available=available,
                                qualityTier=snapshot.contract[row['id']]['quality']['tier'] if available else None))
+    existing = {c['id'] for c in charts}
+    charts.extend(dict(c, available=True, qualityTier=snapshot.contract[c['id']]['quality']['tier'])
+                  for c in getattr(snapshot, 'preview_catalog', []) if c['id'] not in existing)
     if {c['id'] for c in charts if c['available']} != snapshot.rows.keys():
         raise ValueError('Local chart catalog is missing snapshot charts')
     output = ROOT / 'public/pages-data'

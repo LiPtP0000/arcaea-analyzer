@@ -10,7 +10,7 @@ from arcaea.common.paths import ROOT
 
 SAMPLES = ('testify:beyond', 'designant:future', 'tempestissimo:beyond',
            'extradimensional:eternal', 'sayonarahatsukoi:future',
-           'seclusion:future', 'blacklotus:future')
+           'seclusion:future', 'blacklotus:future', 'lamentrain:future', 'lamentrain:beyond')
 
 
 def finite_tree(value):
@@ -31,7 +31,7 @@ def scalar(features, model):
     for i, key in enumerate(model['features']):
         value = features[key]
         assert value is not None and math.isfinite(value) and value >= 0, key
-        z = math.log1p(value) / math.log1p(model['scale'][i]) if model['observed'][i] else 0.
+        z = (math.log1p(value / model['scale'][i]) / math.log(2.) if model.get('normalization') == 'log1-ratio' else math.log1p(value) / math.log1p(model['scale'][i])) if model['observed'][i] else 0.
         knot = model['knots'][i]
         hinge = max(0., z - knot)
         assert model['method'] == 'floored-spline'
@@ -40,9 +40,10 @@ def scalar(features, model):
     return result
 
 
-def validate(directory=ROOT / 'public/pages-data', expected_count=728):
+def validate(directory=ROOT / 'public/pages-data', expected_count=None):
     snapshot = selected_snapshot(index_aff=False)
     model = snapshot.model
+    if expected_count is None: expected_count = len(snapshot.rows)
     assert read(directory / 'model.json') == public_value(model), 'Public model changed'
     assert read(directory / 'formulas.json') == public_value(snapshot.formulas)
     catalog = read(directory / 'charts.json')
@@ -65,7 +66,13 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=728):
         finite_tree(point)
         finite_tree(trace)
         assert point == public_value(snapshot.point(cid)), cid
-        assert all(trace.get(key) == value for key, value in point.items()), cid
+        assert all(trace.get(key) == value for key, value in point.items() if key != 'previews'), cid
+        for mode, preview in point.get('previews', {}).items():
+            witness = trace['previews'][mode]
+            assert all(witness.get(key) == value for key, value in preview.items()), (cid, mode)
+            assert abs(scalar(preview['features'], model) - preview['estimate']) < 1e-6
+            assert preview['quality']['usable'] and witness['allSegments']
+            assert preview['officialComparable'] == (mode == 'normal')
         assert point['chartId'] == trace['chartId'] == cid
         assert trace['allSegments'] and trace['segments'], cid
         assert point['quality']['usable'] and not point['quality']['missingPlan'], cid

@@ -58,7 +58,7 @@ async function load(text,meta={}) {
     $('warnings').replaceChildren();
     const messages=chart.parsed.warnings.map(w=>`${w.message}（${w.count}）`);
     if(chart.skipped)messages.push(`排除 ${chart.skipped} 条 noinput 事件。`);
-    if(chart.designant)messages.push(`排除 ${chart.designant} 条 Designant 装饰。`);
+    if(chart.designant)messages.push(chart.designantMode==='anomaly'?'异象模式：Designant 天键需要击打。':chart.designantMode==='normal'?'普通模式：Designant 天键不参与排指及负荷计算。':'沿用谱面对 Designant 类型的原始输入规则。');
     for(const msg of messages){const li=document.createElement('li');li.textContent=msg;$('warnings').append(li);}
     const params=new URLSearchParams(location.search),a=Number(params.get('start')),b=Number(params.get('end'));
     if(meta.key&&(params.get('chart')===meta.key||params.get('chart')===meta.id)&&params.has('start')&&params.has('end')&&Number.isFinite(a)&&Number.isFinite(b)&&b>a&&result){

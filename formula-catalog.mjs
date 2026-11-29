@@ -5,6 +5,11 @@
 export const FORMULA_VERSION='aff-model-formulas/native-1';
 export const ASPECT_COLORS={aim:'#c5a4ff',endurance:'#edb677',arc:'#70cdbf',coordination:'#ed94b8',reading:'#84b9f3',rhythm:'#e2ca72',burst:'#ef917e',multi:'#acb9c9'};
 const tex=String.raw,n=x=>Number(x.toFixed(6)).toString();
+function fastRepeatProfileCard(profile,note){
+ if(!profile?.fastCurve)return null;
+ if(profile.fastCurve!=='quad'||!(profile.tauOn>0&&profile.tauOff>profile.tauOn))throw Error('Review the selected fast-repeat parameters');
+ return {id:'fast-repeat-profile',title:'局部高速重复的排指代价',equations:[tex`u_i=\operatorname{clip}\left(\frac{${n(profile.tauOff)}-\Delta t_i}{${n(profile.tauOff)}-${n(profile.tauOn)}},0,1\right)`,tex`\widetilde r_i=\left(1+${n(profile.repeatMultiplier-1)}u_i^2\right)r_i,\quad m_{moving}=${n(profile.movingRepeatMultiplier)}`],note};
+}
 export function simpleRelations(bundle,refitTemplate){
  const l=bundle.predictor.lowModel,a=l.lowerAnchor,refit=bundle.research?.kind==='global-weight-refit';
  if(refit&&(!refitTemplate?.normalizationNote||!refitTemplate?.fittingNote))throw Error('Review the frozen-refit formula context first');
@@ -95,7 +100,14 @@ const aTex=(parts,...values)=>String.raw(parts,...values)
 // The offline A family reads every fitted scale and coefficient from the
 // explicit candidate. It neither consults nor changes models/active.json.
 export function independentAFormulas(bundle,template){
- if(bundle.presentation?.method==='eight-loads-plus-bonus/1')return eightLoadFormulas(bundle,template);
+ if(bundle.presentation?.method==='eight-loads-plus-bonus/1'){
+  const result=eightLoadFormulas(bundle,template);
+  if(template.designantInputPolicy){
+   result.designantInputPolicy=structuredClone(template.designantInputPolicy);
+   result.relation.push({id:'designant-input-policy',title:'Designant 天键普通与异象输入规则',equations:[],note:template.designantInputPolicy.normal+' '+template.designantInputPolicy.anomaly+' '+template.designantInputPolicy.training});
+  }
+  return result;
+ }
  const spec=template.independentA;
  if(bundle.format!=='independent-a-model/1'||!(spec?.supportedFeatureVersions??[spec?.featureVersion]).includes(bundle.featureVersion))throw Error('Review the independent A input contract and formula version first');
  if(!Array.isArray(bundle.features)||bundle.parameters?.length!==(['spline','convex-spline','floored-spline'].includes(bundle.method)?1+2*bundle.features.length:bundle.method==='specialist'?2+bundle.features.length:1+bundle.features.length))throw Error('Independent A candidate parameter shape mismatch');
@@ -206,9 +218,14 @@ function eightLoadFormulas(bundle,template){
  const cards=spec.demands.map(card=>({...structuredClone(card),equations:[aTex`c_G=\sum_{k\in G}c_k`],note:card.note+' 子项：'+bundle.features.filter(key=>bundle.groupMapping[key]===card.id).join('、')}));
  cards.find(c=>c.id==='burst').equations=[aTex`x_{burst}=\sqrt{Tail\left(\sum_{i\in W}[${n(p.sameFingerReferenceSeconds)}/\Delta t_i-1]_+/${n(p.windowSeconds)}\right)}`];
  cards.find(c=>c.id==='technique').equations=[aTex`g(t)=${n(u.urgencyFloor)}+(1-${n(u.urgencyFloor)})\operatorname{clip}(r_{${n(u.localWindowSeconds)}s}(t)/${n(u.actionReferencePerSecond)},0,1)`];
- cards.find(c=>c.id==='bonus').equations=[aTex`x_{bonus}=\frac{[\ln(1+x_{event})-\ln(1+${n(bundle.preprocessing.bonusComponentRawGates[0])})]_+}{\ln(1+${n(bundle.preprocessing.bonusComponentScales[0])})}`];
- const p8d=bundle.p8dSpecification;
- const trainingEquation=p8d
+ cards.find(c=>c.id==='bonus').equations=bundle.normalization==='log1-ratio'?[aTex`x_{bonus}=[x_{event}-${n(bundle.preprocessing.bonusGate)}]_+`]:[aTex`x_{bonus}=\frac{[\ln(1+x_{event})-\ln(1+${n(bundle.preprocessing.bonusComponentRawGates[0])})]_+}{\ln(1+${n(bundle.preprocessing.bonusComponentScales[0])})}`];
+ const p8d=bundle.p8dSpecification??bundle.measurementSpecification;
+ const log1=bundle.normalization==='log1-ratio',physical=bundle.physicalSpecification??{};
+ const fastCard=fastRepeatProfileCard(physical.solver,template.potentialPresentation.solver);
+ if(!bundle.features.includes('occupation_two'))cards.find(c=>c.id==='density').note=template.potentialPresentation.density;
+ const trainingEquation=log1
+  ?aTex`L=\sum_i\omega_i\ell_i(e_i)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2,\quad\ell_{comm}(e)=2\delta^2(\sqrt{1+(e/\delta)^2}-1),\quad\ell_{official}(e)=e^2,\quad\delta=${n(bundle.p9Specification.delta)}`
+  :p8d
   ?aTex`L=\sum_i\omega_i\,2\delta^2\left(\sqrt{1+(e_i/\delta)^2}-1\right)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2,\quad\delta=${n(p8d.delta)}`
   :aTex`L=\sum_i\omega_i e_i^2+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2`;
  if(p8d){
@@ -216,9 +233,17 @@ function eightLoadFormulas(bundle,template){
   cards.find(c=>c.id==='arc').note=template.p8dPresentation.arc;
   cards.find(c=>c.id==='arc').equations=[aTex`x_{arc}=x_{base}+Tail(rate_{2s}(moving)+${n(p8d.arcTurnImpulse)}rate_{2s}(turn))+${n(p8d.arcDualWeight)}Tail(rate_{2s}(dual))`];
  }
+ if(physical.burstThresholdSeconds){
+  cards.find(c=>c.id==='burst').equations=[aTex`x_{burst}=\sqrt{Tail\left(\frac1{${n(p.windowSeconds)}}\sum_{i\in W}[${n(physical.burstThresholdSeconds)}/\Delta t_i-1]_+^{${n(physical.burstPower)}}\right)}`];
+  cards.find(c=>c.id==='burst').note=template.potentialPresentation.burst;
+ }
+ if(physical.aimGateNps){
+  cards.find(c=>c.id==='aim').equations=[aTex`x_{aim}=Tail_{actions}\left(\frac{\log_2(1+d_i/0.5)}{\max(0.035,\Delta t_{free,i})}\frac{r_i^3}{r_i^3+${n(physical.aimGateNps)}^3}\right)`];
+  cards.find(c=>c.id==='aim').note=template.potentialPresentation.aim;
+ }
  return {version:bundle.featureVersion,modelVersion:bundle.modelVersion,intercept:bundle.parameters[0],parameters,aspects:cards,
-  relation:[{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination},
-   {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
+  relation:[...(fastCard?[fastCard]:[]),{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[log1?aTex`z_k=\log_2(1+x_k/r_k)`:aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination+(log1?' '+template.potentialPresentation.normalization:'')},
+   {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(log1?template.potentialPresentation.training:p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
    {id:'sensitivity',title:'独立 AFF 横轴与局部敏感度',equations:[aTex`m_k=\partial\widehat c/\partial z_k,\quad p_k=m_k/\sum_jm_j`],note:spec.sensitivity}],
   publicationEligible:false,reference:Object.fromEntries(bundle.features.map((key,i)=>[key,bundle.scale[i]]))};
 }
@@ -411,10 +436,12 @@ export function jointExecutionFormulas(template,execution,judgment,techniques){
  // necessity, and is disabled by default after its registered pilot failed.
  if(definition?.method!=='joint-source-replay/2'||execution.semantics!=='execution/2'||judgment.semantics!=='judgment/2')throw Error('Review the joint execution definition first');
  const c=execution.cost,m=techniques.margin;
+ const fastCard=fastRepeatProfileCard(execution.solverProfile,template.potentialPresentation.solver);
  return {version:'joint-execution-formulas/2',semantics:definition.semantics,cards:[
   {id:'source-replay',title:'同一源判定与接触计划',equations:[tex`\operatorname{coverage}(P)=1,\quad N_{\rm physical}(t)\le ${execution.profile.maximumSimultaneousContacts}`],note:definition.note},
   {id:'multi-finger-admission',title:'多指准入：必要性与两类人体工学',equations:[tex`K(t)=N_{cont}(t)+N_{disc}(t)`,tex`F_{extra}=\min(3,K(t)-2)`,tex`C_{ergonomic}\le ${n(execution.fingerPolicySchemeA['ergonomic-chord-alternation'].maximumCostRatio)}C_{two-index}`,tex`\Delta t_{overlap}\ge ${n(execution.fingerPolicySchemeA['ergonomic-sustained-overlap'].minimumOverlapMs)}\,\mathrm{ms}`],note:definition.fingerAdmission.proof+' '+definition.fingerAdmission.schemeA+' E3: C_roll ≤ '+n(execution.fingerPolicySchemeA['ergonomic-fast-roll'].maximumCostRatio)+' C_two-index；最大连续间隔 '+n(execution.fingerPolicySchemeA['ergonomic-fast-roll'].maximumGapMs)+'ms。'},
-  {id:'physical-work',title:'可分解的执行代价',equations:[tex`W(P)=N_{\rm contact}+\sum_i\left[r_i+${n(c.movingRepeatWeight??0)}\max(0,r_i-1)\max(0,d_i-${n(c.movingRepeatDeadzone??0)})+\frac{d_i}{\sqrt{\max(${n(c.minimumTransferSeconds)},g_i)+${n(c.movementTimeOffsetSeconds)}}}+${n(c.extraPressCost)}I_i^{\rm extra}+\ell_i+\rho_{h_i}(x_i)\right]`,tex`r_i=\left(\frac{${n(c.repeatReferenceSeconds)}}{\max(${n(c.minimumTransferSeconds)},\Delta t_i)}\right)^2,\quad\rho_h(x)=${n(c.entryReachWeight)}\max(0,s_h(x-${n(c.handMidlineX)}))^2,\quad s_L=1,\ s_R=-1`],note:definition.cost+' '+(definition.placement||'')},
+  {id:'physical-work',title:'可分解的执行代价',equations:[tex`W(P)=N_{\rm contact}+\sum_i\left[${fastCard?tex`\widetilde r_i`:'r_i'}+${n(c.movingRepeatWeight??0)}\max(0,r_i-1)\max(0,d_i-${n(c.movingRepeatDeadzone??0)})+\frac{d_i}{\sqrt{\max(${n(c.minimumTransferSeconds)},g_i)+${n(c.movementTimeOffsetSeconds)}}}+${n(c.extraPressCost)}I_i^{\rm extra}+\ell_i+\rho_{h_i}(x_i)\right]`,tex`r_i=\left(\frac{${n(c.repeatReferenceSeconds)}}{\max(${n(c.minimumTransferSeconds)},\Delta t_i)}\right)^2,\quad\rho_h(x)=${n(c.entryReachWeight)}\max(0,s_h(x-${n(c.handMidlineX)}))^2,\quad s_L=1,\ s_R=-1`],note:definition.cost+' '+(definition.placement||'')},
+  ...(fastCard?[fastCard]:[]),
   {id:'joint-selection',title:'局部压力与累计代价约束',equations:[tex`P^*=\arg\min_{P\in\mathcal B_{\rm valid},\ W(P)\le ${n(c.burdenBudget)}\min_QW(Q)}\operatorname{Mean}_{\rm upper\ 10\%} S_{2s}(P)`],note:definition.selection+' '+(definition.roleOptimization||'')},
   {id:'stable-technique',title:'简化余量',equations:[tex`\delta t=\pm ${n(m.phaseMs)}\,\mathrm{ms},\quad \delta x=\pm ${n(m.spatialRadiusFraction)}r_x,\quad \delta y=\pm ${n(m.spatialRadiusFraction)}r_y`],note:definition.margin+' 解除染色的距离参数和坐标比例由 judgment 规则登记；30fps视频只支持结构性对照，不替代精确命中回放。'}
  ]};

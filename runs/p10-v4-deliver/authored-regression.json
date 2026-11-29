@@ -1,0 +1,89 @@
+{
+  "passed": true,
+  "cases": [
+    {
+      "case": "designant:past normal",
+      "judgments": 1055,
+      "scoreCount": 1055.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:past anomaly",
+      "judgments": 1161,
+      "scoreCount": 1055.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:present normal",
+      "judgments": 1422,
+      "scoreCount": 1422.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:present anomaly",
+      "judgments": 1533,
+      "scoreCount": 1422.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:future normal",
+      "judgments": 1767,
+      "scoreCount": 1767.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:future anomaly",
+      "judgments": 1884,
+      "scoreCount": 1767.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:beyond normal",
+      "judgments": 2176,
+      "scoreCount": 2176.0,
+      "replayPassed": true
+    },
+    {
+      "case": "designant:beyond anomaly",
+      "judgments": 2294,
+      "scoreCount": 2176.0,
+      "replayPassed": true
+    },
+    {
+      "case": "lamentrain:future normal",
+      "judgments": 1374,
+      "scoreCount": 1374.0,
+      "replayPassed": true
+    },
+    {
+      "case": "lamentrain:future anomaly",
+      "judgments": 1388,
+      "scoreCount": 1374.0,
+      "replayPassed": true
+    },
+    {
+      "case": "lamentrain:beyond normal",
+      "judgments": 1635,
+      "scoreCount": 1635.0,
+      "replayPassed": true
+    },
+    {
+      "case": "lamentrain:beyond anomaly",
+      "judgments": 1649,
+      "scoreCount": 1635.0,
+      "replayPassed": true
+    },
+    {
+      "case": "authored effects future",
+      "judgments": 1388,
+      "scoreCount": 1374.0,
+      "replayPassed": true
+    },
+    {
+      "case": "authored effects beyond",
+      "judgments": 1649,
+      "scoreCount": 1635.0,
+      "replayPassed": true
+    }
+  ]
+}

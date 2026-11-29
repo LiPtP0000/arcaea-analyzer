@@ -34,3 +34,17 @@ class SourceRulesTest(unittest.TestCase):
         self.assertEqual(len(s['judgments']),1)
         self.assertEqual(s['scoreCount'],0)
         self.assertTrue(any(o['auxiliary'] for o in s['objects']))
+
+    def test_designant_modes_exclude_or_require_arc_taps(self):
+        notes = ('(0,1);(200,2);'
+                 'arc(500,1000,0,1,s,1,1,0,none,designant)[arctap(750)];')
+        normal = self.source(notes, header='DesignantMode:normal\n')
+        anomaly = self.source(notes, header='DesignantMode:anomaly\n')
+        self.assertEqual(len(normal['judgments']), 2)
+        self.assertEqual(len(anomaly['judgments']), 3)
+        self.assertEqual(normal['scoreCount'], anomaly['scoreCount'])
+
+    def test_no_mode_preserves_authored_designant_input_semantics(self):
+        notes='arc(0,1000,0,1,s,1,1,0,none,designant)[arctap(500)];'
+        self.assertEqual(len(self.source(notes)['judgments']),1)
+        self.assertEqual(len(self.source('timinggroup(noinput){'+notes+'};')['judgments']),0)

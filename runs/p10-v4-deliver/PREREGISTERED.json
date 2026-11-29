@@ -1,0 +1,65 @@
+{
+  "candidates": {
+    "B1f-q18": {
+      "tauOff": 0.18
+    },
+    "B1f-q16": {
+      "tauOff": 0.16
+    },
+    "burst_165": {
+      "threshold": 0.165,
+      "power": 1.5
+    },
+    "burst_180": {
+      "threshold": 0.18,
+      "power": 1.5
+    },
+    "aim_gate_r35": {
+      "r0": 3.5,
+      "power": 3
+    },
+    "aim_gate_r45": {
+      "r0": 4.5,
+      "power": 3
+    }
+  },
+  "fixed": {
+    "Mmax": 4,
+    "tauOn": 0.09,
+    "shape": "u^2",
+    "burstWindow": 2,
+    "burstTailFraction": 0.2,
+    "burstMinimumSeconds": 4,
+    "aim": "exact old action-tail; per-step trailing 2s total actual action NPS gate",
+    "aimMinimumActions": 8
+  },
+  "statistical": "3 seeds x 8 connected-family folds; 3000 shared paired family draws seed931; no independent confirmation; no search",
+  "VIFGate": "changed features fold coordinate VIF max<=10; nonnegative slopes; report full weights and comparison",
+  "biasGate": "Both endpoint absolute bias nonworsening; sum nonworsening",
+  "branchSelection": "Among L2 passes choose lower all MAE, then RMSE. Only independent L2 winners may combine; joint must pass vs Base and each constituent; no post-hoc rescue",
+  "correction": {
+    "at": "2026-11-29T13:33:03.224404+00:00",
+    "reason": "User clarified full retraining means original 610; original 118 reserved for testing",
+    "training": 610,
+    "test": 118,
+    "selection": "L2 gates on 610 family OOF only. Test labels never select candidates. After final lock report 118 separately.",
+    "diagnostic728": "Earlier three 728 baseline fits retained only as discarded diagnostics; never used to select or deploy"
+  },
+  "diagnosticOOF": {
+    "recordedBeforeAnyCandidateOOF": true,
+    "reason": "User requested complete 24-fold comparisons for all six preregistered variants",
+    "aim": "Run both fixed aim shapes for diagnostics even after physical failure; eligibility remains false regardless of OOF; never combine or rescue; no further aim shapes or thresholds"
+  },
+  "inputExpansion": {
+    "request": "User explicitly requested the same split for Lament Rain Future and Beyond",
+    "charts": [
+      "lamentrain:future",
+      "lamentrain:beyond"
+    ],
+    "parametersChanged": false,
+    "candidatesUnchanged": true,
+    "selectionRestarts": true,
+    "training": 610,
+    "test": 118
+  }
+}

@@ -209,6 +209,7 @@ class Parser {
           fail("未知的 arc 类型 " + a[9]);
         e["curve"] = a[4];
         e["type"] = a[9];
+        if (a[9] == "designant") e["designant"] = true;
         e["extension"] = std::vector<std::string>(a.begin() + 10, a.end());
         e["taps"] = json::array();
         if (a[9] == "false" && e["end"].get<double>() < e["time"].get<double>())
@@ -300,7 +301,14 @@ public:
     json ws = json::array();
     for (auto &[message, count] : warnings)
       ws.push_back({{"message", message}, {"count", count}});
-    return {{"header", header}, {"events", events}, {"groups", groups}, {"warnings", ws}};
+    const auto mode = header.value("DesignantMode", std::string("authored"));
+    if (header.contains("DesignantMode") && mode != "normal" && mode != "anomaly")
+      fail("DesignantMode 必须为 normal 或 anomaly。");
+    for (auto &e : events)
+      if (header.contains("DesignantMode") && e.at("kind") == "arc" && e.value("type", "") == "designant")
+        e["noinput"] = mode == "normal";
+    return {{"header", header}, {"events", events}, {"groups", groups}, {"warnings", ws},
+            {"designantMode", mode}};
   }
 };
 json parse_aff(const std::string &source) {

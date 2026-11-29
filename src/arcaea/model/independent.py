@@ -521,7 +521,8 @@ def normalized(raw,bundle):
             for key,spec in expectation['axes'].items():
                 i=keys.index(key);missing=~np.isfinite(raw[:,i])&good
                 x[missing,i]=(a@np.asarray(spec['coefficients']))[missing]
-    z=np.log1p(x)/np.log1p(scale);z[:,~observed]=0
+    z=np.log1p(x/scale)/np.log(2.) if bundle.get('normalization')=='log1-ratio' else np.log1p(x)/np.log1p(scale)
+    z[:,~observed]=0
     return z
 
 

@@ -22,6 +22,10 @@ const ASPECT_META=[
 const f=(value,digits=4)=>value===null||value===undefined||Number.isNaN(Number(value))?'未定义':Number(value).toFixed(digits);
 const fmtTime=ms=>{const s=Math.max(0,Number(ms)||0)/1000;const m=Math.floor(s/60);const r=(s-m*60).toFixed(1).padStart(4,'0');return `${m}:${r}`;};
 export const findChart=(charts,key)=>charts.find(c=>c.id===key||c.key===key);
+export function previewPoint(payload,mode='normal'){
+ if(!['normal','anomaly'].includes(mode))throw Error('未知的预览模式');
+ return payload.previews?.[mode]||payload;
+}
 export function matchesChart(c,{query='',coverage='all',difficulty='',quality=''}={}){
  return `${c.title} ${c.id} ${c.key||''} ${c.difficulty} ${c.level}`.toLowerCase().includes(query.trim().toLowerCase())&&
   (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&(!quality||c.qualityTier===quality);
@@ -114,7 +118,7 @@ function modelParametersFromBundle(model){
  });
 }
 
-function evaluateClient(features,model){
+export function evaluateClient(features,model){
  const k=model.features.length,knots=model.knots||model.features.map(()=>1),obs=model.observed||model.features.map(()=>true);
  const aff=model.affExpectation;
  const expected=key=>{
@@ -130,7 +134,7 @@ function evaluateClient(features,model){
  for(let i=0;i<k;i++){
   const key=model.features[i],raw=features[key],missing=raw===null||raw===undefined;
   const fill=missing?(expected(key)??Number(model.median[i])):Number(raw);
-  const z=obs[i]?Math.log1p(Math.max(0,fill))/Math.log1p(Number(model.scale[i])):0;
+  const z=obs[i]?(model.normalization==='log1-ratio'?Math.log1p(Math.max(0,fill)/Number(model.scale[i]))/Math.LN2:Math.log1p(Math.max(0,fill))/Math.log1p(Number(model.scale[i]))):0;
   const knot=Number(knots[i]??1);
   const [lo,hi]=modelSlopes(model,i);
   const contrib=obs[i]?(lo*Math.min(z,knot)+hi*Math.max(0,z-knot)):0;
@@ -140,7 +144,7 @@ function evaluateClient(features,model){
   if(direct.has(key)){if(missing)sComplete=false;else{sSum+=z;sCount++;}}
  }
  const totalM=Object.values(localSensitivity).reduce((a,b)=>a+b,0);
- const marginalShareDefined=totalM>1e-12;
+ const marginalShareDefined=totalM>0;
  const marginalShares={};
  for(const key of model.features)marginalShares[key]=marginalShareDefined?localSensitivity[key]/totalM:null;
  const intercept=Number(model.parameters[0]||0);
@@ -222,7 +226,10 @@ async function analysis(){
  $('model-version').textContent=model.modelVersion;
  $('coverage').textContent=`覆盖 ${library.supported}/${library.total} 张谱面`;
  const charts=library.charts,buttons=new Map();
- let selected='',sequence=0,point=null,trends=null,trendsUnavailable=false,currentSegments=[],activeSegmentIndex=-1,trendAxisTouched=false;
+ let selected='',sequence=0,point=null,trends=null,trendsUnavailable=false,currentSegments=[],activeSegmentIndex=-1,trendAxisTouched=false,previewEnvelope=null;
+ for(const mode of ['normal','anomaly'])$('designant-'+mode).addEventListener('click',()=>{
+  if(previewEnvelope)select(findChart(charts,selected),previewEnvelope,mode);
+ });
 
  initTheme(()=>{
   if(point){renderProfile();renderTrend();if(currentSegments.length)renderTimelineSvg(currentSegments);}
@@ -253,7 +260,7 @@ async function analysis(){
   const current=buttons.get(id);if(current){current.classList.add('selected');current.setAttribute('aria-current','true');}
  }
 
- async function select(chart,payload){
+ async function select(chart,payload,mode='normal'){
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
   history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected));
@@ -262,7 +269,10 @@ async function analysis(){
   try{
    const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
    if(token!==sequence)return;
-   const enriched=enrichPoint(rawResult,model);
+   previewEnvelope=rawResult;
+   const chosen=previewPoint(rawResult,mode);
+   history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
+   const enriched=enrichPoint(chosen,model);
    renderPoint(enriched,chart);
    await trace(enriched,token);
   }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
@@ -410,8 +420,9 @@ function renderTerms(){
    legend.append(item);
   }
   const top1=posRows[0];
+  const normalizationText=model.normalization==='log1-ratio'?'log₂(1+x/尺度)':'ln(1+x)/ln(1+尺度)';
   $('calc-subtitle').textContent=top1
-   ?`计算方式：先将各物理指标按对数刻度压缩为 z = ln(1+x)/ln(1+尺度)，再按分段斜率累加加分。本谱最大加分项为「${names[top1.key]||top1.key}」（+${f(top1.contrib,2)}，占正加分 ${(100*top1.contrib/posTotal).toFixed(0)}%）。`
+   ?`计算方式：先将各物理指标按对数刻度压缩为 z = ${normalizationText}，再按分段斜率累加加分。本谱最大加分项为「${names[top1.key]||top1.key}」（+${f(top1.contrib,2)}，占正加分 ${(100*top1.contrib/posTotal).toFixed(0)}%）。`
    :'由基础起点与各项难度加分直接累加得到最终预测定数。';
 
   // 2) Render detailed per-axis calculation table
@@ -472,13 +483,22 @@ function renderTerms(){
 
  function renderPoint(result,chart){
   point=result;$('empty').hidden=true;$('result').hidden=false;
+  const anomaly=result.previewMode==='anomaly',hasPreviews=Boolean(previewEnvelope?.previews);
+  $('result').dataset.previewMode=result.previewMode||'normal';
+  $('designant-panel').hidden=!hasPreviews;
+  $('result').classList.toggle('designant-anomaly',anomaly);
+  $('designant-mode-title').textContent=anomaly?'异象预览':'普通预览';
+  $('designant-mode-note').textContent=anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。';
+  for(const mode of ['normal','anomaly'])$('designant-'+mode).setAttribute('aria-pressed',String((result.previewMode||'normal')===mode));
+  $('estimate-label').textContent=anomaly?'模型估计（无定数对照）':'预测定数';
   const badge=$('diff-badge');
   badge.textContent=`${chart.difficulty} ${chart.level}`;
   badge.className=`diff-badge ${chart.difficulty}`;
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
   $('estimate').textContent=f(result.estimate,3);
-  if(chart.official!=null){
+  if(result.officialComparable===false)$('official').textContent='异象预览 · 不对齐官方定数';
+  else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);
    $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
   }else $('official').textContent='';
@@ -578,7 +598,8 @@ function renderTerms(){
 
  async function trace(result,token){
   try{
-   const explanation=await api(result.explanationUrl);if(token!==sequence)return;
+   const envelope=await api(result.explanationUrl);if(token!==sequence)return;
+   const explanation=previewPoint(envelope,result.previewMode||'normal');
    const all=explanation.allSegments||[];currentSegments=all;activeSegmentIndex=-1;
    if(!all.length){$('trace-status').textContent='无可用谱段';return;}
    renderTimelineSvg(all);
@@ -636,7 +657,7 @@ function renderTerms(){
  filterLibrary();
  const requested=new URLSearchParams(location.search).get('chart');
  const initial=findChart(charts,requested)||charts.find(c=>c.available);
- if(initial)await select(initial);
+ if(initial)await select(initial,undefined,new URLSearchParams(location.search).get('mode')==='anomaly'?'anomaly':'normal');
 }
 
 if(typeof document!=='undefined'){try{preparePages();if($('formula-page'))await formulas();else await analysis();}catch(e){error(e.message);}}

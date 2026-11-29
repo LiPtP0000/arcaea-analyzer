@@ -21,7 +21,10 @@ try{
   await page.goto(base+'/?chart='+encodeURIComponent(charts[0].id),{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
   assert(await page.locator('#model-version').textContent()===model.modelVersion,'Wrong selected model');
+  await page.locator('#show-zero').check();
+  await page.waitForFunction(n=>document.querySelectorAll('#terms tr').length===n,model.features.length);
   assert(await page.locator('#terms tr').count()===model.features.length,'Feature contributions missing');
+  if(model.normalization==='log1-ratio')assert((await page.locator('#calc-subtitle').textContent()).includes('log₂(1+x/尺度)'),'Stale normalization explanation');
   const point=await fetch(base+'/api/a/predict?id='+encodeURIComponent(charts[0].id)).then(r=>r.json());
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-point.estimate)<.00051,'Wrong displayed prediction');
   assert(!await page.locator('#error').isVisible(),'Prediction error');

@@ -24,7 +24,7 @@ class ActiveModelTest(unittest.TestCase):
             values = {key: model['scale'][i] * factor for i, key in enumerate(keys)}
             expected = model['parameters'][0]
             for i, key in enumerate(keys):
-                z = math.log1p(values[key]) / math.log1p(model['scale'][i]) if model['observed'][i] else 0.
+                z = (math.log1p(values[key] / model['scale'][i]) / math.log(2.) if model.get('normalization') == 'log1-ratio' else math.log1p(values[key]) / math.log1p(model['scale'][i])) if model['observed'][i] else 0.
                 knot = model.get('knots', [1.] * count)[i]
                 hinge = max(0., z - knot)
                 method = model['method']
@@ -64,3 +64,56 @@ class ActiveModelTest(unittest.TestCase):
         self.assertEqual(snapshot.point('fixture')['affIndependentDemandIndex'], .731)
         snapshot.model['parameters'] = [x * 2 for x in model['parameters']]
         self.assertEqual(snapshot.point('fixture')['affIndependentDemandIndex'], .731)
+
+    def test_selected_training_and_test_contracts_are_disjoint(self):
+        model = self.model
+        if 'trainingIds' not in model:
+            return
+        training, test = set(model['trainingIds']), set(model['testIds'])
+        self.assertFalse(training & test)
+        self.assertEqual(len(training), model['trainingRows'])
+        self.assertEqual(model['preprocessing']['trainingCount'], len(training))
+        self.assertNotIn('occupation_two', model['features'])
+        self.assertEqual(model['normalization'], 'log1-ratio')
+
+    def test_log_ratio_coordinate_is_invariant_to_physical_units(self):
+        model = self.model
+        if model.get('normalization') != 'log1-ratio':
+            return
+        from arcaea.model.independent import predict
+        values = dict(zip(model['features'], model['scale']))
+        changed = copy.deepcopy(model)
+        factors = [10. ** (i % 5 - 2) for i in range(len(model['features']))]
+        changed['scale'] = [a * b for a, b in zip(model['scale'], factors)]
+        changed['median'] = [a * b for a, b in zip(model['median'], factors)]
+        raised = {key: values[key] * factors[i] for i, key in enumerate(model['features'])}
+        self.assertAlmostEqual(predict([values], model)[0], predict([raised], changed)[0], places=12)
+        from arcaea.model.input_transform import transform_raw
+        raw = dict(values, burst_same_finger=4., bonus_event=model['preprocessing']['bonusGate'] + 2.)
+        transformed = transform_raw(raw, model)
+        self.assertEqual(transformed['burst_same_finger'], 2.)
+        self.assertEqual(transformed['bonus_instant'], 2.)
+
+    def test_browser_and_python_inference_share_the_selected_coordinate(self):
+        import subprocess
+        model = self.model
+        samples = [{key: model['scale'][i] * factor for i, key in enumerate(model['features'])}
+                   for factor in (0., .5, 1., 2., 8.)]
+        program = """import {evaluateClient} from './web/independent-a/app.mjs';
+        let input='';for await(const part of process.stdin)input+=part;
+        const {model,samples}=JSON.parse(input);
+        process.stdout.write(JSON.stringify(samples.map(x=>evaluateClient(x,model))));"""
+        output = subprocess.run(['node', '--single-threaded', '--input-type=module', '-e', program],
+            cwd=ROOT, input=json.dumps(dict(model=model, samples=samples)), text=True,
+            capture_output=True, check=True, timeout=20)
+        actual = json.loads(output.stdout)
+        for features, client in zip(samples, actual):
+            server = point_details(features, model)
+            self.assertAlmostEqual(client['estimate'], server['estimate'], places=12)
+            for field in ('normalizedDemands', 'localSensitivity', 'axisContributions', 'marginalShares'):
+                for key in model['features']:
+                    a, b = client[field][key], server[field][key]
+                    if a is None or b is None:
+                        self.assertIs(a, b)
+                    else:
+                        self.assertAlmostEqual(a, b, places=12, msg=field + ':' + key)

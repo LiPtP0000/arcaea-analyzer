@@ -1,0 +1,32 @@
+{
+  "designant:past": {
+    "normal": 8.760402938997284,
+    "anomaly": 9.27067096322973,
+    "official": 7.5
+  },
+  "designant:present": {
+    "normal": 9.962264235302177,
+    "anomaly": 10.938571178491836,
+    "official": 9.6
+  },
+  "designant:future": {
+    "normal": 10.963034721021344,
+    "anomaly": 11.62239915131945,
+    "official": 10.9
+  },
+  "designant:beyond": {
+    "normal": 11.612721822148044,
+    "anomaly": 11.994211634198294,
+    "official": 11.9
+  },
+  "lamentrain:future": {
+    "normal": 11.065329935020912,
+    "anomaly": 11.067359461102257,
+    "official": 10.6
+  },
+  "lamentrain:beyond": {
+    "normal": 11.538197659813934,
+    "anomaly": 11.547836584429811,
+    "official": 11.4
+  }
+}

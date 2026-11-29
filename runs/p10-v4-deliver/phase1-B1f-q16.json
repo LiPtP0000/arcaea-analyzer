@@ -1,0 +1,38 @@
+{
+  "totals": {
+    "near": 9921,
+    "split": 129,
+    "slow": 8320,
+    "slowSplit": 106,
+    "oldFast": 2418,
+    "globalFast": 1016,
+    "newFast": 1033,
+    "allNearChangeRate": 0.013002721499848805,
+    "slowNearChangeRate": 0.012740384615384615,
+    "retention": 0.9878744650499287
+  },
+  "sentinels": {
+    "gengaozo:future": [
+      29,
+      2,
+      0
+    ],
+    "nullapophenia:future": [
+      4,
+      0,
+      0
+    ]
+  },
+  "vexaria": {
+    "tech_side": 0.0,
+    "tech_crowd": 0.0,
+    "tech_event": 0.0
+  },
+  "replays": 728,
+  "OOFRequiredByPreregistration": true,
+  "refreshedInputs": [
+    "lamentrain:future",
+    "lamentrain:beyond"
+  ],
+  "unchangedValidatedReplays": 726
+}

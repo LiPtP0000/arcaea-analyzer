@@ -1,4 +1,5 @@
 #include "arcaea/execution/policy.hpp"
+#include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include <algorithm>
 #include <iostream>
@@ -199,7 +200,7 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     double r=std::pow(cost.at("repeatReferenceSeconds").get<double>()/std::max(cost.at("minimumTransferSeconds").get<double>(),dt),2.);
     double dist=compat::hypot(a.point[0]-b.point[0],a.point[1]-b.point[1]);
     double mr=cost.value("movingRepeatWeight",0.)*std::max(0.,r-1.)*std::max(0.,dist-cost.value("movingRepeatDeadzone",0.));
-    return 1+reach+r+mr+
+    return 1+reach+profile_repeat(r,dt)+profile_moving_repeat(mr)+
       dist/std::sqrt(std::max(cost.at("minimumTransferSeconds").get<double>(),dt-.008)+cost.at("movementTimeOffsetSeconds").get<double>());
   };
   for(std::size_t a=0;a<packets.size();){std::size_t b=a;while(b+1<packets.size()&&linked(packets[b],packets[b+1]))++b;

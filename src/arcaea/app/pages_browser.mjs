@@ -11,11 +11,14 @@ const entries=(await fs.readdir(path.join(os.homedir(),'.cache/ms-playwright')))
 const executable=process.env.CHROMIUM_PATH||path.join(os.homedir(),'.cache/ms-playwright',entries[0],'chrome-linux/chrome');
 const base='https://liptp0000.github.io/arcaea-analyzer/';
 const library=JSON.parse(await fs.readFile('dist/pages/pages-data/charts.json'));
+const model=JSON.parse(await fs.readFile('dist/pages/pages-data/model.json'));
 const charts=library.charts.filter(c=>c.available);
-assert.equal(library.total,728);
-assert.equal(charts.length,728);
+assert.equal(library.total,library.charts.length);
+const manifest=JSON.parse(await fs.readFile('dist/pages/pages-data/manifest.json'));
+assert.equal(charts.length,manifest.chartIds.length);
+assert.deepEqual(charts.map(c=>c.id).sort(),[...manifest.chartIds].sort());
 for(const chart of charts)assert(matchesChart(chart,{query:chart.id,coverage:'covered'}),'Unsearchable chart: '+chart.id);
-const samples=['testify:beyond','designant:future','tempestissimo:beyond','extradimensional:eternal','sayonarahatsukoi:future','seclusion:future','blacklotus:future'];
+const samples=['testify:beyond','designant:future','tempestissimo:beyond','extradimensional:eternal','sayonarahatsukoi:future','seclusion:future','blacklotus:future','lamentrain:future','lamentrain:beyond'];
 let medalChart;
 for(const chart of charts){
  const point=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
@@ -63,11 +66,39 @@ try{
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.estimate)<0.00051);
+  if(model.normalization==='log1-ratio')assert((await page.locator('#calc-subtitle').textContent()).includes('log₂(1+x/尺度)'),'Stale normalization explanation');
   assert((await page.locator('#json-link').getAttribute('href')).includes('/pages-data/predict/'));
   assert((await page.locator('#trace-link').getAttribute('href')).endsWith('.json.gz'));
   await page.locator('.segment').first().click();assert(await page.locator('#segment-detail').isVisible());
  }
  assert(!await page.locator('#aff-link').isVisible());assert(!await page.locator('#legacy-link').isVisible());
+ for(const [song,difficulty] of [['designant','past'],['designant','present'],['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
+  const id=song+':'+difficulty;
+  const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+id.replace(':','--')+'.json'));
+  assert(expected.previews?.normal&&expected.previews?.anomaly,'Both measured previews are required');
+  await page.goto(base+'?chart='+encodeURIComponent(id));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+  assert(await page.locator('#designant-panel').isVisible());
+  await page.locator('#designant-anomaly').click();
+  await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&document.getElementById('trace-status').textContent.includes('已对账'));
+  assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.anomaly.estimate)<.00051);
+  assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
+  assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
+  assert(!(await page.locator('#official').textContent()).includes('差值'));
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(229, 69, 80)');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopWidth),'3px');
+  if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond')){
+   await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+   await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-anomaly.png')});
+  }
+  await page.locator('#designant-normal').click();
+  await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='normal');
+  assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.normal.estimate)<.00051);
+  if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond'))
+   await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-normal.png')});
+  await page.goto(base+'?chart='+encodeURIComponent(id)+'&mode=anomaly');
+  await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly');
+ }
  assert((await page.locator('#snapshot-info').textContent()).includes('数据更新：'));
  await page.locator('#search').fill('no-such-chart-xyz');
  await page.waitForFunction(()=>![...document.querySelectorAll('.chart')].some(e=>!e.hidden));

@@ -493,6 +493,7 @@ json analyze(const execution::Prepared &prepared, const json &record, const json
                 {"end", prepared.end},
                 {"skipped", prepared.skipped},
                 {"designant", prepared.designant},
+                {"designantMode", prepared.parsed.value("designantMode", "authored")},
                 {"arcControl", diag.at("arcControl")}};
   json result = {{"chart", chart},
                  {"execution", execution},
