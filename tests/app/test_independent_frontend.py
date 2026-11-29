@@ -131,7 +131,10 @@ class PagesPackaging(unittest.TestCase):
 
 class PublicPagesData(unittest.TestCase):
     def test_production_scope_and_stale_preview_inputs(self):
+        import gzip
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
         from unittest.mock import patch
         from arcaea.app import independent_frontend as frontend
         from arcaea.common.paths import ROOT
@@ -140,21 +143,56 @@ class PublicPagesData(unittest.TestCase):
         config = original_read(ROOT/'config/frontend-a.json')
         expected = {'designant:future', 'designant:beyond', 'lamentrain:future', 'lamentrain:beyond'}
         self.assertEqual(set(config['optionalInputCharts']), expected)
-        self.assertFalse(EXCLUDED_CHART_IDS & {r['id'] for r in original_read(ROOT/'data/corpus.json')})
-        def stale_read(path):
-            value = original_read(path)
-            if Path(path) == ROOT/config['previewInputs']:
-                # Excluded stale entries must be skipped before reading artifacts.
-                value['charts'].extend(dict(id=cid) for cid in EXCLUDED_CHART_IDS)
-            return value
-        with patch.object(frontend, 'read', side_effect=stale_read):
-            snapshot = frontend.selected_snapshot(index_aff=False)
-        self.assertEqual(len(snapshot.rows), 728)
-        self.assertFalse(EXCLUDED_CHART_IDS & snapshot.rows.keys())
-        self.assertEqual(set(snapshot.preview_inputs), expected)
-        self.assertFalse(EXCLUDED_CHART_IDS & set(snapshot.model['trainingIds'] + snapshot.model['testIds']))
+        # Publication CI has the committed public catalog, not local corpus/run caches.
+        public = ROOT/'public/pages-data'
+        ids = {r['id'] for r in original_read(public/'charts.json')['charts']}
+        self.assertEqual(len(ids), 728)
+        self.assertFalse(EXCLUDED_CHART_IDS & ids)
+        self.assertTrue(expected <= ids)
+        self.assertEqual(set(original_read(public/'manifest.json')['chartIds']), ids)
+        model = original_read(public/'model.json')
+        self.assertFalse(EXCLUDED_CHART_IDS & set(model['trainingIds'] + model['testIds']))
         for cid in EXCLUDED_CHART_IDS:
-            with self.assertRaises(ValueError): snapshot.point(cid)
+            name = cid.replace(':', '--') + '.json'
+            self.assertFalse((public/'predict'/name).exists())
+            self.assertFalse((public/'explain'/(name+'.gz')).exists())
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def write(name, value):
+                path = root/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                payload = json.dumps(value).encode()
+                path.write_bytes(gzip.compress(payload) if path.suffix == '.gz' else payload)
+            write('models/active.json', dict(modelVersion='fixture'))
+            write('models/fixture/model.json', model)
+            write('models/fixture/deployment.json', dict(snapshot='snapshot'))
+            write('config/frontend-a.json', dict(optionalInputCharts=sorted(expected), previewInputs='previews.json'))
+            # Stale snapshot rows and malformed preview entries must be excluded
+            # before any attempt to read their nonexistent physical artifacts.
+            stale = expected | EXCLUDED_CHART_IDS
+            write('snapshot/frozen-features.json.gz', dict(rows=[dict(id=cid, features={}, affIndependentDemandIndex=.5) for cid in sorted(stale)]))
+            write('snapshot/contract.json', dict(rows=[dict(id=cid, quality={}) for cid in sorted(stale)]))
+            raw = dict.fromkeys(model['features'], 1.)
+            raw.update(burst_same_finger=4., bonus_event=model['preprocessing']['bonusGate'] + 2.)
+            previews = [dict(id=cid, catalog=dict(id=cid), previews={mode:dict(raw=raw, quality={}) for mode in ('normal','anomaly')}) for cid in sorted(expected)]
+            previews.extend(dict(id=cid) for cid in sorted(EXCLUDED_CHART_IDS | {'unconfigured:future'}))
+            write('previews.json', dict(charts=previews))
+            # Formula generation is independent of chart admission; keep this
+            # test on the real snapshot/preview loader without invoking Node.
+            with patch.object(frontend, 'ROOT', root), patch.object(frontend.subprocess, 'run', return_value=SimpleNamespace(stdout='{}')):
+                snapshot = frontend.selected_snapshot(index_aff=False)
+            self.assertEqual(set(snapshot.rows), expected)
+            self.assertEqual(set(snapshot.contract), expected)
+            self.assertEqual(set(snapshot.preview_inputs), expected)
+            self.assertEqual({r['id'] for r in snapshot.preview_catalog}, expected)
+            for modes in snapshot.preview_inputs.values():
+                self.assertEqual(set(modes), {'normal', 'anomaly'})
+                for row in modes.values():
+                    self.assertEqual(row['features']['burst_same_finger'], 2.)
+                    self.assertAlmostEqual(row['features']['bonus_instant'], 2.)
+            for cid in EXCLUDED_CHART_IDS:
+                with self.assertRaises(ValueError): snapshot.point(cid)
 
     def test_public_data_keeps_nulls_and_numerical_trace_without_machine_locations(self):
         from arcaea.app.pages_data import public_value
