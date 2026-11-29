@@ -26,6 +26,7 @@ try{
   assert(url.href.startsWith(base),'Request escaped packaged site: '+url.href);
   assert.equal(route.request().method(),'GET');
   if(url.pathname.includes('/api/'))apiCalls++;
+  if(['/a/app.mjs','/a/transport.mjs'].some(p=>url.pathname.endsWith(p)))assert(url.searchParams.has('v'),'Unversioned module request: '+url.href);
   const relative=url.pathname.slice('/arcaea-analyzer/'.length)||'index.html';reads.push(relative);
   const types={'.html':'text/html','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.gz':'application/gzip','.woff2':'font/woff2'};
   try{await route.fulfill({status:200,contentType:types[path.extname(relative)]||'application/octet-stream',body:await fs.readFile(path.join(root,'dist/pages',relative))});}
@@ -39,6 +40,13 @@ try{
   assert.equal(await page.locator('.share-panel').count(),0);
   assert(new URL(page.url()).pathname==='/arcaea-analyzer/','Deep link escaped project subpath');
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
+  const rows=page.locator('#attribute-bars .attribute-row');
+  assert.equal(await rows.count(),8,'All eight domains must be displayed');
+  for(const row of await rows.all()){
+   assert(!/未知|手序待完善/.test(await row.textContent()),'Measured domain shown as unknown');
+   assert.notEqual(await row.locator('.attribute-grade').textContent(),'—');
+   assert.notEqual(await row.locator('.attribute-score').textContent(),'—');
+  }
   const award=multiEvidence(expected);
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');

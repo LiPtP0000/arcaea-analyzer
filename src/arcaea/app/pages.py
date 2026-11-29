@@ -1,5 +1,6 @@
 """Package browser assets and explicitly exported public presentation JSON."""
 import json
+import time
 from urllib.parse import quote
 from arcaea.app.pages_data import chart_file, export_data
 from pathlib import Path
@@ -16,7 +17,7 @@ def build(require_data=False):
     (output / 'a').mkdir(parents=True)
     manifest_file = ROOT / 'public/pages-data/manifest.json'
     release = json.loads(manifest_file.read_text()) if manifest_file.exists() else {}
-    version = quote(str(release.get('modelVersion', '')) + '-' + str(release.get('exportedAt', '')), safe='') if release else ''
+    version = quote(str(release.get('modelVersion', '')) + '-' + str(time.time_ns()), safe='') if release else ''
     for name in ('index.html', 'formulas.html'):
         text = (ROOT / 'web/independent-a' / name).read_text()
         text = text.replace('<head>', '<head>\n  <meta name="arcaea-pages" content="true">\n  <meta name="referrer" content="no-referrer">')
@@ -27,7 +28,13 @@ def build(require_data=False):
             text = text.replace('href="./a/style.css"', 'href="./a/style.css?v=' + version + '"')
         (output / name).write_text(text)
     for name in ('app.mjs', 'transport.mjs', 'style.css'):
-        shutil.copyfile(ROOT / 'web/independent-a' / name, output / 'a' / name)
+        origin = ROOT / 'web/independent-a' / name
+        if name == 'app.mjs' and version:
+            # Version the imported module too: the browser caches each module URL separately.
+            script = origin.read_text().replace("import('./transport.mjs')", "import('./transport.mjs?v=" + version + "')")
+            (output / 'a' / name).write_text(script)
+        else:
+            shutil.copyfile(origin, output / 'a' / name)
     vendor = output / 'vendor/katex'
     vendor.mkdir(parents=True)
     for name in ('katex.mjs', 'katex.min.css', 'LICENSE'):

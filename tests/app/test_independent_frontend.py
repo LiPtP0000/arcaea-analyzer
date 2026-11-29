@@ -305,3 +305,14 @@ class PublicPagesData(unittest.TestCase):
                 build(require_data=True)
                 self.assertTrue((root/'dist/pages/pages-data/explain/test--future.json.gz').exists())
                 self.assertFalse((root/'dist/pages/pages-data/private.json').exists())
+                # A frontend-only rebuild of the same snapshot must use fresh URLs,
+                # including the dynamically imported transport module.
+                (root/'web/independent-a/index.html').write_text('<head></head><script src="/a/app.mjs"></script>')
+                (root/'web/independent-a/app.mjs').write_text("await import('./transport.mjs');")
+                with patch('arcaea.app.pages.time.time_ns',return_value=100):build(require_data=True)
+                first=(root/'dist/pages/index.html').read_text()
+                self.assertIn('app.mjs?v=-100',first)
+                self.assertIn('transport.mjs?v=-100',(root/'dist/pages/a/app.mjs').read_text())
+                with patch('arcaea.app.pages.time.time_ns',return_value=200):build(require_data=True)
+                self.assertNotEqual(first,(root/'dist/pages/index.html').read_text())
+                self.assertIn('transport.mjs?v=-200',(root/'dist/pages/a/app.mjs').read_text())
