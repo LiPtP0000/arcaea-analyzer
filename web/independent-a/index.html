@@ -88,7 +88,7 @@
           <section class="panel profile-panel">
             <div class="section-head">
               <div>
-                <h3>八维负荷画像（雷达图）</h3>
+                <h3 class="profile-title">八维负荷画像 <button id="profile-help" class="profile-help" type="button" aria-label="查看双轨画像说明">?</button></h3>
                 <div id="multi-bonus" class="multi-bonus" hidden></div>
                 <p id="profile-summary" class="muted compact-note">实线显示模型贡献分位，虚线显示底层物理特征全库分位；近零贡献记为 —，密度和多指 Bonus 独立计分。</p>
               </div>
@@ -97,7 +97,6 @@
             <div class="profile-grid">
               <div class="radar-column">
                 <div id="attribute-radar" class="attribute-radar"></div>
-                <p id="radar-legend" class="muted radar-legend"></p>
               </div>
               <div id="attribute-bars" class="attribute-bars" aria-label="八维负荷分项条"></div>
             </div>

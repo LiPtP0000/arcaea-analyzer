@@ -41,7 +41,7 @@ try{
   catch{await route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Snapshot unavailable'})});}
  };
  await context.route('**/*',serve);
- await verifyAnomaly({browser,serve,base,output:process.env.ARCAEA_SCREENSHOT_DIR});
+ if(!process.env.ARCAEA_PROFILE_ONLY)await verifyAnomaly({browser,serve,base,output:process.env.ARCAEA_SCREENSHOT_DIR});
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  for(const chart of [charts[0],...(medalChart?[medalChart]:[]),...samples.map(id=>{const chart=charts.find(c=>c.id===id);assert(chart,id);return chart;}),charts.at(-1)]){
   await page.goto(base+'?chart='+encodeURIComponent(chart.id));
@@ -68,10 +68,10 @@ try{
    const profile=expected.loadProfile[axes[i]];
    assert(!/未知|手序待完善/.test(await row.textContent()),'Measured domain shown as unknown');
    assert.equal(await row.locator('.attribute-grade').textContent(),profile.contrib_grade);
-   assert((await row.textContent()).includes(`物理特征分位 ${profile.raw_feature_score.toFixed(1)}/10`));
-   assert((await row.textContent()).includes(`${profile.raw_feature_rank}/${profile.raw_feature_total}`));
+   assert((await row.textContent()).includes(`物理 ${profile.raw_feature_score.toFixed(1)} (${profile.raw_feature_grade})`));
+   assert((await row.textContent()).includes(`#${profile.raw_feature_rank}/${profile.raw_feature_total}`));
    if(profile.is_near_zero){
-    assert.equal(await row.locator('.attribute-score').textContent(),'—');
+    assert.equal(await row.locator('.attribute-score strong').textContent(),'—');
     assert.equal(await row.locator('.attribute-fill').evaluate(e=>e.style.width),'0%');
    }
   }
@@ -79,11 +79,36 @@ try{
    await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
    for(const width of [1440,390]){
     await page.setViewportSize({width,height:1000});
+    await page.waitForTimeout(180);
+    assert(await page.locator("#attribute-radar text").evaluateAll(nodes=>nodes.every(el=>parseFloat(getComputedStyle(el).fontSize)*Math.abs(el.getScreenCTM().a)>=11.99)),"Radar labels shrink below 12px");
     assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Dual profile overflows');
     await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`dual-profile-${width}.png`)});
+    if(width===1440){
+     await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
+     await page.goto(base+'?chart=coastalhighway%3Afuture');
+     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').getAttribute('stroke'),'#475569','Light physical outline contrast');
+     await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'dual-profile-light.png')});
+     await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
+     await page.goto(base+'?chart='+encodeURIComponent(chart.id));
+     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').getAttribute('stroke'),'#d5dce8','Dark physical outline contrast');
+    }
    }
    await page.setViewportSize({width:1440,height:1000});
   }
+  assert.equal(await page.locator('#radar-legend').count(),0,'Radar caption should be removed');
+  assert(await page.locator('#attribute-radar text[font-weight="800"]').evaluateAll(nodes=>nodes.length===8&&nodes.every(el=>!el.textContent.includes('物理')&&el.textContent.includes('/'))),'Compact bold dual grades missing');
+  await page.locator('#profile-help').focus();
+  assert((await page.locator('[role="tooltip"]').textContent()).includes('610训练参考库正贡献样本'));
+  await page.locator('#profile-help').press('Escape');
+  const rhythmRow=rows.nth(6);
+  await rhythmRow.focus();
+  assert((await page.locator('[role="tooltip"]').textContent()).includes(expected.loadProfile.rhythm.raw_feature_value.toFixed(4)),'Raw physical value missing from tooltip: '+JSON.stringify({id:chart.id,expected:expected.loadProfile.rhythm.raw_feature_value.toFixed(4),actual:await page.locator('[role="tooltip"]').textContent()}));
+  if(chart.id==='tempestissimo:beyond'&&process.env.ARCAEA_SCREENSHOT_DIR)await page.locator('[role="tooltip"]').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'rhythm-tooltip.png')});
+  await rhythmRow.press('Escape');await rhythmRow.evaluate(el=>el.blur());
+  const tiny=await page.locator('body *').evaluateAll(nodes=>nodes.filter(el=>!el.closest('svg')&&el.getClientRects().length&&[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&parseFloat(getComputedStyle(el).fontSize)<12).map(el=>({tag:el.tagName,text:el.textContent.slice(0,40),size:getComputedStyle(el).fontSize})));
+  assert.deepEqual(tiny,[],'Visible text below 12px');
   const award=multiEvidence(expected);
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
