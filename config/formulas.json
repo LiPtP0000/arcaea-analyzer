@@ -1153,5 +1153,253 @@
     "timing": "B只提供原生重放的实际Source到手别映射；节奏使用Source标称任务时刻，不用B为判定而微调的落手时刻。同手成包、最大支撑周期和中性容差由候选参数声明。物理输入含零分输入；缺失或重复消费保持未知。",
     "boundary": "本定义只计双手时间配合，空间交叉与交叉变化不进入协调项。长短交替、不同手别序列等正值是候选假设，不能用软件测试宣布人类协调难度有效；不把双手节奏不均匀与共同节奏的难度混为一项。",
     "status": "采用本定义的A必须仅从训练集重新计算尺度、节点与全部单调系数，不能直接套用旧协调权重。重训结果是开发候选，实际启用以models/active.json为准。"
+  },
+  "tenDomainResearch": {
+    "method": "b-geometry-ten-domains/1",
+    "scope": "显式研究候选；不改变 active 模型、现行八维或生产公式路由。24 折开发结果不是独立有效性证据。",
+    "domains": {
+      "external": [
+        "density",
+        "bonus"
+      ],
+      "radar": [
+        "burst",
+        "endurance",
+        "aim",
+        "technique",
+        "arc",
+        "coordination",
+        "rhythm",
+        "visual"
+      ]
+    },
+    "cards": [
+      {
+        "id": "geometry",
+        "title": "技巧与纯定位",
+        "equations": [
+          "T_side=Tail[(x_L-0.5)_+²+(0.5-x_R)_+²+(x_L-x_R)_+²]",
+          "T_crowd=Tail[exp(-||p_L-p_R||/0.25)+0.1 relative_motion]",
+          "A=ActionTail[log2(1+d/0.5)/max(0.035,dt)]"
+        ],
+        "note": "仅导出 B 接触与有边界的直线空中转移几何；非真实手腕角度或必要打法证明。动作构型用动作尾部均值，不乘动作密度。技巧子项合组，定位移除旧跨手乘子。"
+      },
+      {
+        "id": "bonus",
+        "title": "外置短窗多指加成",
+        "equations": [
+          "E=max_t sum_extra_downs_in_[t-0.5,t] [1+ln(1+d_previous/0.5)]",
+          "D=Tail_1%,min1s[motion+same_hand_relative_motion+extra_downs]",
+          "B_j=(ln(1+x_j)-ln(1+gate_j))_+/ln(1+scale_j)"
+        ],
+        "note": "按真实接触起落精确事件扫掠，非持续多指秒数。至少4个多指辅指按下才形成 E；始终<=2指时 E=D=0。初轮用归一化 max 合并 E、D，再过训练折分位门槛；补充实验拆成两个非负子项。尺度、门槛均从候选 inputTransform/state 读取。"
+      },
+      {
+        "id": "tail",
+        "title": "长尾控制与视觉整合",
+        "equations": [
+          "Arc_new=Arc_P2*(0.25+0.5 reversal+0.2 sqrt(reacquire_rate)+0.2 sqrt(opposite_hand_rate))",
+          "x_burst,x_scroll,x_occlusion -> sqrt(x)",
+          "f_j(z)=b_low[min(z,k)+0.2(z-k)_+]+b_extra(z-k)_+"
+        ],
+        "note": "Arc 区分规整长拉蛇与折返、接蛇、另一手点按。视觉保留滚动与遮挡，移除旧 clear-lead。b_low,b_extra>=0，仍为归一化坐标下非负单调分段线性；极端值不会被硬截断。"
+      },
+      {
+        "id": "balance",
+        "title": "去密度与组间软约束",
+        "equations": [
+          "L=L_P2+lambda_D[(S_D-0.25 S_total)_+²+Var_train(c_D)]+lambda_B sum_radar(0.025 S_total-S_g)_+²+0.02 sum_tail b_high²+lambda_H mean_high_train(error)²"
+        ],
+        "note": "S 为训练折各基函数 P95-P5 的系数加权和；对账报告另用实际合组贡献的 P95-P5。不要求八维等权，无正斜率下限。lambda_H 仅在明确的高段均值居中消融中使用，标签不进入推理特征。"
+      },
+      {
+        "id": "training",
+        "title": "拟合、来源与验证边界",
+        "equations": [
+          "z_j=ln(1+x_j)/ln(1+r_j)",
+          "r_j=positive_training_q90(x_j), k_j=training_q75_in_z",
+          "prediction=intercept+sum_domain contribution"
+        ],
+        "note": "610 张冻结开发谱；完全沿用 P2 歌曲/版本家族 3 seeds×8 folds；平方损失、官方7.x区间、官方辅助权重0.05、ridge0.1/n及端点偏差约束0.1。研究扫描正则、特征消融、额外的高段均值惩罚；每折尺度/节点/阈值重新拟合。参数从显式候选读取。3000次配对歌曲组bootstrap；无独立留出结论。AFF独立S沿用原公式，零边际占比未定义。"
+      }
+    ]
+  },
+  "decouplingResearch": {
+    "method": "p4-decoupling/1",
+    "scope": "Offline development only; no production model or UI selection",
+    "cards": [
+      {
+        "id": "coordination",
+        "title": "双手异构与解耦",
+        "equations": [
+          "role=mean_active(sqrt(duty_L*discrete_share_R)+sqrt(duty_R*discrete_share_L))",
+          "async=mean_action(phase_deviation)+role_switch_fraction",
+          "kinematic=mean_both((min(norm(vL-vR),norm(vL-mirror(vR)))+abs(norm(vL)-norm(vR)))/(2*(norm(vL)+norm(vR))))"
+        ],
+        "note": "持续角色由染色Arc或Hold定义；镜像/同步运动为中性，单手异构为0；采样分辨率与门槛从候选specification.parameters读取。"
+      },
+      {
+        "id": "rhythm",
+        "title": "连续乐句时序",
+        "equations": [
+          "syncopation=max(0,weak_accent_fraction-weak_all_packet_fraction)*(1+local_weak_accent_concentration)/2"
+        ],
+        "note": "过滤长休止；弱拍以开发谱白名单AFF根timing的正BPM积分，滚速变拍不能替代听觉验证；仅导入时钟，不导入谱面几何或标签。"
+      },
+      {
+        "id": "arc",
+        "title": "纯轨迹Arc",
+        "equations": [
+          "arc=mean_tracking(log1p(speed/0.5)*(base+turn+nonlinear_speed))+log1p(acquisitions/tracking_seconds)*(short_fraction+0.25)"
+        ],
+        "note": "异手控续打点归协调；规整长路径基础权重、采样步长均从候选读取。单独消融Arc上段惩罚，与爆发/视觉sqrt分开。"
+      },
+      {
+        "id": "fit",
+        "title": "训练与稀疏Bonus",
+        "equations": [
+          "prediction=intercept+sum_domain(nonnegative_spline)",
+          "bonus=instant_component+dynamic_component"
+        ],
+        "note": "沿用P2分组3seeds×8folds；尺度q90/节点q75/Bonus门槛q95只在训练折拟合，系数与正则从所选候选读取。取消强居中与20%密度份额门槛；四档温和正则，另保留逐子项消融。Bonus只用全范围<1e-7判常数折，并报告OOF触发与实际获分子集。"
+      }
+    ]
+  },
+  "systematicResearch": {
+    "method": "p6-systematic/1",
+    "scope": "Explicit offline P6 fold model only; no active model, UI or B search changes",
+    "cards": [
+      {
+        "id": "aggregation",
+        "title": "单调平滑 Lp 与混合聚合",
+        "equations": [
+          "R_p(c)=(sum_k(c_k+epsilon)^p)^(1/p)-n^(1/p)*epsilon",
+          "A(c)=(1-alpha)*sum_k(c_k)+alpha*R_p(c)",
+          "Euler_k=c_k*((1-alpha)+alpha*(c_k+epsilon)^(p-1)*(sum_j(c_j+epsilon)^p)^(1/p-1))",
+          "delta=A(c)-sum_k(Euler_k); prediction=b0+external+sum(Euler_k)+delta"
+        ],
+        "note": "epsilon、p、alpha、密度是否外置从显式所选P6折模型读取。epsilon>0时不一阶齐次，必须保留delta余项；原始ck可供八轴雷达显示。P5训练折解warm-start，非负SLSQP与原端点均值约束，独立KKT和fold0多初值核查。只读A1/A2网格及inner-CV，不将开发选型视为独立验证。"
+      },
+      {
+        "id": "local-gates",
+        "title": "局部操作载荷与技巧紧迫度（独立消融）",
+        "equations": [
+          "load(t)=clip(effective_downs(centered_0.5s)/0.5/8,0,1)",
+          "hybrid(t)=max(load(t),clip(local_motion/0.5,0,1))",
+          "visual_event_gated=visual_event*(gamma+(1-gamma)*gate(t))",
+          "tech_gated=tech_geometry*(0.2+0.8*gate(t))",
+          "burst_climax=max_full_window_mean(action_rate_0.5s; window=8/10/12s)"
+        ],
+        "note": "物理常量与所选变体在runs/p6-systematic/protocol.json和P6折模型p6Specification中登记：.25s采样，.5s局部窗，8实际动作/s及.5坐标单位/s参考，gamma=.1/.2。视觉先对事件乘门控再聚合.5s事件均值，上尾20%/最低4s；B0同短窗但不门控。技巧保留时间尾部及最低8动作事件尾部。高潮仅在原爆发轴内部加一子特征，不增加第9轴；C1-fix须先有只读取证证据。参数不借用全库统计或标签。"
+      },
+      {
+        "id": "training",
+        "title": "P6 零泄漏训练与验收",
+        "equations": [
+          "scale=training_positive_q90; knots=training_q75; bonus_gate=training_q95",
+          "loss=weighted_squared_interval_error+0.1/n*sum(beta_nonintercept^2)+0.02*arc_upper_slope^2"
+        ],
+        "note": "冻结610谱，沿用3 seeds×8歌曲/版本家族折；inner-CV每个内训练折独立拟合全部预处理；官方7.x训练区间[7,8]、评估点标签，官方辅助权重.05，无center/密度硬压。所有主指标3000次配对歌曲组bootstrap对P5/P2；454仅官方MAE/RMSE与24折八轴/Bonus健康度共同准入。AFF独立横轴不由聚合预测反推，零边际占比未定义。系数、尺度和节点从显式所选折模型读取，不自动发布。"
+      }
+    ]
+  },
+  "prunedCandidateResearch": {
+    "method": "p5-pruned-candidate/1",
+    "scope": "Explicit offline selected candidate only; no active model or frontend changes",
+    "cards": [
+      {
+        "id": "pruning",
+        "title": "剪枝与强度修正",
+        "equations": [
+          "burst=sqrt(raw_burst); visual=raw_visual",
+          "bonus=instant_only; gate=training_q95(raw_instant)",
+          "intensity=top20pct(trailing_2s(continuous_duty*(1+tracking_speed/.5)*(opposite_discrete_down_release_rate+opposite_travel/.5/second)))"
+        ],
+        "note": "强度用绝对动作率与转移速度，排除持续接触起点；持续角色来自Hold/染色Arc；125ms采样、2s窗、最高20%窗在机制定义固定。协调old/async/async+intensity、节奏old/entropy/full/entropy+jump及Arc上段惩罚逐步对决；实际保留项、参数和尺度从显式候选读取。"
+      },
+      {
+        "id": "fit",
+        "title": "训练与定型",
+        "equations": [
+          "z=log1p(x)/log1p(training_positive_q90(x))",
+          "prediction=intercept+sum(nonnegative_spline(z,training_q75_knots))"
+        ],
+        "note": "冻结610谱，P2家族分组3seeds×8folds；逐训练折尺度/节点/instant门槛，官方辅助0.05、ridge0.1/n、官方7.x区间损失及端点约束沿用P2；lambda 0/.002/.01，无center。四主指标等权排名及非劣容差见protocol.json；开发集选型非独立确认，3000次配对歌曲组bootstrap。AFF独立横轴不由最终估计反推；零边际占比未定义。"
+      }
+    ]
+  },
+  "eightLoadPresentation": {
+    "method": "eight-loads-plus-bonus/1",
+    "combination": "八维为爆发、耐力、定位、技巧、Arc控制、协调、节奏和视觉。综合密度及多指Bonus外置；直接相加，未采用非线性Lp聚合。雷达显示本模型八组贡献在冻结开发参考库正样本中的分位，不是物理绝对尺度或因果能力权重。系数、尺度、节点、门槛和雷达分位点从所选模型读取。",
+    "training": "沿用B2-rate固定规格，在610张开发谱上重新拟合部署模型；118张排除谱不参与拟合。训练正样本q90尺度、q75节点、多指q95门槛，非负分段样条、官方7.x区间损失及端点均值约束。报告保留3×8家族隔离OOF结果，不以全量重拟合预测充当OOF；反复开发选型尚无独立确认。",
+    "sensitivity": "S沿用独立AFF坐标快照，不从B特征名或最终估计反推。局部敏感度为固定其他标准化坐标时的偏导；总边际为零时占比未定义。Source、接触和判定证据保留；本候选逐段贡献尚未分配，不借用旧模型贡献。",
+    "demands": [
+      {
+        "id": "density",
+        "title": "综合密度",
+        "equations": [],
+        "note": "实际有效起点2秒窗动作率与至多双指的持续占用分别取上尾；额外占用不进入密度。"
+      },
+      {
+        "id": "bonus",
+        "title": "多指 Bonus",
+        "equations": [],
+        "note": "仅保留瞬时事件项：三指及以上时额外手指有效按压，按额外同指位移加权；全曲至少4次，取0.5秒最大事件质量。经训练期q95门槛、正样本q90尺度变换后进入非负样条，独立于八维雷达。"
+      },
+      {
+        "id": "burst",
+        "title": "爆发",
+        "equations": [],
+        "note": "实际同指起点间隔的快速重复超额，先作2秒窗累计和全曲上尾，再取平方根；慢速起点不产生超额。"
+      },
+      {
+        "id": "endurance",
+        "title": "耐力",
+        "equations": [],
+        "note": "逐手历史负荷状态减去相同最近3秒冷启动状态，再乘当前负荷，取双手较大值上尾；累积与恢复时间常数读取基础测量参数。"
+      },
+      {
+        "id": "aim",
+        "title": "定位",
+        "equations": [],
+        "note": "实际接触间转移距离与可用时间形成动作难度，去掉交叉乘数；按最高20%且至少8动作聚合。"
+      },
+      {
+        "id": "technique",
+        "title": "技巧",
+        "equations": [],
+        "note": "实际双手中线越界、顺序反转、近距离接触和动作落点几何。B2-rate按局部有效动作率门控：保留低速底值；时间尾部与至少8动作的事件尾部分别计量。没有dynamic或kinematic子项。"
+      },
+      {
+        "id": "arc",
+        "title": "Arc 控制",
+        "equations": [],
+        "note": "实际染色控制时间内的速度、方向及非线性速度变化，加每控制秒重入和短控制段比例；不混入对侧按压事件。"
+      },
+      {
+        "id": "coordination",
+        "title": "协调",
+        "equations": [],
+        "note": "实际按压的不均匀双手相位偏差和连续角色切换比例；规整同步及1:1交替保持中性。所选方案只用async，不额外加入绝对耦合强度。"
+      },
+      {
+        "id": "rhythm",
+        "title": "节奏",
+        "equations": [],
+        "note": "以短停顿分句后，对量化的局部IOI转移求条件熵，以log2(9)归一化；均匀脉冲为零。未保留jump或syncopation子项。"
+      },
+      {
+        "id": "visual",
+        "title": "视觉",
+        "equations": [],
+        "note": "冻结投影中的变速/可见时间及遮挡代理，各自按2秒事件均值窗取上尾；保持原尺度，不取sqrt，不加入视觉动作率门控。投影代理不等同精确游戏渲染可见性。"
+      }
+    ]
+  },
+  "p8dPresentation": {
+    "method": "p8d-synthesis/1",
+    "training": "P8D固定选型后在610张开发谱全量重拟合；使用M18-dual特征、训练内q90尺度/q75节点与多指q95门槛、非负分段样条和端点均值约束。社区及官方均使用归一化pseudo-Huber损失；官方权重由同特征L2训练残差的平均衰减比校准。3×8折外指标是开发选型结果，无独立封存集确认。",
+    "technique": "P8D真实接触包络：持续源取真实区间，瞬时接触前40ms/后80ms并由邻接中点截断；两index离屏时间按指数衰减权重相乘，保留原同手多指相对位移；仍使用B2动作率门控和事件/时间尾部。",
+    "arc": "P8D Arc控制以原染色控制特征为底座，增加移动判点与急折冲量的2秒率上尾，以及精确异手并发下压项；所有新增量来自冻结B核验产物。"
   }
 }

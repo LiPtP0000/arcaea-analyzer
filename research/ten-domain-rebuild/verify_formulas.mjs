@@ -1,0 +1,23 @@
+// Explicit research formula selection must never alter the active formula route.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {tenDomainResearchFormulas} from '../../formula-catalog.mjs';
+const root=new URL('../../',import.meta.url);
+const read=path=>JSON.parse(fs.readFileSync(new URL(path,root),'utf8'));
+const template=read('config/formulas.json');
+const out=new URL('runs/p3-axis-rebuild/',root);
+const results=JSON.parse(fs.readFileSync(new URL('results.json',out),'utf8'));
+const model=JSON.parse(fs.readFileSync(new URL(results.passed?'candidate.json':'diagnostic-model.json',out),'utf8'));
+const cards=tenDomainResearchFormulas(template,model);
+assert.equal(cards.domains.external.length,2);
+assert.equal(cards.domains.radar.length,8);
+assert.deepEqual(cards.parameters,model.parameters);
+assert.deepEqual(cards.scale,model.scale);
+assert.deepEqual(cards.knots,model.knots);
+assert.deepEqual(cards.transform,model.inputTransform);
+assert.equal(cards.publicationEligible,false);
+const original=model.parameters[1];cards.parameters[1]+=100;
+assert.equal(model.parameters[1],original);
+assert.throws(()=>tenDomainResearchFormulas(template,{research:'unrelated'}));
+assert.throws(()=>tenDomainResearchFormulas(template,read('models/'+read('models/active.json').modelVersion+'/model.json')));
+console.log('Explicit research formula selection, parameters and active-route exclusion passed.');

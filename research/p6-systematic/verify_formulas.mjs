@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {systematicResearchFormulas} from '../../formula-catalog.mjs';
+const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
+const template=read('config/formulas.json');
+const candidate=read('runs/p6-systematic/cv/A1-p1.50/0-0.json').model;
+const view=systematicResearchFormulas(template,candidate);
+assert.deepEqual(view.parameters,candidate.parameters);
+assert.deepEqual(view.scale,candidate.scale);
+assert.deepEqual(view.knots,candidate.knots);
+assert.equal(view.specification.epsilon,.001);
+assert.equal(view.specification.p,1.5);
+assert.equal(view.publicationEligible,false);
+view.specification.p=9;assert.equal(candidate.p6Specification.p,1.5);
+view.parameters[1]+=1;assert.notDeepEqual(view.parameters,candidate.parameters);
+assert.throws(()=>systematicResearchFormulas(template,{}));
+console.log('P6 explicit offline formula state and isolation passed');

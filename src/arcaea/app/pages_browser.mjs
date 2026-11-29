@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
+import {multiEvidence} from '../../../web/independent-a/app.mjs';
 const root=process.cwd();
 const {chromium}=await import(pathToFileURL(path.join(root,'build/browser-tools/node_modules/playwright-core/index.mjs')));
 const entries=(await fs.readdir(path.join(os.homedir(),'.cache/ms-playwright'))).filter(s=>/^chromium-\d+$/.test(s)).sort().reverse();
@@ -11,6 +12,11 @@ const executable=process.env.CHROMIUM_PATH||path.join(os.homedir(),'.cache/ms-pl
 const base='https://liptp0000.github.io/arcaea-analyzer/';
 const library=JSON.parse(await fs.readFile('dist/pages/pages-data/charts.json'));
 const charts=library.charts.filter(c=>c.available);
+let medalChart;
+for(const chart of charts){
+ const point=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
+ if(multiEvidence(point).active){medalChart=chart;break;}
+}
 const browser=await chromium.launch({executablePath:executable,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--renderer-process-limit=1']});
 try{
  const context=await browser.newContext({viewport:{width:1440,height:1000}});
@@ -26,13 +32,16 @@ try{
   catch{await route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Snapshot unavailable'})});}
  });
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
- for(const chart of [charts[0],charts.at(-1)]){
+ for(const chart of [charts[0],...(medalChart?[medalChart]:[]),charts.at(-1)]){
   await page.goto(base+'?chart='+encodeURIComponent(chart.id));
   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
   assert(!await page.locator('#error').isVisible(),'Prediction failed');
   assert.equal(await page.locator('.share-panel').count(),0);
   assert(new URL(page.url()).pathname==='/arcaea-analyzer/','Deep link escaped project subpath');
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
+  const award=multiEvidence(expected);
+  assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
+  assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.estimate)<0.00051);
   assert((await page.locator('#json-link').getAttribute('href')).includes('/pages-data/predict/'));
   assert((await page.locator('#trace-link').getAttribute('href')).endsWith('.json.gz'));

@@ -76,6 +76,31 @@ class IndependentFrontendTransport(unittest.TestCase):
 
 
 class IndependentFrontendWithoutSockets(unittest.TestCase):
+    def test_grouped_candidate_keeps_bonus_external_and_aff_coordinate_independent(self):
+        from arcaea.app.independent_frontend import Snapshot
+        axes=['burst','endurance','aim','technique','arc','coordination','rhythm','visual']
+        model=dict(modelVersion='fixture', features=['burst_same_finger','bonus_instant'],
+                   method='floored-spline', observed=[True,True], scale=[1.,1.], median=[0.,0.],
+                   knots=[1.,1.], upperSlopeFloor=.2, parameters=[7.,.2,.3,.05,.1],
+                   presentation=dict(method='eight-loads-plus-bonus/1',axes=axes),
+                   groupMapping=dict(burst_same_finger='burst',bonus_instant='bonus'))
+        features=dict(burst_same_finger=1.,bonus_instant=1.)
+        point=Snapshot.predict_features(model,features)
+        self.assertEqual(list(point['radarRaw']),axes)
+        self.assertNotIn('bonus',point['radarRaw'])
+        self.assertAlmostEqual(point['estimate'],point['intercept']+sum(point['groupedContributions'].values()))
+        self.assertAlmostEqual(point['bonusContribution'],.3)
+        self.assertIsNone(point['affIndependentDemandIndex'])
+        snapshot=object.__new__(Snapshot);snapshot.model=model
+        snapshot.rows={'chart':dict(features=features,affIndependentDemandIndex=.731)}
+        snapshot.contract={'chart':dict(quality={})}
+        snapshot.estimate=Snapshot.predict_features
+        self.assertEqual(snapshot.point('chart')['affIndependentDemandIndex'],.731)
+        flat=dict(model,parameters=[7.,0.,0.,0.,0.])
+        zero=Snapshot.predict_features(flat,features)
+        self.assertFalse(zero['marginalShareDefined'])
+        self.assertTrue(all(v is None for v in zero['marginalShares'].values()))
+
     def test_browser_filters_deeplinks_quality_and_debounce(self):
         import subprocess
         from arcaea.common.paths import ROOT

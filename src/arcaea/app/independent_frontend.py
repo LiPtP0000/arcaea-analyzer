@@ -61,7 +61,15 @@ class Snapshot:
     @staticmethod
     def predict_features(model, features):
         from arcaea.model.independent import point_details
-        return dict(point_details(features, model), modelVersion=model['modelVersion'])
+        result = dict(point_details(features, model), modelVersion=model['modelVersion'])
+        if model.get('presentation', {}).get('method') == 'eight-loads-plus-bonus/1':
+            groups = {k: 0. for k in ('density', 'bonus', *model['presentation']['axes'])}
+            for key, value in result['axisContributions'].items():
+                groups[model['groupMapping'][key]] += value
+            result.update(groupedContributions=groups, radarRaw={k: groups[k] for k in model['presentation']['axes']},
+                          bonusContribution=groups['bonus'], affIndependentDemandIndex=None, affIndependentAxes=[],
+                          affIndependentIndexSource='Separate frozen AFF coordinate; feature names and predictions never define S')
+        return result
 
     def trends(self):
         with self._trend_lock:
@@ -76,6 +84,8 @@ class Snapshot:
             raise ValueError('Chart is outside the deployed frozen A input contract')
         features = row['features']
         result = self.estimate(self.model, features)
+        if 'affIndependentDemandIndex' in row:
+            result['affIndependentDemandIndex'] = row['affIndependentDemandIndex']
         result.update(chartId=chart_id, features=features,
                       quality=self.contract[chart_id]['quality'], inputMode='frozen-AFF-and-B',
                       explanationUrl='/api/a/explain?id=' + quote(chart_id),
@@ -86,6 +96,23 @@ class Snapshot:
     def explain(self, chart_id):
         if chart_id not in self.rows:
             raise ValueError('Chart is outside the deployed frozen A input contract')
+        if self.model.get('presentation', {}).get('method') == 'eight-loads-plus-bonus/1':
+            from arcaea.model.independent import join_trace
+            row = self.contract[chart_id]
+            record = read(self.directory / row['featureArtifact'])
+            plan = read(Path(row['input']) / 'execution.json.gz')
+            # These are original B witnesses, not allocations from the old A model.
+            local = [dict(startMs=e['startMs'], endMs=e['endMs'], sources=e['sources'],
+                          contributions={}, totalContribution=None, contributionStatus='unallocated') for e in record['evidence']]
+            join_trace(local, plan, row['quality']['tier'])
+            point = self.point(chart_id)
+            accounted = point['intercept'] + sum(point['axisContributions'].values())
+            if abs(accounted - point['estimate']) > 1e-8:
+                raise ValueError('Candidate term ledger does not reconcile')
+            return dict(point, id=chart_id, allSegments=local, segments=local[:10],
+                        accountedEstimate=accounted, segmentContributionsAvailable=False,
+                        unallocatedObservedContribution=point['observedDemandContributionSum'],
+                        note='Whole-chart term ledger reconciles. Segments retain frozen Source/contact/judgment witnesses only; contributions for the new formulas are unallocated, not zero.')
         from arcaea.model.independent import explain
         result = explain(self.directory, chart_id, contract=self.contract, bundle=self.model)
         expected = self.point(chart_id)['estimate']

@@ -1,5 +1,6 @@
 """Package browser assets and explicitly exported public presentation JSON."""
 import json
+from urllib.parse import quote
 from arcaea.app.pages_data import chart_file, export_data
 from pathlib import Path
 import shutil
@@ -13,11 +14,17 @@ def build(require_data=False):
     if output.exists():
         shutil.rmtree(output)
     (output / 'a').mkdir(parents=True)
+    manifest_file = ROOT / 'public/pages-data/manifest.json'
+    release = json.loads(manifest_file.read_text()) if manifest_file.exists() else {}
+    version = quote(str(release.get('modelVersion', '')) + '-' + str(release.get('exportedAt', '')), safe='') if release else ''
     for name in ('index.html', 'formulas.html'):
         text = (ROOT / 'web/independent-a' / name).read_text()
         text = text.replace('<head>', '<head>\n  <meta name="arcaea-pages" content="true">\n  <meta name="referrer" content="no-referrer">')
         # Relative assets support both /arcaea-analyzer/ and local previews.
         text = text.replace('href="/"', 'href="./"').replace('href="/', 'href="./').replace('src="/', 'src="./')
+        if version:
+            text = text.replace('src="./a/app.mjs"', 'src="./a/app.mjs?v=' + version + '"')
+            text = text.replace('href="./a/style.css"', 'href="./a/style.css?v=' + version + '"')
         (output / name).write_text(text)
     for name in ('app.mjs', 'transport.mjs', 'style.css'):
         shutil.copyfile(ROOT / 'web/independent-a' / name, output / 'a' / name)

@@ -1,8 +1,8 @@
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
 const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
-const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力'};
-const direct=new Set(['density','occupation','trajectory','rhythm','reading','multi_required','multi_geometry']);
+const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
+const direct=new Set(['visual_scroll','visual_occlusion']);
 export const qualityNames={'replay-only':'已验证手序','explained':'有解释依据','unreliable':'待完善手序',trusted:'可信',usable:'可用',incomplete:'未完整'};
 const qualityDetails={
  'replay-only':'代码状态 replay-only：物理手序已通过 0 错 0 歧义完整回放，实测手序指标已全部启用（尚未附加额外人工逐段解释背书）。',
@@ -10,30 +10,15 @@ const qualityDetails={
  'unreliable':'代码状态 unreliable：手序尚有未解约束，系统不采用未实测手序特征，改用训练集总体期望插补。'
 };
 const ASPECT_META=[
- {key:'aim',label:'定位',color:'#c5a4ff',hint:'空间移指与落点精度'},
- {key:'endurance',label:'耐力',color:'#edb677',hint:'连续负荷累积与体力消耗'},
- {key:'arc',label:'Arc 控制',color:'#70cdbf',hint:'蛇轨跟随与染色约束',fallbackKey:'trajectory'},
- {key:'coordination',label:'双手协调',color:'#ed94b8',hint:'双手独立交互与节拍解耦'},
- {key:'reading',label:'读谱',color:'#84b9f3',hint:'变速、遮挡与配置辨识'},
- {key:'rhythm',label:'节奏',color:'#e2ca72',hint:'音程变化与非均匀节拍组织'},
- {key:'burst',label:'爆发',color:'#ef917e',hint:'短时高频连打与交互强度'},
- {key:'multi',label:'多指',color:'#acb9c9',hint:'三指及以上协同需求',fallbackKey:'multi_required'}
+ {key:'burst',label:'爆发',color:'#ef917e',hint:'实际同指快速重复超额'},
+ {key:'endurance',label:'耐力',color:'#edb677',hint:'历史负荷与当前操作的叠加'},
+ {key:'aim',label:'定位',color:'#c5a4ff',hint:'实际接触间的距离与可用时间'},
+ {key:'technique',label:'技巧',color:'#ed94b8',hint:'越界、反转与近距离操作几何'},
+ {key:'arc',label:'Arc 控制',color:'#70cdbf',hint:'实际染色控制与重入'},
+ {key:'coordination',label:'协调',color:'#c9a3da',hint:'不均匀双手相位与角色切换'},
+ {key:'rhythm',label:'节奏',color:'#e2ca72',hint:'局部 IOI 转移条件熵'},
+ {key:'visual',label:'视觉',color:'#84b9f3',hint:'投影中的变速、可见时间与遮挡'}
 ];
-// Frozen positive-sample percentile knots (P0..P100) from the active reference snapshot:
-// scale-invariant 0..10 radar score = percentile/10, so S(>=9.5) / A(>=8.0) / B(>=6.0) / C(>=4.0) / D(>=2.0) / F(<2.0) align visually with grades.
-const P_KNOTS=[0,10,20,30,40,50,60,70,80,90,95,98,100];
-const REF_QUANTILES={
- aim:[4.654598,9.690684,11.248094,12.586894,13.740696,15.413535,16.523433,17.964242,19.786594,22.031324,23.333016,26.754544,29.263187],
- endurance:[0.017751,0.074235,0.090125,0.112268,0.127243,0.140371,0.152434,0.168836,0.190466,0.231456,0.255394,0.265364,0.291093],
- arc:[0.427347,1.577175,1.860955,2.098853,2.283891,2.519174,2.695930,2.985612,3.252639,3.667457,3.923672,4.575769,5.575971],
- coordination:[0.376538,0.970452,1.022914,1.058615,1.112949,1.168892,1.215598,1.269808,1.353055,1.517024,1.624700,1.774103,2.347499],
- reading:[0.001767,0.054443,0.072884,0.083647,0.094613,0.109787,0.123727,0.149585,0.209731,0.387124,0.472860,0.860381,9.424291],
- rhythm:[0.729681,1.251068,1.387785,1.469839,1.569230,1.643779,1.714346,1.781508,1.911648,2.068699,2.233232,2.389338,2.931955],
- burst:[0.004290,0.012366,0.021513,0.036993,0.058861,0.074505,0.115892,0.179524,0.319480,0.476133,0.653339,0.736427,1.020940],
- multi:[0.042369,0.060605,0.070163,0.080032,0.128462,0.169240,0.191279,0.251188,0.277693,0.340767,0.414632,0.574869,0.681694],
- multi_required:[0.042369,0.060605,0.070163,0.080032,0.128462,0.169240,0.191279,0.251188,0.277693,0.340767,0.414632,0.574869,0.681694],
- trajectory:[0.264726,0.956639,1.142722,1.275943,1.358506,1.459894,1.536724,1.612165,1.694248,1.818918,1.902137,1.992893,2.480015]
-};
 const f=(value,digits=4)=>value===null||value===undefined||Number.isNaN(Number(value))?'未定义':Number(value).toFixed(digits);
 const fmtTime=ms=>{const s=Math.max(0,Number(ms)||0)/1000;const m=Math.floor(s/60);const r=(s-m*60).toFixed(1).padStart(4,'0');return `${m}:${r}`;};
 export const findChart=(charts,key)=>charts.find(c=>c.id===key||c.key===key);
@@ -65,17 +50,17 @@ function cssVar(name,fallback=''){
  if(typeof getComputedStyle==='undefined')return fallback;
  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()||fallback;
 }
-function percentileFromKnots(raw,knots){
- if(raw===null||raw===undefined||Number.isNaN(Number(raw))||!knots||knots.length!==P_KNOTS.length)return null;
+function percentileFromKnots(raw,knots,percentiles){
+ if(raw===null||raw===undefined||Number.isNaN(Number(raw))||!knots||knots.length!==percentiles.length)return null;
  const v=Number(raw);
  if(v<=0)return 0;
- if(v<=knots[0])return Math.max(0,P_KNOTS[0]*v/Math.max(1e-9,knots[0]));
+ if(v<=knots[0])return Math.max(0,percentiles[0]*v/Math.max(1e-9,knots[0]));
  if(v>=knots[knots.length-1])return 100;
  for(let i=1;i<knots.length;i++){
   if(v<=knots[i]){
    const span=knots[i]-knots[i-1];
    const frac=span>1e-12?(v-knots[i-1])/span:1;
-   return P_KNOTS[i-1]+frac*(P_KNOTS[i]-P_KNOTS[i-1]);
+   return percentiles[i-1]+frac*(percentiles[i]-percentiles[i-1]);
   }
  }
  return 100;
@@ -161,7 +146,7 @@ function evaluateClient(features,model){
  const intercept=Number(model.parameters[0]||0);
  return {
   intercept,estimate:intercept+observedSum+imputedSum,normalizedDemands,activeSlopes,axisContributions,localSensitivity,marginalShares,
-  marginalShareDefined,affIndependentDemandIndex:(sComplete&&directKeys.length&&sCount===directKeys.length)?sSum/sCount:null,
+  marginalShareDefined,affIndependentDemandIndex:null,
   observedDemandContributionSum:observedSum,imputedPopulationContributionSum:imputedSum,imputedPopulationAxes:imputed
  };
 }
@@ -186,27 +171,14 @@ function enrichPoint(result,model){
  };
 }
 
-function buildCapabilityProfile(result){
- const feats=result.features||{};
+function buildCapabilityProfile(result,model){
  return ASPECT_META.map(meta=>{
-  let sourceKey=meta.key,raw=feats[meta.key],sourceType=direct.has(meta.key)?'aff':'hand',imputed=false;
-  if(raw===null||raw===undefined){
-   if(meta.fallbackKey&&feats[meta.fallbackKey]!==null&&feats[meta.fallbackKey]!==undefined){
-    sourceKey=meta.fallbackKey;raw=feats[meta.fallbackKey];sourceType='aff-fallback';
-   }else{
-    return {...meta,score:null,grade:null,raw:null,sourceKey:meta.key,sourceType:'missing',imputed:true,sourceLabel:'手序待完善（未实测）'};
-   }
-  }
-  // For multi, if both observed multi and multi_required exist, reflect the higher signal cleanly.
-  if(meta.key==='multi'&&feats.multi_required!=null&&Number(feats.multi_required)>Number(raw||0)){
-   sourceKey='multi_required';raw=feats.multi_required;sourceType='aff';
-  }
-  const knots=REF_QUANTILES[sourceKey]||REF_QUANTILES[meta.key];
-  const pct=percentileFromKnots(raw,knots);
-  const score=pct===null?null:pct/10;
-  const grade=gradeFromPercentile(pct);
-  const sourceLabel=sourceType==='aff'?'AFF 直接指标':sourceType==='aff-fallback'?`AFF 参考（${names[sourceKey]||sourceKey}）`:'手序实测';
-  return {...meta,score,pct,grade,raw,sourceKey,sourceType,imputed,sourceLabel};
+  const raw=result.radarRaw?.[meta.key]??null;
+  const pct=percentileFromKnots(raw,model.presentation.quantiles[meta.key],model.presentation.percentileKnots);
+  const members=model.features.filter(k=>model.groupMapping[k]===meta.key);
+  const imputed=members.some(k=>result.imputedPopulationAxes.includes(k));
+  return {...meta,raw,pct,score:pct===null?null:pct/10,grade:gradeFromPercentile(pct),imputed,
+   sourceLabel:imputed?'分组贡献（包含训练期望）':'分组贡献（定数增量）'};
  });
 }
 
@@ -226,6 +198,24 @@ async function formulas(){
 
 const ns='http://www.w3.org/2000/svg';
 function svgNode(tag,attrs={},text){const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));if(text!==undefined)el.textContent=text;return el;}
+
+// Shared vector artwork keeps the inline badge and radar medal consistent.
+export function goldMedal(){
+ const svg=svgNode('svg',{viewBox:'0 0 40 46',class:'gold-medal','aria-hidden':'true',focusable:'false'});
+ svg.append(svgNode('path',{d:'M9 22 6 43l9-4 5 6 3-22',fill:'#e7a844',stroke:'#a96322','stroke-width':1.2}),svgNode('path',{d:'m21 23 4 22 5-6 9 4-8-24',fill:'#f3c361',stroke:'#a96322','stroke-width':1.2}));
+ svg.append(svgNode('circle',{cx:20,cy:18,r:16,fill:'#f5c953',stroke:'#bc8227','stroke-width':2}),svgNode('circle',{cx:20,cy:18,r:12.5,fill:'#ffe596',stroke:'#fff3bc','stroke-width':1.5}));
+ svg.append(svgNode('path',{d:'m20 7 2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8Z',fill:'#efb52c'}));
+ for(const x of [16,24])svg.append(svgNode('circle',{cx:x,cy:22,r:1.1,fill:'#785124'}));
+ svg.append(svgNode('path',{d:'M18 25q2 2 4 0',fill:'none',stroke:'#785124','stroke-width':1.2,'stroke-linecap':'round'}));
+ for(const x of [12,28])svg.append(svgNode('ellipse',{cx:x,cy:24,rx:2.3,ry:1.4,fill:'#edaa80',opacity:.8}));
+ return svg;
+}
+export function multiEvidence(point){
+ // Unknown values must not turn into an award or an invented bonus.
+ const bonus=point.bonusContribution??point.externalRaw?.bonus??point.axisContributions?.bonus_instant;
+ const active=Number.isFinite(bonus)?bonus>0:[point.features?.multi,point.features?.multi_required].some(v=>Number.isFinite(v)&&v>0);
+ return {active,bonus:Number.isFinite(bonus)?bonus:null};
+}
 
 async function analysis(){
  const [model,library]=await Promise.all([api('/api/a/model'),api('/api/a/charts')]);
@@ -308,15 +298,23 @@ async function analysis(){
    );
   });
   $('attribute-radar').replaceChildren(svg);
+  const award=multiEvidence(point);
+  if(award.active){
+   svg.setAttribute('aria-label',svg.getAttribute('aria-label')+'；'+(award.bonus===null?'多指谱面金色奖章':`多指 Bonus +${f(award.bonus,4)} 金色奖章`));
+   const medal=goldMedal();medal.setAttribute('x','268');medal.setAttribute('y','8');medal.setAttribute('width','38');medal.setAttribute('height','44');
+   const title=svgNode('title',{},award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`);medal.prepend(title);svg.append(medal);
+  }
   $('radar-legend').textContent=hasImputed
-   ?'虚线多边形提示包含待实测手序维度；分数与等级均按参考库正样本分位一致映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0）。'
-   :'全部八项按参考库正样本分位等尺度映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0），分值与等级严格一致。';
+   ?'虚线多边形提示包含待实测手序维度；分数与等级均按所选模型开发参考库的分组贡献正样本分位一致映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0）。'
+   :'雷达显示模型分组贡献的相对分位，不代表物理绝对尺度。全部八项按所选模型开发参考库的分组贡献正样本分位等尺度映射（0–10 分即 P0–P100：S ≥ 9.5 · A ≥ 8.0 · B ≥ 6.0 · C ≥ 4.0 · D ≥ 2.0），分值与等级严格一致。';
  }
 
  function renderProfile(){
   if(!point)return;
-  const items=buildCapabilityProfile(point);
+  const items=buildCapabilityProfile(point,model);
   renderRadar(items);
+  const award=multiEvidence(point),badge=$('multi-bonus');badge.replaceChildren();badge.hidden=!award.active;
+  if(award.active){badge.append(goldMedal(),node('span',award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));badge.title=award.bonus===null?'此模型尚未提供独立多指 Bonus；奖章仅标示已有多指需求。':'已计入预测定数的多指增量';}
   const rank={S:6,A:5,B:4,C:3,D:2,F:1};
   const top=items.filter(it=>it.score!==null&&!it.imputed&&it.score>0).sort((a,b)=>((rank[b.grade]||0)-(rank[a.grade]||0))||(b.score-a.score)).slice(0,3);
   const tags=$('profile-tags');tags.replaceChildren();
@@ -327,7 +325,7 @@ async function analysis(){
    tags.append(tag);
   }
   $('profile-summary').textContent=top.length
-   ?`核心难点偏向：${top.map(it=>`${it.label}（${it.grade}）`).join(' · ')}；下方 8 项条形图保留原始测量值与数据来源。`
+   ?`核心难点偏向：${top.map(it=>`${it.label}（${it.grade}）`).join(' · ')}；下方八维条形图展示模型分组贡献；综合密度和多指 Bonus 独立计分。`
    :'当前谱面手序尚待完善，手序维度暂以训练期望展示，已用半透明条纹明确标注。';
   const bars=$('attribute-bars');bars.replaceChildren();
   for(const it of items){
@@ -343,7 +341,7 @@ async function analysis(){
    track.append(fill);
    const score=node('span',it.score===null?'—':`${f(it.score,1)}/10`,'attribute-score');
    const sub=node('div',undefined,'attribute-sub');
-   sub.append(node('span',it.hint),node('span',`${it.raw===null||it.raw===undefined?'未知':`原始 ${f(it.raw,3)}`} · ${it.sourceLabel}`));
+   sub.append(node('span',it.hint),node('span',`${it.raw===null||it.raw===undefined?'未知':`贡献 +${f(it.raw,3)}`} · ${it.sourceLabel}`));
    row.append(name,grade,track,score,sub);
    bars.append(row);
   }
@@ -488,8 +486,8 @@ function renderTerms(){
   qEl.className=`quality-line${q.usable?'':' quality-unreliable'}`;
   qEl.title=qualityDetails[q.tier]||'';
   qEl.textContent=`手序状态：${qualityNames[q.tier]||q.tier} · 覆盖 ${f(100*q.coverage,1)}% · ${q.usable?'实测手序指标已生效':'部分指标暂用期望插补'}`;
-  const dens=result.features?.density;
-  $('density-kpi').textContent=dens!=null?`${f(dens,2)} /s`:'—';
+  const dens=result.groupedContributions?.density;
+  $('density-kpi').textContent=dens!=null?`+${f(dens,3)} 定数`:'—';
   $('s-kpi').textContent=f(result.affIndependentDemandIndex,3);
   const obsPos=Math.max(0,Number(result.observedDemandContributionSum||0)),impPos=Math.max(0,Number(result.imputedPopulationContributionSum||0));
   const denom=obsPos+impPos||1;
@@ -554,15 +552,16 @@ function renderTerms(){
 
  function renderTimelineSvg(all){
   $('timeline').replaceChildren();
-  const maximum=Math.max(...all.map(s=>s.totalContribution),1e-12);
+  const hasAllocation=all.some(s=>s.totalContribution!==null);
+  const maximum=Math.max(...all.map(s=>s.totalContribution??0),1e-12);
   const start=Math.min(...all.map(s=>s.startMs)),end=Math.max(...all.map(s=>s.endMs)),span=end-start||1;
   const bar=cssVar('--chart-bar','#7acacc'),hi=cssVar('--chart-highlight','#e8c872'),line=cssVar('--line','#30303d');
-  const svg=svgNode('svg',{viewBox:'0 0 900 118',role:'img','aria-label':'按谱段分配的模型贡献'});
+  const svg=svgNode('svg',{viewBox:'0 0 900 118',role:'img','aria-label':hasAllocation?'按谱段分配的模型贡献':'冻结 Source 与接触证据时间线；逐段贡献未分配'});
   svg.append(svgNode('line',{x1:0,y1:98,x2:900,y2:98,stroke:line}));
   all.forEach((segment,idx)=>{
-   const height=84*segment.totalContribution/maximum;
+   const height=segment.totalContribution===null?16:84*segment.totalContribution/maximum;
    const rect=svgNode('rect',{x:900*(segment.startMs-start)/span,y:98-height,width:Math.max(1,900*(segment.endMs-segment.startMs)/span),height:Math.max(.5,height),fill:idx===activeSegmentIndex?hi:bar,'data-idx':idx});
-   rect.append(svgNode('title',{},`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)} · 贡献 ${f(segment.totalContribution,4)}`));
+   rect.append(svgNode('title',{},`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)} · ${segment.totalContribution===null?'Source / 接触证据，贡献未分配':`贡献 ${f(segment.totalContribution,4)}`}`));
    svg.append(rect);
   });
   svg.append(svgNode('text',{x:4,y:113},fmtTime(start)),svgNode('text',{x:432,y:113},fmtTime((start+end)/2)),svgNode('text',{x:852,y:113},fmtTime(end)));
@@ -587,11 +586,11 @@ function renderTerms(){
     const topAxis=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1])[0];
     const topLabel=topAxis&&topAxis[1]>1e-6?`${names[topAxis[0]]||topAxis[0]}主导`:'';
     const button=node('button',undefined,'segment');button.type='button';
-    button.append(node('span',`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}`),node('small',`${topLabel} +${f(segment.totalContribution,3)}`));
+    button.append(node('span',`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}`),node('small',segment.totalContribution===null?'动作证据 · 贡献未分配':`${topLabel} +${f(segment.totalContribution,3)}`));
     button.addEventListener('click',()=>{const idx=all.findIndex(s=>s.startMs===segment.startMs&&s.endMs===segment.endMs);detail(segment,idx);});
     $('segments').append(button);
    }
-   $('trace-status').textContent=`${all.length} 段 · 已对账 ${f(explanation.accountedEstimate,6)}`;
+   $('trace-status').textContent=`${all.length} 段 · 总账已对账 ${f(explanation.accountedEstimate,6)}${explanation.segmentContributionsAvailable===false?'；逐段贡献未分配':''}`;
   }catch(e){if(token===sequence)$('trace-status').textContent='谱段读取失败：'+e.message;}
  }
 
@@ -603,7 +602,7 @@ function renderTerms(){
   if(svg&&idx>=0){const curr=svg.querySelector(`rect[data-idx="${idx}"]`);if(curr)curr.setAttribute('fill',hi);}
   const panel=$('segment-detail');panel.replaceChildren();panel.hidden=false;
   panel.append(node('h4',`谱段 ${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}（${f(segment.startMs/1000,2)}–${f(segment.endMs/1000,2)} 秒）`),
-               node('p',`分配贡献 ${f(segment.totalContribution,6)} · 手序依据 ${qualityNames[segment.traceReliability]||segment.traceReliability}`,'muted compact-note'));
+               node('p',`${segment.totalContribution===null?'本候选逐段贡献未分配':`分配贡献 ${f(segment.totalContribution,6)}`} · 手序依据 ${qualityNames[segment.traceReliability]||segment.traceReliability}`,'muted compact-note'));
   const list=node('dl');
   const entries=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1]);
   for(const [key,value] of entries){

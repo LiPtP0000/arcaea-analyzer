@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {decouplingResearchFormulas} from '../../formula-catalog.mjs';
+const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
+const template=read('config/formulas.json');
+const path='runs/p4-decoupling/cv/combined-unregularized/0-0.json';
+const model=read(path).model;
+const cards=decouplingResearchFormulas(template,model);
+assert.deepEqual(cards.scale,model.scale);assert.deepEqual(cards.knots,model.knots);
+assert.deepEqual(cards.parameters,model.parameters);assert.equal(cards.publicationEligible,false);
+cards.parameters[1]+=100;assert.notDeepEqual(cards.parameters,model.parameters);
+assert.throws(()=>decouplingResearchFormulas(template,{}));
+console.log('P4 explicit candidate formulas, stored parameters and isolation passed');

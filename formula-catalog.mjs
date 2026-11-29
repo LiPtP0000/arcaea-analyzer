@@ -17,6 +17,21 @@ export function simpleRelations(bundle,refitTemplate){
 }
 
 export const TEMPLATE_PATH='config/formulas.json';
+// Explicit research context only; the active model/router never calls this.
+// Parameters are read from the selected fold candidate, not copied into cards.
+export function tenDomainResearchFormulas(template,candidate){
+ const spec=template.tenDomainResearch;
+ if(!spec||candidate?.research!==spec.method||!candidate.groupMapping||!candidate.regularizer)throw Error('Select an explicit ten-domain research candidate');
+ return {scope:spec.scope,cards:structuredClone(spec.cards),
+  domains:structuredClone(spec.domains),features:[...candidate.features],
+  mapping:structuredClone(candidate.groupMapping),scale:[...candidate.scale],
+  knots:[...candidate.knots],parameters:[...candidate.parameters],
+  regularizer:structuredClone(candidate.regularizer),
+  featureSpecification:structuredClone(candidate.featureSpecification??null),
+  regularizationSpecification:structuredClone(candidate.regularizationSpecification??null),
+  transform:structuredClone(candidate.inputTransform??null),
+  publicationEligible:false};
+}
 // Explicit offline selection protocol; these cards do not describe the active
 // predictor unless that predictor later declares this execution layer.
 export function executionOptimizationFormulas(template,protocol){
@@ -80,6 +95,7 @@ const aTex=(parts,...values)=>String.raw(parts,...values)
 // The offline A family reads every fitted scale and coefficient from the
 // explicit candidate. It neither consults nor changes models/active.json.
 export function independentAFormulas(bundle,template){
+ if(bundle.presentation?.method==='eight-loads-plus-bonus/1')return eightLoadFormulas(bundle,template);
  const spec=template.independentA;
  if(bundle.format!=='independent-a-model/1'||!(spec?.supportedFeatureVersions??[spec?.featureVersion]).includes(bundle.featureVersion))throw Error('Review the independent A input contract and formula version first');
  if(!Array.isArray(bundle.features)||bundle.parameters?.length!==(['spline','convex-spline','floored-spline'].includes(bundle.method)?1+2*bundle.features.length:bundle.method==='specialist'?2+bundle.features.length:1+bundle.features.length))throw Error('Independent A candidate parameter shape mismatch');
@@ -180,6 +196,31 @@ export function independentAFormulas(bundle,template){
    {id:'independent-a-sensitivity',title:'AFF 独立横轴与逐谱局部敏感度',equations:[aTex`S=\frac{1}{|D|}\sum_{k\in D}\frac{\ln(1+x_k)}{\ln(1+r_k)},\quad m_k=\frac{\partial\widehat c}{\partial z_k},\quad p_k=\frac{m_k}{\sum_jm_j}`,...(spline?[aTex`m_k=\begin{cases}w_{k,0}&z_k<t_k\\\alpha w_{k,0}+w_{k,1}&z_k\ge t_k\end{cases}`]:[])],note:Object.values(explain).join(' ')}],
   explainability:structuredClone(explain),
   reference:Object.fromEntries(bundle.features.map((k,i)=>[k,bundle.scale[i]])),formulas:structuredClone(bundle.formulas),publicationEligible:false};
+}
+
+function eightLoadFormulas(bundle,template){
+ const spec=template.eightLoadPresentation;
+ if(spec?.method!==bundle.presentation.method||bundle.method!=='floored-spline'||bundle.p6Specification?.p!==1)throw Error('Unsupported eight-load presentation contract');
+ const k=bundle.features.length,alpha=bundle.upperSlopeFloor,p=bundle.baseMeasurement.parameters,u=bundle.p6Specification.physicalParameters;
+ const parameters=bundle.features.map((key,i)=>({key,scale:bundle.scale[i],fallback:bundle.median[i],knot:bundle.knots[i],lowSlope:bundle.parameters[1+i],upperSlope:alpha*bundle.parameters[1+i]+bundle.parameters[1+k+i],expectation:false}));
+ const cards=spec.demands.map(card=>({...structuredClone(card),equations:[aTex`c_G=\sum_{k\in G}c_k`],note:card.note+' 子项：'+bundle.features.filter(key=>bundle.groupMapping[key]===card.id).join('、')}));
+ cards.find(c=>c.id==='burst').equations=[aTex`x_{burst}=\sqrt{Tail\left(\sum_{i\in W}[${n(p.sameFingerReferenceSeconds)}/\Delta t_i-1]_+/${n(p.windowSeconds)}\right)}`];
+ cards.find(c=>c.id==='technique').equations=[aTex`g(t)=${n(u.urgencyFloor)}+(1-${n(u.urgencyFloor)})\operatorname{clip}(r_{${n(u.localWindowSeconds)}s}(t)/${n(u.actionReferencePerSecond)},0,1)`];
+ cards.find(c=>c.id==='bonus').equations=[aTex`x_{bonus}=\frac{[\ln(1+x_{event})-\ln(1+${n(bundle.preprocessing.bonusComponentRawGates[0])})]_+}{\ln(1+${n(bundle.preprocessing.bonusComponentScales[0])})}`];
+ const p8d=bundle.p8dSpecification;
+ const trainingEquation=p8d
+  ?aTex`L=\sum_i\omega_i\,2\delta^2\left(\sqrt{1+(e_i/\delta)^2}-1\right)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2,\quad\delta=${n(p8d.delta)}`
+  :aTex`L=\sum_i\omega_i e_i^2+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2`;
+ if(p8d){
+  cards.find(c=>c.id==='technique').note=template.p8dPresentation.technique+` 指数时间常数 ${n(p8d.airTauSeconds)} 秒，截断 ${n(p8d.airCutoffSeconds)} 秒。`;
+  cards.find(c=>c.id==='arc').note=template.p8dPresentation.arc;
+  cards.find(c=>c.id==='arc').equations=[aTex`x_{arc}=x_{base}+Tail(rate_{2s}(moving)+${n(p8d.arcTurnImpulse)}rate_{2s}(turn))+${n(p8d.arcDualWeight)}Tail(rate_{2s}(dual))`];
+ }
+ return {version:bundle.featureVersion,modelVersion:bundle.modelVersion,intercept:bundle.parameters[0],parameters,aspects:cards,
+  relation:[{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination},
+   {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
+   {id:'sensitivity',title:'独立 AFF 横轴与局部敏感度',equations:[aTex`m_k=\partial\widehat c/\partial z_k,\quad p_k=m_k/\sum_jm_j`],note:spec.sensitivity}],
+  publicationEligible:false,reference:Object.fromEntries(bundle.features.map((key,i)=>[key,bundle.scale[i]]))};
 }
 
 export function independentAimStudyFormulas(template,study){
@@ -383,4 +424,34 @@ export function jointExecutionFormulas(template,execution,judgment,techniques){
 export function temporalCooccurrenceFormulas(template){
  const d=template.independentTemporalCooccurrence;
  return {id:'aff-frame-cooccurrence',title:'AFF 帧级共同负荷（研究对照）',equations:[tex`u_{kt}=\ln(1+x_{kt})/\ln(1+r_k)`,tex`C=\operatorname{Tail}\left(\frac{1}{\binom{|D|}{2}}\sum_{i<j}\sqrt{u_{it}u_{jt}}\right)`],note:d.definition+' '+d.status};
+}
+
+// Explicit offline candidate; never called by the active formula route.
+export function decouplingResearchFormulas(template,candidate){
+ const spec=template.decouplingResearch;
+ if(!spec||candidate?.decouplingSpecification?.method!==spec.method)throw Error('Select an explicit decoupling research candidate');
+ return {scope:spec.scope,cards:structuredClone(spec.cards),
+  specification:structuredClone(candidate.decouplingSpecification),
+  features:[...candidate.features],mapping:structuredClone(candidate.groupMapping),
+  scale:[...candidate.scale],knots:[...candidate.knots],parameters:[...candidate.parameters],
+  regularizer:structuredClone(candidate.regularizer),publicationEligible:false};
+}
+
+// P5 is available only through an explicitly supplied offline fold model.
+export function prunedCandidateResearchFormulas(template,candidate){
+ const spec=template.prunedCandidateResearch;
+ if(!spec||candidate?.prunedSpecification?.method!==spec.method)throw Error('Select an explicit pruned research candidate');
+ return {scope:spec.scope,cards:structuredClone(spec.cards),specification:structuredClone(candidate.prunedSpecification),
+ features:[...candidate.features],mapping:structuredClone(candidate.groupMapping),
+ scale:[...candidate.scale],knots:[...candidate.knots],parameters:[...candidate.parameters],
+ regularizer:structuredClone(candidate.regularizer),publicationEligible:false};
+}
+
+// P6 is an explicit offline adapter; production formula routes do not call it.
+export function systematicResearchFormulas(template,candidate){
+ const spec=template.systematicResearch;
+ if(!spec||candidate?.p6Specification?.method!==spec.method)throw Error('Select an explicit P6 offline fold model');
+ return {scope:spec.scope,cards:structuredClone(spec.cards),specification:structuredClone(candidate.p6Specification),
+ features:[...candidate.features],mapping:structuredClone(candidate.groupMapping),scale:[...candidate.scale],
+ knots:[...candidate.knots],parameters:[...candidate.parameters],regularizer:structuredClone(candidate.regularizer),publicationEligible:false};
 }

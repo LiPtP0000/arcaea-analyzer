@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {prunedCandidateResearchFormulas} from '../../formula-catalog.mjs';
+const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
+const template=read('config/formulas.json');
+const selection=read('runs/p5-pruned-candidate/selection.json');
+const model=read(`runs/p5-pruned-candidate/cv/${selection.final}/0-0.json`).model;
+const result=prunedCandidateResearchFormulas(template,model);
+assert.deepEqual(result.scale,model.scale);assert.deepEqual(result.knots,model.knots);
+assert.deepEqual(result.parameters,model.parameters);assert.equal(result.publicationEligible,false);
+assert(!model.features.includes('bonus_dynamic_component'));
+assert(!model.features.includes('coord_kinematic_decouple'));
+result.parameters[1]+=1;assert.notDeepEqual(result.parameters,model.parameters);
+assert.throws(()=>prunedCandidateResearchFormulas(template,{}));
+console.log('P5 explicit formula parameters and isolation passed');
