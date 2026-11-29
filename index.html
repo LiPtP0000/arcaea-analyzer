@@ -8,8 +8,8 @@
   <link rel="icon" href="data:,">
   <title>Arcaea · 模型 A</title>
   <script>(()=>{try{const t=localStorage.getItem('arcaea-a-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}})();</script>
-  <link rel="stylesheet" href="./a/style.css?v=a-p10-clean-20261129-1795979283384123690">
-  <script type="module" src="./a/app.mjs?v=a-p10-clean-20261129-1795979283384123690"></script>
+  <link rel="stylesheet" href="./a/style.css?v=a-p10-clean-20261129-1795980280655265740">
+  <script type="module" src="./a/app.mjs?v=a-p10-clean-20261129-1795980280655265740"></script>
 </head>
 <body>
   <header>
@@ -90,15 +90,21 @@
           <section class="panel profile-panel">
             <div class="section-head">
               <div>
-                <h3 class="profile-title">八维负荷画像 <button id="profile-help" class="profile-help" type="button" aria-label="查看双轨画像说明">?</button></h3>
+                <h3 class="profile-title">八维负荷画像 <button id="profile-help" class="profile-help" type="button" aria-label="查看双轨画像说明">? 口径说明</button></h3>
                 <div id="multi-bonus" class="multi-bonus" hidden></div>
-                <p id="profile-summary" class="muted compact-note">实线显示模型贡献分位，虚线显示底层物理特征全库分位；近零贡献记为 —，密度和多指 Bonus 独立计分。</p>
+                <p id="profile-summary" class="muted compact-note">模型分组贡献分位 vs 物理特征底子对照 · 综合密度与多指 Bonus 独立计分</p>
               </div>
               <div id="profile-tags" class="profile-tags"></div>
             </div>
             <div class="profile-grid">
               <div class="radar-column">
+                <div id="radar-legend" class="radar-legend" aria-label="雷达图图层">
+                  <button type="button" data-toggle-layer="contribution" aria-pressed="true"><i class="legend-contribution"></i>模型贡献</button>
+                  <button type="button" data-toggle-layer="physical" aria-pressed="true"><i class="legend-physical"></i>物理底子</button>
+                  <button type="button" data-toggle-layer="zero" aria-pressed="true"><i class="legend-zero"></i>零贡献基准</button>
+                </div>
                 <div id="attribute-radar" class="attribute-radar"></div>
+                <p class="radar-note">物理分位反映全库相对特征位置，不等于绝对难度</p>
               </div>
               <div id="attribute-bars" class="attribute-bars" aria-label="八维负荷分项条"></div>
             </div>

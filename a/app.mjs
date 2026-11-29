@@ -1,6 +1,6 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795979283384123690';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795980280655265740';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795979283384123690'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795980280655265740'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -54,7 +54,6 @@ function attachProfileTooltip(target,text){
  const hide=()=>{if(tip){tip.remove();tip=null;target.removeAttribute('aria-describedby');}};
  const later=()=>{if(document.activeElement!==target)hideTimer=setTimeout(hide,160);};
  const show=event=>{
-  if(event?.type==='pointerenter'&&document.activeElement!==target&&document.activeElement?.matches('.attribute-row,.profile-help'))return;
   clearTimeout(hideTimer);
   document.querySelectorAll('.profile-tooltip').forEach(el=>el.remove());
   tip=node('div',text.replaceAll('。','。\n'),'profile-tooltip');tip.id='profile-tooltip';tip.setAttribute('role','tooltip');
@@ -309,40 +308,68 @@ async function analysis(){
  }
 
  window.addEventListener('resize',debounce(()=>{if(point)renderRadar(buildCapabilityProfile(point,model));},100));
+ const hiddenProfileLayers=new Set();
+ document.querySelectorAll('[data-toggle-layer]').forEach(button=>button.addEventListener('click',()=>{
+  const layer=button.dataset.toggleLayer;
+  hiddenProfileLayers.has(layer)?hiddenProfileLayers.delete(layer):hiddenProfileLayers.add(layer);
+  button.setAttribute('aria-pressed',String(!hiddenProfileLayers.has(layer)));
+  if(point)renderRadar(buildCapabilityProfile(point,model));
+ }));
+ function highlightProfile(key){
+  const panel=$('attribute-bars').closest('.profile-panel');
+  panel.classList.toggle('has-active-axis',Boolean(key));
+  panel.querySelectorAll('[data-profile-axis]').forEach(el=>el.classList.toggle('is-active',el.dataset.profileAxis===key));
+ }
+ function bindProfileAxis(target,it){
+  target.dataset.profileAxis=it.key;
+  target.addEventListener('pointerenter',()=>highlightProfile(it.key));
+  target.addEventListener('pointerleave',()=>highlightProfile(null));
+  target.addEventListener('focus',()=>highlightProfile(it.key));
+  target.addEventListener('blur',()=>highlightProfile(null));
+ }
+ function profileDetail(it){
+  const rank=`#${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'}`;
+  const value=`${it.key==='rhythm'?'原始节奏熵':'值'} ${f(it.raw_feature_value,4)}`;
+  const top=it.raw_feature_total?` (前 ${f(100*it.raw_feature_rank/it.raw_feature_total,1)}%)`:'';
+  return `物理 ${f(it.raw_feature_score,1)} (${it.raw_feature_grade??'—'}) · ${value} · ${rank}${it.key==='rhythm'?top:''}`;
+ }
+ function profileTooltip(it){
+  return `${it.label}：${it.hint}。贡献 +${f(it.raw,3)} · ${it.is_near_zero?'当前区间未触发额外加分':`${f(it.score,1)}/10 (${it.grade??'—'})`}${it.imputed?' · 包含训练期望':''}。${profileDetail(it)}。`;
+ }
  function renderRadar(items){
-  const size=440,c=size/2,r=126,n=items.length,minRadiusRatio=.14;
-  const displayWidth=Math.min(size,$('attribute-radar').clientWidth||size),labelScale=size/displayWidth,compact=displayWidth<380;
-  const ringColor=cssVar('--radar-ring','#302a3c'),labelColor=cssVar('--radar-label','#c8bdd8');
+  const size=480,c=size/2,r=157,n=items.length,minRadiusRatio=.14;
+  const displayWidth=Math.min(size,$('attribute-radar').clientWidth||size),labelScale=size/displayWidth;
   const pt=(i,ratio)=>{const a=-Math.PI/2+i*2*Math.PI/n;return [c+Math.cos(a)*r*ratio,c+Math.sin(a)*r*ratio];};
   const radius=score=>minRadiusRatio+(1-minRadiusRatio)*(score??0)/10;
-  const svg=svgNode('svg',{viewBox:`0 0 ${size} ${size}`,role:'img','aria-label':'八维双层画像：实线为模型贡献分位，虚线为物理特征分位；内圈代表近零模型贡献'});
+  const svg=svgNode('svg',{viewBox:`0 0 ${size} ${size}`,role:'group','aria-label':'八维双层画像：实线为模型贡献分位，虚线为物理特征分位；内圈代表近零模型贡献'});
   const defs=svgNode('defs'),gradient=svgNode('radialGradient',{id:'load-gradient'});
-  gradient.append(svgNode('stop',{offset:'0%','stop-color':'#7c3aed','stop-opacity':.08}),svgNode('stop',{offset:'100%','stop-color':'#7c3aed','stop-opacity':.34}));defs.append(gradient);svg.append(defs);
+  gradient.append(svgNode('stop',{offset:'0%','stop-color':'var(--radar-contrib-fill)','stop-opacity':.06}),svgNode('stop',{offset:'100%','stop-color':'var(--radar-contrib-fill)','stop-opacity':.32}));defs.append(gradient);svg.append(defs);
+  const layer=(name)=>{const g=svgNode('g',{'data-layer-group':name});if(hiddenProfileLayers.has(name))g.style.display='none';svg.append(g);return g;};
+  const zero=layer('zero');
+  zero.append(svgNode('circle',{cx:c,cy:c,r:r*minRadiusRatio,fill:'var(--radar-zero-zone)',stroke:'var(--radar-outer)','stroke-dasharray':'2 3'}));
   for(const score of [null,2,6,9.5]){
    const ratio=score===null?minRadiusRatio:radius(score);
-   svg.append(svgNode('polygon',{points:items.map((_,i)=>pt(i,ratio).join(',')).join(' '),fill:'none',stroke:ringColor,'stroke-width':1,'data-grid':score===null?'near-zero':score}));
+   (score===null?zero:svg).append(svgNode('polygon',{points:items.map((_,i)=>pt(i,ratio).join(',')).join(' '),fill:'none',stroke:'var(--radar-ring)','stroke-width':1,'data-grid':score===null?'near-zero':score}));
   }
-  items.forEach((_,i)=>{const [x,y]=pt(i,1);svg.append(svgNode('line',{x1:c,y1:c,x2:x,y2:y,stroke:ringColor,'stroke-width':1}));});
+  items.forEach((it,i)=>{const [x,y]=pt(i,1);const axis=svgNode('line',{x1:c,y1:c,x2:x,y2:y,stroke:'var(--radar-ring)','stroke-width':1,class:'radar-axis'});bindProfileAxis(axis,it);svg.append(axis);});
   const physical=items.map((it,i)=>pt(i,(it.raw_feature_score??0)/10));
-  const physicalStroke=cssVar('--profile-physical-stroke','#d5dce8'),physicalFill=cssVar('--profile-physical-fill','rgba(190,205,225,.18)');
-  svg.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:physicalFill,stroke:'none','data-layer':'physical-fill'}));
-
   const pts=items.map((it,i)=>pt(i,radius(it.score)));
-  svg.append(svgNode('polygon',{points:pts.map(p=>p.join(',')).join(' '),fill:'url(#load-gradient)',stroke:'#a78bfa','stroke-width':2,'stroke-linejoin':'round','data-layer':'contribution'}));
-  svg.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:'none',stroke:physicalStroke,'stroke-dasharray':'6 4','stroke-width':2.2,'stroke-linejoin':'round','data-layer':'physical'}));
-  items.forEach((it,i)=>{const dot=svgNode('circle',{cx:physical[i][0],cy:physical[i][1],r:3.8,fill:physicalStroke,stroke:cssVar('--radar-dot-ring','#191922'),'stroke-width':1});dot.append(svgNode('title',{},`${it.label}：物理特征 ${f(it.raw_feature_score,1)}/10 (${it.raw_feature_grade??'—'}) · 第 ${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'} 名`));svg.append(dot);});
+  const contrib=layer('contribution'),phys=layer('physical');
+  contrib.append(svgNode('polygon',{points:pts.map(p=>p.join(',')).join(' '),fill:'url(#load-gradient)',stroke:'var(--radar-contrib-stroke)','stroke-width':2,'stroke-linejoin':'round','data-layer':'contribution'}));
+  phys.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:'none',stroke:'var(--radar-phys-stroke)','stroke-dasharray':'4 3','stroke-width':1.5,'stroke-linejoin':'round','data-layer':'physical'}));
   items.forEach((it,i)=>{
-   if(['A','S'].includes(it.grade))svg.append(svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:8,fill:it.color,opacity:.18}));
-   const dot=svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:4.5,fill:it.is_near_zero?'#94a3b8':it.color});
-   dot.append(svgNode('title',{},`${it.label}：模型贡献 +${f(it.raw,3)} · ${it.is_near_zero?'近零贡献':`${f(it.score,1)}/10 (${it.grade})`}${it.imputed?' · 包含训练期望':''}`));svg.append(dot);
-   const [x,y]=pt(i,compact?1.34:1.22),anchor=compact||Math.abs(x-c)<10?'middle':x>c?'start':'end';
-   const grades=svgNode('text',{x,y:y+19*labelScale,'text-anchor':anchor,'font-size':16*labelScale,'font-weight':800});
-   grades.append(svgNode('tspan',{fill:gradeColor(it.grade)},it.grade??'—'),svgNode('tspan',{fill:labelColor},'/'),svgNode('tspan',{fill:gradeColor(it.raw_feature_grade)},it.raw_feature_grade??'—'));
-   svg.append(svgNode('text',{x,y:y-3*labelScale,'text-anchor':anchor,'font-size':14*labelScale,'font-weight':600,fill:labelColor},it.label),grades);
+   const addTarget=(target,parent)=>{target.tabIndex=0;target.setAttribute('role','img');target.setAttribute('aria-label',profileTooltip(it));bindProfileAxis(target,it);attachProfileTooltip(target,profileTooltip(it));parent.append(target);};
+   addTarget(svgNode('circle',{cx:physical[i][0],cy:physical[i][1],r:2.7,fill:'var(--radar-dot-ring)',stroke:'var(--radar-phys-stroke)','stroke-width':1.5,class:'radar-point physical-point'}),phys);
+   addTarget(svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:4,fill:it.is_near_zero?'var(--radar-dot-ring)':'var(--radar-contrib-stroke)',stroke:'var(--radar-contrib-stroke)','stroke-width':1.5,'stroke-dasharray':it.is_near_zero?'2 2':'none',class:'radar-point contribution-point'}),contrib);
+   const [labelX,labelY]=pt(i,1.2),x=Math.max(60*labelScale,Math.min(size-60*labelScale,labelX)),y=labelY-(i===2||i===6?22*labelScale:0),anchor='middle';
+   const label=svgNode('g',{class:'radar-label'});
+   label.append(svgNode('text',{x,y:y-3*labelScale,'text-anchor':anchor,'font-size':13*labelScale,'font-weight':800,fill:'var(--radar-label)'},`${it.label} ${it.grade??'—'}`),svgNode('text',{x,y:y+14*labelScale,'text-anchor':anchor,'font-size':12*labelScale,class:'radar-values',fill:'var(--muted)'},`${it.score===null?'—':f(it.score,1)} · 物 ${f(it.raw_feature_score,1)}`));
+   addTarget(label,svg);
   });
   $('attribute-radar').replaceChildren(svg);
+  highlightProfile(null);
   const award=multiEvidence(point);
-  if(award.active){const medal=goldMedal();medal.setAttribute('x','390');medal.setAttribute('y','8');medal.setAttribute('width','38');medal.setAttribute('height','44');medal.prepend(svgNode('title',{},award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));svg.append(medal);}
+  if(award.active){const medal=goldMedal();medal.setAttribute('x','435');medal.setAttribute('y','8');medal.setAttribute('width','32');medal.setAttribute('height','38');medal.prepend(svgNode('title',{},award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));svg.append(medal);}
   const help=$('profile-help');if(!help.dataset.tooltip)attachProfileTooltip(help,PROFILE_POLICY);
  }
 
@@ -358,33 +385,30 @@ async function analysis(){
   const tags=$('profile-tags');tags.replaceChildren();
   for(const it of top){
    const tag=node('span',undefined,'profile-tag');
-   const dot=node('i');dot.style.background=it.color;
+   const dot=node('i');dot.style.background='var(--radar-contrib-stroke)';
    const grade=node('b',it.grade,'profile-tag-grade');grade.style.color=gradeColor(it.grade);
    tag.append(dot,document.createTextNode(it.label+' '),grade,document.createTextNode(` (${f(it.score,1)})`));
    tags.append(tag);
   }
-  $('profile-summary').textContent=top.length
-   ?`核心难点偏向：${top.map(it=>it.label).join(' · ')}`
-   :'暂无显著贡献偏向';
   const bars=$('attribute-bars');bars.replaceChildren();
   for(const it of items){
    const row=node('div',undefined,'attribute-row');row.tabIndex=0;row.setAttribute('role','group');row.setAttribute('aria-label',it.label+'负荷');
    const name=node('span',undefined,'attribute-name');
-   const dot=node('i');dot.style.background=it.color;
-   name.append(dot,document.createTextNode(it.label));
+   name.append(document.createTextNode(it.label));
    const grade=node('b',it.grade??'—',`attribute-grade grade-${it.grade??'none'}`);
    const track=node('div',undefined,'attribute-track');
    const fill=node('div',undefined,`attribute-fill${it.imputed?' imputed':''}`);
    fill.style.width=`${it.is_near_zero||it.score===null?0:it.score*10}%`;
-   fill.style.background=`linear-gradient(90deg,${it.color}b3,${it.color})`;
-   track.append(fill);
-   const score=node('span',undefined,'attribute-score');score.append(node('strong',it.score===null?'—':f(it.score,1)),node('small','/10'));
+   const marker=node('i',undefined,'physical-marker');
+   marker.style.left=`${(it.raw_feature_score??0)*10}%`;
+   marker.title=`物理 ${f(it.raw_feature_score,1)}/10`;
+   track.append(fill,marker);
+   const score=node('span',undefined,'attribute-score');score.append(node('strong',it.score===null?'—':f(it.score,1)));if(it.score!==null)score.append(node('small','/10'));
    const sub=node('div',undefined,'attribute-sub');
-   const ledger=it.raw===null||it.raw===undefined?'模型贡献未知':`模型贡献 +${f(it.raw,3)} · ${it.is_near_zero?'当前区间未触发额外定数加分':'贡献分位'}${it.imputed?' · 包含训练期望':''}`;
-   const physical=`物理特征分位 ${f(it.raw_feature_score,1)}/10 (${it.raw_feature_grade??'—'}) · ${it.key==='rhythm'?'原始节奏熵':'特征值'} ${f(it.raw_feature_value,4)} · 全库第 ${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'} 名`;
-   const physicalGrade=node('strong',it.raw_feature_grade??'—','physical-grade');physicalGrade.style.color=gradeColor(it.raw_feature_grade);
-   sub.append(document.createTextNode(`定数 +${f(it.raw,3)}  ·  物理 ${f(it.raw_feature_score,1)} (`),physicalGrade,document.createTextNode(`)  ·  #${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'}`));
-   attachProfileTooltip(row,`${it.label}：${it.hint}。${ledger}。${physical}。${PROFILE_POLICY}`);
+   const ledger=node('span',it.is_near_zero?'当前区间未触发额外加分':`贡献 +${f(it.raw,3)}${it.imputed?' · 含训练期望':''}`,'contribution-ledger');
+   sub.append(ledger,node('span',profileDetail(it),'physical-detail'));
+   attachProfileTooltip(row,profileTooltip(it));
+   bindProfileAxis(row,it);
    row.append(name,grade,track,score,sub);
    bars.append(row);
   }
