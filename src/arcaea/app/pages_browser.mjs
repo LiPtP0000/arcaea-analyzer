@@ -60,10 +60,29 @@ try{
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
   const rows=page.locator('#attribute-bars .attribute-row');
   assert.equal(await rows.count(),8,'All eight domains must be displayed');
-  for(const row of await rows.all()){
+  const axes=['endurance','burst','aim','technique','arc','coordination','rhythm','visual'];
+  assert.equal(await page.locator('#attribute-radar polygon[data-layer="physical"][stroke-dasharray]').count(),1);
+  assert.equal(await page.locator('#attribute-radar polygon[data-layer="contribution"]').count(),1);
+  assert.equal(await page.locator('#attribute-radar polygon[data-grid]').count(),4);
+  for(const [i,row] of (await rows.all()).entries()){
+   const profile=expected.loadProfile[axes[i]];
    assert(!/未知|手序待完善/.test(await row.textContent()),'Measured domain shown as unknown');
-   assert.notEqual(await row.locator('.attribute-grade').textContent(),'—');
-   assert.notEqual(await row.locator('.attribute-score').textContent(),'—');
+   assert.equal(await row.locator('.attribute-grade').textContent(),profile.contrib_grade);
+   assert((await row.textContent()).includes(`物理特征分位 ${profile.raw_feature_score.toFixed(1)}/10`));
+   assert((await row.textContent()).includes(`${profile.raw_feature_rank}/${profile.raw_feature_total}`));
+   if(profile.is_near_zero){
+    assert.equal(await row.locator('.attribute-score').textContent(),'—');
+    assert.equal(await row.locator('.attribute-fill').evaluate(e=>e.style.width),'0%');
+   }
+  }
+  if(chart.id==='tempestissimo:beyond'&&process.env.ARCAEA_SCREENSHOT_DIR){
+   await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:1000});
+    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Dual profile overflows');
+    await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`dual-profile-${width}.png`)});
+   }
+   await page.setViewportSize({width:1440,height:1000});
   }
   const award=multiEvidence(expected);
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');

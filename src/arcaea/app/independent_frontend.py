@@ -81,6 +81,14 @@ class Snapshot:
                 self._trends = grouped_s_trends([self.point(key) for key in self.rows])
             return self._trends
 
+    def add_load_profile(self, result, features):
+        from arcaea.app.load_profile import PhysicalReference
+        if "radarRaw" in result:
+            if not hasattr(self, "_physical_reference"):
+                self._physical_reference = PhysicalReference(self.rows, self.model)
+            result["loadProfile"] = self._physical_reference.profile(result, features)
+        return result
+
     def point(self, chart_id):
         if chart_id in getattr(self, 'preview_inputs', {}):
             previews = {mode: self.preview_point(chart_id, mode) for mode in ('normal', 'anomaly')}
@@ -89,7 +97,7 @@ class Snapshot:
         if row is None:
             raise ValueError('Chart is outside the deployed frozen A input contract')
         features = row['features']
-        result = self.estimate(self.model, features)
+        result = self.add_load_profile(self.estimate(self.model, features), features)
         if 'affIndependentDemandIndex' in row:
             result['affIndependentDemandIndex'] = row['affIndependentDemandIndex']
         result.update(chartId=chart_id, features=features,
@@ -100,7 +108,7 @@ class Snapshot:
 
     def preview_point(self, chart_id, mode):
         row = self.preview_inputs[chart_id][mode]
-        result = self.estimate(self.model, row['features'])
+        result = self.add_load_profile(self.estimate(self.model, row['features']), row['features'])
         result.update(chartId=chart_id, features=row['features'], quality=row['quality'],
                       previewMode=mode, officialComparable=mode == 'normal',
                       affIndependentDemandIndex=self.rows.get(chart_id, {}).get('affIndependentDemandIndex') if mode == 'normal' else None, inputMode='mode-specific-AFF-and-B',

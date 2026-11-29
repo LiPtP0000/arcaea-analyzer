@@ -276,3 +276,22 @@ class PublicPagesData(unittest.TestCase):
                 with patch('arcaea.app.pages.time.time_ns',return_value=200):build(require_data=True)
                 self.assertNotEqual(first,(root/'dist/pages/index.html').read_text())
                 self.assertIn('transport.mjs?v=-200',(root/'dist/pages/a/app.mjs').read_text())
+
+
+class DualLoadProfileTest(unittest.TestCase):
+    def test_positive_reference_and_ties(self):
+        from arcaea.app.load_profile import contribution_score, grade
+        self.assertIsNone(contribution_score(1e-12,[.001,1],[0,100]))
+        self.assertEqual(grade(None),'—')
+        self.assertEqual(contribution_score(.0001,[.001,1],[0,100]),0)
+        self.assertAlmostEqual(contribution_score(.5005,[.001,1],[0,100]),5)
+        self.assertEqual([grade(x) for x in [0,2,4,6,8,9.5]],['F','D','C','B','A','S'])
+
+    def test_physical_aggregation_and_missing(self):
+        from arcaea.app.load_profile import physical_values, AXES, PhysicalReference
+        model=dict(features=['burst_same_finger','tech_a','tech_b'],scale=[2,2,4],
+                   groupMapping=dict(burst_same_finger='burst',tech_a='technique',tech_b='technique'))
+        v=physical_values(dict(burst_same_finger=3,tech_a=2,tech_b=8),model)
+        self.assertEqual(v['burst'],9)
+        self.assertEqual(v['technique'],1.5)
+        self.assertIsNone(v['rhythm'])

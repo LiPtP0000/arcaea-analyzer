@@ -242,7 +242,7 @@ function eightLoadFormulas(bundle,template){
   cards.find(c=>c.id==='aim').note=template.potentialPresentation.aim;
  }
  return {version:bundle.featureVersion,modelVersion:bundle.modelVersion,intercept:bundle.parameters[0],parameters,aspects:cards,
-  relation:[...(fastCard?[fastCard]:[]),{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[log1?aTex`z_k=\log_2(1+x_k/r_k)`:aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination+(log1?' '+template.potentialPresentation.normalization:'')},
+  relation:[{id:'dual-load-presentation',title:'双轨负荷画像',equations:[],note:Object.values(template.dualLoadPresentation||{}).join(' ')},...(fastCard?[fastCard]:[]),{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[log1?aTex`z_k=\log_2(1+x_k/r_k)`:aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination+(log1?' '+template.potentialPresentation.normalization:'')},
    {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(log1?template.potentialPresentation.training:p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
    {id:'sensitivity',title:'独立 AFF 横轴与局部敏感度',equations:[aTex`m_k=\partial\widehat c/\partial z_k,\quad p_k=m_k/\sum_jm_j`],note:spec.sensitivity}],
   publicationEligible:false,reference:Object.fromEntries(bundle.features.map((key,i)=>[key,bundle.scale[i]]))};
