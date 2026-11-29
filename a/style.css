@@ -618,3 +618,15 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(
 }
 
 [hidden]{display:none!important}
+
+.designant-panel{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 1.2rem;margin-bottom:1rem;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.designant-panel[hidden]{display:none}
+.designant-panel p{margin:.4rem 0 0;color:var(--muted);font-size:.88rem}
+.designant-switch{display:flex;gap:.4rem;flex-shrink:0}
+.designant-switch button{padding:.55rem 1rem;border:1px solid var(--line);border-radius:8px;cursor:pointer;background:transparent;color:inherit}
+.designant-switch button[aria-pressed="true"]{background:var(--accent);color:#18121f}
+.designant-anomaly{border:3px solid #e54550;border-radius:16px;padding:1rem;box-shadow:0 0 0 4px #e5455018}
+.designant-anomaly .designant-panel{border-color:#e54550;background:#e5455010}
+.designant-anomaly #designant-mode-title{color:#e54550}
+.designant-anomaly #designant-anomaly[aria-pressed="true"]{background:#cf2637;color:#fff}
+@media(max-width:600px){.designant-panel{align-items:flex-start;flex-direction:column}.designant-switch{width:100%}.designant-switch button{flex:1}.designant-anomaly{padding:.65rem}}
