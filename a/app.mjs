@@ -1,6 +1,6 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795978357927244564';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795979283384123690';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795978357927244564'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795979283384123690'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -47,6 +47,29 @@ async function api(url,options){
  return data;
 }
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
+const PROFILE_POLICY='实线填充：模型分组定数贡献在610训练参考库正贡献样本（>1e-12）中的分位，0–10对应P0–P100，原分位节点及插值不变。贡献≤1e-12记为近零，显示 —，不计入正贡献分母。实线半径由14%内圈映射到外圈；虚线为底层物理特征全库分位，按0–10线性半径。网格对应D 2.0、B 6.0、S 9.5及近零内圈。物理分位=round(10×严格小于该值的谱数/全库谱数,1)；并列同分，排名=1+严格大于该值的谱数。技巧、视觉为原始特征除以模型既有尺度后的等权均值，其余为单特征原值；同指爆发还原平方根变换。等级：S≥9.5、A≥8、B≥6、C≥4、D≥2、F<2。物理分位仅表示相对特征位置，不是绝对难度。定数贡献保持原值，可与截距、密度和独立多指Bonus精确对账；缺失手序输入的贡献包含训练期望。';
+function attachProfileTooltip(target,text){
+ target.dataset.tooltip=text;
+ let tip,hideTimer;
+ const hide=()=>{if(tip){tip.remove();tip=null;target.removeAttribute('aria-describedby');}};
+ const later=()=>{if(document.activeElement!==target)hideTimer=setTimeout(hide,160);};
+ const show=event=>{
+  if(event?.type==='pointerenter'&&document.activeElement!==target&&document.activeElement?.matches('.attribute-row,.profile-help'))return;
+  clearTimeout(hideTimer);
+  document.querySelectorAll('.profile-tooltip').forEach(el=>el.remove());
+  tip=node('div',text.replaceAll('。','。\n'),'profile-tooltip');tip.id='profile-tooltip';tip.setAttribute('role','tooltip');
+  tip.addEventListener('pointerenter',()=>clearTimeout(hideTimer));tip.addEventListener('pointerleave',later);
+  document.body.append(tip);target.setAttribute('aria-describedby',tip.id);
+  const box=target.getBoundingClientRect(),width=tip.offsetWidth;
+  tip.style.left=`${Math.max(12,Math.min(innerWidth-width-12,box.left))}px`;
+  const height=tip.offsetHeight;
+  tip.style.top=`${Math.max(12,Math.min(innerHeight-height-12,box.bottom+8))}px`;
+ };
+ target.addEventListener('pointerenter',show);target.addEventListener('pointerleave',later);
+ target.addEventListener('focus',show);target.addEventListener('blur',hide);
+ target.addEventListener('click',show);
+ target.addEventListener('keydown',e=>{if(e.key==='Escape'){hide();e.stopPropagation();}});
+}
 function error(message,legacyUrl){$('error').textContent=message;$('error').hidden=!message;if(legacyUrl&&!pagesMode){const link=node('a','打开原分析页');link.href=legacyUrl;$('error').append(node('br'),link);}}
 function formulaLink(key){const link=node('a',names[key]||key);link.href=pageUrl('/formulas.html#f-'+key);return link;}
 function equation(text){const el=node('div',undefined,'equation');try{if(!globalThis.katex)throw Error('Renderer unavailable');katex.render(text,el,{displayMode:true,throwOnError:true,strict:'error',trust:false});}catch(e){el.textContent=text;el.dataset.renderError=e.message;}return el;}
@@ -285,8 +308,10 @@ async function analysis(){
   }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
  }
 
+ window.addEventListener('resize',debounce(()=>{if(point)renderRadar(buildCapabilityProfile(point,model));},100));
  function renderRadar(items){
-  const size=380,c=size/2,r=108,n=items.length,minRadiusRatio=.14;
+  const size=440,c=size/2,r=126,n=items.length,minRadiusRatio=.14;
+  const displayWidth=Math.min(size,$('attribute-radar').clientWidth||size),labelScale=size/displayWidth,compact=displayWidth<380;
   const ringColor=cssVar('--radar-ring','#302a3c'),labelColor=cssVar('--radar-label','#c8bdd8');
   const pt=(i,ratio)=>{const a=-Math.PI/2+i*2*Math.PI/n;return [c+Math.cos(a)*r*ratio,c+Math.sin(a)*r*ratio];};
   const radius=score=>minRadiusRatio+(1-minRadiusRatio)*(score??0)/10;
@@ -299,25 +324,31 @@ async function analysis(){
   }
   items.forEach((_,i)=>{const [x,y]=pt(i,1);svg.append(svgNode('line',{x1:c,y1:c,x2:x,y2:y,stroke:ringColor,'stroke-width':1}));});
   const physical=items.map((it,i)=>pt(i,(it.raw_feature_score??0)/10));
-  svg.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:'rgba(148,163,184,.14)',stroke:'#64748b','stroke-dasharray':'4 3','stroke-width':1.5,'data-layer':'physical'}));
-  items.forEach((it,i)=>{const dot=svgNode('circle',{cx:physical[i][0],cy:physical[i][1],r:3,fill:'#94a3b8'});dot.append(svgNode('title',{},`${it.label}：物理特征 ${f(it.raw_feature_score,1)}/10 (${it.raw_feature_grade??'—'}) · 第 ${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'} 名`));svg.append(dot);});
+  const physicalStroke=cssVar('--profile-physical-stroke','#d5dce8'),physicalFill=cssVar('--profile-physical-fill','rgba(190,205,225,.18)');
+  svg.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:physicalFill,stroke:'none','data-layer':'physical-fill'}));
+
   const pts=items.map((it,i)=>pt(i,radius(it.score)));
   svg.append(svgNode('polygon',{points:pts.map(p=>p.join(',')).join(' '),fill:'url(#load-gradient)',stroke:'#a78bfa','stroke-width':2,'stroke-linejoin':'round','data-layer':'contribution'}));
+  svg.append(svgNode('polygon',{points:physical.map(p=>p.join(',')).join(' '),fill:'none',stroke:physicalStroke,'stroke-dasharray':'6 4','stroke-width':2.2,'stroke-linejoin':'round','data-layer':'physical'}));
+  items.forEach((it,i)=>{const dot=svgNode('circle',{cx:physical[i][0],cy:physical[i][1],r:3.8,fill:physicalStroke,stroke:cssVar('--radar-dot-ring','#191922'),'stroke-width':1});dot.append(svgNode('title',{},`${it.label}：物理特征 ${f(it.raw_feature_score,1)}/10 (${it.raw_feature_grade??'—'}) · 第 ${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'} 名`));svg.append(dot);});
   items.forEach((it,i)=>{
    if(['A','S'].includes(it.grade))svg.append(svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:8,fill:it.color,opacity:.18}));
    const dot=svgNode('circle',{cx:pts[i][0],cy:pts[i][1],r:4.5,fill:it.is_near_zero?'#94a3b8':it.color});
    dot.append(svgNode('title',{},`${it.label}：模型贡献 +${f(it.raw,3)} · ${it.is_near_zero?'近零贡献':`${f(it.score,1)}/10 (${it.grade})`}${it.imputed?' · 包含训练期望':''}`));svg.append(dot);
-   const [x,y]=pt(i,1.32),anchor=Math.abs(x-c)<10?'middle':x>c?'start':'end';
-   svg.append(svgNode('text',{x,y:y-3,'text-anchor':anchor,'font-size':13,'font-weight':600,fill:labelColor},it.label),svgNode('text',{x,y:y+14,'text-anchor':anchor,'font-size':12,fill:gradeColor(it.grade)},`${it.grade??'—'} (物理 ${it.raw_feature_grade??'—'})`));
+   const [x,y]=pt(i,compact?1.34:1.22),anchor=compact||Math.abs(x-c)<10?'middle':x>c?'start':'end';
+   const grades=svgNode('text',{x,y:y+19*labelScale,'text-anchor':anchor,'font-size':16*labelScale,'font-weight':800});
+   grades.append(svgNode('tspan',{fill:gradeColor(it.grade)},it.grade??'—'),svgNode('tspan',{fill:labelColor},'/'),svgNode('tspan',{fill:gradeColor(it.raw_feature_grade)},it.raw_feature_grade??'—'));
+   svg.append(svgNode('text',{x,y:y-3*labelScale,'text-anchor':anchor,'font-size':14*labelScale,'font-weight':600,fill:labelColor},it.label),grades);
   });
   $('attribute-radar').replaceChildren(svg);
   const award=multiEvidence(point);
-  if(award.active){const medal=goldMedal();medal.setAttribute('x','332');medal.setAttribute('y','8');medal.setAttribute('width','38');medal.setAttribute('height','44');medal.prepend(svgNode('title',{},award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));svg.append(medal);}
-  $('radar-legend').textContent='实线填充：模型定数贡献分位（加分主力）；虚线轮廓：物理特征全库分位（谱面底子）。贡献沿用610参考库正贡献样本映射，近零记为 —；实线内圈为零贡献基准，物理层按0–10线性半径。网格：D 2.0 / B 6.0 / S 9.5。物理分位表示相对特征位置，不是绝对难度。';
+  if(award.active){const medal=goldMedal();medal.setAttribute('x','390');medal.setAttribute('y','8');medal.setAttribute('width','38');medal.setAttribute('height','44');medal.prepend(svgNode('title',{},award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));svg.append(medal);}
+  const help=$('profile-help');if(!help.dataset.tooltip)attachProfileTooltip(help,PROFILE_POLICY);
  }
 
  function renderProfile(){
   if(!point)return;
+  document.querySelectorAll('.profile-tooltip').forEach(el=>el.remove());
   const items=buildCapabilityProfile(point,model);
   renderRadar(items);
   const award=multiEvidence(point),badge=$('multi-bonus');badge.replaceChildren();badge.hidden=!award.active;
@@ -328,15 +359,16 @@ async function analysis(){
   for(const it of top){
    const tag=node('span',undefined,'profile-tag');
    const dot=node('i');dot.style.background=it.color;
-   tag.append(dot,document.createTextNode(`${it.label} ${it.grade} (${f(it.score,1)})`));
+   const grade=node('b',it.grade,'profile-tag-grade');grade.style.color=gradeColor(it.grade);
+   tag.append(dot,document.createTextNode(it.label+' '),grade,document.createTextNode(` (${f(it.score,1)})`));
    tags.append(tag);
   }
   $('profile-summary').textContent=top.length
-   ?`核心难点偏向：${top.map(it=>`${it.label}（${it.grade}）`).join(' · ')}；下方八维条形图展示模型分组贡献；综合密度和多指 Bonus 独立计分。`
-   :'当前谱面各维模型贡献近零或包含训练期望；请结合下方物理特征分位查看。';
+   ?`核心难点偏向：${top.map(it=>it.label).join(' · ')}`
+   :'暂无显著贡献偏向';
   const bars=$('attribute-bars');bars.replaceChildren();
   for(const it of items){
-   const row=node('div',undefined,'attribute-row');row.title=it.hint;
+   const row=node('div',undefined,'attribute-row');row.tabIndex=0;row.setAttribute('role','group');row.setAttribute('aria-label',it.label+'负荷');
    const name=node('span',undefined,'attribute-name');
    const dot=node('i');dot.style.background=it.color;
    name.append(dot,document.createTextNode(it.label));
@@ -344,14 +376,15 @@ async function analysis(){
    const track=node('div',undefined,'attribute-track');
    const fill=node('div',undefined,`attribute-fill${it.imputed?' imputed':''}`);
    fill.style.width=`${it.is_near_zero||it.score===null?0:it.score*10}%`;
-   fill.style.background=it.color;
+   fill.style.background=`linear-gradient(90deg,${it.color}b3,${it.color})`;
    track.append(fill);
-   const score=node('span',it.score===null?'—':`${f(it.score,1)}/10`,'attribute-score');
+   const score=node('span',undefined,'attribute-score');score.append(node('strong',it.score===null?'—':f(it.score,1)),node('small','/10'));
    const sub=node('div',undefined,'attribute-sub');
    const ledger=it.raw===null||it.raw===undefined?'模型贡献未知':`模型贡献 +${f(it.raw,3)} · ${it.is_near_zero?'当前区间未触发额外定数加分':'贡献分位'}${it.imputed?' · 包含训练期望':''}`;
    const physical=`物理特征分位 ${f(it.raw_feature_score,1)}/10 (${it.raw_feature_grade??'—'}) · ${it.key==='rhythm'?'原始节奏熵':'特征值'} ${f(it.raw_feature_value,4)} · 全库第 ${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'} 名`;
-   sub.append(node('span',ledger),node('span',physical));
-   row.title=`${it.hint}；${ledger}；${physical}；技巧、视觉为原始特征/模型既有尺度的等权均值，其余维为单特征原值；同指爆发已还原平方根变换。物理分位=严格小于该值的谱数/全库谱数；并列同分同名次。`;
+   const physicalGrade=node('strong',it.raw_feature_grade??'—','physical-grade');physicalGrade.style.color=gradeColor(it.raw_feature_grade);
+   sub.append(document.createTextNode(`定数 +${f(it.raw,3)}  ·  物理 ${f(it.raw_feature_score,1)} (`),physicalGrade,document.createTextNode(`)  ·  #${it.raw_feature_rank??'—'}/${it.raw_feature_total??'—'}`));
+   attachProfileTooltip(row,`${it.label}：${it.hint}。${ledger}。${physical}。${PROFILE_POLICY}`);
    row.append(name,grade,track,score,sub);
    bars.append(row);
   }
