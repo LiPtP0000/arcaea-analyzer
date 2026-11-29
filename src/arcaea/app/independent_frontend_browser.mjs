@@ -17,7 +17,7 @@ const checks=[];const browser=await chromium.launch({executablePath:executable,h
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 try{
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
-  const page=await browser.newPage({viewport});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const page=await browser.newPage({viewport});const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto(base+'/?chart='+encodeURIComponent(charts[0].id),{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
   assert(await page.locator('#model-version').textContent()===model.modelVersion,'Wrong selected model');
@@ -34,7 +34,7 @@ try{
   const unknown=point.imputedPopulationAxes.length;
   assert(await page.locator('#terms tr').filter({hasText:'训练总体期望'}).count()===unknown,'Missing hand features are misrepresented');
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Main page overflows');
-  await page.screenshot({path:path.join(output,`a-${viewport.width}.png`),fullPage:true});
+  await page.screenshot({path:path.join(output,`a-${viewport.width}.png`)});
   const next=charts.find(c=>c.id!==charts[0].id);await page.locator('#search').fill(next.id);await page.waitForTimeout(180);await page.locator('.chart:visible').first().click();
   await page.waitForFunction(id=>document.getElementById('chart-meta').textContent.includes(id),next.id);
   if(unsupported){await page.locator('#search').fill(unsupported.id);await page.waitForTimeout(180);await page.locator('.chart:visible').first().click();assert(await page.locator('#result').isHidden(),'Unsupported input silently scored');assert(await page.locator('#error a').getAttribute('href')==='/legacy.html?chart='+encodeURIComponent(unsupported.id),'Original analysis link missing');}
@@ -45,7 +45,7 @@ try{
   assert(await page.locator('[data-render-error]').count()===0,'KaTeX formula rendering failed: '+JSON.stringify(await page.locator('[data-render-error]').evaluateAll(es=>es.map(e=>e.dataset.renderError))));
   assert(await page.locator('.katex').count()>formulas.aspects.length,'Formula renderer absent');
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Formula page overflows');
-  await page.screenshot({path:path.join(output,`a-formulas-${viewport.width}.png`),fullPage:true});
+  await page.screenshot({path:path.join(output,`a-formulas-${viewport.width}.png`)});
   assert(errors.length===0,errors.join('\n'));checks.push({viewport,passed:true});await page.close();
  }
  const result={passed:true,base,modelVersion:model.modelVersion,checks};await fs.writeFile(path.join(output,'browser-verification.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));

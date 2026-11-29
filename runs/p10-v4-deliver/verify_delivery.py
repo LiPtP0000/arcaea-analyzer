@@ -16,7 +16,7 @@ def main():
         if cid in snapshot.preview_inputs:
             assert snapshot.rows[cid]['features']==frozen[cid]['features']
             assert (Path(snapshot.contract[cid]['input'])/'chart.aff').read_text().startswith('DesignantMode:normal\n')
-    assert len(snapshot.rows)==730 and len(snapshot.preview_inputs)==6
+    assert len(snapshot.rows)==728 and len(snapshot.preview_inputs)==4
     import model_runtime as original_runtime
     original_model=read(OUT/f'evaluation/{lock["selected"]}/model.json');preview_raw={c['id']:c for c in read(deployment/'preview-inputs.json')['charts']};preview_error=0.
     for cid,modes in snapshot.preview_inputs.items():
@@ -43,6 +43,6 @@ def main():
         path=ROOT/name
         if not path.is_file() or [path.stat().st_size,path.stat().st_mtime_ns]!=record:changed.append(name)
     assert not changed,changed
-    audit=dict(passed=True,trainingRows=len(training),testRows=len(tests),allFitIdsExcludeTest=True,independentAFFCoordinates=True,productionPredictions=len(expected['ids']),previewModePairs=6,maxInferenceError=maximum,maxPreviewInferenceError=preview_error,protectedArchivesChanged=changed)
+    audit=dict(passed=True,trainingRows=len(training),testRows=len(tests),allFitIdsExcludeTest=True,independentAFFCoordinates=True,productionPredictions=len(expected['ids']),previewModePairs=4,maxInferenceError=maximum,maxPreviewInferenceError=preview_error,protectedArchivesChanged=changed)
     write(OUT/'final-numerical-audit.json',audit);print(audit,flush=True)
 if __name__=='__main__':main()

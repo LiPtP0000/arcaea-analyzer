@@ -26,7 +26,7 @@ def main():
     lines=['# P10 模型交付结果','',f'Final-P10 为 **{selected}**。生产拟合仅用原 610 谱；118 谱完整保留测试。610 开发集共 156 社区谱、454 仅官方谱，≥11 为 24 谱；测试集另有 21 社区、97 仅官方谱，≥11 为 3 谱。两组歌曲家族交叉为零。','',
     '按用户补充要求，所有候选晋级只看 610 的 3 seeds × 8 folds 歌曲家族 OOF，尺度、节点、Bonus 门槛和权重均只用当前训练折。最终规格锁定后才汇总 118 测试结果。118 曾被历史研究查看，不属于未见盲测。CI 为同一组 3000 次配对歌曲家族 bootstrap，seed=931，未校正多候选选择。','',
     '此前按初始任务完成的三个728基线仅保存在diagnostic-728，不用于晋级或交付。仅清洗Designant的首轮610结果保存在designant-only；最终基线和所有候选均在加入Lament Rain清洗后重新评估，物理参数和门控没有更改。原有 runs/baselines、P9、P9.5 记录保持不变。原P8D配方的610全量复现与本轮开始时线上P8D权重的预测最大差异为2.26×10⁻¹³。','',
-    '## Designant 与 Lament Rain 数据清洗','', 'Designant 四难度与 Lament Rain 两难度的普通版和异象版均重新生成 Source、独立回放、AFF 事实和特征。残差以社区标签优先、否则用官方标签计算；前端官方差值单独显示。普通版剔除 Designant ArcTap 的输入与负荷；异象版仅预览，不进入训练、OOF 或官方定数对齐。Designant 在610训练清单只含Future、Beyond；Lament Rain 两难度均在610训练集。Designant Past、Present 属于额外预览，不虚构它们的 OOF 残差。','',
+    '## Designant 与 Lament Rain 数据清洗','', 'Designant 与 Lament Rain 均保留 Future、Beyond 的普通版和异象版预览。四组预览具有 Source、独立回放、AFF 事实和特征。残差以社区标签优先、否则用官方标签计算；前端官方差值单独显示。普通版剔除 Designant ArcTap 的输入与负荷；异象版仅预览，不进入训练、OOF 或官方定数对齐。Designant 在610训练清单只含Future、Beyond；Lament Rain 两难度均在610训练集。Designant PST、PRS 已从生产目录、静态产物和模式预览输入中移除，不拟合其定数。','',
     '|难度|普通判定数|异象判定数|普通/异象 scoreCount|P8D 未清洗 OOF残差|P8D 清洗 OOF残差|Base-P10 OOF残差|Final-P10 OOF残差|','|---|---:|---:|---|---:|---:|---:|---:|']
     deployment=ROOT/read(OUT/'delivery-audit.json')['snapshot'];prev=read(deployment/'preview-inputs.json');audit=read(OUT/'designant-audit.json')
     for c in prev['charts']:
@@ -36,7 +36,7 @@ def main():
                 i=ids.index(cid);r=rows[i];y=r['community'] if r['community'] is not None else r['official'];res.append(f'{records[n]["pred"][i]-y:+.6f}')
             else:res.append('N/A 未纳入训练')
         lines.append(f"|{cid}|{v['normal']['sourceJudgments']}|{v['anomaly']['sourceJudgments']}|{v['normal']['scoreCount']}/{v['anomaly']['scoreCount']}|"+'|'.join(res)+'|')
-    lines+=['', '历史 +0.672314693 来自 P9.5 的 M1-log1 在 728 谱上的 OOF，不能与新 610 折表直接作配对统计。上表在同一 610 折表中比较清洗净收益。逐特征清洗前后数值完整保存在 designant-audit.json 和 lamentrain-audit.json；缺省AFF标头保留原谱输入语义；六个部署输入均显式指定普通模式，避免未声明模式的其他输入被连带改写。模式回放回归见authored-regression.json。Past、Present 无旧训练特征，使用旧异象输入与新普通输入作物理对照。','',
+    lines+=['', '历史 +0.672314693 来自 P9.5 的 M1-log1 在 728 谱上的 OOF，不能与新 610 折表直接作配对统计。上表在同一 610 折表中比较清洗净收益。逐特征清洗前后数值完整保存在 designant-audit.json 和 lamentrain-audit.json；缺省AFF标头保留原谱输入语义；四个部署输入均显式指定普通模式，避免未声明模式的其他输入被连带改写。模式回放回归见authored-regression.json。PST、PRS 不再进入预览或评估输入。','',
     '|难度|input_rate 异象→普通|burst 异象→普通|aim 异象→普通|tech_event 异象→普通|arc_fixed 异象→普通|','|---|---:|---:|---:|---:|---:|']
     for c in read(OUT/'preview-inputs.json')['charts']:
         v=c['previews'];a=v['anomaly']['raw'];b=v['normal']['raw'];lines.append('|'+c['id']+'|'+'|'.join(f'{a[k]:.6f}→{b[k]:.6f}' for k in ('input_rate','burst_same_finger','aim_pure','tech_event','arc_fixed'))+'|')
@@ -84,13 +84,13 @@ def main():
         a=ind.point_details(transform_raw(c['previews']['normal']['raw'],model),model)['estimate'];b=ind.point_details(transform_raw(c['previews']['anomaly']['raw'],model),model)['estimate'];designant[c['id']]=dict(normal=a,anomaly=b,official=c['catalog']['official']);lines.append(f"|{c['id']}|{a:.6f}|{b:.6f}|{b-a:+.6f}|{c['catalog']['official']}|")
     write(OUT/'designant-final-predictions.json',designant)
     delivery=read(OUT/'delivery-audit.json')
-    lines+=['','异象版仅作输入压力预览，红框保留，不显示官方差值。普通版在现有谱面名单内显示官方差值。额外Past、Present不补入训练或OOF。','', '## 交付和验证','',
-    f"生产模型：{delivery['modelVersion']}；610训练、118测试；728生产输入重新回放，另含12份模式预览。",
+    lines+=['','异象版仅作输入压力预览，红框保留，不显示官方差值。普通版在现有谱面名单内显示官方差值。PST、PRS 已移除；生产静态目录为728谱，模型权重与其余728谱预测均未变化。','', '## 交付和验证','',
+    f"生产模型：{delivery['modelVersion']}；610训练、118测试；728生产输入重新回放，另含8份模式预览。",
     f"生产推理与全量拟合最大误差 {delivery['inferenceMaxError']:.3g}；只读基线对账误差 {delivery['baselineMaxError']:.3g}。归档：{delivery['baseline']}。",'']
     if (OUT/'validation.json').exists():
         validation=read(OUT/'validation.json');lines+=['|验证|结果|','|---|---|']
         for name,value in validation.items():lines.append('|'+name+'|'+str(value)+'|')
-    lines+=['','完整数值检查见 final-numerical-audit.json，浏览器证据见 browser/ 与 screenshots/，Git核验见 git-final.txt。逐折模型与预测留在本轮目录；本地提交仅纳入代码、模型、前端产物与精炼报告，不纳入大缓存。']
+    lines+=['','完整数值检查见 final-numerical-audit.json，本轮异象前端证据见 runtime/verification/anomaly/（verification.json、桌面与移动截图）；历史浏览器证据见 browser/ 与 screenshots/，Git核验见 git-final.txt。逐折模型与预测留在本轮目录；本地提交仅纳入代码、模型、前端产物与精炼报告，不纳入大缓存。']
     (OUT/'REPORT.md').write_text('\n'.join(lines)+'\n')
     print('REPORT',selected,flush=True)
 if __name__=='__main__':main()

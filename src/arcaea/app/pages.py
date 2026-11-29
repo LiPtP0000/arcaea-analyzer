@@ -27,11 +27,12 @@ def build(require_data=False):
             text = text.replace('src="./a/app.mjs"', 'src="./a/app.mjs?v=' + version + '"')
             text = text.replace('href="./a/style.css"', 'href="./a/style.css?v=' + version + '"')
         (output / name).write_text(text)
-    for name in ('app.mjs', 'transport.mjs', 'style.css'):
+    for name in ('app.mjs', 'transport.mjs', 'anomaly-effects.mjs', 'style.css'):
         origin = ROOT / 'web/independent-a' / name
         if name == 'app.mjs' and version:
             # Version the imported module too: the browser caches each module URL separately.
             script = origin.read_text().replace("import('./transport.mjs')", "import('./transport.mjs?v=" + version + "')")
+            script = script.replace("from './anomaly-effects.mjs'", "from './anomaly-effects.mjs?v=" + version + "'")
             (output / 'a' / name).write_text(script)
         else:
             shutil.copyfile(origin, output / 'a' / name)
@@ -70,6 +71,7 @@ def build(require_data=False):
 !/a/
 !/a/app.mjs
 !/a/transport.mjs
+!/a/anomaly-effects.mjs
 !/a/style.css
 !/pages-data/
 !/pages-data/manifest.json

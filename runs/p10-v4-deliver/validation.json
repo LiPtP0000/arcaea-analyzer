@@ -5,7 +5,7 @@
   },
   "product": {
     "passed": true,
-    "tests": 17,
+    "tests": 18,
     "skipped": 0
   },
   "model": {
@@ -26,23 +26,33 @@
   },
   "staticData": {
     "passed": true,
-    "charts": 730
+    "charts": 728
   },
   "modeReplays": {
     "passed": true,
-    "modePairs": 6,
-    "regressionCases": 14
+    "modePairs": 4,
+    "regressionCases": 10,
+    "replays": 8
   },
   "browserStatic": {
     "passed": true,
-    "modePairs": 6,
+    "modePairs": 4,
     "anomalyRedBorder": true,
-    "noAnomalyOfficialDelta": true
+    "noAnomalyOfficialDelta": true,
+    "desktop": true,
+    "mobile": true,
+    "webgl": true,
+    "canvasFallback": true,
+    "cssFallback": true,
+    "reducedMotion": true,
+    "cleanAnimationTeardown": true,
+    "consoleErrors": 0
   },
   "browserAPI": {
     "passed": true,
     "desktop": true,
-    "mobile": true
+    "mobile": true,
+    "consoleErrors": 0
   },
   "inference": {
     "productionMaxError": 3.552713678800501e-15,
@@ -52,5 +62,13 @@
   "historicalArchives": {
     "changed": 0,
     "newBaselineReadOnly": true
+  },
+  "frontendInvariance": {
+    "modelFilesChanged": 0,
+    "predictionFilesChanged": 0,
+    "explanationFilesChanged": 0,
+    "remainingCharts": 728,
+    "baselineArchiveMetadataChanged": 0,
+    "comparison": "Direct contents and file metadata; no hashes"
   }
 }

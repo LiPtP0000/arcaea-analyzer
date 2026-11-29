@@ -1,9 +1,9 @@
 {
-  "scope": "Designant four difficulties and Lament Rain two difficulties",
+  "scope": "Designant and Lament Rain Future/Beyond",
   "changedIds": [
     "lamentrain:future",
     "lamentrain:beyond"
   ],
-  "previewPairs": 6,
+  "previewPairs": 4,
   "ordinaryTrainingOnly": true
 }

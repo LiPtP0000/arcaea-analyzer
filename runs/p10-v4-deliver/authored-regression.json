@@ -2,30 +2,6 @@
   "passed": true,
   "cases": [
     {
-      "case": "designant:past normal",
-      "judgments": 1055,
-      "scoreCount": 1055.0,
-      "replayPassed": true
-    },
-    {
-      "case": "designant:past anomaly",
-      "judgments": 1161,
-      "scoreCount": 1055.0,
-      "replayPassed": true
-    },
-    {
-      "case": "designant:present normal",
-      "judgments": 1422,
-      "scoreCount": 1422.0,
-      "replayPassed": true
-    },
-    {
-      "case": "designant:present anomaly",
-      "judgments": 1533,
-      "scoreCount": 1422.0,
-      "replayPassed": true
-    },
-    {
       "case": "designant:future normal",
       "judgments": 1767,
       "scoreCount": 1767.0,

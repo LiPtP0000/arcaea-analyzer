@@ -4,9 +4,11 @@ from arcaea.app.pipeline import native
 sys.path.insert(0,str(ROOT/'runs/p8e-release'))
 from physical_extract import extract
 from arcaea.demands.independent import quality
+from arcaea.common.chart_scope import included
 
 def main():
     old=read(ROOT/'runs/designant-preview/preview-inputs.json');new=copy.deepcopy(old)
+    new['charts']=[c for c in new['charts'] if included(c['id'])]
     raw=read(ROOT/'runs/p9-v2-ab/phase0_baseline/b0-raw.json.gz');changes={}
     for c in new['charts']:
         cid=c['id'];changes[cid]={}
@@ -26,7 +28,7 @@ def main():
         assert c['previews']['normal']['scoreCount']==c['previews']['anomaly']['scoreCount']
         raw[cid]=c['previews']['normal']['raw']
     rows=read(ROOT/'runs/p9-v2-ab/phase0_baseline/rows.json');splits=read(ROOT/'runs/p9-v2-ab/phase0_baseline/splits_728_3x8.json');ids=[r['id'] for r in rows]
-    # P9 labels contain only Future/Beyond Designant: the other difficulties are preview/catalog only.
+    # Only Future/Beyond Designant are admitted to inputs or previews.
     assert len(rows)==728 and set(ids)<=set(raw)
     for c in new['charts']:
         if c['id'] not in ids:raw.pop(c['id'],None)

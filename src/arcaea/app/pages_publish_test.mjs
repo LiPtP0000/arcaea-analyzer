@@ -8,7 +8,7 @@ const publish=createRequire(import.meta.url)('../../../.github/scripts/publish-p
 const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'arcaea-pages-git-'));
 const directory=path.join(temporary,'site'),remote=path.join(temporary,'remote.git');
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']});
-const required=['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json','pages-data/model.json','pages-data/predict/test--future.json','pages-data/explain/test--future.json.gz'];
+const required=['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/anomaly-effects.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json','pages-data/model.json','pages-data/predict/test--future.json','pages-data/explain/test--future.json.gz'];
 const options={directory,remote,context:{ref:'refs/heads/publish',sha:'source-commit'},core:{info(){}}};
 try{
  git('init','--bare','-q',remote);

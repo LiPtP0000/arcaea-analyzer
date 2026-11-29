@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'src'))
 from arcaea.common import json_codec as json
+from arcaea.common.chart_scope import included
 
 MAX_BODY = 4 * 1024 * 1024
 
@@ -38,8 +39,8 @@ class Snapshot:
         self.directory = Path(directory).resolve()
         self.model = model or read(self.directory / 'model.json')
         self.estimate = self.predict_features
-        self.rows = {r['id']: r for r in read(self.directory / 'frozen-features.json.gz')['rows']}
-        self.contract = {r['id']: r for r in read(self.directory / 'contract.json')['rows']}
+        self.rows = {r['id']: r for r in read(self.directory / 'frozen-features.json.gz')['rows'] if included(r['id'])}
+        self.contract = {r['id']: r for r in read(self.directory / 'contract.json')['rows'] if included(r['id'])}
         if self.rows.keys() != self.contract.keys():
             raise ValueError('Snapshot feature and trace chart IDs differ')
         program = "import fs from 'node:fs';import {independentAFormulas} from './formula-catalog.mjs';let data='';for await(const part of process.stdin)data+=part;console.log(JSON.stringify(independentAFormulas(JSON.parse(data),JSON.parse(fs.readFileSync('config/formulas.json')))));"
@@ -190,11 +191,15 @@ def selected_snapshot(*, index_aff=True):
             snapshot.contract[cid] = row
             snapshot.rows[cid] = dict(id=cid, features=transform(values),
                                       affIndependentDemandIndex=coordinates[cid])
-    previews = read(ROOT / 'config/frontend-a.json').get('previewInputs')
+    frontend = read(ROOT / 'config/frontend-a.json')
+    previews = frontend.get('previewInputs')
+    preview_ids = set(frontend.get('optionalInputCharts', []))
     if previews:
         manifest = read(ROOT / previews)
         for entry in manifest['charts']:
             cid = entry['id']
+            if not included(cid) or cid not in preview_ids:
+                continue
             modes = {}
             for mode in ('normal', 'anomaly'):
                 row = dict(entry['previews'][mode])
@@ -211,6 +216,8 @@ def selected_snapshot(*, index_aff=True):
             snapshot.aff_ids.setdefault(snapshot.aff_key((Path(row['input']) / 'chart.aff').read_text()), cid)
         if previews:
             for entry in manifest['charts']:
+                if entry['id'] not in snapshot.preview_inputs:
+                    continue
                 for path in [entry['originalAff'], *(str(Path(r['input']) / 'chart.aff') for r in entry['previews'].values())]:
                     snapshot.aff_ids.setdefault(snapshot.aff_key(Path(path).read_text()), entry['id'])
     return snapshot
@@ -364,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                         charts = json.loads(body)['charts']
                         fields = ('id', 'key', 'title', 'artist', 'difficulty', 'level', 'official')
                         rows = [dict({k: c.get(k) for k in fields}, available=c['id'] in snapshot.rows,
-                                     qualityTier=snapshot.contract[c['id']]['quality']['tier'] if c['id'] in snapshot.rows else None) for c in charts]
+                                     qualityTier=snapshot.contract[c['id']]['quality']['tier'] if c['id'] in snapshot.rows else None) for c in charts if included(c['id'])]
                         existing = {r['id'] for r in rows}
                         rows.extend(dict(c, available=True, qualityTier=snapshot.contract[c['id']]['quality']['tier'])
                                     for c in getattr(snapshot, 'preview_catalog', []) if c['id'] not in existing)
@@ -386,7 +393,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(404, dict(error='Unknown A endpoint'))
             return
         assets = {'/': 'index.html', '/index.html': 'index.html',
-                  '/formulas.html': 'formulas.html', '/a/app.mjs': 'app.mjs', '/a/style.css': 'style.css'}
+                  '/formulas.html': 'formulas.html', '/a/app.mjs': 'app.mjs', '/a/style.css': 'style.css',
+                  '/a/anomaly-effects.mjs': 'anomaly-effects.mjs'}
         if path.path in assets and self.command in ('GET', 'HEAD'):
             name = assets[path.path]
             types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}

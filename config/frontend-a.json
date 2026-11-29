@@ -13,8 +13,6 @@
   ],
   "previewInputs": "runs/p10-v4-deliver/deployment-effects-clean/preview-inputs.json",
   "optionalInputCharts": [
-    "designant:past",
-    "designant:present",
     "designant:future",
     "designant:beyond",
     "lamentrain:future",

@@ -14,6 +14,7 @@ from arcaea.app.independent_frontend import read,selected_snapshot
 from arcaea.app.pipeline import native,configuration
 from arcaea.common.runtime import atomic_json,guard_resources
 from arcaea.demands.independent import quality
+from arcaea.common.chart_scope import included
 
 def write(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -69,7 +70,7 @@ def prepare(output):
     config=configuration()
     corpus=Path(config['corpus']);catalog=read(Path(config['catalog']))
     selected_ids=set(read(ROOT/'config/frontend-a.json').get('optionalInputCharts',[]))
-    entries=sorted((r for r in catalog if ((r['song_id']+':'+r['difficulty'] in selected_ids) if selected_ids else r['song_id']=='designant')),key=lambda r:['past','present','future','beyond'].index(r['difficulty']))
+    entries=sorted((r for r in catalog if r['song_id']+':'+r['difficulty'] in selected_ids and included(r['song_id']+':'+r['difficulty'])),key=lambda r:(r['song_id'],['past','present','future','beyond'].index(r['difficulty'])))
     snapshot=selected_snapshot(index_aff=False)
     old_contract=dict(snapshot.contract)
     for cid,modes in snapshot.preview_inputs.items():old_contract[cid]=dict(modes['anomaly'])

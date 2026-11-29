@@ -1,14 +1,4 @@
 {
-  "designant:past": {
-    "normal": 8.760402938997284,
-    "anomaly": 9.27067096322973,
-    "official": 7.5
-  },
-  "designant:present": {
-    "normal": 9.962264235302177,
-    "anomaly": 10.938571178491836,
-    "official": 9.6
-  },
   "designant:future": {
     "normal": 10.963034721021344,
     "anomaly": 11.62239915131945,

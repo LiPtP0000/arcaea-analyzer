@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {multiEvidence,matchesChart} from '../../../web/independent-a/app.mjs';
+import {verifyAnomaly} from './anomaly_browser.mjs';
 const root=process.cwd();
 const {chromium}=await import(pathToFileURL(path.join(root,'build/browser-tools/node_modules/playwright-core/index.mjs')));
 const entries=(await fs.readdir(path.join(os.homedir(),'.cache/ms-playwright'))).filter(s=>/^chromium-\d+$/.test(s)).sort().reverse();
@@ -24,21 +25,23 @@ for(const chart of charts){
  const point=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
  if(multiEvidence(point).active){medalChart=chart;break;}
 }
-const browser=await chromium.launch({executablePath:executable,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--renderer-process-limit=1']});
+const browser=await chromium.launch({executablePath:executable,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--renderer-process-limit=1','--num-raster-threads=1','--enable-unsafe-swiftshader']});
 try{
  const context=await browser.newContext({viewport:{width:1440,height:1000}});
  const errors=[];let apiCalls=0;const reads=[];
- await context.route('**/*',async route=>{
+ const serve=async route=>{
   const url=new URL(route.request().url());
   assert(url.href.startsWith(base),'Request escaped packaged site: '+url.href);
   assert.equal(route.request().method(),'GET');
   if(url.pathname.includes('/api/'))apiCalls++;
-  if(['/a/app.mjs','/a/transport.mjs'].some(p=>url.pathname.endsWith(p)))assert(url.searchParams.has('v'),'Unversioned module request: '+url.href);
+  if(['/a/app.mjs','/a/transport.mjs','/a/anomaly-effects.mjs'].some(p=>url.pathname.endsWith(p)))assert(url.searchParams.has('v'),'Unversioned module request: '+url.href);
   const relative=url.pathname.slice('/arcaea-analyzer/'.length)||'index.html';reads.push(relative);
   const types={'.html':'text/html','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.gz':'application/gzip','.woff2':'font/woff2'};
   try{await route.fulfill({status:200,contentType:types[path.extname(relative)]||'application/octet-stream',body:await fs.readFile(path.join(root,'dist/pages',relative))});}
   catch{await route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Snapshot unavailable'})});}
- });
+ };
+ await context.route('**/*',serve);
+ await verifyAnomaly({browser,serve,base,output:process.env.ARCAEA_SCREENSHOT_DIR});
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  for(const chart of [charts[0],...(medalChart?[medalChart]:[]),...samples.map(id=>{const chart=charts.find(c=>c.id===id);assert(chart,id);return chart;}),charts.at(-1)]){
   await page.goto(base+'?chart='+encodeURIComponent(chart.id));
@@ -72,7 +75,7 @@ try{
   await page.locator('.segment').first().click();assert(await page.locator('#segment-detail').isVisible());
  }
  assert(!await page.locator('#aff-link').isVisible());assert(!await page.locator('#legacy-link').isVisible());
- for(const [song,difficulty] of [['designant','past'],['designant','present'],['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
+ for(const [song,difficulty] of [['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
   const id=song+':'+difficulty;
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+id.replace(':','--')+'.json'));
   assert(expected.previews?.normal&&expected.previews?.anomaly,'Both measured previews are required');
@@ -85,7 +88,7 @@ try{
   assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
   assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
   assert(!(await page.locator('#official').textContent()).includes('差值'));
-  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(229, 69, 80)');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(255, 30, 66)');
   assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopWidth),'3px');
   if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond')){
    await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});

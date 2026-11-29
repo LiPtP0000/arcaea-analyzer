@@ -4,6 +4,7 @@ import shutil,copy,re
 from arcaea.app.pipeline import native
 from arcaea.app.prepare_designant import project_execution
 from arcaea.demands.independent import quality
+from arcaea.common.chart_scope import included
 sys.path.insert(0,str(ROOT/'runs/p8e-release'))
 from physical_extract import extract
 
@@ -23,6 +24,7 @@ def archive():
 
 def main():
     guard();archive();manifest=read(OUT/'phase1_solver_b/inputs-label-free.json');by_id={r['id']:r for r in manifest['rows']};previews=read(OUT/'preview-inputs.json');audit={}
+    previews['charts']=[c for c in previews['charts'] if included(c['id'])]
     catalog=read(Path(__import__('arcaea.app.pipeline',fromlist=['configuration']).configuration()['catalog']))
     for difficulty in ('future','beyond'):
         cid='lamentrain:'+difficulty;original=Path(by_id[cid]['folder']);oldplan=read(original/'execution.json.gz');oldsource=read(original/'source.json.gz');modes={};audit[cid]={}
@@ -60,6 +62,6 @@ def main():
             if r['id'] in by_chart:r.update(quality=by_chart[r['id']]['previews']['normal']['quality'],inputMode='normal')
         write(OUT/name,rows)
     p=read(OUT/'PREREGISTERED.json');p['inputExpansion']=dict(request='User explicitly requested the same split for Lament Rain Future and Beyond',charts=list(audit),parametersChanged=False,candidatesUnchanged=True,selectionRestarts=True,training=610,test=118);write(OUT/'PREREGISTERED.json',p)
-    write(OUT/'DATA_REVISION.json',dict(scope='Designant four difficulties and Lament Rain two difficulties',changedIds=list(audit),previewPairs=6,ordinaryTrainingOnly=True))
+    write(OUT/'DATA_REVISION.json',dict(scope='Designant and Lament Rain Future/Beyond',changedIds=list(audit),previewPairs=4,ordinaryTrainingOnly=True))
     cfg=read(ROOT/'config/frontend-a.json');cfg['optionalInputCharts']=list(by_chart);from arcaea.common.runtime import atomic_json;atomic_json(ROOT/'config/frontend-a.json',cfg)
 if __name__=='__main__':main()

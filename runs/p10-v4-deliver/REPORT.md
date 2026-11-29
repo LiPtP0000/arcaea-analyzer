@@ -8,23 +8,19 @@ Final-P10 为 **Base-P10**。生产拟合仅用原 610 谱；118 谱完整保留
 
 ## Designant 与 Lament Rain 数据清洗
 
-Designant 四难度与 Lament Rain 两难度的普通版和异象版均重新生成 Source、独立回放、AFF 事实和特征。残差以社区标签优先、否则用官方标签计算；前端官方差值单独显示。普通版剔除 Designant ArcTap 的输入与负荷；异象版仅预览，不进入训练、OOF 或官方定数对齐。Designant 在610训练清单只含Future、Beyond；Lament Rain 两难度均在610训练集。Designant Past、Present 属于额外预览，不虚构它们的 OOF 残差。
+Designant 与 Lament Rain 均保留 Future、Beyond 的普通版和异象版预览。四组预览具有 Source、独立回放、AFF 事实和特征。残差以社区标签优先、否则用官方标签计算；前端官方差值单独显示。普通版剔除 Designant ArcTap 的输入与负荷；异象版仅预览，不进入训练、OOF 或官方定数对齐。Designant 在610训练清单只含Future、Beyond；Lament Rain 两难度均在610训练集。Designant PST、PRS 已从生产目录、静态产物和模式预览输入中移除，不拟合其定数。
 
 |难度|普通判定数|异象判定数|普通/异象 scoreCount|P8D 未清洗 OOF残差|P8D 清洗 OOF残差|Base-P10 OOF残差|Final-P10 OOF残差|
 |---|---:|---:|---|---:|---:|---:|---:|
-|designant:past|1055|1161|1055.0/1055.0|N/A 未纳入训练|N/A 未纳入训练|N/A 未纳入训练|N/A 未纳入训练|
-|designant:present|1422|1533|1422.0/1422.0|N/A 未纳入训练|N/A 未纳入训练|N/A 未纳入训练|N/A 未纳入训练|
 |designant:future|1767|1884|1767.0/1767.0|+0.649524|+0.030431|+0.021408|+0.021408|
 |designant:beyond|2176|2294|2176.0/2176.0|+0.077030|-0.283440|-0.287485|-0.287485|
 |lamentrain:future|1374|1388|1374.0/1374.0|+0.444501|+0.437065|+0.431882|+0.431882|
 |lamentrain:beyond|1635|1649|1635.0/1635.0|+0.170516|+0.165470|+0.168599|+0.168599|
 
-历史 +0.672314693 来自 P9.5 的 M1-log1 在 728 谱上的 OOF，不能与新 610 折表直接作配对统计。上表在同一 610 折表中比较清洗净收益。逐特征清洗前后数值完整保存在 designant-audit.json 和 lamentrain-audit.json；缺省AFF标头保留原谱输入语义；六个部署输入均显式指定普通模式，避免未声明模式的其他输入被连带改写。模式回放回归见authored-regression.json。Past、Present 无旧训练特征，使用旧异象输入与新普通输入作物理对照。
+历史 +0.672314693 来自 P9.5 的 M1-log1 在 728 谱上的 OOF，不能与新 610 折表直接作配对统计。上表在同一 610 折表中比较清洗净收益。逐特征清洗前后数值完整保存在 designant-audit.json 和 lamentrain-audit.json；缺省AFF标头保留原谱输入语义；四个部署输入均显式指定普通模式，避免未声明模式的其他输入被连带改写。模式回放回归见authored-regression.json。PST、PRS 不再进入预览或评估输入。
 
 |难度|input_rate 异象→普通|burst 异象→普通|aim 异象→普通|tech_event 异象→普通|arc_fixed 异象→普通|
 |---|---:|---:|---:|---:|---:|
-|designant:past|7.382211→5.347525|0.003369→0.001571|7.813108→6.607584|0.182794→0.085259|9.566498→9.385835|
-|designant:present|9.775885→7.735069|0.895763→0.019957|15.003395→9.072985|0.462291→0.116273|12.886459→12.862527|
 |designant:future|12.097478→9.985981|2.133369→0.399154|18.034689→10.907934|0.425411→0.415741|14.461027→13.905014|
 |designant:beyond|13.068082→11.160576|2.981896→1.584496|18.366444→16.427557|0.576102→0.469569|20.901968→20.899349|
 |lamentrain:future|10.140318→10.140318|0.272480→0.272480|12.828210→12.721660|1.328276→1.335101|13.791242→13.790017|
@@ -171,32 +167,31 @@ Designant 四难度与 Lament Rain 两难度的普通版和异象版均重新生
 
 |谱面难度|普通版预测|异象版预测|异象−普通|官方定数|
 |---|---:|---:|---:|---:|
-|designant:past|8.760403|9.270671|+0.510268|7.5|
-|designant:present|9.962264|10.938571|+0.976307|9.6|
 |designant:future|10.963035|11.622399|+0.659364|10.9|
 |designant:beyond|11.612722|11.994212|+0.381490|11.9|
 |lamentrain:future|11.065330|11.067359|+0.002030|10.6|
 |lamentrain:beyond|11.538198|11.547837|+0.009639|11.4|
 
-异象版仅作输入压力预览，红框保留，不显示官方差值。普通版在现有谱面名单内显示官方差值。额外Past、Present不补入训练或OOF。
+异象版仅作输入压力预览，红框保留，不显示官方差值。普通版在现有谱面名单内显示官方差值。PST、PRS 已移除；生产静态目录为728谱，模型权重与其余728谱预测均未变化。
 
 ## 交付和验证
 
-生产模型：a-p10-clean-20261129；610训练、118测试；728生产输入重新回放，另含12份模式预览。
+生产模型：a-p10-clean-20261129；610训练、118测试；728生产输入重新回放，另含8份模式预览。
 生产推理与全量拟合最大误差 3.55e-15；只读基线对账误差 0。归档：runs/baselines/p10_log1_effects_clean。
 
 |验证|结果|
 |---|---|
 |nativeCore|{'passed': True, 'tests': 1}|
-|product|{'passed': True, 'tests': 17, 'skipped': 0}|
+|product|{'passed': True, 'tests': 18, 'skipped': 0}|
 |model|{'passed': True, 'tests': 15, 'skipped': 0}|
 |research|{'passed': True, 'tests': 4, 'skipped': 0}|
 |formulas|{'passed': True, 'modelVersion': 'a-p10-clean-20261129', 'cards': 14, 'executionCards': 5}|
-|staticData|{'passed': True, 'charts': 730}|
-|modeReplays|{'passed': True, 'modePairs': 6, 'regressionCases': 14}|
-|browserStatic|{'passed': True, 'modePairs': 6, 'anomalyRedBorder': True, 'noAnomalyOfficialDelta': True}|
-|browserAPI|{'passed': True, 'desktop': True, 'mobile': True}|
+|staticData|{'passed': True, 'charts': 728}|
+|modeReplays|{'passed': True, 'modePairs': 4, 'regressionCases': 10, 'replays': 8}|
+|browserStatic|{'passed': True, 'modePairs': 4, 'anomalyRedBorder': True, 'noAnomalyOfficialDelta': True, 'desktop': True, 'mobile': True, 'webgl': True, 'canvasFallback': True, 'cssFallback': True, 'reducedMotion': True, 'cleanAnimationTeardown': True, 'consoleErrors': 0}|
+|browserAPI|{'passed': True, 'desktop': True, 'mobile': True, 'consoleErrors': 0}|
 |inference|{'productionMaxError': 3.552713678800501e-15, 'previewMaxError': 3.552713678800501e-15, 'baselineMaxError': 0.0}|
 |historicalArchives|{'changed': 0, 'newBaselineReadOnly': True}|
+|frontendInvariance|{'modelFilesChanged': 0, 'predictionFilesChanged': 0, 'explanationFilesChanged': 0, 'remainingCharts': 728, 'baselineArchiveMetadataChanged': 0, 'comparison': 'Direct contents and file metadata; no hashes'}|
 
-完整数值检查见 final-numerical-audit.json，浏览器证据见 browser/ 与 screenshots/，Git核验见 git-final.txt。逐折模型与预测留在本轮目录；本地提交仅纳入代码、模型、前端产物与精炼报告，不纳入大缓存。
+完整数值检查见 final-numerical-audit.json，本轮异象前端证据见 runtime/verification/anomaly/（verification.json、桌面与移动截图）；历史浏览器证据见 browser/ 与 screenshots/，Git核验见 git-final.txt。逐折模型与预测留在本轮目录；本地提交仅纳入代码、模型、前端产物与精炼报告，不纳入大缓存。

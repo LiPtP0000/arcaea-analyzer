@@ -103,7 +103,7 @@ class PagesPackaging(unittest.TestCase):
             (root/'web/independent-a').mkdir(parents=True)
             for name in ('index.html','formulas.html'):
                 (root/'web/independent-a'/name).write_text('<head></head><a href="/formulas.html">x</a><script src="/a/app.mjs"></script>')
-            for name in ('app.mjs','transport.mjs','style.css'):
+            for name in ('app.mjs','transport.mjs','anomaly-effects.mjs','style.css'):
                 (root/'web/independent-a'/name).write_text('fixture')
             (root/'vendor/katex').mkdir(parents=True)
             (root/'vendor/katex/katex.mjs').write_text('fixture')
@@ -116,6 +116,7 @@ class PagesPackaging(unittest.TestCase):
             self.assertIn('arcaea-pages',html);self.assertIn('src="./a/app.mjs"',html)
             self.assertIn('href="./formulas.html"',html)
             self.assertTrue((output/'a/transport.mjs').exists())
+            self.assertTrue((output/'a/anomaly-effects.mjs').exists())
             self.assertTrue((output/'vendor/katex/katex.mjs').exists())
             self.assertFalse((output/'vendor/katex/private.json').exists())
             self.assertTrue((output/'.gitignore').exists())
@@ -124,11 +125,37 @@ class PagesPackaging(unittest.TestCase):
             blocked=['AGENTS.md','SESSION.md','src/secret.py','data/debug.json','a/debug.json','vendor/katex/private.json','notes.tmp']
             result=subprocess.run(['git','check-ignore','--stdin'],input='\n'.join(blocked)+'\n',cwd=output,text=True,capture_output=True,check=True)
             self.assertEqual(result.stdout.splitlines(),blocked)
-            for name in ('index.html','a/app.mjs','vendor/katex/katex.mjs','vendor/katex/fonts/KaTeX_Main-Regular.woff2'):
+            for name in ('index.html','a/app.mjs','a/anomaly-effects.mjs','vendor/katex/katex.mjs','vendor/katex/fonts/KaTeX_Main-Regular.woff2'):
                 self.assertEqual(subprocess.run(['git','check-ignore','-q',name],cwd=output).returncode,1,name)
 
 
 class PublicPagesData(unittest.TestCase):
+    def test_production_scope_and_stale_preview_inputs(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from arcaea.app import independent_frontend as frontend
+        from arcaea.common.paths import ROOT
+        from arcaea.common.chart_scope import EXCLUDED_CHART_IDS
+        original_read = frontend.read
+        config = original_read(ROOT/'config/frontend-a.json')
+        expected = {'designant:future', 'designant:beyond', 'lamentrain:future', 'lamentrain:beyond'}
+        self.assertEqual(set(config['optionalInputCharts']), expected)
+        self.assertFalse(EXCLUDED_CHART_IDS & {r['id'] for r in original_read(ROOT/'data/corpus.json')})
+        def stale_read(path):
+            value = original_read(path)
+            if Path(path) == ROOT/config['previewInputs']:
+                # Excluded stale entries must be skipped before reading artifacts.
+                value['charts'].extend(dict(id=cid) for cid in EXCLUDED_CHART_IDS)
+            return value
+        with patch.object(frontend, 'read', side_effect=stale_read):
+            snapshot = frontend.selected_snapshot(index_aff=False)
+        self.assertEqual(len(snapshot.rows), 728)
+        self.assertFalse(EXCLUDED_CHART_IDS & snapshot.rows.keys())
+        self.assertEqual(set(snapshot.preview_inputs), expected)
+        self.assertFalse(EXCLUDED_CHART_IDS & set(snapshot.model['trainingIds'] + snapshot.model['testIds']))
+        for cid in EXCLUDED_CHART_IDS:
+            with self.assertRaises(ValueError): snapshot.point(cid)
+
     def test_public_data_keeps_nulls_and_numerical_trace_without_machine_locations(self):
         from arcaea.app.pages_data import public_value
         value = public_value(dict(sourceARun='/home/user/runs/private', affUrl='/api/a/chart',
@@ -150,7 +177,7 @@ class PublicPagesData(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root=Path(temp)
             (root/'web/independent-a').mkdir(parents=True)
-            for name in ('index.html','formulas.html','app.mjs','transport.mjs','style.css'):
+            for name in ('index.html','formulas.html','app.mjs','transport.mjs','anomaly-effects.mjs','style.css'):
                 (root/'web/independent-a'/name).write_text('<head></head>')
             (root/'vendor/katex/fonts').mkdir(parents=True)
             data=root/'public/pages-data';data.mkdir(parents=True)
@@ -167,11 +194,12 @@ class PublicPagesData(unittest.TestCase):
                 # A frontend-only rebuild of the same snapshot must use fresh URLs,
                 # including the dynamically imported transport module.
                 (root/'web/independent-a/index.html').write_text('<head></head><script src="/a/app.mjs"></script>')
-                (root/'web/independent-a/app.mjs').write_text("await import('./transport.mjs');")
+                (root/'web/independent-a/app.mjs').write_text("await import('./transport.mjs');import {createAnomalyEffects} from './anomaly-effects.mjs';")
                 with patch('arcaea.app.pages.time.time_ns',return_value=100):build(require_data=True)
                 first=(root/'dist/pages/index.html').read_text()
                 self.assertIn('app.mjs?v=-100',first)
                 self.assertIn('transport.mjs?v=-100',(root/'dist/pages/a/app.mjs').read_text())
+                self.assertIn('anomaly-effects.mjs?v=-100',(root/'dist/pages/a/app.mjs').read_text())
                 with patch('arcaea.app.pages.time.time_ns',return_value=200):build(require_data=True)
                 self.assertNotEqual(first,(root/'dist/pages/index.html').read_text())
                 self.assertIn('transport.mjs?v=-200',(root/'dist/pages/a/app.mjs').read_text())
