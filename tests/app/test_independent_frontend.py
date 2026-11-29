@@ -130,6 +130,41 @@ class PagesPackaging(unittest.TestCase):
 
 
 class PublicPagesData(unittest.TestCase):
+    def test_anomaly_themes_preserve_prediction_mode_boundaries(self):
+        import subprocess
+        from arcaea.common.paths import ROOT
+        program = """import assert from 'node:assert/strict';import fs from 'node:fs';
+        import {ANOMALY_THEMES,SONG_THEMES,MODE_PREVIEW_IDS,anomalyPresentation as view} from './web/independent-a/anomaly-effects.mjs';
+        const charts=JSON.parse(fs.readFileSync('public/pages-data/charts.json')).charts;
+        const expected={grievouslady:'grievous',fractureray:'fracture',tempestissimo:'tempest',testify:'testify',deinosphainein:'deinos',aegleseeker:'aegleseeker',arghena:'insight',alterego:'alterego',undyingmacula:'macula',cataclysmcry:'cataclysm',arcanaeden:'arcanaeden',pentiment:'pentiment',worldender:'maou',infinitestrife:'infinitestrife'};
+        assert.deepEqual(SONG_THEMES,expected);assert.equal(Object.keys(ANOMALY_THEMES).length,14);
+        assert.deepEqual(MODE_PREVIEW_IDS,['designant:future','designant:beyond','lamentrain:future','lamentrain:beyond']);
+        for(const [song,key] of Object.entries(expected)){
+          const rows=charts.filter(c=>c.id.split(':')[0]===song);assert(rows.length,song);
+          for(const row of rows)for(const mode of ['normal','anomaly'])for(const has of [false,true]){
+            const state=view(row.id,mode,has);assert.equal(state.themeKey,key);assert.equal(state.canSwitch,false);assert.equal(state.modeAnomaly,false);assert.equal(state.officialComparable,true);
+          }
+          for(const difficulty of ['past','present','future','beyond','eternal','inscribed'])assert.equal(view(song+':'+difficulty).themeKey,key);
+        }
+        for(const id of MODE_PREVIEW_IDS){
+          assert.deepEqual(view(id,'normal',true),{canSwitch:true,modeAnomaly:false,themeKey:null,officialComparable:true});
+          assert.deepEqual(view(id,'anomaly',true),{canSwitch:true,modeAnomaly:true,themeKey:'insight',officialComparable:false});
+          assert.equal(view(id,'anomaly',false).themeKey,null);
+        }
+        for(const id of ['designant:past','designant:present','worldvanquisher:future','vexaria:future'])assert.equal(view(id,'anomaly',true).themeKey,null);
+        assert.equal(ANOMALY_THEMES.aegleseeker.title,'In that light, I found deliverance');
+        assert.equal(ANOMALY_THEMES.tempest.base,'#1f1e33');assert.equal(ANOMALY_THEMES.insight.highlight,'#fde047');
+        assert.equal(ANOMALY_THEMES.maou.title,'The border of divinity');
+        // 魔王 is World Ender; both catalog difficulties retain ordinary data.
+        assert.deepEqual(charts.filter(c=>c.id.startsWith('worldender:')).map(c=>c.id).sort(),['worldender:beyond','worldender:future']);
+        assert.equal(view('worldender:future').themeKey,'maou');assert(!Object.hasOwn(SONG_THEMES,'worldvanquisher'));
+        // All text tokens over each theme's opaque data surface meet AA.
+        function lum(hex){const c=hex.match(/../g).slice(1).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722;}
+        function L(hex){return lum('00'+hex.slice(1));}
+        for(const t of Object.values(ANOMALY_THEMES))for(const text of ['#f8f6fc','#c9c5d8',t.highlight])assert((L(text)+.05)/(L(t.surface)+.05)>=4.5,t.title+' contrast');
+        """
+        subprocess.run(['node','--single-threaded','--input-type=module','-e',program],cwd=ROOT,check=True,capture_output=True,timeout=20)
+
     def test_production_scope_and_stale_preview_inputs(self):
         import gzip
         from pathlib import Path

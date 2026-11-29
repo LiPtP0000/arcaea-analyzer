@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {ANOMALY_THEMES,SONG_THEMES} from '../../../web/independent-a/anomaly-effects.mjs';
 
 function auditFrames(){
  const request=window.requestAnimationFrame.bind(window),cancel=window.cancelAnimationFrame.bind(window),pending=new Set();
@@ -59,7 +60,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
    assert.equal(await page.locator('#result').getAttribute('data-anomaly-renderer'),'webgl','The primary shader path must run in Chromium');
    assert.equal(await page.evaluate(()=>document.querySelector('.anomaly-backdrop').getContext('webgl').getError()),0);
    assert(!(await page.locator('#official').textContent()).includes('差值'));
-   assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(255, 30, 66)');
+   assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(168, 85, 247)');
    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Anomaly mobile overflow');
    const heading=page.locator('.result-heading');
    if(!mobile){
@@ -75,7 +76,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
     }
    }
    await page.locator('#designant-normal').click();await stopped();
-   assert(!await page.locator('#result').evaluate(e=>e.classList.contains('designant-anomaly')));
+   assert(!await page.locator('#result').evaluate(e=>e.classList.contains('anomaly-skin')));
    if(output&&id==='designant:future')await page.screenshot({path:path.join(output,`designant-future-${mobile?'mobile':'desktop'}-normal.png`)});
    report.push({id,mobile,renderer:'webgl',passed:true});
   }
@@ -103,15 +104,43 @@ export async function verifyAnomaly({browser,serve,base,output}){
   assert.equal(await page.evaluate(()=>__anomalyAudit.glResources),0,'Context loss retained GL resources');
   await page.emulateMedia({reducedMotion:'reduce'});await stopped();
   assert.equal(await page.locator('.result-heading').evaluate(e=>getComputedStyle(e).transform),'none');
-  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(255, 30, 66)');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(168, 85, 247)');
   if(output)await page.screenshot({path:path.join(output,`anomaly-${mobile?'mobile':'desktop'}-reduced-motion.png`)});
   await page.locator('#designant-normal').click();await stopped();
   // A light normal theme must still produce a dark, readable anomaly panel.
   await page.locator('#theme-toggle').click();
   await page.locator('#designant-anomaly').click();
-  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).color),'rgb(255, 242, 220)');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).color),'rgb(248, 246, 252)');
   if(output)await page.screenshot({path:path.join(output,`anomaly-${mobile?'mobile':'desktop'}-light-theme.png`)});
   await page.locator('#designant-normal').click();await stopped();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const catalog=JSON.parse(await fs.readFile('dist/pages/pages-data/charts.json')).charts;
+  for(const [song,key] of Object.entries(SONG_THEMES)){
+   const rows=catalog.filter(c=>c.id.split(':')[0]===song);
+   for(const chart of rows){
+    // A mode=anomaly URL must not invent alternate data for a native skin.
+    await page.goto(base+'?chart='+encodeURIComponent(chart.id)+'&mode=anomaly');
+    await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+    assert.equal(await page.locator('#result').getAttribute('data-anomaly-theme'),key);
+    assert.equal(await page.locator('#result').getAttribute('data-preview-mode'),'normal');
+    assert(!await page.locator('#designant-panel').isVisible());
+    assert((await page.locator('#official').textContent()).includes('差值'));
+    assert((await page.locator('#official').textContent()).includes(Number(chart.official).toFixed(1)));
+    assert.equal(await page.locator('#anomaly-title').textContent(),ANOMALY_THEMES[key].title);
+    assert.equal(await page.locator('#result').getAttribute('data-anomaly-renderer'),'webgl');
+    const predicted=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
+    assert(Math.abs(Number(await page.locator('#estimate').textContent())-predicted.estimate)<.00051);
+    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Theme overflow: '+chart.id);
+   }
+   if(output){
+    await page.waitForTimeout(450);await page.locator('#result').scrollIntoViewIfNeeded();
+    await page.screenshot({path:path.join(output,`${key}-${mobile?'mobile':'desktop'}.png`)});
+   }
+   await page.emulateMedia({reducedMotion:'reduce'});await stopped();
+   assert(await page.locator('.anomaly-altar').isVisible());
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   report.push({theme:key,song,charts:rows.map(c=>c.id),mobile,officialComparison:true,passed:true});
+  }
   assert.deepEqual(errors,[]);
   report.push({mobile,lifecycle:true,heapBefore,heapAfter,errors});
   await context.close();

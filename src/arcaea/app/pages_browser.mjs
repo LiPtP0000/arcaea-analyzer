@@ -88,8 +88,8 @@ try{
   assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
   assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
   assert(!(await page.locator('#official').textContent()).includes('差值'));
-  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(255, 30, 66)');
-  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopWidth),'3px');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopColor),'rgb(168, 85, 247)');
+  assert.equal(await page.locator('#result').evaluate(e=>getComputedStyle(e).borderTopWidth),'2px');
   if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond')){
    await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
    await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-anomaly.png')});

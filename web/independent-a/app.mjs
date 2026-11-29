@@ -1,4 +1,4 @@
-import {createAnomalyEffects} from './anomaly-effects.mjs';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
 const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
@@ -54,7 +54,7 @@ function equation(text){const el=node('div',undefined,'equation');try{if(!global
 function cssVar(name,fallback=''){
  if(typeof getComputedStyle==='undefined')return fallback;
  const result=document.getElementById('result');
- return getComputedStyle(result?.classList.contains('designant-anomaly')?result:document.documentElement).getPropertyValue(name).trim()||fallback;
+ return getComputedStyle(result?.classList.contains('anomaly-skin')?result:document.documentElement).getPropertyValue(name).trim()||fallback;
 }
 function percentileFromKnots(raw,knots,percentiles){
  if(raw===null||raw===undefined||Number.isNaN(Number(raw))||!knots||knots.length!==percentiles.length)return null;
@@ -264,7 +264,7 @@ async function analysis(){
  }
 
  async function select(chart,payload,mode='normal'){
-  if(!payload)anomalyEffects.setActive(false);
+  if(!payload)anomalyEffects.setTheme(null);
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
   history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected));
@@ -274,6 +274,7 @@ async function analysis(){
    const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
    if(token!==sequence)return;
    previewEnvelope=rawResult;
+   if(!anomalyPresentation(chart.id,mode,Boolean(rawResult.previews)).canSwitch)mode='normal';
    const chosen=previewPoint(rawResult,mode);
    history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
    const enriched=enrichPoint(chosen,model);
@@ -487,10 +488,11 @@ function renderTerms(){
 
  function renderPoint(result,chart){
   point=result;$('empty').hidden=true;$('result').hidden=false;
-  const anomaly=result.previewMode==='anomaly',hasPreviews=Boolean(previewEnvelope?.previews);
+  const presentation=anomalyPresentation(chart.id,result.previewMode,Boolean(previewEnvelope?.previews));
+  const anomaly=presentation.modeAnomaly,hasPreviews=presentation.canSwitch;
   $('result').dataset.previewMode=result.previewMode||'normal';
   $('designant-panel').hidden=!hasPreviews;
-  anomalyEffects.setActive(anomaly);
+  anomalyEffects.setTheme(presentation.themeKey);
   $('designant-mode-title').textContent=anomaly?'异象预览':'普通预览';
   $('designant-mode-note').textContent=anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。';
   for(const mode of ['normal','anomaly'])$('designant-'+mode).setAttribute('aria-pressed',String((result.previewMode||'normal')===mode));
@@ -501,7 +503,7 @@ function renderTerms(){
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
   $('estimate').textContent=f(result.estimate,3);
-  if(anomaly||result.officialComparable===false)$('official').textContent='异象预览 · 不对齐官方定数';
+  if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
   else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);
    $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
