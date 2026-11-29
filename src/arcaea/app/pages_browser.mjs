@@ -87,18 +87,38 @@ try{
      await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
      await page.goto(base+'?chart=coastalhighway%3Afuture');
      await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
-     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').getAttribute('stroke'),'#475569','Light physical outline contrast');
+     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').evaluate(el=>getComputedStyle(el).stroke),'rgb(82, 101, 123)','Light physical outline contrast');
      await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'dual-profile-light.png')});
      await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
      await page.goto(base+'?chart='+encodeURIComponent(chart.id));
      await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
-     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').getAttribute('stroke'),'#d5dce8','Dark physical outline contrast');
+     assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').evaluate(el=>getComputedStyle(el).stroke),'rgb(186, 199, 216)','Dark physical outline contrast');
     }
    }
    await page.setViewportSize({width:1440,height:1000});
   }
-  assert.equal(await page.locator('#radar-legend').count(),0,'Radar caption should be removed');
-  assert(await page.locator('#attribute-radar text[font-weight="800"]').evaluateAll(nodes=>nodes.length===8&&nodes.every(el=>!el.textContent.includes('物理')&&el.textContent.includes('/'))),'Compact bold dual grades missing');
+  assert.equal(await page.locator('#radar-legend button').count(),3);
+  const physicalToggle=page.locator('[data-toggle-layer="physical"]');
+  await physicalToggle.click();
+  assert.equal(await physicalToggle.getAttribute('aria-pressed'),'false');
+  assert(!await page.locator('[data-layer-group="physical"]').isVisible());
+  await physicalToggle.click();
+  assert(await page.locator('[data-layer-group="physical"]').isVisible());
+  await rows.first().hover();
+  assert(await page.locator('.radar-axis[data-profile-axis="endurance"]').evaluate(el=>el.classList.contains('is-active')));
+  assert.equal(await page.locator('.radar-point.is-active').count(),2);
+  await page.locator('.radar-label[data-profile-axis="visual"] text').first().hover();
+  assert(await rows.last().evaluate(el=>el.classList.contains('is-active')));
+  await page.locator('.radar-label[data-profile-axis="visual"]').press('Escape');
+  for(const [i,row] of (await rows.all()).entries()){
+   const profile=expected.loadProfile[axes[i]];
+   assert.equal(await row.locator('.physical-marker').evaluate(el=>parseFloat(el.style.left)),profile.raw_feature_score*10);
+   assert((await row.locator('.physical-detail').textContent()).includes(profile.raw_feature_value.toFixed(4)));
+   if(profile.is_near_zero)assert((await row.textContent()).includes('当前区间未触发额外加分'));
+  }
+  assert((await rows.nth(6).textContent()).includes('原始节奏熵'));
+  assert((await rows.nth(6).textContent()).includes('(前 '));
+  assert(await page.locator('#attribute-radar text[font-weight="800"]').evaluateAll(nodes=>nodes.length===8&&nodes.every(el=>!el.textContent.includes('/')&&el.textContent.includes(' '))),'Compact bold dual grades missing');
   await page.locator('#profile-help').focus();
   assert((await page.locator('[role="tooltip"]').textContent()).includes('610训练参考库正贡献样本'));
   await page.locator('#profile-help').press('Escape');
