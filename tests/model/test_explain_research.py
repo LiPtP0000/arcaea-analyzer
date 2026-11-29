@@ -19,7 +19,7 @@ class ResearchExplanationTest(unittest.TestCase):
     def test_report_isolated_from_active_assets(self):
         active=json.loads((ROOT/'models/active.json').read_text())['modelVersion']
         protected=ROOT/'data/reference/model-explanations'/f'{active}.json'
-        before=protected.read_bytes()
+        before=protected.read_bytes() if protected.exists() else None
         with tempfile.TemporaryDirectory(dir=ROOT/'runtime') as folder:
             directory=Path(folder);bundle=model_bundle()
             bundle['modelVersion']='next-model'
@@ -32,4 +32,4 @@ class ResearchExplanationTest(unittest.TestCase):
             self.assertEqual(artifact['modelVersion'],'next-model');self.assertEqual(len(artifact['points']),1)
             self.assertEqual(artifact['formulas']['modelVersion'],'next-model')
             self.assertNotIn('sourceStamp',artifact);self.assertNotIn('predictorHash',artifact)
-        self.assertEqual(protected.read_bytes(),before)
+        self.assertEqual(protected.read_bytes() if protected.exists() else None,before)

@@ -16,7 +16,8 @@ CANDIDATE=ROOT/'runs/a-coordination-irregular-retrain/model.json'
 def data():
     rs=copy.deepcopy(development_rows(read(CONTRACT)))
     parent=read(CANDIDATE)
-    active=read(ROOT/'models/active.json')['modelVersion']
+    # A completed study reproduces its recorded parent, independent of later deployments.
+    active=parent['sourceModelVersion']
     old=read(ROOT/'models'/active/'model.json')
     snapshot=ROOT/read(ROOT/'models'/active/'deployment.json')['snapshot']
     ff={}; prior={}
