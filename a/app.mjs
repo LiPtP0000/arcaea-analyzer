@@ -1,6 +1,6 @@
-import {createAnomalyEffects} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795972578596186305';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795975887877369268';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795972578596186305'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795975887877369268'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -54,7 +54,7 @@ function equation(text){const el=node('div',undefined,'equation');try{if(!global
 function cssVar(name,fallback=''){
  if(typeof getComputedStyle==='undefined')return fallback;
  const result=document.getElementById('result');
- return getComputedStyle(result?.classList.contains('designant-anomaly')?result:document.documentElement).getPropertyValue(name).trim()||fallback;
+ return getComputedStyle(result?.classList.contains('anomaly-skin')?result:document.documentElement).getPropertyValue(name).trim()||fallback;
 }
 function percentileFromKnots(raw,knots,percentiles){
  if(raw===null||raw===undefined||Number.isNaN(Number(raw))||!knots||knots.length!==percentiles.length)return null;
@@ -264,7 +264,7 @@ async function analysis(){
  }
 
  async function select(chart,payload,mode='normal'){
-  if(!payload)anomalyEffects.setActive(false);
+  if(!payload)anomalyEffects.setTheme(null);
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
   history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected));
@@ -274,6 +274,7 @@ async function analysis(){
    const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
    if(token!==sequence)return;
    previewEnvelope=rawResult;
+   if(!anomalyPresentation(chart.id,mode,Boolean(rawResult.previews)).canSwitch)mode='normal';
    const chosen=previewPoint(rawResult,mode);
    history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
    const enriched=enrichPoint(chosen,model);
@@ -487,10 +488,11 @@ function renderTerms(){
 
  function renderPoint(result,chart){
   point=result;$('empty').hidden=true;$('result').hidden=false;
-  const anomaly=result.previewMode==='anomaly',hasPreviews=Boolean(previewEnvelope?.previews);
+  const presentation=anomalyPresentation(chart.id,result.previewMode,Boolean(previewEnvelope?.previews));
+  const anomaly=presentation.modeAnomaly,hasPreviews=presentation.canSwitch;
   $('result').dataset.previewMode=result.previewMode||'normal';
   $('designant-panel').hidden=!hasPreviews;
-  anomalyEffects.setActive(anomaly);
+  anomalyEffects.setTheme(presentation.themeKey);
   $('designant-mode-title').textContent=anomaly?'异象预览':'普通预览';
   $('designant-mode-note').textContent=anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。';
   for(const mode of ['normal','anomaly'])$('designant-'+mode).setAttribute('aria-pressed',String((result.previewMode||'normal')===mode));
@@ -501,7 +503,7 @@ function renderTerms(){
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
   $('estimate').textContent=f(result.estimate,3);
-  if(anomaly||result.officialComparable===false)$('official').textContent='异象预览 · 不对齐官方定数';
+  if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
   else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);
    $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
