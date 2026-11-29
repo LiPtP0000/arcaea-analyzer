@@ -122,6 +122,59 @@ class Snapshot:
         return result
 
 
+def selected_snapshot(*, index_aff=True):
+    """Extend frozen inputs using measured caches and the selected preprocessing.
+
+    The original development rows, model and radar reference distributions stay
+    untouched. Reproduce every development feature before accepting this cache.
+    No label, fitter or execution solver is used here.
+    """
+    import math
+    version = read(ROOT / 'models/active.json')['modelVersion']
+    selected = ROOT / 'models' / version
+    snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'],
+                        read(selected / 'model.json'), index_aff=False)
+    extra = read(ROOT / 'config/frontend-a.json').get('additionalInputs')
+    if extra:
+        if snapshot.model.get('p8dSpecification', {}).get('method') != 'p8d-synthesis/1':
+            raise ValueError('Additional raw input cache requires the selected preprocessing contract')
+        state = snapshot.model['preprocessing']
+        def transform(raw):
+            values = dict(raw)
+            values['burst_same_finger'] = math.sqrt(raw['burst_same_finger'])
+            values['bonus_instant'] = max(0., math.log1p(raw['bonus_event']) - math.log1p(
+                state['bonusComponentRawGates'][0])) / math.log1p(state['bonusComponentScales'][0])
+            return {key: values[key] for key in snapshot.model['features']}
+        development = read(ROOT / extra['developmentRaw'])
+        for cid, row in snapshot.rows.items():
+            if transform(development[cid]) != row['features']:
+                raise ValueError('Measured cache does not reproduce selected frozen features: ' + cid)
+        directory = ROOT / extra['contractSnapshot']
+        contract = {r['id']: r for r in read(directory / 'contract.json')['rows']}
+        if not snapshot.rows.keys() <= contract.keys():
+            raise ValueError('Full input contract is missing selected development charts')
+        from arcaea.model.independent import point_details
+        coordinate_model = read(directory / 'model.json')
+        coordinates = {r['id']: r.get('affIndependentDemandIndex',
+            point_details(r['features'], coordinate_model)['affIndependentDemandIndex'])
+            for r in read(directory / 'frozen-features.json.gz')['rows']}
+        if coordinates.keys() != contract.keys():
+            raise ValueError('Full input contract and AFF coordinates differ')
+        raw = read(ROOT / extra['additionalRaw'])[extra['rawKey']]
+        if set(raw) != contract.keys() - snapshot.rows.keys():
+            raise ValueError('Additional measured inputs do not cover the catalog exactly')
+        for cid, values in raw.items():
+            row = dict(contract[cid])
+            row['featureArtifact'] = str(directory / row['featureArtifact'])
+            snapshot.contract[cid] = row
+            snapshot.rows[cid] = dict(id=cid, features=transform(values),
+                                      affIndependentDemandIndex=coordinates[cid])
+    if index_aff:
+        for cid, row in snapshot.contract.items():
+            snapshot.aff_ids.setdefault(snapshot.aff_key((Path(row['input']) / 'chart.aff').read_text()), cid)
+    return snapshot
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 16
@@ -325,9 +378,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(port=8796, snapshot=None, upstream=None):
     child = None
     if snapshot is None:
-        version = read(ROOT / 'models/active.json')['modelVersion']
-        selected = ROOT / 'models' / version
-        snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'], read(selected / 'model.json'))
+        snapshot = selected_snapshot()
     else:
         snapshot = Snapshot(snapshot)
     server = None

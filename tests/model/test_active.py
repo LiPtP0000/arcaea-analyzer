@@ -1,0 +1,66 @@
+"""Selected model contracts; no release numbers or historical fit outputs."""
+import copy
+import json
+import math
+import unittest
+
+from arcaea.common.paths import ROOT
+from arcaea.app.independent_frontend import Snapshot
+from arcaea.model.independent import point_details
+
+
+class ActiveModelTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        version = json.loads((ROOT / 'models/active.json').read_text())['modelVersion']
+        cls.model = json.loads((ROOT / 'models' / version / 'model.json').read_text())
+
+    def test_selected_model_matches_independent_scalar_equations(self):
+        model = self.model
+        keys = model['features']
+        count = len(keys)
+        # Exercise zero, both sides of each knot, and the high-demand tail.
+        for factor in (0., .5, 1., 2., 8.):
+            values = {key: model['scale'][i] * factor for i, key in enumerate(keys)}
+            expected = model['parameters'][0]
+            for i, key in enumerate(keys):
+                z = math.log1p(values[key]) / math.log1p(model['scale'][i]) if model['observed'][i] else 0.
+                knot = model.get('knots', [1.] * count)[i]
+                hinge = max(0., z - knot)
+                method = model['method']
+                basis = min(z, knot) if method == 'spline' else z
+                if method == 'floored-spline':
+                    basis = min(z, knot) + model['upperSlopeFloor'] * hinge
+                expected += basis * model['parameters'][i + 1]
+                if method in ('spline', 'convex-spline', 'floored-spline'):
+                    expected += hinge * model['parameters'][count + i + 1]
+            if model['method'] == 'specialist':
+                expected += max(math.log1p(values[k]) / math.log1p(model['scale'][i])
+                                if model['observed'][i] else 0. for i, k in enumerate(keys)) * model['parameters'][-1]
+            point = Snapshot.predict_features(model, values)
+            self.assertAlmostEqual(point['estimate'], expected, places=10)
+            self.assertAlmostEqual(point['intercept'] + sum(point['axisContributions'].values()), expected, places=10)
+            self.assertEqual(len(point['radarRaw']), 8)
+            self.assertAlmostEqual(sum(point['groupedContributions'].values()), expected - point['intercept'], places=10)
+
+    def test_selected_model_monotone_per_feature_and_batch_independent(self):
+        from arcaea.model.independent import predict
+        model = self.model
+        base = dict(zip(model['features'], model['scale']))
+        baseline = point_details(base, model)['estimate']
+        for key in model['features']:
+            raised = dict(base, **{key: base[key] * 2})
+            point = point_details(raised, model)
+            self.assertGreaterEqual(point['estimate'], baseline - 1e-12, key)
+            self.assertAlmostEqual(predict([base, raised], model)[1], point['estimate'], places=10)
+            with self.assertRaises(ValueError):
+                point_details(dict(base, **{key: -1.}), model)
+        # Frozen AFF coordinates belong to the input row, independently of weights.
+        snapshot = object.__new__(Snapshot)
+        snapshot.rows = {'fixture': dict(features=base, affIndependentDemandIndex=.731)}
+        snapshot.contract = {'fixture': dict(quality={})}
+        snapshot.estimate = Snapshot.predict_features
+        snapshot.model = copy.deepcopy(model)
+        self.assertEqual(snapshot.point('fixture')['affIndependentDemandIndex'], .731)
+        snapshot.model['parameters'] = [x * 2 for x in model['parameters']]
+        self.assertEqual(snapshot.point('fixture')['affIndependentDemandIndex'], .731)

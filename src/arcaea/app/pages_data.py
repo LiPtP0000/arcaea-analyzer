@@ -1,5 +1,5 @@
 """Export public presentation JSON from the selected frozen model, serially."""
-import json
+from arcaea.common import json_codec as json
 import gzip
 import re
 import shutil
@@ -28,17 +28,17 @@ def public_value(value):
 
 
 def export_data():
-    from arcaea.app.independent_frontend import Snapshot, read
+    from arcaea.app.independent_frontend import selected_snapshot, read
     version = read(ROOT / 'models/active.json')['modelVersion']
-    selected = ROOT / 'models' / version
-    snapshot = Snapshot(ROOT / read(selected / 'deployment.json')['snapshot'],
-                        read(selected / 'model.json'), index_aff=False)
+    snapshot = selected_snapshot(index_aff=False)
     command = read(ROOT / 'config/frontend-a.json')['legacyCommand']
     database = ROOT / command[command.index('--state') + 1] / 'analyzer.sqlite3'
     with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as db:
         db.row_factory = sqlite3.Row
         charts = []
         for row in db.execute('SELECT id, song_id, difficulty, title, official, metadata FROM charts WHERE deleted=0 ORDER BY id'):
+            if row['id'] not in snapshot.rows:
+                continue
             meta = json.loads(row['metadata'])
             available = row['id'] in snapshot.rows
             charts.append(dict(id=row['id'], key=row['id'], title=row['title'],

@@ -6,7 +6,7 @@
     "configure": "cmake -S . -B build/current -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/g++ -DARCAEA_ENABLE_LTO=OFF",
     "build": "./analyzer build",
     "start": "./analyzer serve",
-    "test": "./analyzer test --suite product && ./analyzer test --suite model",
+    "test": "./analyzer test --suite product && ./analyzer test --suite model && ./analyzer test --suite research",
     "features": "./analyzer demands extract",
     "execution": "./analyzer execution",
     "recompute": "./analyzer run",
@@ -20,6 +20,7 @@
     "build:pages": "./analyzer pages",
     "share": "./analyzer share",
     "check:pages": "npm run build:pages && node --single-threaded src/arcaea/app/pages_browser.mjs",
+    "check:pages-data": "src/arcaea/app/python.sh src/arcaea/app/pages_validate.py",
     "check:pages-publish": "node --single-threaded src/arcaea/app/pages_publish_test.mjs"
   }
 }

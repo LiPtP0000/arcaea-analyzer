@@ -1,5 +1,11 @@
 {
   "format": "independent-a-frontend/1",
+  "additionalInputs": {
+    "contractSnapshot": "runs/a-deployment-728-parta-v2",
+    "developmentRaw": "runs/p8e-release/development-raw-p8d.json",
+    "additionalRaw": "runs/p8e-release/confirm-raw.json",
+    "rawKey": "p8d"
+  },
   "upstream": "http://127.0.0.1:18796",
   "legacyCommand": [
     "./runs/a-frontend-deploy-20261126/legacy-backend",

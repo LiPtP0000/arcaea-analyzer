@@ -1,0 +1,93 @@
+"""Validate every public chart against selected weights and scalar equations."""
+import math
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from arcaea.app.independent_frontend import read, selected_snapshot
+from arcaea.app.pages_data import chart_file, public_value
+from arcaea.common.paths import ROOT
+
+SAMPLES = ('testify:beyond', 'designant:future', 'tempestissimo:beyond',
+           'extradimensional:eternal', 'sayonarahatsukoi:future',
+           'seclusion:future', 'blacklotus:future')
+
+
+def finite_tree(value):
+    if isinstance(value, float):
+        assert math.isfinite(value), 'Nonfinite JSON number'
+    elif isinstance(value, dict):
+        for item in value.values():
+            finite_tree(item)
+    elif isinstance(value, list):
+        for item in value:
+            finite_tree(item)
+
+
+def scalar(features, model):
+    """Independent scalar implementation; no matrix/design/point helper."""
+    result = model['parameters'][0]
+    count = len(model['features'])
+    for i, key in enumerate(model['features']):
+        value = features[key]
+        assert value is not None and math.isfinite(value) and value >= 0, key
+        z = math.log1p(value) / math.log1p(model['scale'][i]) if model['observed'][i] else 0.
+        knot = model['knots'][i]
+        hinge = max(0., z - knot)
+        assert model['method'] == 'floored-spline'
+        result += (min(z, knot) + model['upperSlopeFloor'] * hinge) * model['parameters'][i + 1]
+        result += hinge * model['parameters'][count + i + 1]
+    return result
+
+
+def validate(directory=ROOT / 'public/pages-data', expected_count=728):
+    snapshot = selected_snapshot(index_aff=False)
+    model = snapshot.model
+    assert read(directory / 'model.json') == public_value(model), 'Public model changed'
+    assert read(directory / 'formulas.json') == public_value(snapshot.formulas)
+    catalog = read(directory / 'charts.json')
+    ids = [row['id'] for row in catalog['charts']]
+    manifest = read(directory / 'manifest.json')
+    assert len(ids) == len(set(ids)) == expected_count
+    assert set(ids) == set(manifest['chartIds']) == snapshot.rows.keys()
+    assert len(manifest['chartIds']) == expected_count
+    assert catalog['total'] == catalog['supported'] == expected_count
+    assert catalog['modelVersion'] == manifest['modelVersion'] == model['modelVersion']
+    assert {p.name for p in (directory / 'predict').iterdir()} == {chart_file(cid) for cid in ids}
+    assert {p.name for p in (directory / 'explain').iterdir()} == {chart_file(cid) + '.gz' for cid in ids}
+    max_error = 0.
+    for row in catalog['charts']:
+        cid = row['id']
+        assert all(row[k] not in (None, '') for k in ('id', 'title', 'difficulty', 'level', 'official', 'qualityTier'))
+        assert row['available']
+        point = read(directory / 'predict' / chart_file(cid))
+        trace = read(directory / 'explain' / (chart_file(cid) + '.gz'))
+        finite_tree(point)
+        finite_tree(trace)
+        assert point == public_value(snapshot.point(cid)), cid
+        assert all(trace.get(key) == value for key, value in point.items()), cid
+        assert point['chartId'] == trace['chartId'] == cid
+        assert trace['allSegments'] and trace['segments'], cid
+        assert point['quality']['usable'] and not point['quality']['missingPlan'], cid
+        # Preserve undefined AFF coordinates and zero-slope marginal shares;
+        # neither is a missing prediction or permission to invent a number.
+        if point['affIndependentDemandIndex'] is not None:
+            assert math.isfinite(point['affIndependentDemandIndex']), cid
+        channels = point['groupedContributions']
+        assert len(channels) == 10, cid
+        error = abs(point['intercept'] + sum(channels.values()) - point['estimate'])
+        max_error = max(max_error, error)
+        assert error < 1e-6, cid
+        assert abs(scalar(point['features'], model) - point['estimate']) < 1e-6, cid
+        assert abs(trace['estimate'] - point['estimate']) < 1e-6, cid
+        assert abs(trace['accountedEstimate'] - point['estimate']) < 1e-6, cid
+        if cid in SAMPLES:
+            print(cid, f"{point['estimate']:.9f}", point['quality']['fingerStatus'], channels)
+    for file in directory.glob('*.json'):
+        finite_tree(read(file))
+    print(f"PASS: {model['modelVersion']}; {len(ids)} unique charts; no broken prediction/trace links; "
+          f"scalar inference and ten-channel ledger agree; max ledger error={max_error:.3g}")
+
+
+if __name__ == '__main__':
+    validate(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'public/pages-data')

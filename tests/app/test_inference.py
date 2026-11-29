@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from tests.model.test_ml import fixture,ROOT
+from tests.common.neural_support import fixture,ROOT
 from arcaea.model.encoding import FEATURE_VERSION,Normalizer,encode
 from arcaea.model.networks import AspectModel
 from arcaea.common.runtime import AXES,DEFINITION_VERSION,atomic_json,digest,initialize
@@ -21,7 +21,8 @@ import torch
 class InferenceTest(unittest.TestCase):
     def test_persistent_socket_and_manifest_dependencies(self):
         initialize()
-        with tempfile.TemporaryDirectory(dir=ROOT/'runtime',prefix='inference-test-') as folder:
+        # AF_UNIX has a short pathname limit; nested test workspaces must work too.
+        with tempfile.TemporaryDirectory(prefix='arcaea-infer-') as folder:
             state=Path(folder);candidate=state/'jobs/synthetic';candidate.mkdir(parents=True)
             artifact=state/'artifacts/synthetic.json';record=fixture();record['coreHash']='fixture-core'
             atomic_json(artifact,record);encoded=encode(record)

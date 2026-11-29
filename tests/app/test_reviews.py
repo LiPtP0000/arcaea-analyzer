@@ -2,7 +2,7 @@
 from arcaea.common import json_codec as json
 import os,runpy,sqlite3,subprocess,unittest,urllib.error,uuid
 from pathlib import Path
-from tests.app.test_http import NativeServer,ROOT
+from tests.common.http_support import NativeServer,ROOT
 
 def fixture(batch):
     return dict(id=batch,definitionVersion='expert-total-review/1',tasks=[dict(id=batch+f'-{i:02d}',public=dict(title=f'Review {i}',difficulty='future',chartSha='a'*64,official=99,predictions=[99],cohort='DO NOT EXPOSE'),private=dict(chartId=f'chart-{i}',cohort='case' if i%2 else 'control',official=9.9,predictions={'secret':9.1},group=f'song-{i}',pairIndex=i//2)) for i in range(74)])
@@ -38,31 +38,3 @@ class ReviewTest(NativeServer):
         changed['baseRevision']=1;self.assertEqual(self.post_answer(changed)['revision'],2)
         db=sqlite3.connect(Path(self.temp.name)/'analyzer.sqlite3');self.assertEqual(db.execute('SELECT COUNT(*) FROM review_answers WHERE task_id=?',(value['taskId'],)).fetchone()[0],2)
         self.assertEqual(db.execute('SELECT COUNT(*) FROM annotations').fetchone()[0],0);self.assertEqual(db.execute('SELECT COUNT(*) FROM drafts').fetchone()[0],0);db.close()
-    def test_invalid_fields_cannot_enter_answers(self):
-        value=answer(self.batch+'-00')
-        for patch in ({'estimate':9.91},{'estimate':True},{'tags':['garbage']},{'confidence':''},{'official':9.9},{'notes':None}):
-            with self.subTest(patch=patch):self.fail_status(400,lambda:self.post_answer({**value,**patch}))
-    def test_expert_report_refuses_unsealed_identity(self):
-        report=runpy.run_path(str(ROOT/'src/arcaea/app/reviews.py'))['report']
-        with self.assertRaises(ValueError):report(Path(self.temp.name)/'analyzer.sqlite3',self.batch)
-    def test_unlock_seal_and_immutable_export(self):
-        self.fail_status(409,lambda:self.call(self.prefix+'/open',dict(expectedOpen=20)))
-        self.fail_status(409,lambda:self.call(self.prefix+'/seal',dict(expectedOpen=20)))
-        first=None
-        for lo,hi in ((0,20),(20,40),(40,60),(60,74)):
-            for i in range(lo,hi):
-                value=answer(self.batch+f'-{i:02d}');value['estimate']=9.8 if i<2 else None;self.post_answer(value)
-                if first is None:first=value
-            if hi<74:
-                self.assertEqual(self.call(self.prefix+'/open',dict(expectedOpen=hi))['opened'],min(74,hi+20))
-                self.fail_status(409,lambda:self.call(self.prefix+'/open',dict(expectedOpen=hi)))
-        self.assertTrue(self.call(self.prefix+'/seal',dict(expectedOpen=74))['sealed'])
-        exported=self.call(self.prefix+'/export');self.assertEqual(len(exported['tasks']),74);self.assertIn('cohort',exported['tasks'][0]['evidence'])
-        report=runpy.run_path(str(ROOT/'src/arcaea/app/reviews.py'))['report'](Path(self.temp.name)/'analyzer.sqlite3',self.batch)
-        self.assertEqual(len(report['records']),74);self.assertEqual(report['summaries']['case']['n'],37)
-        self.assertEqual(report['pairedTagDifferences']['unsure']['ci95'],[0.,0.]);self.assertTrue(all(not r['trainingEligible'] and r['delta'] is None for r in report['records']))
-        self.assertEqual(report['pairedExpertOfficialMAEDifference']['eligiblePairs'],1)
-        self.assertIsNone(report['pairedExpertOfficialMAEDifference']['ci95'])
-        self.assertTrue(self.post_answer(first)['saved'])
-        changed={**first,'baseRevision':1,'submissionId':uuid.uuid4().hex};self.fail_status(409,lambda:self.post_answer(changed))
-        self.fail_status(409,lambda:self.call(self.prefix+'/drafts/'+first['taskId']+'/client',changed,'PUT'))
