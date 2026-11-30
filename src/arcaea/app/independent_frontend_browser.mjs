@@ -19,20 +19,16 @@ try{
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
   const page=await browser.newPage({viewport});const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto(base+'/?chart='+encodeURIComponent(charts[0].id),{waitUntil:'domcontentloaded'});
-  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert(await page.locator('#model-version').textContent()===model.modelVersion,'Wrong selected model');
-  await page.locator('#show-zero').check();
-  await page.waitForFunction(n=>document.querySelectorAll('#terms tr').length===n,model.features.length);
-  assert(await page.locator('#terms tr').count()===model.features.length,'Feature contributions missing');
-  if(model.normalization==='log1-ratio')assert((await page.locator('#calc-subtitle').textContent()).includes('log₂(1+x/尺度)'),'Stale normalization explanation');
+  assert(await page.locator('#terms, #s-trend, #sort-by-contrib, #show-zero').count()===0,'Debug UI must be removed');
   const point=await fetch(base+'/api/a/predict?id='+encodeURIComponent(charts[0].id)).then(r=>r.json());
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-point.estimate)<.00051,'Wrong displayed prediction');
   assert(!await page.locator('#error').isVisible(),'Prediction error');
-  await page.locator('.segment').first().click();assert(await page.locator('#segment-detail').isVisible(),'Segment detail absent');
-  const rawDetail=await page.locator('#segment-detail details pre').count()?await page.locator('#segment-detail details pre').textContent():await page.locator('#segment-detail').textContent();
-  const detail=JSON.parse(rawDetail);assert(Array.isArray(detail.sources)&&Array.isArray(detail.contacts),'Source/hand trace missing');
-  const unknown=point.imputedPopulationAxes.length;
-  assert(await page.locator('#terms tr').filter({hasText:'训练总体期望'}).count()===unknown,'Missing hand features are misrepresented');
+  assert(await page.locator('.peak-card').count()===3,'Expected three peak windows');
+  await page.locator('.peak-card').first().click();assert(await page.locator('#segment-detail').isVisible(),'Segment detail absent');
+  assert(await page.locator('#segment-detail tbody tr').count()>0,'Hand evidence missing');
+  await page.locator('#segment-detail .evidence-close').click();
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Main page overflows');
   await page.screenshot({path:path.join(output,`a-${viewport.width}.png`)});
   const next=charts.find(c=>c.id!==charts[0].id);await page.locator('#search').fill(next.id);await page.waitForTimeout(180);await page.locator('.chart:visible').first().click();

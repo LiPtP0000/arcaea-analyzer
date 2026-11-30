@@ -45,7 +45,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
   };
   for(const id of ['designant:future','designant:beyond','lamentrain:future','lamentrain:beyond']){
    await page.goto(base+'?chart='+encodeURIComponent(id));
-   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
    await stopped();
    for(const removed of ['designant:past','designant:present']){
     assert.equal(await page.locator(`.chart[data-id="${removed}"]`).count(),0);
@@ -54,7 +54,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
    }
    await page.locator('#search').fill('');
    await page.locator('#designant-anomaly').click();
-   await page.waitForFunction(()=>document.getElementById('result').dataset.anomalyMotion==='running'&&document.getElementById('trace-status').textContent.includes('已对账'));
+   await page.waitForFunction(()=>document.getElementById('result').dataset.anomalyMotion==='running'&&document.getElementById('trace-status').textContent.includes('峰值位置'));
    await page.waitForTimeout(460);
    assert.equal(await page.locator('.anomaly-backdrop').count(),1);
    assert.equal(await page.locator('#result').getAttribute('data-anomaly-renderer'),'webgl','The primary shader path must run in Chromium');
@@ -82,14 +82,14 @@ export async function verifyAnomaly({browser,serve,base,output}){
   }
   // Repeated switches must return to zero live GL objects and zero frame handles.
   const cdp=await context.newCDPSession(page);
-  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账')&&document.getElementById('result').getAnimations({subtree:true}).length===0);
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置')&&document.getElementById('result').getAnimations({subtree:true}).length===0);
   await cdp.send('HeapProfiler.collectGarbage');const heapBefore=await cdp.send('Memory.getDOMCounters');
   for(let i=0;i<10;i++){
    await page.locator('#designant-anomaly').click();
    await page.waitForFunction(()=>Boolean(document.querySelector('.anomaly-backdrop')));
    await page.locator('#designant-normal').click();
   }
-  await stopped();await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账')&&document.getElementById('result').getAnimations({subtree:true}).length===0);
+  await stopped();await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置')&&document.getElementById('result').getAnimations({subtree:true}).length===0);
   await cdp.send('HeapProfiler.collectGarbage');const heapAfter=await cdp.send('Memory.getDOMCounters');
   assert(heapAfter.nodes<=heapBefore.nodes+40,`Retained DOM nodes: ${JSON.stringify({heapBefore,heapAfter})}`);
   assert(heapAfter.jsEventListeners<=heapBefore.jsEventListeners+4,'Event listeners accumulated across switches');
@@ -120,7 +120,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
    for(const chart of rows){
     // A mode=anomaly URL must not invent alternate data for a native skin.
     await page.goto(base+'?chart='+encodeURIComponent(chart.id)+'&mode=anomaly');
-    await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+    await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
     assert.equal(await page.locator('#result').getAttribute('data-anomaly-theme'),key);
     assert.equal(await page.locator('#result').getAttribute('data-preview-mode'),'normal');
     assert(!await page.locator('#designant-panel').isVisible());
@@ -153,7 +153,7 @@ export async function verifyAnomaly({browser,serve,base,output}){
   },fallback);
   const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'?chart=designant%3Afuture&mode=anomaly');
-  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert.equal(await page.locator('#result').getAttribute('data-anomaly-renderer'),fallback);
   if(output)await page.screenshot({path:path.join(output,`anomaly-${fallback}-fallback.png`)});
   await page.locator('#designant-normal').click();assert.equal(await page.evaluate(()=>__anomalyAudit.pending),0);

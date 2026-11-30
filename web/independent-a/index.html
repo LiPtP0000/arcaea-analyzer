@@ -130,14 +130,17 @@
             </div>
           </div>
 
-          <section class="panel">
+          <section id="timeline-panel" class="panel timeline-panel" hidden>
             <div class="section-head">
-              <h3>谱段贡献时间线与手序依据</h3>
-              <span id="trace-status" role="status">正在读取…</span>
+              <div>
+                <h3 id="timeline-title">谱段负荷时间线</h3>
+                <p id="timeline-subtitle" class="muted compact-note"></p>
+              </div>
+              <span id="trace-status" class="timeline-meta"></span>
             </div>
-            <div id="timeline" aria-label="谱段贡献时间线"></div>
-            <div id="segments" class="segments"></div>
-            <div id="segment-detail" hidden></div>
+            <div id="timeline" aria-label="谱段负荷时间线"></div>
+            <div id="peak-highlights" class="peak-highlights" aria-label="高压谱段"></div>
+            <dialog id="segment-detail" aria-labelledby="segment-detail-title"></dialog>
           </section>
 
           <section class="panel calc-panel">
@@ -146,51 +149,12 @@
                 <h3>预测定数是如何算出来的</h3>
                 <p id="calc-subtitle" class="muted compact-note">由基础起点与各项难度加分直接累加得到最终预测定数。</p>
               </div>
-              <div class="table-tools">
-                <label class="toggle-chip"><input id="sort-by-contrib" type="checkbox" checked>按加分排序</label>
-                <label class="toggle-chip"><input id="show-zero" type="checkbox">显示未加分维度</label>
-              </div>
             </div>
 
             <div id="calc-equation" class="calc-equation" aria-label="预测定数加法拆解"></div>
             <div id="calc-stack" class="calc-stack" aria-label="各项加分构成条"></div>
             <div id="calc-legend" class="calc-legend"></div>
 
-            <div class="table-wrap calc-table-wrap">
-              <table class="calc-table">
-                <thead>
-                  <tr>
-                    <th>维度</th>
-                    <th>输入与压缩刻度</th>
-                    <th>本项算式（分段线性）</th>
-                    <th>定数加分</th>
-                    <th>当前斜率 / 边际占比</th>
-                    <th>来源</th>
-                  </tr>
-                </thead>
-                <tbody id="terms"></tbody>
-              </table>
-            </div>
-            <p id="accounting" class="accounting"></p>
-            <p id="unused" class="muted compact-note"></p>
-          </section>
-
-          <section class="panel">
-            <div class="section-head">
-              <div>
-                <h3>各难度档位的斜率趋势（横轴：AFF 独立需求指数 S）</h3>
-                <p id="s-index" class="muted compact-note"></p>
-              </div>
-              <div class="trend-controls">
-                <select id="trend-axis" aria-label="查看维度"></select>
-                <select id="trend-metric" aria-label="纵轴指标">
-                  <option value="sensitivity">当前斜率（每增 1 刻度加分）</option>
-                  <option value="share">边际影响占比</option>
-                </select>
-              </div>
-            </div>
-            <div id="s-trend"></div>
-            <p id="trend-note" class="muted compact-note">正在读取分组趋势…</p>
           </section>
 
           <details class="scope-box">

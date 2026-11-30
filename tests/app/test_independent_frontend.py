@@ -66,6 +66,42 @@ class IndependentFrontendTransport(unittest.TestCase):
 
 class IndependentFrontendWithoutSockets(unittest.TestCase):
 
+    def test_timeline_uses_real_evidence_and_separated_windows(self):
+        import subprocess
+        from arcaea.common.paths import ROOT
+        program = """import assert from 'node:assert/strict';
+        import fs from 'node:fs';import {gunzipSync} from 'node:zlib';
+        import {buildLoadTimeline} from './web/independent-a/app.mjs';
+        assert.equal(buildLoadTimeline({allSegments:[]}),null);
+        for(const id of ['sayonarahatsukoi--future','acheron--future','namelesspassion--future','designant--future']){
+          const raw=JSON.parse(gunzipSync(fs.readFileSync('public/pages-data/explain/'+id+'.json.gz')));
+          const before=JSON.stringify(raw),data=buildLoadTimeline(raw);
+          assert.equal(JSON.stringify(raw),before,'Presentation mutated prediction payload');
+          assert.equal(data.allocated,false);assert.equal(data.peaks.length,3);
+          assert(data.bins.length>=60&&data.bins.length<=100);
+          const contacts=new Map(raw.allSegments.flatMap(s=>s.contacts).map(c=>[c.id,c]));
+          for(const bin of data.bins){
+            assert(Number.isFinite(bin.intensity)&&bin.intensity>=0&&bin.intensity<=1);
+            const starts=[...contacts.values()].filter(c=>c.startMs>=bin.startMs&&c.startMs<bin.endMs).length;
+            assert(Math.abs(bin.metrics.actions-starts*1000/(bin.endMs-bin.startMs))<1e-10);
+          }
+          for(const peak of data.peaks){
+            assert.equal(peak.endMs-peak.startMs,6000);
+            assert(peak.tags.length>0&&peak.tags.length<=2);
+            assert(peak.tags.every(t=>['触键密集','判定密集','持续占用','多指并行'].includes(t)));
+          }
+          const ordered=[...data.peaks].sort((a,b)=>a.startMs-b.startMs);
+          for(let i=1;i<ordered.length;i++)assert(ordered[i].startMs-ordered[i-1].endMs>=6000);
+          // Repeated contact records cannot inflate the displayed physical evidence.
+          const duplicated={...raw,allSegments:raw.allSegments.map(s=>({...s,contacts:[...s.contacts,...s.contacts]}))};
+          assert.deepEqual(buildLoadTimeline(duplicated).bins,data.bins);
+          const silent={allSegments:raw.allSegments.map(s=>({...s,contacts:[],judgments:[]}))};
+          assert(buildLoadTimeline(silent).bins.every(b=>b.intensity===0));
+          assert.equal(buildLoadTimeline(silent).peaks.length,0);
+        }
+        """
+        subprocess.run(['node','--single-threaded','--input-type=module','-e',program],cwd=ROOT,check=True,capture_output=True,timeout=30)
+
     def test_browser_filters_deeplinks_quality_and_debounce(self):
         import subprocess
         from arcaea.common.paths import ROOT

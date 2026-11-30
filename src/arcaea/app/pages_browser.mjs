@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
-import {multiEvidence,matchesChart} from '../../../web/independent-a/app.mjs';
+import {gunzipSync} from 'node:zlib';
+import {multiEvidence,matchesChart,buildLoadTimeline} from '../../../web/independent-a/app.mjs';
 import {verifyAnomaly} from './anomaly_browser.mjs';
 const root=process.cwd();
 const {chromium}=await import(pathToFileURL(path.join(root,'build/browser-tools/node_modules/playwright-core/index.mjs')));
@@ -19,7 +20,38 @@ const manifest=JSON.parse(await fs.readFile('dist/pages/pages-data/manifest.json
 assert.equal(charts.length,manifest.chartIds.length);
 assert.deepEqual(charts.map(c=>c.id).sort(),[...manifest.chartIds].sort());
 for(const chart of charts)assert(matchesChart(chart,{query:chart.id,coverage:'covered'}),'Unsearchable chart: '+chart.id);
-const samples=['testify:beyond','designant:future','tempestissimo:beyond','extradimensional:eternal','sayonarahatsukoi:future','seclusion:future','blacklotus:future','lamentrain:future','lamentrain:beyond'];
+const samples=['acheron:future','testify:beyond','designant:future','tempestissimo:beyond','extradimensional:eternal','sayonarahatsukoi:future','seclusion:future','blacklotus:future','lamentrain:future','lamentrain:beyond'];
+async function checkTimeline(page,id,viewport){
+ if(await page.locator('html').getAttribute('data-theme')!=='light')await page.locator('#theme-toggle').click();
+ const raw=JSON.parse(gunzipSync(await fs.readFile('dist/pages/pages-data/explain/'+id.replace(':','--')+'.json.gz')));
+ const data=buildLoadTimeline(raw.previews?.normal||raw);
+ assert.equal(await page.locator('.peak-card').count(),data.peaks.length);
+ assert.equal(await page.locator('#timeline svg path').evaluateAll(es=>es.some(e=>/NaN|Infinity/.test(e.getAttribute('d')))),false,'Invalid curve coordinates');
+ assert.equal(await page.locator('#timeline svg').evaluate(el=>Math.abs(el.getBoundingClientRect().width-el.viewBox.baseVal.width)<2),true,'Timeline did not resize');
+ const card=page.locator('.peak-card').first();await card.hover();
+ assert.equal(await card.evaluate(el=>el.classList.contains('is-active')),true);
+ assert.equal(await page.locator('#timeline rect[data-peak="1"]').getAttribute('opacity'),'.24');
+ assert(await page.locator('#timeline-tooltip').isVisible());
+ await card.click();assert(await page.locator('#segment-detail').isVisible());
+ assert((await page.locator('#segment-detail').textContent()).includes('个来源对象'));
+ assert.equal(await page.locator('#segment-detail pre, #segment-detail details').count(),0);
+ await page.locator('#segment-detail .evidence-close').click();
+ const graph=page.locator('#timeline svg');await graph.focus();await graph.press('Home');
+ assert((await page.locator('#timeline-tooltip').textContent()).includes(`触键频率 ${data.bins[0].metrics.actions.toFixed(1)} 次/秒`));
+ await graph.press('ArrowRight');await graph.press('Enter');assert(await page.locator('#segment-detail').isVisible());
+ await page.locator('#segment-detail').press('Escape');assert(!await page.locator('#segment-detail').isVisible());
+ // Pointer movement in a peak band must activate the matching summary card.
+ await graph.scrollIntoViewIfNeeded();const box=await graph.boundingBox();
+ const peak=data.peaks[0],px=18+(box.width-36)*(peak.time-data.startMs)/(data.endMs-data.startMs);
+ await graph.hover({position:{x:px,y:180}});
+ assert.equal(await card.evaluate(el=>el.classList.contains('is-active')),true);
+ assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Timeline causes page overflow');
+ if(process.env.ARCAEA_SCREENSHOT_DIR){
+  await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+  await page.locator('#timeline-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`timeline-${id.replace(':','-')}-${viewport}.png`)});
+ }
+ await graph.press('Escape');
+}
 let medalChart;
 for(const chart of charts){
  const point=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
@@ -28,6 +60,7 @@ for(const chart of charts){
 const browser=await chromium.launch({executablePath:executable,headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--renderer-process-limit=1','--num-raster-threads=1','--enable-unsafe-swiftshader']});
 try{
  const context=await browser.newContext({viewport:{width:1440,height:1000}});
+ await context.addInitScript(()=>{if(!localStorage.getItem('arcaea-a-theme'))localStorage.setItem('arcaea-a-theme','light');});
  const errors=[];let apiCalls=0;const reads=[];
  const serve=async route=>{
   const url=new URL(route.request().url());
@@ -42,10 +75,10 @@ try{
  };
  await context.route('**/*',serve);
  if(!process.env.ARCAEA_PROFILE_ONLY)await verifyAnomaly({browser,serve,base,output:process.env.ARCAEA_SCREENSHOT_DIR});
- const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+ const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
  for(const chart of [charts[0],...(medalChart?[medalChart]:[]),...samples.map(id=>{const chart=charts.find(c=>c.id===id);assert(chart,id);return chart;}),charts.at(-1)]){
   await page.goto(base+'?chart='+encodeURIComponent(chart.id));
-  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert(!await page.locator('#error').isVisible(),'Prediction failed');
   assert.deepEqual((await page.locator('.chart').evaluateAll(nodes=>nodes.map(n=>n.dataset.id))).sort(),charts.map(c=>c.id).sort());
   assert.equal(await page.locator('.chart:disabled').count(),0);
@@ -53,7 +86,7 @@ try{
   const selected=page.locator('.chart[data-id="'+chart.id+'"]');
   await selected.waitFor({state:'visible'});
   await selected.click();
-  await page.waitForFunction(id=>document.getElementById('chart-meta').textContent===id&&document.getElementById('trace-status').textContent.includes('已对账'),chart.id);
+  await page.waitForFunction(id=>document.getElementById('chart-meta').textContent===id&&document.getElementById('trace-status').textContent.includes('峰值位置'),chart.id);
   await page.locator('#search').fill('');
   assert.equal(await page.locator('.share-panel').count(),0);
   assert(new URL(page.url()).pathname==='/arcaea-analyzer/','Deep link escaped project subpath');
@@ -84,14 +117,15 @@ try{
     assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Dual profile overflows');
     await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`dual-profile-${width}.png`)});
     if(width===1440){
-     await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
+     if(await page.locator('html').getAttribute('data-theme')!=='light')await page.locator('#theme-toggle').click();
+     await page.waitForTimeout(120);
      await page.goto(base+'?chart=coastalhighway%3Afuture');
-     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
      assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').evaluate(el=>getComputedStyle(el).stroke),'rgb(82, 101, 123)','Light physical outline contrast');
      await page.locator('.profile-panel').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'dual-profile-light.png')});
      await page.locator('#theme-toggle').click();await page.waitForTimeout(120);
      await page.goto(base+'?chart='+encodeURIComponent(chart.id));
-     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+     await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
      assert.equal(await page.locator('#attribute-radar [data-layer="physical"]').evaluate(el=>getComputedStyle(el).stroke),'rgb(186, 199, 216)','Dark physical outline contrast');
     }
    }
@@ -120,12 +154,12 @@ try{
   assert((await rows.nth(6).textContent()).includes('(前 '));
   assert(await page.locator('#attribute-radar text[font-weight="800"]').evaluateAll(nodes=>nodes.length===8&&nodes.every(el=>!el.textContent.includes('/')&&el.textContent.includes(' '))),'Compact bold dual grades missing');
   await page.locator('#profile-help').focus();
-  assert((await page.locator('[role="tooltip"]').textContent()).includes('610训练参考库正贡献样本'));
+  assert((await page.locator('.profile-tooltip').textContent()).includes('610训练参考库正贡献样本'));
   await page.locator('#profile-help').press('Escape');
   const rhythmRow=rows.nth(6);
   await rhythmRow.focus();
-  assert((await page.locator('[role="tooltip"]').textContent()).includes(expected.loadProfile.rhythm.raw_feature_value.toFixed(4)),'Raw physical value missing from tooltip: '+JSON.stringify({id:chart.id,expected:expected.loadProfile.rhythm.raw_feature_value.toFixed(4),actual:await page.locator('[role="tooltip"]').textContent()}));
-  if(chart.id==='tempestissimo:beyond'&&process.env.ARCAEA_SCREENSHOT_DIR)await page.locator('[role="tooltip"]').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'rhythm-tooltip.png')});
+  assert((await page.locator('.profile-tooltip').textContent()).includes(expected.loadProfile.rhythm.raw_feature_value.toFixed(4)),'Raw physical value missing from tooltip: '+JSON.stringify({id:chart.id,expected:expected.loadProfile.rhythm.raw_feature_value.toFixed(4),actual:await page.locator('.profile-tooltip').textContent()}));
+  if(chart.id==='tempestissimo:beyond'&&process.env.ARCAEA_SCREENSHOT_DIR)await page.locator('.profile-tooltip').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,'rhythm-tooltip.png')});
   await rhythmRow.press('Escape');await rhythmRow.evaluate(el=>el.blur());
   const tiny=await page.locator('body *').evaluateAll(nodes=>nodes.filter(el=>!el.closest('svg')&&el.getClientRects().length&&[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&parseFloat(getComputedStyle(el).fontSize)<12).map(el=>({tag:el.tagName,text:el.textContent.slice(0,40),size:getComputedStyle(el).fontSize})));
   assert.deepEqual(tiny,[],'Visible text below 12px');
@@ -133,10 +167,10 @@ try{
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.estimate)<0.00051);
-  if(model.normalization==='log1-ratio')assert((await page.locator('#calc-subtitle').textContent()).includes('log₂(1+x/尺度)'),'Stale normalization explanation');
+  assert.equal(await page.locator('#terms, #s-trend, #sort-by-contrib, #show-zero').count(),0,'Debug UI must be removed');
   assert((await page.locator('#json-link').getAttribute('href')).includes('/pages-data/predict/'));
   assert((await page.locator('#trace-link').getAttribute('href')).endsWith('.json.gz'));
-  await page.locator('.segment').first().click();assert(await page.locator('#segment-detail').isVisible());
+  await checkTimeline(page,chart.id,1440);
  }
  assert(!await page.locator('#aff-link').isVisible());assert(!await page.locator('#legacy-link').isVisible());
  for(const [song,difficulty] of [['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
@@ -144,10 +178,10 @@ try{
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+id.replace(':','--')+'.json'));
   assert(expected.previews?.normal&&expected.previews?.anomaly,'Both measured previews are required');
   await page.goto(base+'?chart='+encodeURIComponent(id));
-  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('已对账'));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert(await page.locator('#designant-panel').isVisible());
   await page.locator('#designant-anomaly').click();
-  await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&document.getElementById('trace-status').textContent.includes('已对账'));
+  await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.anomaly.estimate)<.00051);
   assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
   assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
@@ -172,6 +206,15 @@ try{
  await page.locator('#search').fill('');
  await page.setViewportSize({width:390,height:844});
  assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Mobile overflow');
+ for(const id of ['sayonarahatsukoi:future','acheron:future','designant:future']){
+  await page.goto(base+'?chart='+encodeURIComponent(id));
+  await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
+  await checkTimeline(page,id,390);
+  assert.equal(await page.locator('.peak-highlights').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),1);
+ }
+ await context.route('**/pages-data/explain/sayonarahatsukoi--future.json.gz',route=>route.fulfill({status:200,contentType:'application/json',body:'{}'}));
+ await Promise.all([page.waitForResponse(response=>response.url().endsWith('sayonarahatsukoi--future.json.gz')),page.goto(base+'?chart=sayonarahatsukoi%3Afuture')]);
+ assert(!await page.locator('#timeline-panel').isVisible(),'Missing evidence must omit the timeline');
  await page.goto(base+'formulas.html');
  await page.waitForFunction(()=>document.getElementById('formula-page').dataset.ready==='true');
  assert(await page.locator('.katex').count()>0);
