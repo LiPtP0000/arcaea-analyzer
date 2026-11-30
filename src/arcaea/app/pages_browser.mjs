@@ -6,6 +6,7 @@ import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {multiEvidence,matchesChart,buildLoadTimeline} from '../../../web/independent-a/app.mjs';
+import {CHART_PREVIEW_COLUMN_MS} from '../../../web/independent-a/chart-preview.mjs';
 import {verifyAnomaly} from './anomaly_browser.mjs';
 const root=process.cwd();
 const {chromium}=await import(pathToFileURL(path.join(root,'build/browser-tools/node_modules/playwright-core/index.mjs')));
@@ -72,21 +73,22 @@ async function checkChartPreview(page, viewport) {
  });
  const overviewMs=Math.round(performance.now()-overviewStart);
  const columns=panel.locator('.preview-column');
- assert.equal(await columns.count(),18);
+ assert.equal(await columns.count(),Math.ceil((expected.endMs-expected.startMs)/CHART_PREVIEW_COLUMN_MS));
  const inkWidth=await columns.first().locator('canvas').evaluate(canvas=>{
   const {width,height}=canvas;
   const pixels=canvas.getContext('2d').getImageData(0,0,width,height).data;
   let min=width,max=-1;
   for(let i=0;i<pixels.length;i+=4){
-   const tap=pixels[i]===240&&pixels[i+1]===220&&pixels[i+2]===255;
-   const sky=pixels[i]===171&&pixels[i+1]===203&&pixels[i+2]===250;
+   const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+   const tap=r>=130&&r>g+8&&b>r+15;
+   const sky=r>=60&&g>r+32&&b>g+8;
    if(tap||sky){const x=(i/4)%width;min=Math.min(min,x);max=Math.max(max,x);}
   }
   return (max-min)/width;
  });
  assert(inkWidth>.30,'Distant decorative traces compressed the playable lanes');
  const zoomStart=performance.now();
- await columns.nth(Math.floor((thumb.t0-expected.startMs)/10000)).click();
+ await columns.nth(Math.floor((thumb.t0-expected.startMs)/CHART_PREVIEW_COLUMN_MS)).click();
  await page.waitForFunction(()=>{
   const canvas=document.querySelector('.preview-zoom canvas');
   return canvas?.clientHeight>0&&canvas.height===Math.round(canvas.clientHeight*Math.min(2,devicePixelRatio));
@@ -94,6 +96,47 @@ async function checkChartPreview(page, viewport) {
  const zoomMs=Math.round(performance.now()-zoomStart);
  await panel.locator('select').selectOption(thumb.id);
  assert.match(await panel.locator('.preview-note').textContent(),/拇指.*(?:按下|接触)/);
+ const plot=panel.locator('.preview-zoom canvas');
+ assert.equal(await plot.getAttribute('data-highlighted-note'),thumb.id);
+ const seek=async seconds=>{
+  await panel.getByRole('spinbutton',{name:'跳到（秒）'}).fill(String(seconds));
+  await panel.getByRole('button',{name:'定位',exact:true}).click();
+ };
+ await seek(0);
+ const pair=expected.notes.filter(n=>n.kind==='sky' && n.t0===2274);
+ assert.equal(pair.length,2);
+ const {width,height}=await plot.boundingBox();
+ // Arcana Eden uses six lanes with horizontal bounds of −1 and 2.
+ const position=note=>({x:39+(width-97)*(note.x+1)/3,
+                        y:height-18-(height-34)*note.t0/CHART_PREVIEW_COLUMN_MS});
+ await plot.hover({position:position(pair[0])});
+ assert.equal(await plot.getAttribute('data-highlighted-note'),pair[0].id);
+ await plot.click({position:position(pair[0])});
+ assert.equal(await panel.locator('select').inputValue(),pair[0].id);
+ await plot.hover({position:position(pair[1])});
+ assert.equal(await plot.getAttribute('data-highlighted-note'),pair[1].id);
+ await panel.getByRole('button',{name:'返回全谱'}).hover();
+ assert.equal(await plot.getAttribute('data-highlighted-note'),pair[0].id);
+ await page.evaluate(()=>{
+  const proto=CanvasRenderingContext2D.prototype,fillText=proto.fillText;
+  window.previewBpmLabels=[];
+  window.restorePreviewFillText=()=>{proto.fillText=fillText;};
+  proto.fillText=function(text,...args){
+   if(text.endsWith(' BPM')) window.previewBpmLabels.push([text,args[1]]);
+   return fillText.call(this,text,...args);
+  };
+ });
+ await seek(31);
+ const bpm=await page.evaluate(()=>{
+  window.restorePreviewFillText();
+  return [...new Map(window.previewBpmLabels.map(entry=>[entry.join('/'),entry[0]])).values()];
+ });
+ assert.deepEqual(bpm,['30.14 BPM','211 BPM'],'BPM labels must skip repeated timing');
+ if(process.env.ARCAEA_SCREENSHOT_DIR){
+  await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+  await seek(24);
+  await panel.locator('.preview-zoom').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`chart-preview-detail-${viewport}.png`)});
+ }
  await panel.getByRole('button',{name:'返回全谱'}).click();
  assert(await columns.first().isVisible());
  await page.locator('.peak-card').first().click();
