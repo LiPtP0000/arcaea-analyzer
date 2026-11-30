@@ -1,9 +1,18 @@
-const COLUMN_MS = 10000;
+export const CHART_PREVIEW_COLUMN_MS = 6000;
 const COLORS = {
-  track: '#171b2c', lane: '#211f36', grid: '#666b86', time: '#b3bbd6',
-  tap: '#f0dcff', sky: '#abcbfa', trace: '#858da770', unknown: '#c1c6d2',
-  L: '#ffbf77', R: '#82e7dc', arcs: ['#58a9fc', '#ed7bac', '#a6dc99'],
+  field: '#111725', lane: ['#192135', '#1c2539'], grid: '#475472',
+  bar: '#6c7e9a70', beat: '#6c7e9a2b', time: '#adbad1',
+  outline: '#0d1422', trace: '#9eacc65c', focus: '#fff1c6',
+  tap: {edge:'#f4e8ff', face:'#c5a7ed', shade:'#8765b5'},
+  sky: {edge:'#d9f8ff', face:'#80d6ef', shade:'#3c819c'},
+  arcs: ['#59b1f7', '#f577a0', '#a6dc99'],
 };
+const HANDS = {
+  L: {ink:'#ffe4ba', fill:'#392b23', edge:'#f2b878'},
+  R: {ink:'#d2fff7', fill:'#173932', edge:'#6dddc6'},
+  '?': {ink:'#f0f3fb', fill:'#303949', edge:'#a9b7ce'},
+};
+const LAYERS = ['hold', 'tap', 'trace', 'arc', 'sky'];
 const FINGERS = {index:'食指', thumb:'拇指', middle:'中指', ring:'无名指'};
 const SHORT_FINGERS = {thumb:'拇', middle:'中', ring:'无名'};
 const KINDS = {tap:'Tap', hold:'Hold', sky:'ArcTap', arc:'Arc', trace:'Trace'};
@@ -68,19 +77,9 @@ function trackBounds(notes) {
   return [low, high];
 }
 
-function colorFor(note) {
-  if (note.displayOnly) return COLORS.trace;
-  if (note.kind === 'arc') return COLORS.arcs[note.arc.color] || '#d8b4fe';
-  return note.kind === 'sky' ? COLORS.sky : COLORS.tap;
-}
-
 function evidence(note, contacts) {
   const rows = note.presses || note.runs || [];
   return rows.map(row => ({...row, ...contacts[row.contact]}));
-}
-
-function handColor(finger) {
-  return COLORS[finger?.[0]] || COLORS.unknown;
 }
 
 function fingerName(finger) {
@@ -101,161 +100,410 @@ function transition(before, after) {
   return before.finger[0]===after.finger[0] ? '同手换指' : '换手';
 }
 
-function draw(canvas, {data, notes, bounds, mainTiming, start, end, detail, selected}) {
-  const width = canvas.clientWidth, height = canvas.clientHeight;
-  if (!width || !height) return null;
-  const density = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.round(width * density);
-  canvas.height = Math.round(height * density);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(density, density);
-  const left = detail ? 49 : 7, right = width - (detail ? 13 : 7);
-  const top = 9, bottom = height - 9;
+function chartGeometry(data) {
+  const group = data.timing.some(t => t.group === 0) ? 0 : data.timing[0]?.group;
+  const timing = [...new Map(data.timing.filter(t => t.group === group).map(t => [t.timeMs,t])).values()];
+  const initial = timing.findLast(t => t.timeMs <= data.startMs);
+  const changes = timing.filter((t,i) => t.timeMs>data.startMs && (i===0 || timing[i-1].bpm!==t.bpm));
+  if (initial) changes.unshift({...initial,timeMs:data.startMs});
+  const starts = new Map(), ends = new Map();
+  for (const note of data.notes) {
+    if (note.kind !== 'arc') continue;
+    const key = time => [note.group,note.arc.color,time,...pointAt(note,time).map(v => v.toFixed(4))].join('/');
+    const start=key(note.t0), end=key(note.t1);
+    if (!starts.has(start)) starts.set(start,[]);
+    starts.get(start).push(note);
+    ends.set(end,ends.has(end) ? null : note);
+  }
+  // A continuous, unbranched Arc gets one visible head. A witnessed controller
+  // change can still get its own badge at the junction.
+  const before = new Map(), after = new Map();
+  for (const [key,notes] of starts) {
+    const previous=ends.get(key);
+    if (previous && notes.length===1 && previous!==notes[0]) {
+      before.set(notes[0].id,previous.id);
+      after.set(previous.id,notes[0].id);
+    }
+  }
+  return {bounds:trackBounds(data.notes),timing,changes,before,after};
+}
+
+function makeLayout(width, height, detail, bounds, start, end) {
+  const left = detail ? 39 : 6, right = width - (detail ? 58 : 6);
+  const top = detail ? 16 : 11, bottom = height - (detail ? 18 : 13);
   const [low, high] = bounds;
   const x = position => left + (right - left) * (position - low) / (high - low);
   const y = time => bottom - (bottom - top) * (time - start) / (end - start);
-  const timeAt = pixel => start + (end - start) * (bottom - pixel) / (bottom - top);
-  const laneWidth = x(.5) - x(0);
-  const line = (x0,y0,x1,y1,color,weight=1) => {
-    ctx.strokeStyle=color; ctx.lineWidth=weight;
-    ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
-  };
-  ctx.fillStyle = COLORS.track;
-  ctx.fillRect(0, 0, width, height);
-  for (let lane=-.5; lane < 1.5; lane+=.5) {
-    ctx.fillStyle = COLORS.lane;
-    ctx.fillRect(x(lane), top, laneWidth, bottom-top);
-    line(x(lane),top,x(lane),bottom, lane===.5 ? '#8389a484' : '#666b8640');
-  }
-  line(x(1.5),top,x(1.5),bottom,'#666b8640');
-  for (const lateral of [-1, 2]) {
-    if (lateral >= low && lateral <= high) line(x(lateral),top,x(lateral),bottom,'#666b8640');
-  }
-  ctx.font = '10px system-ui';
-  for (let i=0; i<mainTiming.length; i++) {
-    const {timeMs, bpm, beats} = mainTiming[i];
-    const limit = Math.min(end,mainTiming[i+1]?.timeMs ?? end);
-    if (limit < start || limit < timeMs || bpm === 0 || beats <= 0) continue;
-    const barMs = 60000 * beats / Math.abs(bpm);
-    if (!Number.isFinite(barMs) || barMs <= 0) continue;
-    const every = Math.max(1,Math.ceil((detail ? 13 : 9)* (end-start) / (bottom-top) / barMs));
-    const interval = barMs * every;
-    for (let t=timeMs+Math.max(0,Math.ceil((start-timeMs)/interval))*interval; t<limit; t+=interval)
-      line(left,y(t),right,y(t),'#8a93b137');
-  }
-  if (detail) {
-    const step = [125,250,500,1000,2000,5000,10000,20000].find(ms => (end-start)/ms <= 11) || 30000;
-    let latestTimingY = Infinity;
-    for (let t=Math.ceil(start/step)*step; t<=end; t+=step) {
-      ctx.fillStyle=COLORS.time; ctx.fillText(clock(t,step<1000 ? 2 : 0),4,y(t)+3);
-      line(left-5,y(t),left,y(t),COLORS.grid);
-    }
-    for (const t of mainTiming.filter(t => t.timeMs>=start && t.timeMs<end)) {
-      if (latestTimingY-y(t.timeMs)<13) continue;
-      latestTimingY=y(t.timeMs);
-      const label=t.bpm>0 ? `${t.bpm} BPM` : t.bpm===0 ? '停速' : `${t.bpm} BPM · 反向`;
-      const labelWidth=ctx.measureText(label).width;
-      ctx.fillStyle=COLORS.track;
-      ctx.fillRect(right-labelWidth-7, y(t.timeMs)-11, labelWidth+7, 13);
-      ctx.fillStyle=COLORS.time; ctx.fillText(label,right-labelWidth-3,y(t.timeMs));
-    }
-  }
-
-  const stroke = (note, from, to, color, weight, offset=0) => {
-    const a = Math.max(start, from), b = Math.min(end, to);
-    if (a>b) return;
-    const count = note.arc ? clamp(Math.ceil(Math.abs(y(b)-y(a))/4),2,96) : 1;
-    ctx.strokeStyle=color; ctx.lineWidth=weight; ctx.lineCap='round';
-    ctx.beginPath();
-    for (let i=0;i<=count;i++) {
-      const t=a+(b-a)*i/count, px=x(pointAt(note,t)[0])+offset;
-      if (i===0) ctx.moveTo(px,y(t));
-      else ctx.lineTo(px,y(t));
-    }
-    ctx.stroke();
-  };
-  const labels=[];
-  const layers = {trace:0,hold:1,arc:2,tap:3,sky:4};
-  ctx.save();
-  ctx.beginPath(); ctx.rect(left,top-2,right-left,bottom-top+4); ctx.clip();
-  for (const note of notes.slice().sort((a,b)=>layers[a.kind]-layers[b.kind])) {
-    const [position] = pointAt(note,note.t0);
-    const at=x(position), py=y(note.t0), color=colorFor(note);
-    const options=evidence(note,data.contacts);
-    const unresolved=!note.displayOnly && (note.ambiguous || !options.length || options.some(c=>!c.finger) || note.hits<note.expected);
-    const glyphWidth=laneWidth*(note.kind==='sky' ? .72*(note.width || 1) : .82);
-    const active=note.id===selected;
-    if (note.t0===note.t1) {
-      const shortHeight=detail ? (note.kind==='sky' ? 7 : 8) : 3;
-      ctx.fillStyle=color; ctx.strokeStyle=color; ctx.lineWidth=1;
-      if (note.displayOnly) ctx.strokeRect(at-glyphWidth/2,py-shortHeight/2,glyphWidth,shortHeight);
-      else ctx.fillRect(at-glyphWidth/2,py-shortHeight/2,glyphWidth,shortHeight);
-      if (options.length || unresolved) {
-        const finger=options.length===1 && !note.ambiguous ? options[0].finger : null;
-        const edge=at+(finger?.[0]==='L' ? -1 : 1)*glyphWidth/2;
-        line(edge,py-shortHeight/2-1,edge,py+shortHeight/2+1,handColor(finger),detail?3:2);
-        labels.push({x:edge,y:py-4,finger});
-      }
-      if (active) {
-        ctx.strokeStyle='#ffffff';ctx.lineWidth=1;
-        ctx.strokeRect(at-glyphWidth/2-3,py-shortHeight/2-3,glyphWidth+6,shortHeight+6);
-      }
-    } else {
-      const weight=note.kind==='hold' ? Math.max(3,laneWidth*.58) : note.kind==='arc' ? (detail?4:2.3) : 1;
-      if (active) stroke(note,note.t0,note.t1,'white',weight+4);
-      stroke(note,note.t0,note.t1,color,weight);
-      for (const run of options) {
-        const sign=run.finger?.[0]==='L' ? -1 : 1;
-        const from=Math.max(note.t0,run.startMs,options.length>1?run.firstMs:note.t0);
-        const to=Math.min(note.t1,run.endMs,options.length>1?run.lastMs:note.t1);
-        const marker=clamp((run.firstMs+run.lastMs)/2,note.t0,note.t1);
-        const offset=sign*(weight/2+2);
-        if (to>from) stroke(note,from,to,handColor(run.finger),detail?2:1.45,offset);
-        if (marker>=start && marker<=end) {
-          const px=x(pointAt(note,marker)[0])+offset;
-          line(px,y(marker)-1,px,y(marker)+1,handColor(run.finger),2);
-          labels.push({x:px,y:y(marker),finger:run.finger});
-        }
-      }
-      if (unresolved) {
-        ctx.setLineDash([2,3]);
-        stroke(note,note.t0,note.t1,COLORS.unknown,1.1,weight/2+2);
-        ctx.setLineDash([]);
-        const t=Math.max(start,note.t0);
-        labels.push({x:x(pointAt(note,t)[0])+weight/2+3,y:y(t)-3,finger:null});
-      }
-    }
-  }
-  ctx.restore();
-  ctx.font=`bold ${detail ? 11 : 9}px system-ui`;
-  const occupied=[];
-  const labelPriority = label => label.finger && !label.finger.endsWith('.index') ? 2 : label.finger ? 0 : 1;
-  for (const mark of labels.sort((a,b)=>labelPriority(b)-labelPriority(a))) {
-    const text=fingerTag(mark.finger), w=ctx.measureText(text).width+5;
-    const px=clamp(mark.x+(mark.finger?.[0]==='L' ? -w-2 : 2),1,width-w-1);
-    let py=clamp(mark.y,top+1,bottom-11);
-    const conflicts = y => occupied.some(b=>px<b.x+b.w && px+w>b.x && Math.abs(y-b.y)<12);
-    if (conflicts(py)) {
-      if (labelPriority(mark)<2) continue;
-      py=[py-12,py+12,py-24,py+24].find(y=>y>=top && y<=bottom-11 && !conflicts(y)) ?? py;
-    }
-    occupied.push({x:px,y:py,w});
-    ctx.fillStyle='#111424ed';ctx.fillRect(px,py,w,11);
-    ctx.fillStyle=handColor(mark.finger);ctx.fillText(text,px+2,py+9);
-  }
-  return {x,y,timeAt,laneWidth};
+  return {width,height,left,right,top,bottom,x,y,start,end,detail,laneWidth:x(.5)-x(0)};
 }
 
-function nearestNote(notes, layout, px, py) {
-  if (!layout) return null;
-  const time=layout.timeAt(py);
-  let best=null, distance=17;
-  for (const note of notes) {
-    const t=clamp(time,note.t0,note.t1);
-    const dx=Math.abs(px-layout.x(pointAt(note,t)[0]));
-    const halfWidth=['tap','hold','sky'].includes(note.kind) ? layout.laneWidth*.35*(note.width||1) : 0;
-    const score=Math.hypot(Math.max(0,dx-halfWidth),py-layout.y(t))+(note.displayOnly ? 5 : 0);
-    if (score<distance) {best=note;distance=score;}
+function line(ctx, x0, y0, x1, y1, color, weight=1) {
+  ctx.beginPath();
+  ctx.moveTo(x0,y0); ctx.lineTo(x1,y1);
+  ctx.lineWidth=weight; ctx.strokeStyle=color; ctx.stroke();
+}
+
+function paintTrack(ctx, layout, geometry) {
+  const {width,height,left,right,top,bottom,x,y,start,end,detail,laneWidth}=layout;
+  const [low,high]=geometry.bounds;
+  ctx.fillStyle=COLORS.field;
+  ctx.fillRect(0,0,width,height);
+  const firstLane=Math.max(-1, .5*Math.ceil(low/.5));
+  for (let lane=firstLane; lane<Math.min(2,high); lane+=.5) {
+    ctx.fillStyle=COLORS.lane[Math.round((lane+1)*2)%2];
+    ctx.fillRect(x(lane),top,Math.min(laneWidth,right-x(lane)),bottom-top);
+    line(ctx,x(lane),top,x(lane),bottom,lane===.5 ? '#63718f' : '#46527490');
+  }
+  const lastLane=Math.min(2,.5*Math.floor(high/.5));
+  line(ctx,x(lastLane),top,x(lastLane),bottom,COLORS.grid);
+  for (const [index,{timeMs,bpm,beats}] of geometry.timing.entries()) {
+    const limit=Math.min(end,geometry.timing[index+1]?.timeMs ?? end);
+    if (limit<=Math.max(start,timeMs) || bpm===0 || beats<=0) continue;
+    const beatMs=60000/Math.abs(bpm), pixels=(bottom-top)/(end-start);
+    for (const [period,color,spacing] of [[beatMs,COLORS.beat,8],[beatMs*beats,COLORS.bar,10]]) {
+      if (!Number.isFinite(period) || period<=0 || (color===COLORS.beat && period*pixels<spacing)) continue;
+      const interval=period*Math.max(1,Math.ceil(spacing/(period*pixels)));
+      if (!Number.isFinite(interval)) continue;
+      const first=timeMs+Math.max(0,Math.ceil((start-timeMs)/interval))*interval;
+      for (let t=first;t<limit;t+=interval) line(ctx,left,y(t),right,y(t),color);
+    }
+  }
+  if (!detail) return;
+  ctx.font='10px system-ui';
+  ctx.textBaseline='middle';
+  const step=[125,250,500,1000,2000,5000,10000,20000].find(ms => (end-start)/ms<=11) || 30000;
+  for (let t=Math.ceil(start/step)*step;t<=end;t+=step) {
+    ctx.fillStyle=COLORS.time;
+    ctx.fillText(clock(t,step<1000 ? 2 : 0),4,y(t));
+    line(ctx,left-4,y(t),left,y(t),COLORS.grid);
+  }
+  let lastLabelY=Infinity;
+  for (const {timeMs,bpm} of geometry.changes) {
+    if (timeMs<start || timeMs>end) continue;
+    const py=y(timeMs);
+    line(ctx,left,py,right+3,py,COLORS.bar);
+    if (lastLabelY-py<13) continue;
+    const label=bpm===0 ? '停速' : `${bpm} BPM`;
+    ctx.fillStyle=COLORS.time;
+    ctx.fillText(label,right+6,py,width-right-8);
+    lastLabelY=py;
+  }
+}
+
+function glyphsFor(notes, layout, geometry) {
+  const {x,y,start,end,laneWidth,detail}=layout;
+  const glyphs=notes.map(note => {
+    const {kind,t0,t1}=note;
+    const headVisible=t0>=start && t0<=end;
+    const cx=x(pointAt(note,t0)[0]), headY=y(t0);
+    if (kind==='tap' || kind==='sky') {
+      const w=laneWidth*(kind==='sky' ? .78*(note.width || 1) : .83);
+      const h=detail ? (kind==='sky' ? 15 : 14) : (kind==='sky' ? 7 : 6);
+      return {note,cx,headY,w,h,headVisible};
+    }
+    if (kind==='hold') {
+      return {note,cx,headY,w:laneWidth*.76,top:y(Math.min(end,t1)),bottom:y(Math.max(start,t0)),headVisible};
+    }
+    const from=Math.max(start,t0),to=Math.min(end,t1);
+    const count=clamp(Math.ceil(Math.abs(y(to)-y(from))/3),3,128);
+    const points=Array.from({length:count+1},(_,i)=>{
+      const t=from+(to-from)*i/count;
+      return [x(pointAt(note,t)[0]),y(t)];
+    });
+    const path=new Path2D();
+    path.moveTo(...points[0]);
+    for (const point of points.slice(1)) path.lineTo(...point);
+    return {note,cx,headY,headVisible,path,points,head:kind==='arc' && headVisible && !geometry.before.has(note.id)};
+  });
+  const faces=glyphs.filter(g => g.note.kind==='tap' || g.note.kind==='sky');
+  for (const [i,g] of faces.entries()) {
+    const maxGap=detail ? 16 : 8;
+    let gap=maxGap;
+    // Consecutive notes in the same visual column keep an air gap where the
+    // time scale permits it. Simultaneous notes preserve their authored time.
+    for (const direction of [-1,1]) {
+      for (let j=i+direction;j>=0 && j<faces.length;j+=direction) {
+        const neighbor=faces[j], dy=Math.abs(g.headY-neighbor.headY);
+        if (dy>=gap) break;
+        if (dy>0 && Math.abs(g.cx-neighbor.cx)<(g.w+neighbor.w)/2) gap=dy;
+      }
+    }
+    g.h=Math.min(g.h,Math.max(detail ? 5 : 3.5,gap-1.25));
+  }
+  return LAYERS.flatMap(kind => glyphs.filter(g => g.note.kind===kind));
+}
+
+function facePath(ctx,x,y,w,h,bevel=0) {
+  ctx.beginPath();
+  ctx.moveTo(x+bevel,y); ctx.lineTo(x+w-bevel,y); ctx.lineTo(x+w,y+bevel);
+  ctx.lineTo(x+w,y+h-bevel); ctx.lineTo(x+w-bevel,y+h); ctx.lineTo(x+bevel,y+h);
+  ctx.lineTo(x,y+h-bevel); ctx.lineTo(x,y+bevel); ctx.closePath();
+}
+
+function paintGlyph(ctx, g, layout, active=false) {
+  const {note,cx,headY,w,h}=g;
+  const {detail,end}=layout;
+  const {kind,displayOnly}=note;
+  ctx.lineJoin='round';
+  if (kind==='trace' || kind==='arc') {
+    ctx.lineCap='round';
+    const weight=kind==='trace' ? (detail ? 1.35 : 1.05) : (detail ? 5.65 : 3.6);
+    const color=kind==='trace' ? COLORS.trace : COLORS.arcs[note.arc.color] || '#d8b4fe';
+    if (kind==='arc' || active) {
+      ctx.lineWidth=weight+(active ? 4 : 2.5);
+      ctx.strokeStyle=active ? COLORS.focus : '#090f1dbe';
+      ctx.stroke(g.path);
+    }
+    ctx.lineWidth=weight;
+    ctx.strokeStyle=color;
+    ctx.stroke(g.path);
+    if (g.head) {
+      const r=detail ? 4.8 : 3.5;
+      facePath(ctx,cx-r,headY-r,r*2,r*2,r);
+      ctx.fillStyle=color; ctx.fill();
+      ctx.strokeStyle=active ? COLORS.focus : COLORS.outline;
+      ctx.lineWidth=active ? 1.8 : 1.1; ctx.stroke();
+    }
+    return;
+  }
+  ctx.save();
+  if (displayOnly) ctx.globalAlpha=.42;
+  const x=cx-w/2;
+  if (kind==='hold') {
+    const {top,bottom,headVisible}=g;
+    const cap=detail ? 7 : 4.5;
+    if (active) {
+      ctx.strokeStyle=COLORS.focus; ctx.lineWidth=1.5;
+      ctx.strokeRect(x-1,top-1,w+2,bottom-top+2);
+    }
+    ctx.fillStyle='#a78ad084';
+    ctx.fillRect(x,top,w,bottom-top);
+    line(ctx,x+.5,top,x+.5,bottom,'#d6b9fcae');
+    line(ctx,x+w-.5,top,x+w-.5,bottom,'#6c519ded');
+    if (note.t1<=end) line(ctx,x,top+.5,x+w,top+.5,'#d6b9fcac');
+    if (headVisible) {
+      ctx.fillStyle='#d7baf5'; ctx.fillRect(x,headY-cap/2,w,cap);
+      line(ctx,x,headY-cap/2+.5,x+w,headY-cap/2+.5,'#f4e6ff');
+    }
+  } else {
+    const skin=COLORS[kind], y=headY-h/2;
+    const bevel=kind==='sky' ? Math.min(3,h*.34,w*.16) : 0;
+    facePath(ctx,x,y,w,h,bevel);
+    const fill=ctx.createLinearGradient(0,y,0,y+h);
+    fill.addColorStop(0,skin.face); fill.addColorStop(1,skin.shade);
+    ctx.fillStyle=fill; ctx.fill();
+    ctx.lineWidth=active ? 1.8 : 1;
+    ctx.strokeStyle=active ? COLORS.focus : COLORS.outline; ctx.stroke();
+    line(ctx,x+Math.max(1,bevel),y+1,x+w-Math.max(1,bevel),y+1,skin.edge,.85);
+  }
+  ctx.restore();
+}
+
+function paintArcLayer(ctx, arcs, layout, geometry) {
+  const byId=new Map(arcs.map(g=>[g.note.id,g]));
+  for (const first of arcs) {
+    if (byId.has(geometry.before.get(first.note.id))) continue;
+    let next=byId.get(geometry.after.get(first.note.id));
+    if (!next) {
+      paintGlyph(ctx,first,layout);
+      continue;
+    }
+    // The outline follows the complete visual path. Stroking every AFF
+    // segment separately would leave dark caps at otherwise smooth joins.
+    const path=new Path2D(first.path);
+    while (next) {
+      for (const point of next.points.slice(1)) path.lineTo(...point);
+      next=byId.get(geometry.after.get(next.note.id));
+    }
+    paintGlyph(ctx,{...first,path},layout);
+  }
+}
+
+function badgeMarkers(glyphs, data, layout) {
+  const markers=[];
+  for (const g of glyphs) {
+    const {note,cx,headY}=g;
+    const {id,kind,t0,t1}=note;
+    if (note.displayOnly) continue;
+    const rows=evidence(note,data.contacts);
+    const uncertain=note.ambiguous || !rows.length || note.hits<note.expected;
+    const finger=uncertain || (note.presses && rows.some(row=>row.finger!==rows[0].finger)) ? null : rows[0].finger;
+    const visibleStart=Math.max(t0,layout.start);
+    const continuation=g.path && !g.head;
+    const marker={id,kind,finger,cx:g.headVisible ? cx : layout.x(pointAt(note,visibleStart)[0]),cy:layout.y(visibleStart),w:g.w||0,h:g.h||0};
+    // A continuation is still identifiable on hover, even where no head badge
+    // would improve the default rendering.
+    if (kind==='arc' && continuation && (note.incomingControl || finger===null))
+      markers.push(marker);
+    else if (g.headVisible && !continuation) markers.push(marker);
+    else markers.push({...marker,focusOnly:true});
+    if (kind!=='arc' || note.ambiguous) continue;
+    for (let i=1;i<rows.length;i++) {
+      if (rows[i].finger===rows[i-1].finger) continue;
+      const time=clamp(rows[i].firstMs,t0,t1);
+      if (time<layout.start || time>layout.end || time===visibleStart) continue;
+      markers.push({id,kind,finger:rows[i].finger,cx:layout.x(pointAt(note,time)[0]),cy:layout.y(time),w:0,h:0,change:true});
+    }
+  }
+  return markers;
+}
+
+function overlaps(a,b,padding=0) {
+  return a.x<b.x+b.w+padding && a.x+a.w+padding>b.x && a.y<b.y+b.h+padding && a.y+a.h+padding>b.y;
+}
+
+function chooseBadge(ctx, marker, layout, protectedFaces, occupied, active) {
+  const {finger,cx,cy,kind}=marker;
+  const hand=finger?.[0] || '?', style=HANDS[hand];
+  const extra=finger && !finger.endsWith('.index');
+  const tag=extra ? fingerTag(finger) : hand;
+  const maxWidth=kind==='hold' ? marker.w : Infinity;
+  const fontSize=layout.detail ? 10 : 8;
+  const font=size=>`700 ${size}px system-ui`;
+  ctx.font=font(fontSize);
+  const text=ctx.measureText(tag).width+6<=maxWidth ? tag : hand+'⁺';
+  const size=Math.min(fontSize,kind==='hold' ? Math.max(5,marker.w*.72) : fontSize);
+  ctx.font=font(size);
+  const w=Math.min(maxWidth,Math.max(11,ctx.measureText(text).width+6));
+  const h=layout.detail ? 14 : 11;
+  const at=(x,y,inline=false)=>({x,y,w,h,inline});
+  const center=cx-w/2, sideOffset=marker.w/2+3;
+  const above=cy-Math.max(5,marker.h/2)-h-3;
+  const below=cy+Math.max(5,marker.h/2)+3;
+  let positions;
+  if (kind==='hold') {
+    positions=[at(center,cy-h-5),at(center,cy+5),at(center,cy-h/2,true)];
+  } else {
+    const left=at(cx-sideOffset-w,cy-h/2), right=at(cx+sideOffset,cy-h/2);
+    const sides=hand==='L' ? [left,right] : [right,left];
+    positions=[at(center,above),...sides,at(center,below)];
+    if (kind!=='arc' && marker.h>=h && marker.w>=w+2) positions.unshift(at(center,cy-h/2,true));
+  }
+  const inBounds=p=>p.x>=1 && p.x+p.w<=layout.width-1 && p.y>=1 && p.y+p.h<=layout.height-1;
+  const clear=p=>!protectedFaces.some(f=>f.id!==marker.id && overlaps(p,f,1)) &&
+    !occupied.some(b=>overlaps(p,b,2));
+  let placed=positions.find(p=>inBounds(p) && clear(p));
+  if (!placed && active) placed=positions.find(inBounds);
+  return placed ? {...placed,marker,style,text,size} : null;
+}
+
+function packBadges(ctx, markers, layout, faces, active=null) {
+  const priority=({finger,change})=>finger && !finger.endsWith('.index') ? 0 : !finger ? 1 : change ? 3 : 2;
+  const candidates=markers.filter(m=>active ? m.id===active : !m.focusOnly);
+  const placed=[];
+  for (const marker of candidates.sort((a,b)=>priority(a)-priority(b))) {
+    const badge=chooseBadge(ctx,marker,layout,faces,placed,Boolean(active && placed.length===0));
+    if (badge) placed.push(badge);
+  }
+  return placed;
+}
+
+function paintBadge(ctx, badge, active=false) {
+  const {x,y,w,h,marker,style,text,size}=badge;
+  if (!badge.inline) {
+    const tx=clamp(marker.cx,x,x+w), ty=clamp(marker.cy,y,y+h);
+    line(ctx,marker.cx,marker.cy,tx,ty,'#111725cd',2);
+    line(ctx,marker.cx,marker.cy,tx,ty,style.edge,.75);
+  }
+  ctx.beginPath(); ctx.roundRect(x+.5,y+.5,w-1,h-1,3);
+  ctx.fillStyle=style.fill; ctx.fill();
+  ctx.strokeStyle=active ? COLORS.focus : style.edge;
+  ctx.lineWidth=active ? 1.35 : .7; ctx.stroke();
+  ctx.fillStyle=style.ink;
+  ctx.font=`700 ${size}px system-ui`;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText(text,x+w/2,y+h/2,w-2);
+  ctx.textAlign='start';
+}
+
+function clipTrack(ctx, {left,right,top,bottom}) {
+  ctx.beginPath(); ctx.rect(left,top-5,right-left,bottom-top+10); ctx.clip();
+}
+
+function prepareFrame(surface, data, geometry, width, height, density) {
+  const {canvas,detail,start,end}=surface;
+  const layout=makeLayout(width,height,detail,geometry.bounds,start,end);
+  const base=document.createElement('canvas');
+  canvas.width=base.width=Math.round(width*density);
+  canvas.height=base.height=Math.round(height*density);
+  const ctx=base.getContext('2d');
+  ctx.scale(density,density);
+  const glyphs=glyphsFor(surface.notes,layout,geometry);
+  paintTrack(ctx,layout,geometry);
+  ctx.save();
+  clipTrack(ctx,layout);
+  for (const kind of LAYERS) {
+    const layer=glyphs.filter(g=>g.note.kind===kind);
+    if (kind==='arc') paintArcLayer(ctx,layer,layout,geometry);
+    else for (const glyph of layer) paintGlyph(ctx,glyph,layout);
+  }
+  ctx.restore();
+  const faces=glyphs.filter(g=>g.headVisible && !g.note.displayOnly && (g.w || g.head)).map(g=>{
+    const w=g.w || 8,h=g.h || 8;
+    return {id:g.note.id,x:g.cx-w/2,y:g.headY-h/2,w,h};
+  });
+  const markers=badgeMarkers(glyphs,data,layout);
+  return {base,density,layout,glyphs,faces,markers,badges:packBadges(ctx,markers,layout,faces),active:undefined};
+}
+
+function draw(surface, data, geometry, active) {
+  const {canvas}=surface;
+  const width=canvas.clientWidth,height=canvas.clientHeight;
+  if (!width || !height) return;
+  const density=Math.min(2,window.devicePixelRatio || 1);
+  if (surface.frame?.layout.width!==width || surface.frame?.layout.height!==height || surface.frame?.density!==density)
+    surface.frame=prepareFrame(surface,data,geometry,width,height,density);
+  const frame=surface.frame;
+  if (frame.active===active) return;
+  frame.active=active;
+  const {base,layout,badges,glyphs,markers,faces}=frame;
+  const ctx=canvas.getContext('2d');
+  ctx.setTransform(density,0,0,density,0,0);
+  ctx.drawImage(base,0,0,width,height);
+  ctx.globalAlpha=active ? .28 : 1;
+  for (const badge of badges) if (badge.marker.id!==active) paintBadge(ctx,badge);
+  ctx.globalAlpha=1;
+  frame.activeBadges=[];
+  if (active) {
+    const glyph=glyphs.find(g=>g.note.id===active);
+    if (glyph) {
+      ctx.save(); clipTrack(ctx,layout); paintGlyph(ctx,glyph,layout,true); ctx.restore();
+      frame.activeBadges=packBadges(ctx,markers,layout,faces,active);
+      for (const badge of frame.activeBadges) paintBadge(ctx,badge,true);
+    }
+    canvas.dataset.highlightedNote=active;
+  } else delete canvas.dataset.highlightedNote;
+}
+
+function distanceToSegment(px,py,[x0,y0],[x1,y1]) {
+  const dx=x1-x0,dy=y1-y0;
+  const along=clamp(((px-x0)*dx+(py-y0)*dy)/(dx*dx+dy*dy || 1),0,1);
+  return Math.hypot(px-x0-along*dx,py-y0-along*dy);
+}
+
+function nearestNote(surface,event) {
+  const frame=surface?.frame;
+  if (!frame) return null;
+  const box=surface.canvas.getBoundingClientRect();
+  const px=event.clientX-box.left,py=event.clientY-box.top;
+  const badge=[...frame.activeBadges,...frame.badges].find(b=>px>=b.x && px<=b.x+b.w && py>=b.y && py<=b.y+b.h);
+  if (badge) return frame.glyphs.find(g=>g.note.id===badge.marker.id)?.note;
+  const {left,right,top,bottom}=frame.layout;
+  if (px<left || px>right || py<top-5 || py>bottom+5) return null;
+  let best=null,distance=frame.layout.detail ? 13 : 7;
+  for (let i=frame.glyphs.length-1;i>=0;i--) {
+    const g=frame.glyphs[i];
+    let score;
+    if (g.path) {
+      score=Infinity;
+      for (let j=1;j<g.points.length;j++)
+        score=Math.min(score,distanceToSegment(px,py,g.points[j-1],g.points[j]));
+    } else {
+      const top=g.top ?? g.headY-g.h/2,bottom=g.bottom ?? g.headY+g.h/2;
+      score=Math.hypot(Math.max(0,Math.abs(px-g.cx)-g.w/2),py-clamp(py,top,bottom));
+    }
+    if (g.note.displayOnly) score+=3;
+    if (score<distance) {best=g.note;distance=score;}
   }
   return best;
 }
@@ -312,6 +560,7 @@ export function createChartPreview(panel, request) {
   let selection=null, controller=null, pending=null, data=null, geometry=null, repaintQueued=false;
   let view=null, current=null, lastColumn=null, onScreen=false;
   const overviewColumns=[];
+  const dirty=new Set();
 
   const close=button('返回全谱',()=>{
     view=current=null;
@@ -331,17 +580,22 @@ export function createChartPreview(panel, request) {
     if (onScreen) load();
   },{rootMargin:'180px 0px'});
   lazy.observe(panel);
-  const resize=new ResizeObserver(schedule);
+  const resize=new ResizeObserver(()=>schedule());
   resize.observe(overview); resize.observe(canvas);
 
-  function schedule() {
-    if (!data || repaintQueued) return;
+  function schedule(surfaces=view ? [view] : overviewColumns) {
+    if (!data) return;
+    for (const surface of surfaces) dirty.add(surface);
+    if (repaintQueued) return;
     repaintQueued=true;
     queueMicrotask(()=>{
       repaintQueued=false;
       if (!data) return;
-      if (view) view.layout=draw(canvas,{data,...geometry,...view,detail:true,selected:current?.id});
-      else for (const col of overviewColumns) draw(col.canvas,{data,...geometry,...col});
+      for (const surface of dirty) {
+        const active=surface.hovered?.id ?? (surface===view ? current?.id : null);
+        draw(surface,data,geometry,active ?? null);
+      }
+      dirty.clear();
     });
   }
 
@@ -354,6 +608,7 @@ export function createChartPreview(panel, request) {
     overview.hidden=zoom.hidden=true;
     overview.replaceChildren();
     overviewColumns.length=0;
+    dirty.clear();
     status.replaceChildren(element('p','正在读取谱面预览…'));
     status.hidden=false;
     if (selection && onScreen) load();
@@ -372,8 +627,7 @@ export function createChartPreview(panel, request) {
         if (payload.format!=='arcaea-chart-preview/1'||payload.chartId!==target.chartId||payload.mode!==target.mode)
           throw Error('谱面预览数据与当前选择不一致');
         data=payload;
-        const group=data.timing.some(t=>t.group===0) ? 0 : data.timing[0]?.group;
-        geometry={bounds:trackBounds(data.notes),mainTiming:data.timing.filter(t=>t.group===group)};
+        geometry=chartGeometry(data);
         renderOverview();
         panel.dataset.ready=target.mode;
         const notice=!data.replayAvailable ? '已加载谱面，暂时没有冻结手序。' :
@@ -395,24 +649,33 @@ export function createChartPreview(panel, request) {
 
   function renderOverview() {
     overview.hidden=false;
-    for (let start=data.startMs;start<data.endMs;start+=COLUMN_MS) {
-      const end=start+COLUMN_MS, last=end>=data.endMs;
-      const column=button(undefined,()=>{lastColumn=column;open(start,Math.min(end,data.endMs),true);},'preview-column');
-      column.setAttribute('aria-label',`放大 ${clock(start)} 至 ${clock(Math.min(end,data.endMs))}`);
+    for (let start=data.startMs;start<data.endMs;start+=CHART_PREVIEW_COLUMN_MS) {
+      const end=start+CHART_PREVIEW_COLUMN_MS, last=end>=data.endMs;
       const plot=element('canvas');
+      const surface={start,end,canvas:plot,notes:data.notes.filter(n=>belongs(n,start,end,last))};
+      const column=button(undefined,event=>{
+        const picked=event.target===plot ? nearestNote(surface,event) : null;
+        setHover(surface,null);
+        lastColumn=column;
+        open(start,Math.min(end,data.endMs),true,picked);
+      },'preview-column');
+      column.setAttribute('aria-label',`放大 ${clock(start)} 至 ${clock(Math.min(end,data.endMs))}`);
       plot.setAttribute('aria-hidden','true');
+      plot.addEventListener('pointermove',event=>hover(surface,event));
+      plot.addEventListener('pointerleave',()=>setHover(surface,null));
       column.append(plot,element('span',clock(start),'preview-column-time'));
       overview.append(column);
-      overviewColumns.push({start,end,canvas:plot,notes:data.notes.filter(n=>belongs(n,start,end,last))});
+      overviewColumns.push(surface);
     }
     schedule();
   }
 
-  function open(from, to, focus=false) {
+  function open(from, to, focus=false, picked=current) {
     const length=data.endMs-data.startMs;
     const span=clamp(to-from,Math.min(600,length),Math.min(30000,length));
     const start=clamp(from,data.startMs,data.endMs-span), end=start+span;
-    view={start,end,notes:data.notes.filter(n=>belongs(n,start,end,end===data.endMs)),layout:null};
+    dirty.clear();
+    view={start,end,canvas,detail:true,notes:data.notes.filter(n=>belongs(n,start,end,end===data.endMs))};
     overview.hidden=true; zoom.hidden=false;
     interval.textContent=`${clock(start,2)} – ${clock(end,2)}`;
     seek.min=data.startMs / 1000; seek.max=data.endMs / 1000;
@@ -427,7 +690,7 @@ export function createChartPreview(panel, request) {
         notePicker.add(new Option(`${clock(note.t0,3)} · ${KINDS[note.kind]} · ${hands||'?'}`,note.id));
       }
     }
-    selectNote(view.notes.find(note=>note.id===current?.id));
+    selectNote(view.notes.find(note=>note.id===picked?.id));
     if (focus) {
       panel.scrollIntoView({block:'start'});
       close.focus({preventScroll:true});
@@ -445,10 +708,23 @@ export function createChartPreview(panel, request) {
   }
 
   function selectNote(note) {
+    view.hovered=null;
+    canvas.style.cursor='';
     current=note;
     notePicker.value=note?.id||'';
     detail.replaceChildren(note ? describe(note,data) : element('p','点谱上的音符，或从列表选择。','muted'));
-    schedule();
+    schedule([view]);
+  }
+
+  function setHover(surface,note) {
+    if (surface.hovered===note) return;
+    surface.hovered=note;
+    if (surface.detail) canvas.style.cursor=note ? 'pointer' : '';
+    schedule([surface]);
+  }
+
+  function hover(surface,event) {
+    if (surface && event.pointerType!=='touch') setHover(surface,nearestNote(surface,event));
   }
 
   zoom.querySelector('form').addEventListener('submit',event=>{
@@ -458,11 +734,10 @@ export function createChartPreview(panel, request) {
     open(from,from+view.end-view.start);
   });
   notePicker.addEventListener('change',()=>selectNote(view.notes.find(n=>n.id===notePicker.value)));
+  canvas.addEventListener('pointermove',event=>hover(view,event));
+  canvas.addEventListener('pointerleave',()=>{if (view) setHover(view,null);});
   canvas.addEventListener('click',event=>{
-    if (!view) return;
-    const box=canvas.getBoundingClientRect();
-    const note=nearestNote(view.notes,view.layout,event.clientX-box.left,event.clientY-box.top);
-    if (note) selectNote(note);
+    if (view) selectNote(nearestNote(view,event));
   });
   return {
     reset,
@@ -470,7 +745,7 @@ export function createChartPreview(panel, request) {
       const target=selection;
       panel.scrollIntoView({block:'start'});
       if (await load() && selection===target) {
-        const column=clamp(Math.floor((from-data.startMs)/COLUMN_MS),0,overviewColumns.length-1);
+        const column=clamp(Math.floor((from-data.startMs)/CHART_PREVIEW_COLUMN_MS),0,overviewColumns.length-1);
         lastColumn=overview.children[column];
         open(from,to,true);
       }
