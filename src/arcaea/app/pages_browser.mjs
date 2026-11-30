@@ -132,6 +132,21 @@ async function checkChartPreview(page, viewport) {
   return [...new Map(window.previewBpmLabels.map(entry=>[entry.join('/'),entry[0]])).values()];
  });
  assert.deepEqual(bpm,['30.14 BPM','211 BPM'],'BPM labels must skip repeated timing');
+ await page.evaluate(()=>{
+  const proto=CanvasRenderingContext2D.prototype,gradient=proto.createLinearGradient;
+  window.previewKeyHeights=[];
+  window.restorePreviewGradient=()=>{proto.createLinearGradient=gradient;};
+  proto.createLinearGradient=function(x0,y0,x1,y1){
+   if(x0===0 && x1===0) window.previewKeyHeights.push(Math.round((y1-y0)*100)/100);
+   return gradient.call(this,x0,y0,x1,y1);
+  };
+ });
+ await seek(60); // Includes isolated notes and consecutive sky notes 71 ms apart.
+ const keyHeights=await page.evaluate(()=>{
+  window.restorePreviewGradient();
+  return [...new Set(window.previewKeyHeights)].sort((a,b)=>a-b);
+ });
+ assert.deepEqual(keyHeights,[14,15],'Note dimensions must stay consistent across densities');
  if(process.env.ARCAEA_SCREENSHOT_DIR){
   await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
   await seek(24);
