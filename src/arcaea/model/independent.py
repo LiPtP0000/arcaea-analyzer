@@ -554,6 +554,12 @@ def point_details(features,bundle):
         selected=z==z.max();axis[selected]+=terms[-1]/selected.sum()
         slope[selected]+=beta[-1]/selected.sum()
     slope[~np.asarray(bundle['observed'],bool)]=0.
+    intercept=float(beta[0]);estimate=float(terms.sum())
+    if bundle.get('outerCalibration'):
+        energy=float(axis.sum())
+        estimate,intercept,derivative,multiplier=calibrated_energy(energy,bundle)
+        axis*=multiplier
+        slope*=derivative;low*=derivative;high*=derivative
     # z coordinates of population expectations are independent coordinates here.
     # No chain rule through the AFF expectation is included in partial d(c)/d(z).
     total=float(slope.sum());share=slope/total if total>0 else [None]*count
@@ -561,7 +567,7 @@ def point_details(features,bundle):
     s=float(np.mean(z[direct])) if direct and all(features.get(keys[i]) is not None for i in direct) else None
     observed=sum(float(axis[i]) for i,k in enumerate(keys) if features.get(k) is not None)
     imputed=sum(float(axis[i]) for i,k in enumerate(keys) if features.get(k) is None)
-    return dict(estimate=float(terms.sum()),intercept=float(beta[0]),axisContributions=dict(zip(keys,axis.tolist())),
+    return dict(estimate=estimate,intercept=intercept,axisContributions=dict(zip(keys,axis.tolist())),
         normalizedDemands=dict(zip(keys,z.tolist())),activeSlopes=dict(zip(keys,slope.tolist())),
         lowSlopes=dict(zip(keys,low.tolist())),upperSlopes=dict(zip(keys,high.tolist())),
         localSensitivity=dict(zip(keys,slope.tolist())),marginalShares=dict(zip(keys,list(share))),
@@ -615,7 +621,24 @@ def join_trace(local,plan,quality_tier):
     return local
 
 
-def predict(features,bundle):return design(matrix(features,bundle['features']),bundle)@np.asarray(bundle['parameters'])
+def calibrated_energy(energy,bundle):
+    """Frozen centered softplus calibration; radial allocation reconciles F(U)-F(0)."""
+    c=bundle['outerCalibration'];u1,u2,ref=c['anchors'];tau=c['tau']
+    lo,hi=c['gammaLo'],c['gammaHi']
+    def soft(x):return float(tau*np.logaddexp(0.,x/tau))
+    def sigmoid(x):return math.exp(-float(np.logaddexp(0.,-x)))
+    def curve(x):return bundle['parameters'][0]+x+lo*(soft(u1-x)-soft(u1-ref))+hi*(soft(x-u2)-soft(ref-u2))
+    intercept=curve(0.);estimate=curve(energy)
+    derivative=1-lo*sigmoid((u1-energy)/tau)+hi*sigmoid((energy-u2)/tau)
+    multiplier=(estimate-intercept)/energy if energy>1e-8 else 1-lo*sigmoid(u1/tau)+hi*sigmoid(-u2/tau)
+    return estimate,intercept,derivative,multiplier
+
+
+def predict(features,bundle):
+    result=design(matrix(features,bundle['features']),bundle)@np.asarray(bundle['parameters'])
+    if bundle.get('outerCalibration'):
+        result=np.asarray([calibrated_energy(float(x-bundle['parameters'][0]),bundle)[0] for x in result])
+    return result
 
 
 def metric(actual,predicted):

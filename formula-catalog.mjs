@@ -223,7 +223,10 @@ function eightLoadFormulas(bundle,template){
  const log1=bundle.normalization==='log1-ratio',physical=bundle.physicalSpecification??{};
  const fastCard=fastRepeatProfileCard(physical.solver,template.potentialPresentation.solver);
  if(!bundle.features.includes('occupation_two'))cards.find(c=>c.id==='density').note=template.potentialPresentation.density;
- const trainingEquation=log1
+ const outer=bundle.outerCalibration;
+ const trainingEquation=outer
+  ?aTex`L=\sum_i\omega_i\,2\delta^2(\sqrt{1+(e_i/\delta)^2}-1)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2+${n(bundle.regularizationSpecification.gammaRidge)}(\gamma_{lo}^2+\gamma_{hi}^2),\quad\delta=${n(bundle.p9Specification.delta)}`
+  :log1
   ?aTex`L=\sum_i\omega_i\ell_i(e_i)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2,\quad\ell_{comm}(e)=2\delta^2(\sqrt{1+(e/\delta)^2}-1),\quad\ell_{official}(e)=e^2,\quad\delta=${n(bundle.p9Specification.delta)}`
   :p8d
   ?aTex`L=\sum_i\omega_i\,2\delta^2\left(\sqrt{1+(e_i/\delta)^2}-1\right)+\frac{${n(bundle.ridge)}}{n}\|w\|^2+${n(bundle.regularizationSpecification.upperSlopePenalty)}s_{arc,H}^2,\quad\delta=${n(p8d.delta)}`
@@ -241,9 +244,15 @@ function eightLoadFormulas(bundle,template){
   cards.find(c=>c.id==='aim').equations=[aTex`x_{aim}=Tail_{actions}\left(\frac{\log_2(1+d_i/0.5)}{\max(0.035,\Delta t_{free,i})}\frac{r_i^3}{r_i^3+${n(physical.aimGateNps)}^3}\right)`];
   cards.find(c=>c.id==='aim').note=template.potentialPresentation.aim;
  }
- return {version:bundle.featureVersion,modelVersion:bundle.modelVersion,intercept:bundle.parameters[0],parameters,aspects:cards,
-  relation:[{id:'dual-load-presentation',title:'双轨负荷画像',equations:[],note:Object.values(template.dualLoadPresentation||{}).join(' ')},...(fastCard?[fastCard]:[]),{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[log1?aTex`z_k=\log_2(1+x_k/r_k)`:aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`c_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:spec.combination+(log1?' '+template.potentialPresentation.normalization:'')},
-   {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(log1?template.potentialPresentation.training:p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
+ if(physical.aimRelease){
+  const a=physical.aimRelease;
+  cards.find(c=>c.id==='aim').equations=[aTex`x_{aim}=Tail_{actions}\left(\frac{\log_2(1+d_i/${n(a.distanceReference)})}{\max(${n(a.minimumGapSeconds)},\Delta t_{free,i})}\right)`];
+  cards.find(c=>c.id==='aim').note=template.potentialPresentation.actualReleaseAim+` 按动作取上 ${n(a.tailFraction*100)}%；少于 ${n(a.minimumActions)} 次取均值；按下驻留 ${n(a.pressDwellMs)} ms。`;
+ }
+ const calibration=outer?[{id:'outer-calibration',title:'冻结的非线性校准与贡献对账',equations:[aTex`h(x)=\tau\log(1+e^{x/\tau}),\quad\tau=${n(outer.tau)}`,aTex`F(U)=b+U+\gamma_{lo}[h(u_1-U)-h(u_1-u_{ref})]+\gamma_{hi}[h(U-u_2)-h(u_{ref}-u_2)]`,aTex`(u_1,u_2,u_{ref})=(${outer.anchors.map(n).join(',')}),\quad(\gamma_{lo},\gamma_{hi})=(${n(outer.gammaLo)},${n(outer.gammaHi)})`,aTex`c_k=q_k\frac{F(U)-F(0)}{U},\quad U=\sum_kq_k,\quad m_k=F'(U)\frac{\partial q_k}{\partial z_k}`,aTex`\widehat c=F(0)+\sum_kc_k`],note:template.potentialPresentation.outerCalibration}]:[];
+ return {version:bundle.featureVersion,modelVersion:bundle.modelVersion,intercept:bundle.attributionIntercept??bundle.parameters[0],parameters,aspects:cards,
+  relation:[...calibration,{id:'dual-load-presentation',title:'双轨负荷画像',equations:[],note:Object.values(template.dualLoadPresentation||{}).join(' ')},...(fastCard?[fastCard]:[]),{id:'combination',title:'八维、综合密度和独立多指 Bonus',equations:[log1?aTex`z_k=\log_2(1+x_k/r_k)`:aTex`z_k=\ln(1+x_k)/\ln(1+r_k)`,aTex`${outer?'q':'c'}_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+`,outer?aTex`q_k=w_{k,0}\min(z_k,t_k)+(${n(alpha)}w_{k,0}+w_{k,1})[z_k-t_k]_+,\quad U=\sum_kq_k`:aTex`\widehat c=b+c_{density}+c_{bonus}+\sum_{G\in radar}c_G,\quad c_G=\sum_{k\in G}c_k`],note:(outer?template.potentialPresentation.outerCalibration:spec.combination)+(log1?' '+template.potentialPresentation.normalization:'')},
+   {id:'training',title:'固定候选的训练与开发评估',equations:[trainingEquation,aTex`\omega_{official}/${'\\omega_{community}'}=${n(bundle.auxiliaryWeight)}`],note:(outer?template.potentialPresentation.outerTraining:log1?template.potentialPresentation.training:p8d?template.p8dPresentation.training:spec.training)+' '+bundle.trainingScope},
    {id:'sensitivity',title:'独立 AFF 横轴与局部敏感度',equations:[aTex`m_k=\partial\widehat c/\partial z_k,\quad p_k=m_k/\sum_jm_j`],note:spec.sensitivity}],
   publicationEligible:false,reference:Object.fromEntries(bundle.features.map((key,i)=>[key,bundle.scale[i]]))};
 }

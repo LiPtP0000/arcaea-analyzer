@@ -11,7 +11,7 @@
     "--port",
     "18796"
   ],
-  "previewInputs": "runs/p10-v4-deliver/deployment-effects-clean/preview-inputs.json",
+  "previewInputs": "runs/p13-release-candidate/frontend/preview-inputs.json",
   "optionalInputCharts": [
     "designant:future",
     "designant:beyond",

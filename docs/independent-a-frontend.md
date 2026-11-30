@@ -14,12 +14,25 @@ deployment changes transport and display, not demand definitions or coefficients
 
 ## Input and coverage
 
-The deployed candidate includes 610 frozen development inputs. The library
-continues to list all 728 charts; 118 final-held-out charts have no new-candidate
-prediction in this deployment. Their original analysis remains available.
-Deployment does not extract held-out features, read held-out labels, train,
-evaluate new metrics, start B jobs, or replace frozen executions. The original
-optimization's final evaluation policy stays intact.
+The selected candidate is P13-R2-RouteB, fitted on the original 610 development
+charts. The snapshot includes all 728 frozen inputs and normal/anomaly previews
+for the four configured optional charts. The historical 118 charts were excluded
+from fitting and have already been opened; their audit is not new blind evidence.
+Deployment reuses measured physical inputs and Route B replay ledgers without
+training or execution search.
+
+`outerCalibration` stores the centered softplus anchors, temperature and two
+signed coefficients. Python and browser inference apply this curve after the
+nonnegative spline energy. Contributions allocate `F(U)-F(0)` proportionally to
+the spline terms, with `F(0)` as the displayed intercept; local sensitivities use
+the curve derivative. The AFF coordinate remains the separate frozen input
+coordinate. Reference contribution quantiles use only the 610 training inputs.
+The formula page reads the same selected parameters, actual-hit safe-release
+Aim definition and robust community/official training objective.
+
+The deployment snapshot is local under `runs/p13-release-candidate/frontend`;
+the selected model JSON and exported `public/pages-data/` are committed. Source
+clones can build Pages from the public snapshot without those local inputs.
 
 `POST /api/a/predict` accepts a `chartId`, an exact frozen `aff` upload (content
 IDs are lookup keys only), or an explicit `features` object. Unknown AFFs return

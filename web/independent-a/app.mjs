@@ -247,11 +247,23 @@ export function evaluateClient(features,model){
   if(missing){imputed.push(key);imputedSum+=contrib;}else observedSum+=contrib;
   if(direct.has(key)){if(missing)sComplete=false;else{sSum+=z;sCount++;}}
  }
+ let intercept=Number(model.parameters[0]||0);
+ if(model.outerCalibration){
+  const c=model.outerCalibration,[u1,u2,ref]=c.anchors,t=c.tau;
+  const soft=x=>t*(Math.max(x/t,0)+Math.log1p(Math.exp(-Math.abs(x/t))));
+  const sigmoid=x=>Math.exp(-(Math.max(-x,0)+Math.log1p(Math.exp(-Math.abs(x)))));
+  const curve=x=>Number(model.parameters[0])+x+c.gammaLo*(soft(u1-x)-soft(u1-ref))+c.gammaHi*(soft(x-u2)-soft(ref-u2));
+  const energy=observedSum+imputedSum;
+  intercept=curve(0);
+  const multiplier=energy>1e-8?(curve(energy)-intercept)/energy:1-c.gammaLo*sigmoid(u1/t)+c.gammaHi*sigmoid(-u2/t);
+  const derivative=1-c.gammaLo*sigmoid((u1-energy)/t)+c.gammaHi*sigmoid((energy-u2)/t);
+  for(const key of model.features){axisContributions[key]*=multiplier;localSensitivity[key]*=derivative;activeSlopes[key]*=derivative;}
+  observedSum*=multiplier;imputedSum*=multiplier;
+ }
  const totalM=Object.values(localSensitivity).reduce((a,b)=>a+b,0);
  const marginalShareDefined=totalM>0;
  const marginalShares={};
  for(const key of model.features)marginalShares[key]=marginalShareDefined?localSensitivity[key]/totalM:null;
- const intercept=Number(model.parameters[0]||0);
  return {
   intercept,estimate:intercept+observedSum+imputedSum,normalizedDemands,activeSlopes,axisContributions,localSensitivity,marginalShares,
   marginalShareDefined,affIndependentDemandIndex:null,

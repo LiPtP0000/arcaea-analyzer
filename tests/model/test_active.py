@@ -34,6 +34,16 @@ class ActiveModelTest(unittest.TestCase):
                 expected += basis * model['parameters'][i + 1]
                 if method in ('spline', 'convex-spline', 'floored-spline'):
                     expected += hinge * model['parameters'][count + i + 1]
+            if model.get('outerCalibration'):
+                c = model['outerCalibration']
+                u1, u2, ref = c['anchors']
+                tau = c['tau']
+                def soft(x):
+                    a = x / tau
+                    return tau * (max(a, 0.) + math.log1p(math.exp(-abs(a))))
+                energy = expected - model['parameters'][0]
+                expected += c['gammaLo'] * (soft(u1-energy)-soft(u1-ref))
+                expected += c['gammaHi'] * (soft(energy-u2)-soft(ref-u2))
             if model['method'] == 'specialist':
                 expected += max(math.log1p(values[k]) / math.log1p(model['scale'][i])
                                 if model['observed'][i] else 0. for i, k in enumerate(keys)) * model['parameters'][-1]
@@ -98,7 +108,8 @@ class ActiveModelTest(unittest.TestCase):
         import subprocess
         model = self.model
         samples = [{key: model['scale'][i] * factor for i, key in enumerate(model['features'])}
-                   for factor in (0., .5, 1., 2., 8.)]
+                   for factor in (0., 1e-12, .5, 1., 2., 8., 100.)]
+        samples.append(dict(samples[3], **{model['features'][0]: None}))
         program = """import {evaluateClient} from './web/independent-a/app.mjs';
         let input='';for await(const part of process.stdin)input+=part;
         const {model,samples}=JSON.parse(input);
@@ -117,3 +128,28 @@ class ActiveModelTest(unittest.TestCase):
                         self.assertIs(a, b)
                     else:
                         self.assertAlmostEqual(a, b, places=12, msg=field + ':' + key)
+
+    def test_calibrated_sensitivity_matches_finite_differences(self):
+        model = self.model
+        if not model.get('outerCalibration'):
+            return
+        for factor in (0., .2, 1., 4., 100.):
+            features = {k: model['scale'][i]*factor for i,k in enumerate(model['features'])}
+            point = point_details(features, model)
+            for i,key in enumerate(model['features']):
+                z = point['normalizedDemands'][key]
+                step = 1e-6
+                raised = dict(features, **{key:model['scale'][i]*math.expm1((z+step)*math.log(2.))})
+                slope = (point_details(raised, model)['estimate']-point['estimate'])/step
+                self.assertAlmostEqual(slope, point['localSensitivity'][key], delta=2e-5)
+        # Missing inputs keep population terms distinct while reconciling the total.
+        values = dict(zip(model['features'],model['scale']))
+        values[model['features'][0]] = None
+        point = point_details(values,model)
+        self.assertAlmostEqual(point['intercept']+point['observedDemandContributionSum']+
+                               point['imputedPopulationContributionSum'],point['estimate'],places=12)
+        zero = copy.deepcopy(model)
+        zero['parameters'][1:] = [0.]*(len(zero['parameters'])-1)
+        point = point_details(values,zero)
+        self.assertFalse(point['marginalShareDefined'])
+        self.assertTrue(all(v is None for v in point['marginalShares'].values()))

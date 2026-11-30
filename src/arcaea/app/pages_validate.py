@@ -30,6 +30,8 @@ def scalar(features, model):
     count = len(model['features'])
     for i, key in enumerate(model['features']):
         value = features[key]
+        if value is None:
+            value = model['median'][i]
         assert value is not None and math.isfinite(value) and value >= 0, key
         z = (math.log1p(value / model['scale'][i]) / math.log(2.) if model.get('normalization') == 'log1-ratio' else math.log1p(value) / math.log1p(model['scale'][i])) if model['observed'][i] else 0.
         knot = model['knots'][i]
@@ -37,6 +39,16 @@ def scalar(features, model):
         assert model['method'] == 'floored-spline'
         result += (min(z, knot) + model['upperSlopeFloor'] * hinge) * model['parameters'][i + 1]
         result += hinge * model['parameters'][count + i + 1]
+    if model.get('outerCalibration'):
+        calibration = model['outerCalibration']
+        u1, u2, ref = calibration['anchors']
+        tau = calibration['tau']
+        def soft(value):
+            x = value / tau
+            return tau * (max(x, 0.) + math.log1p(math.exp(-abs(x))))
+        energy = result - model['parameters'][0]
+        result += calibration['gammaLo'] * (soft(u1-energy)-soft(u1-ref))
+        result += calibration['gammaHi'] * (soft(energy-u2)-soft(ref-u2))
     return result
 
 
