@@ -605,7 +605,7 @@ def join_trace(local,plan,quality_tier):
     origin=plan.get('timeOriginMs',0);contacts=plan['contacts'];hits=plan['report'].get('judgmentHits',[])
     starts=sorted(enumerate(contacts),key=lambda pair:pair[1]['startMs'])
     ordered=sorted(enumerate(hits),key=lambda pair:pair[1]['timeMs']);times=[h['timeMs'] for _,h in ordered]
-    active={};expiry=[];cursor=0
+    active={};expiry=[];cursor=0;exported_paths=set()
     for e in sorted(local,key=lambda e:(e['startMs'],e['endMs'])):
         a,b=e['startMs']-origin,e['endMs']-origin
         # Sort by start so expired contacts never become relevant again; the
@@ -614,7 +614,15 @@ def join_trace(local,plan,quality_tier):
             i,c=starts[cursor];active[i]=c;heapq.heappush(expiry,(c['endMs'],i));cursor+=1
         while expiry and expiry[0][0]<=a:
             _,i=heapq.heappop(expiry);active.pop(i,None)
-        e['contacts']=[dict(id=c['id'],finger=c['finger'],startMs=c['startMs']+origin,endMs=c['endMs']+origin) for i,c in sorted(active.items()) if c['startMs']<b and c['endMs']>a]
+        e['contacts']=[]
+        for i,c in sorted(active.items()):
+            if not (c['startMs']<b and c['endMs']>a):continue
+            contact=dict(id=c['id'],finger=c['finger'],startMs=c['startMs']+origin,endMs=c['endMs']+origin)
+            # A full path is needed once per contact, not once per overlapping slice.
+            if c['id'] not in exported_paths:
+                contact['path']=[dict(timeMs=k['timeMs']+origin,point=k['point']) for k in c.get('path',[])]
+                exported_paths.add(c['id'])
+            e['contacts'].append(contact)
         relevant=ordered[bisect_left(times,a):bisect_left(times,b)]
         e['judgments']=[h['judgment'] for _,h in sorted(relevant)]
         e['traceReliability']=quality_tier

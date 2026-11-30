@@ -26,6 +26,8 @@ async function checkTimeline(page,id,viewport){
  const raw=JSON.parse(gunzipSync(await fs.readFile('dist/pages/pages-data/explain/'+id.replace(':','--')+'.json.gz')));
  const data=buildLoadTimeline(raw.previews?.normal||raw);
  assert.equal(await page.locator('.peak-card').count(),data.peaks.length);
+ assert.equal(await page.locator('#timeline path[data-channel]').count(),2);
+ assert(data.bins.some(b=>b.metrics.movement>0),'Missing movement evidence');
  assert.equal(await page.locator('#timeline svg path').evaluateAll(es=>es.some(e=>/NaN|Infinity/.test(e.getAttribute('d')))),false,'Invalid curve coordinates');
  assert.equal(await page.locator('#timeline svg').evaluate(el=>Math.abs(el.getBoundingClientRect().width-el.viewBox.baseVal.width)<2),true,'Timeline did not resize');
  const card=page.locator('.peak-card').first();await card.hover();

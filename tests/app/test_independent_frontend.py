@@ -66,13 +66,42 @@ class IndependentFrontendTransport(unittest.TestCase):
 
 class IndependentFrontendWithoutSockets(unittest.TestCase):
 
+    def test_trace_exports_path_once_with_chart_time_origin(self):
+        from arcaea.model.independent import join_trace
+        plan = dict(timeOriginMs=100, contacts=[dict(id='c', finger='L.index', startMs=0, endMs=1000,
+                    path=[dict(timeMs=0, point=[0, 0]), dict(timeMs=1000, point=[1, 0])])],
+                    report=dict(judgmentHits=[]))
+        local = [dict(startMs=100, endMs=600), dict(startMs=600, endMs=1100)]
+        join_trace(local, plan, 'replay-only')
+        self.assertEqual(local[0]['contacts'][0]['path'],
+                         [dict(timeMs=100, point=[0, 0]), dict(timeMs=1100, point=[1, 0])])
+        self.assertNotIn('path', local[1]['contacts'][0])
+        self.assertEqual(plan['contacts'][0]['path'][0]['timeMs'], 0)
+
+
     def test_timeline_uses_real_evidence_and_separated_windows(self):
         import subprocess
         from arcaea.common.paths import ROOT
         program = """import assert from 'node:assert/strict';
         import fs from 'node:fs';import {gunzipSync} from 'node:zlib';
-        import {buildLoadTimeline} from './web/independent-a/app.mjs';
+        import {buildLoadTimeline,handTravel} from './web/independent-a/app.mjs';
         assert.equal(buildLoadTimeline({allSegments:[]}),null);
+        const contact=(id,finger,a,b,p,q)=>({id,finger,startMs:a,endMs:b,path:[{timeMs:a,point:p},{timeMs:b,point:q}]});
+        const left=contact('l','L.index',0,1000,[0,0],[3,4]);
+        const right=contact('r','R.index',0,1000,[0,0],[0,2]);
+        const next=contact('n','L.index',2000,3000,[6,8],[6,8]);
+        const distance=cs=>handTravel(cs).reduce((v,m)=>v+m.distance,0);
+        assert.equal(distance([left,right,next]),12,'Both hands and released travel count');
+        assert.equal(distance([left,{...left,id:'extra',finger:'L.middle'}]),5,'Same-hand coincident fingers do not double travel');
+        const split={...left,path:[left.path[0],{timeMs:500,point:[1.5,2]},left.path[1]]};
+        assert.equal(distance([split]),distance([left]),'Collinear subdivision preserves distance');
+        const fixture={allSegments:[{startMs:0,endMs:4000,contacts:[left,right,next],judgments:[],totalContribution:999}]};
+        const measured=buildLoadTimeline(fixture);
+        assert.deepEqual(measured.bins.map(b=>b.intensity),buildLoadTimeline({...fixture,segmentContributionsAvailable:false}).bins.map(b=>b.intensity),'Allocation cannot change ranking');
+        for(const b of measured.bins)assert.equal(b.intensity,(b.relative.actions+b.relative.movement)/2);
+        assert(Math.abs(Math.max(...measured.bins.map(b=>b.relative.actions))-1)<1e-10);
+        assert(Math.abs(Math.max(...measured.bins.map(b=>b.relative.movement))-1)<1e-10);
+
         for(const id of ['sayonarahatsukoi--future','acheron--future','namelesspassion--future','designant--future']){
           const raw=JSON.parse(gunzipSync(fs.readFileSync('public/pages-data/explain/'+id+'.json.gz')));
           const before=JSON.stringify(raw),data=buildLoadTimeline(raw);
@@ -88,7 +117,7 @@ class IndependentFrontendWithoutSockets(unittest.TestCase):
           for(const peak of data.peaks){
             assert.equal(peak.endMs-peak.startMs,6000);
             assert(peak.tags.length>0&&peak.tags.length<=2);
-            assert(peak.tags.every(t=>['触键密集','判定密集','持续占用','多指并行'].includes(t)));
+            assert(peak.tags.every(t=>['触键密集','位移密集'].includes(t)));
           }
           const ordered=[...data.peaks].sort((a,b)=>a.startMs-b.startMs);
           for(let i=1;i<ordered.length;i++)assert(ordered[i].startMs-ordered[i-1].endMs>=6000);
