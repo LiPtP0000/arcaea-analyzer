@@ -5,6 +5,10 @@ export function apiUrl(path){
  const route=url.pathname.replace('/api/a/','');
  if(['model','formulas','charts','trends','manifest'].includes(route))return assetUrl('/pages-data/'+route+'.json');
  const id=url.searchParams.get('id');
+ if(route==='chart-preview'&&id&&/^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(id)){
+  const mode=url.searchParams.get('mode')||'normal';
+  if(['normal','anomaly'].includes(mode))return assetUrl('/pages-data/chart-preview/'+mode+'/'+id.replace(':','--')+'.json.gz');
+ }
  if(!['predict','explain'].includes(route)||!id||!/^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(id))throw Error('静态快照不支持此请求');
  return assetUrl('/pages-data/'+route+'/'+id.replace(':','--')+'.json'+(route==='explain'?'.gz':''));
 }

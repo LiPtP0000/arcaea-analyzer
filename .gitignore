@@ -8,6 +8,7 @@
 !/a/app.mjs
 !/a/transport.mjs
 !/a/anomaly-effects.mjs
+!/a/chart-preview.mjs
 !/a/style.css
 !/pages-data/
 !/pages-data/manifest.json
@@ -19,6 +20,11 @@
 !/pages-data/predict/*.json
 !/pages-data/explain/
 !/pages-data/explain/*.json.gz
+!/pages-data/chart-preview/
+!/pages-data/chart-preview/normal/
+!/pages-data/chart-preview/normal/*.json.gz
+!/pages-data/chart-preview/anomaly/
+!/pages-data/chart-preview/anomaly/*.json.gz
 !/vendor/
 !/vendor/katex/
 !/vendor/katex/katex.mjs

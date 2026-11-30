@@ -1,6 +1,7 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p13-r2-routeb-20261130-1796026862710462385';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p13-r2-routeb-20261130-1796051514827284537';
+import {createChartPreview} from './chart-preview.mjs?v=a-p13-r2-routeb-20261130-1796051514827284537';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p13-r2-routeb-20261130-1796026862710462385'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p13-r2-routeb-20261130-1796051514827284537'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -144,14 +145,18 @@ async function api(url,options){
  const target=apiUrl(url);
  const response=await fetch(target,{...options,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
  let data;
- if(target.endsWith('.json.gz')&&response.ok){
+ if(!response.ok){
+  try{data=await response.json();}catch{}
+  const error=Error(data?.error||`HTTP ${response.status}`);error.status=response.status;error.data=data;
+  throw error;
+ }
+ if(target.endsWith('.json.gz')){
   const bytes=new Uint8Array(await response.arrayBuffer());
   // Hosts may serve the gzip file verbatim or decode it through Content-Encoding.
   data=bytes[0]===0x1f&&bytes[1]===0x8b
    ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
    :JSON.parse(new TextDecoder().decode(bytes));
  }else data=await response.json();
- if(!response.ok){const error=Error(data.error||`HTTP ${response.status}`);error.status=response.status;error.data=data;throw error;}
  return data;
 }
 function node(tag,text,className){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(className)el.className=className;return el;}
@@ -349,7 +354,7 @@ const ns='http://www.w3.org/2000/svg';
 function svgNode(tag,attrs={},text){const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));if(text!==undefined)el.textContent=text;return el;}
 
 let cleanupLoadTimeline=()=>{};
-function renderLoadTimeline(data){
+function renderLoadTimeline(data,showChart){
  cleanupLoadTimeline();
  const host=$('timeline'),cards=$('peak-highlights'),panel=$('timeline-panel');
  panel.hidden=false;host.replaceChildren();cards.replaceChildren();
@@ -385,7 +390,11 @@ function renderLoadTimeline(data){
   const dialog=$('segment-detail');dialog.replaceChildren();
   const header=node('div',undefined,'section-head');
   const title=node('h3',`手序依据 · ${timelineTime(window.startMs)}–${timelineTime(window.endMs)}`);title.id='segment-detail-title';
-  const close=node('button','关闭','evidence-close');close.type='button';close.addEventListener('click',()=>dialog.close());header.append(title,close);dialog.append(header);
+  const actions=node('div',undefined,'segment-actions');
+  const preview=node('button','查看此段谱面','segment-preview');preview.type='button';
+  preview.addEventListener('click',()=>{dialog.close();showChart(window.startMs,window.endMs);});
+  const close=node('button','关闭','evidence-close');close.type='button';close.addEventListener('click',()=>dialog.close());
+  actions.append(preview,close);header.append(title,actions);dialog.append(header);
   dialog.append(node('p',metricText(window.metrics).join(' · '),'muted compact-note'));
   const contacts=data.contacts.filter(c=>c.startMs<window.endMs&&c.endMs>window.startMs);
   const sourceCount=new Set(data.segments.filter(s=>s.startMs<window.endMs&&s.endMs>window.startMs).flatMap(s=>s.sources||[])).size;
@@ -483,6 +492,7 @@ async function analysis(){
  $('model-version').textContent=model.modelVersion;
  $('coverage').textContent=`覆盖 ${library.supported}/${library.total} 张谱面`;
  const charts=library.charts,buttons=new Map();
+ const chartPreview=createChartPreview($('chart-preview'),api);
  const anomalyEffects=createAnomalyEffects($('result'));
  let selected='',sequence=0,point=null,previewEnvelope=null;
  for(const mode of ['normal','anomaly'])$('designant-'+mode).addEventListener('click',()=>{
@@ -519,6 +529,7 @@ async function analysis(){
  }
 
  async function select(chart,payload,mode='normal'){
+  chartPreview.reset();
   if(!payload)anomalyEffects.setTheme(null);
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
@@ -534,6 +545,7 @@ async function analysis(){
    history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
    const enriched=enrichPoint(chosen,model);
    renderPoint(enriched,chart);
+   chartPreview.reset(chart.id,chosen.previewMode||'normal');
    await trace(enriched,token);
   }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
  }
@@ -763,7 +775,7 @@ function renderTerms(){
    const envelope=await api(result.explanationUrl);if(token!==sequence)return;
    const explanation=previewPoint(envelope,result.previewMode||'normal');
    const data=buildLoadTimeline(explanation);
-   if(data)renderLoadTimeline(data);
+   if(data)renderLoadTimeline(data,chartPreview.openWindow);
   }catch(e){if(token===sequence)console.warn('谱段时间线暂不可用：'+e.message);}
  }
 
