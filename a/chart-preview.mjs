@@ -215,21 +215,6 @@ function glyphsFor(notes, layout, geometry) {
     for (const point of points.slice(1)) path.lineTo(...point);
     return {note,cx,headY,headVisible,path,points,head:kind==='arc' && headVisible && !geometry.before.has(note.id)};
   });
-  const faces=glyphs.filter(g => g.note.kind==='tap' || g.note.kind==='sky');
-  for (const [i,g] of faces.entries()) {
-    const maxGap=detail ? 16 : 8;
-    let gap=maxGap;
-    // Consecutive notes in the same visual column keep an air gap where the
-    // time scale permits it. Simultaneous notes preserve their authored time.
-    for (const direction of [-1,1]) {
-      for (let j=i+direction;j>=0 && j<faces.length;j+=direction) {
-        const neighbor=faces[j], dy=Math.abs(g.headY-neighbor.headY);
-        if (dy>=gap) break;
-        if (dy>0 && Math.abs(g.cx-neighbor.cx)<(g.w+neighbor.w)/2) gap=dy;
-      }
-    }
-    g.h=Math.min(g.h,Math.max(detail ? 5 : 3.5,gap-1.25));
-  }
   return LAYERS.flatMap(kind => glyphs.filter(g => g.note.kind===kind));
 }
 
