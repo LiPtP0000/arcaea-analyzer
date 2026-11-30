@@ -16,6 +16,12 @@ def chart_file(chart_id):
     return chart_id.replace(':', '--') + '.json'
 
 
+def preview_file(chart_id, mode):
+    if mode not in ('normal', 'anomaly'):
+        raise ValueError('Unsupported chart preview mode')
+    return 'chart-preview/' + mode + '/' + chart_file(chart_id) + '.gz'
+
+
 def public_value(value):
     value = sanitize(value, '')
     if isinstance(value, dict):
@@ -28,6 +34,7 @@ def public_value(value):
 
 
 def export_data():
+    from arcaea.app.chart_preview import build_preview, preview_row
     from arcaea.app.independent_frontend import selected_snapshot, read
     version = read(ROOT / 'models/active.json')['modelVersion']
     snapshot = selected_snapshot(index_aff=False)
@@ -58,12 +65,10 @@ def export_data():
     staging.mkdir(parents=True)
     written = 0
 
-    def write(name, value):
+    def write_bytes(name, payload):
         nonlocal written
         file = staging / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        body = json.dumps(public_value(value), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-        payload = (body + '\n').encode()
         if name.endswith('.gz'):
             payload = gzip.compress(payload, mtime=0)
         written += len(payload)
@@ -71,20 +76,29 @@ def export_data():
             raise ValueError('Public JSON exceeds the 500 MiB export budget')
         file.write_bytes(payload)
 
+    def write(name, value):
+        body = json.dumps(public_value(value), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        write_bytes(name, (body + '\n').encode())
+
     write('model.json', snapshot.model)
     write('formulas.json', snapshot.formulas)
     write('charts.json', dict(modelVersion=version, charts=charts, supported=len(snapshot.rows), total=len(charts)))
     write('trends.json', snapshot.trends())
+    preview_modes = {}
     for i, chart_id in enumerate(sorted(snapshot.rows), 1):
         name = chart_file(chart_id)
         write('predict/' + name, snapshot.point(chart_id))
         write('explain/' + name + '.gz', snapshot.explain(chart_id))
         snapshot.explain.cache_clear()
+        modes = list(snapshot.preview_inputs.get(chart_id, {'normal': None}))
+        for mode in modes:
+            write_bytes(preview_file(chart_id, mode), build_preview(chart_id, mode, preview_row(snapshot, chart_id, mode)))
+        preview_modes[chart_id] = modes
         if i == 1 or i % 50 == 0:
             print(f'Exported {i}/{len(snapshot.rows)} charts, {written / 1024**2:.1f} MiB', flush=True)
     write('manifest.json', dict(format='arcaea-pages-data/1', modelVersion=version,
                                 exportedAt=datetime.now(timezone.utc).isoformat(),
-                                chartIds=sorted(snapshot.rows)))
+                                chartIds=sorted(snapshot.rows), chartPreviewModes=preview_modes))
     if output.exists():
         shutil.rmtree(output)
     staging.rename(output)

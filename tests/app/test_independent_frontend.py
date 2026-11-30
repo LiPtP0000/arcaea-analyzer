@@ -157,6 +157,27 @@ class IndependentFrontendWithoutSockets(unittest.TestCase):
 
 
 
+class ChartPreviewProjection(unittest.TestCase):
+    def test_uses_actual_input_consumption_and_aff_time(self):
+        from arcaea.app.chart_preview import project
+        source = dict(timeOriginMs=2274, judgments=[dict(id='judge-0', source='object-0')],
+                      objects=[dict(id='object-0', kind='sky', timeMs=0, endMs=0, point=[.5,.4],
+                                    group=0, width=1, judgmentCount=1, auxiliary=False)])
+        plan = dict(timeOriginMs=2274, contacts=[
+            dict(id='left', finger='L.thumb', startMs=3, endMs=14),
+            dict(id='right', finger='R.index', startMs=-2, endMs=20),
+        ], report=dict(judgmentHits=[dict(source='object-0', judgment='judge-0', contact='right', timeMs=0)],
+                       timelineAudit=dict(physicalInputConsumptions=[
+                           dict(source='object-0', contact='left', timeMs=3, targetJudgmentHit=False),
+                       ])))
+        data = project('test:future', 'normal', dict(events=[]), source, plan, {})
+        note = data['notes'][0]
+        self.assertEqual(note['t0'], 2274)
+        self.assertEqual(note['hits'], 1)
+        self.assertEqual(note['presses'], [dict(contact='left', timeMs=2277, scored=False)])
+        self.assertEqual(data['contacts'], {'left': dict(finger='L.thumb', startMs=2277, endMs=2288)})
+
+
 class PagesPackaging(unittest.TestCase):
     def test_asset_allowlist_and_subdirectory_paths(self):
         from pathlib import Path
@@ -168,7 +189,7 @@ class PagesPackaging(unittest.TestCase):
             (root/'web/independent-a').mkdir(parents=True)
             for name in ('index.html','formulas.html'):
                 (root/'web/independent-a'/name).write_text('<head></head><a href="/formulas.html">x</a><script src="/a/app.mjs"></script>')
-            for name in ('app.mjs','transport.mjs','anomaly-effects.mjs','style.css'):
+            for name in ('app.mjs','transport.mjs','anomaly-effects.mjs','chart-preview.mjs','style.css'):
                 (root/'web/independent-a'/name).write_text('fixture')
             (root/'vendor/katex').mkdir(parents=True)
             (root/'vendor/katex/katex.mjs').write_text('fixture')
@@ -182,6 +203,7 @@ class PagesPackaging(unittest.TestCase):
             self.assertIn('href="./formulas.html"',html)
             self.assertTrue((output/'a/transport.mjs').exists())
             self.assertTrue((output/'a/anomaly-effects.mjs').exists())
+            self.assertTrue((output/'a/chart-preview.mjs').exists())
             self.assertTrue((output/'vendor/katex/katex.mjs').exists())
             self.assertFalse((output/'vendor/katex/private.json').exists())
             self.assertTrue((output/'.gitignore').exists())
@@ -315,19 +337,24 @@ class PublicPagesData(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root=Path(temp)
             (root/'web/independent-a').mkdir(parents=True)
-            for name in ('index.html','formulas.html','app.mjs','transport.mjs','anomaly-effects.mjs','style.css'):
+            for name in ('index.html','formulas.html','app.mjs','transport.mjs','anomaly-effects.mjs','chart-preview.mjs','style.css'):
                 (root/'web/independent-a'/name).write_text('<head></head>')
             (root/'vendor/katex/fonts').mkdir(parents=True)
             data=root/'public/pages-data';data.mkdir(parents=True)
-            (data/'manifest.json').write_text(json.dumps(dict(format='arcaea-pages-data/1',chartIds=['test:future'])))
+            (data/'manifest.json').write_text(json.dumps(dict(format='arcaea-pages-data/1',chartIds=['test:future'],
+                                                              chartPreviewModes={'test:future':['normal']})))
             for name in ('model','formulas','charts','trends'):(data/(name+'.json')).write_text('{}')
             with patch('arcaea.app.pages.ROOT',root):
                 with self.assertRaises(FileNotFoundError):build(require_data=True)
                 (data/'predict').mkdir();(data/'predict/test--future.json').write_text('{}')
                 (data/'explain').mkdir();(data/'explain/test--future.json.gz').write_bytes(b'fixture')
+                with self.assertRaises(FileNotFoundError):build(require_data=True)
+                previews=data/'chart-preview/normal';previews.mkdir(parents=True)
+                (previews/'test--future.json.gz').write_bytes(b'preview')
                 (data/'private.json').write_text('secret')
                 build(require_data=True)
                 self.assertTrue((root/'dist/pages/pages-data/explain/test--future.json.gz').exists())
+                self.assertTrue((root/'dist/pages/pages-data/chart-preview/normal/test--future.json.gz').exists())
                 self.assertFalse((root/'dist/pages/pages-data/private.json').exists())
                 # A frontend-only rebuild of the same snapshot must use fresh URLs,
                 # including the dynamically imported transport module.

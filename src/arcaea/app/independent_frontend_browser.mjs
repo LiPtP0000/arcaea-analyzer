@@ -29,6 +29,16 @@ try{
   await page.locator('.peak-card').first().click();assert(await page.locator('#segment-detail').isVisible(),'Segment detail absent');
   assert(await page.locator('#segment-detail tbody tr').count()>0,'Hand evidence missing');
   await page.locator('#segment-detail .evidence-close').click();
+  const panel=page.locator('#chart-preview');
+  await panel.scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>document.querySelector('#chart-preview').dataset.ready==='normal');
+  await panel.locator('.preview-column').first().click();
+  const firstNote=panel.locator('select option').nth(1);
+  if(await firstNote.count()){
+   await panel.locator('select').selectOption(await firstNote.getAttribute('value'));
+   assert(await panel.locator('.preview-note h4').isVisible(),'Chart note detail is absent');
+  }
+  await panel.getByRole('button',{name:'返回全谱'}).click();
   assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Main page overflows');
   await page.screenshot({path:path.join(output,`a-${viewport.width}.png`)});
   const next=charts.find(c=>c.id!==charts[0].id);await page.locator('#search').fill(next.id);await page.waitForTimeout(180);await page.locator('.chart:visible').first().click();

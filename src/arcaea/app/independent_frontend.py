@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'src'))
 from arcaea.common import json_codec as json
 from arcaea.common.chart_scope import included
+from arcaea.app.chart_preview import PreviewCache
 
 MAX_BODY = 4 * 1024 * 1024
 
@@ -241,6 +242,7 @@ class Server(ThreadingHTTPServer):
         self.chart_library = None
         self.library_lock = threading.Lock()
         self.explanation_slots = threading.BoundedSemaphore(1)
+        self.chart_previews = PreviewCache(snapshot)
         super().__init__(address, Handler)
 
 
@@ -279,9 +281,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', cache_control or ('private, max-age=300, must-revalidate' if status == 200 and self.command in ('GET', 'HEAD') and self.path.startswith('/api/a/') else 'no-store'))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.end_headers()
-        if self.command != 'HEAD':
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # The browser can abort a preview when switching charts.
+            return
 
     def upstream_request(self, path, body=None, method=None):
         url = self.server.upstream
@@ -393,6 +399,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path.path == '/api/a/explain':
                 with self.server.explanation_slots:
                     self.send(200, snapshot.explain(chart_id))
+            elif path.path == '/api/a/chart-preview':
+                mode = query.get('mode', ['normal'])[0]
+                try:
+                    preview = self.server.chart_previews.get(chart_id, mode)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print('Chart preview failed: ' + repr(error), file=sys.stderr, flush=True)
+                    self.send(503, dict(error='暂时无法生成此谱面的预览'))
+                    return
+                if preview is None:
+                    self.send(404, dict(error='此谱面或模式没有预览'))
+                else:
+                    self.send(200, preview)
             elif path.path == '/api/a/chart':
                 snapshot.point(chart_id)
                 row = snapshot.preview_inputs[chart_id][query.get('mode', ['normal'])[0]] if chart_id in snapshot.preview_inputs else snapshot.contract[chart_id]
@@ -402,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         assets = {'/': 'index.html', '/index.html': 'index.html',
                   '/formulas.html': 'formulas.html', '/a/app.mjs': 'app.mjs', '/a/style.css': 'style.css',
-                  '/a/anomaly-effects.mjs': 'anomaly-effects.mjs'}
+                  '/a/anomaly-effects.mjs': 'anomaly-effects.mjs', '/a/chart-preview.mjs': 'chart-preview.mjs'}
         if path.path in assets and self.command in ('GET', 'HEAD'):
             name = assets[path.path]
             types = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}

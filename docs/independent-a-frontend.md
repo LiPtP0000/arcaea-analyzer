@@ -52,6 +52,9 @@ their predictor terms use the training-only population values in the model.
   contact and judgment IDs, and frozen artifact locations. One explanation is
   computed at a time; four complete explanations may be cached.
 - `/api/a/chart?id=CHART_ID`: frozen AFF.
+- `/api/a/chart-preview?id=CHART_ID&mode=normal`: display geometry and actual
+  replay finger assignments for the selected chart and mode. The adapter uses
+  the configured native AFF parser and the same projection as the Pages export.
 - `/api/v1/health`: A model/feature version plus preserved-backend health/version.
 
 `config/frontend-a.json` describes the preserved backend, started as an owned

@@ -54,6 +54,60 @@ async function checkTimeline(page,id,viewport){
  }
  await graph.press('Escape');
 }
+async function checkChartPreview(page, viewport) {
+ const id='arcanaeden:beyond';
+ const expected=JSON.parse(gunzipSync(await fs.readFile('dist/pages/pages-data/chart-preview/normal/arcanaeden--beyond.json.gz')));
+ const thumb=expected.notes.find(note=>(note.presses||note.runs||[]).some(p=>expected.contacts[p.contact].finger.endsWith('.thumb')));
+ assert.equal(expected.notes.reduce((total,note)=>total+(note.hits||0),0),2134);
+ assert.equal(Object.values(expected.contacts).filter(c=>c.finger.endsWith('.thumb')).length,4);
+ assert(thumb,'Expected a note with a thumb contact');
+ await page.goto(base+'?chart='+encodeURIComponent(id));
+ const panel=page.locator('#chart-preview');
+ await panel.waitFor();
+ const overviewStart=performance.now();
+ await panel.scrollIntoViewIfNeeded();
+ await page.waitForFunction(()=>{
+  const canvas=document.querySelector('.preview-column canvas');
+  return canvas?.clientHeight>0&&canvas.height===Math.round(canvas.clientHeight*Math.min(2,devicePixelRatio));
+ });
+ const overviewMs=Math.round(performance.now()-overviewStart);
+ const columns=panel.locator('.preview-column');
+ assert.equal(await columns.count(),18);
+ const inkWidth=await columns.first().locator('canvas').evaluate(canvas=>{
+  const {width,height}=canvas;
+  const pixels=canvas.getContext('2d').getImageData(0,0,width,height).data;
+  let min=width,max=-1;
+  for(let i=0;i<pixels.length;i+=4){
+   const tap=pixels[i]===240&&pixels[i+1]===220&&pixels[i+2]===255;
+   const sky=pixels[i]===171&&pixels[i+1]===203&&pixels[i+2]===250;
+   if(tap||sky){const x=(i/4)%width;min=Math.min(min,x);max=Math.max(max,x);}
+  }
+  return (max-min)/width;
+ });
+ assert(inkWidth>.30,'Distant decorative traces compressed the playable lanes');
+ const zoomStart=performance.now();
+ await columns.nth(Math.floor((thumb.t0-expected.startMs)/10000)).click();
+ await page.waitForFunction(()=>{
+  const canvas=document.querySelector('.preview-zoom canvas');
+  return canvas?.clientHeight>0&&canvas.height===Math.round(canvas.clientHeight*Math.min(2,devicePixelRatio));
+ });
+ const zoomMs=Math.round(performance.now()-zoomStart);
+ await panel.locator('select').selectOption(thumb.id);
+ assert.match(await panel.locator('.preview-note').textContent(),/拇指.*(?:按下|接触)/);
+ await panel.getByRole('button',{name:'返回全谱'}).click();
+ assert(await columns.first().isVisible());
+ await page.locator('.peak-card').first().click();
+ await page.getByRole('button',{name:'查看此段谱面'}).click();
+ await panel.locator('.preview-zoom').waitFor();
+ assert(await panel.locator('.preview-interval').isVisible());
+ assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Chart preview overflows');
+ if(process.env.ARCAEA_SCREENSHOT_DIR){
+  await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+  await panel.getByRole('button',{name:'返回全谱'}).click();
+  await panel.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`chart-preview-${viewport}.png`)});
+ }
+ console.log(`Arcana Eden BYD preview at ${viewport}px, overview ${overviewMs} ms, zoom ${zoomMs} ms (browser end-to-end).`);
+}
 let medalChart;
 for(const chart of charts){
  const point=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
@@ -69,7 +123,7 @@ try{
   assert(url.href.startsWith(base),'Request escaped packaged site: '+url.href);
   assert.equal(route.request().method(),'GET');
   if(url.pathname.includes('/api/'))apiCalls++;
-  if(['/a/app.mjs','/a/transport.mjs','/a/anomaly-effects.mjs'].some(p=>url.pathname.endsWith(p)))assert(url.searchParams.has('v'),'Unversioned module request: '+url.href);
+  if(['/a/app.mjs','/a/transport.mjs','/a/anomaly-effects.mjs','/a/chart-preview.mjs'].some(p=>url.pathname.endsWith(p)))assert(url.searchParams.has('v'),'Unversioned module request: '+url.href);
   const relative=url.pathname.slice('/arcaea-analyzer/'.length)||'index.html';reads.push(relative);
   const types={'.html':'text/html','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.gz':'application/gzip','.woff2':'font/woff2'};
   try{await route.fulfill({status:200,contentType:types[path.extname(relative)]||'application/octet-stream',body:await fs.readFile(path.join(root,'dist/pages',relative))});}
@@ -175,6 +229,7 @@ try{
   await checkTimeline(page,chart.id,1440);
  }
  assert(!await page.locator('#aff-link').isVisible());assert(!await page.locator('#legacy-link').isVisible());
+ await checkChartPreview(page,1440);
  for(const [song,difficulty] of [['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
   const id=song+':'+difficulty;
   const expected=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+id.replace(':','--')+'.json'));
@@ -201,6 +256,8 @@ try{
    await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-normal.png')});
   await page.goto(base+'?chart='+encodeURIComponent(id)+'&mode=anomaly');
   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly');
+  await page.locator('#chart-preview').scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='anomaly');
  }
  assert((await page.locator('#snapshot-info').textContent()).includes('数据更新：'));
  await page.locator('#search').fill('no-such-chart-xyz');
@@ -208,6 +265,7 @@ try{
  await page.locator('#search').fill('');
  await page.setViewportSize({width:390,height:844});
  assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Mobile overflow');
+ await checkChartPreview(page,390);
  for(const id of ['sayonarahatsukoi:future','acheron:future','designant:future']){
   await page.goto(base+'?chart='+encodeURIComponent(id));
   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
@@ -231,5 +289,5 @@ try{
  await page.goto(base);
  await page.locator('#error').waitFor({state:'visible'});
  assert((await page.locator('#error').textContent()).includes('Snapshot unavailable'));
- console.log('PASS: static predictions and compressed traces, deep links, filtering, formulas, mobile layout, missing-data errors; no backend.');
+ console.log('PASS: static predictions, compressed traces and chart previews, deep links, filtering, formulas, mobile layout, missing-data errors; no backend.');
 }finally{await browser.close();}

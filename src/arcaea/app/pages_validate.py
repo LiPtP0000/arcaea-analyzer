@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from arcaea.app.independent_frontend import read, selected_snapshot
-from arcaea.app.pages_data import chart_file, public_value
+from arcaea.app.pages_data import chart_file, preview_file, public_value
 from arcaea.common.paths import ROOT
 
 SAMPLES = ('testify:beyond', 'designant:future', 'tempestissimo:beyond',
@@ -64,6 +64,21 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
     assert len(ids) == len(set(ids)) == expected_count
     assert set(ids) == set(manifest['chartIds']) == snapshot.rows.keys()
     assert len(manifest['chartIds']) == expected_count
+    if 'chartPreviewModes' in manifest:
+        modes_by_chart = {cid: list(snapshot.preview_inputs.get(cid, {'normal': None})) for cid in ids}
+        assert manifest['chartPreviewModes'] == modes_by_chart
+        paths = {preview_file(cid, mode) for cid, modes in modes_by_chart.items() for mode in modes}
+        assert paths == {p.relative_to(directory).as_posix() for p in (directory/'chart-preview').rglob('*.gz')}
+        for cid, modes in modes_by_chart.items():
+            for mode in modes:
+                chart = read(directory / preview_file(cid, mode))
+                assert (chart['format'],chart['chartId'],chart['mode']) == ('arcaea-chart-preview/1',cid,mode)
+                assert chart['endMs'] > chart['startMs']
+                assert chart['replayAvailable'] and chart['notes']
+                assert all(row['contact'] in chart['contacts'] for note in chart['notes']
+                           for row in note.get('presses',note.get('runs',[])))
+                assert all(sum(run['count'] for run in note['runs']) == note['hits']
+                           for note in chart['notes'] if 'runs' in note)
     assert catalog['total'] == catalog['supported'] == expected_count
     assert catalog['modelVersion'] == manifest['modelVersion'] == model['modelVersion']
     assert {p.name for p in (directory / 'predict').iterdir()} == {chart_file(cid) for cid in ids}

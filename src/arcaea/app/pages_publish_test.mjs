@@ -8,7 +8,7 @@ const publish=createRequire(import.meta.url)('../../../.github/scripts/publish-p
 const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'arcaea-pages-git-'));
 const directory=path.join(temporary,'site'),remote=path.join(temporary,'remote.git');
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']});
-const required=['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/anomaly-effects.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json','pages-data/model.json','pages-data/predict/test--future.json','pages-data/explain/test--future.json.gz'];
+const required=['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/anomaly-effects.mjs','a/chart-preview.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json','pages-data/model.json','pages-data/predict/test--future.json','pages-data/explain/test--future.json.gz','pages-data/chart-preview/normal/test--future.json.gz','pages-data/chart-preview/anomaly/test--future.json.gz'];
 const options={directory,remote,context:{ref:'refs/heads/publish',sha:'source-commit'},core:{info(){}}};
 try{
  git('init','--bare','-q',remote);
@@ -22,7 +22,7 @@ try{
  await publish(options);
  assert.equal(git('--git-dir='+remote,'rev-parse','gh-pages^').trim(),first);
  assert(!git('--git-dir='+remote,'ls-tree','-r','--name-only','gh-pages').includes('predict/test--future.json'));
- for(const name of ['AGENTS.md','data/debug.json','pages-data/private.json','pages-data/explain/debug.json']){
+ for(const name of ['AGENTS.md','data/debug.json','pages-data/private.json','pages-data/explain/debug.json','pages-data/chart-preview/raw/test--future.json.gz']){
   const file=path.join(directory,name);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,'private');
   await assert.rejects(publish(options),/Unexpected website file/);await fs.unlink(file);
  }

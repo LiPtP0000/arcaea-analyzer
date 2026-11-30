@@ -5,10 +5,11 @@ const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 function allowed(name) {
   return ['.gitignore', '.nojekyll', 'index.html', 'formulas.html',
-    'a/app.mjs', 'a/transport.mjs', 'a/anomaly-effects.mjs', 'a/style.css',
+    'a/app.mjs', 'a/transport.mjs', 'a/anomaly-effects.mjs', 'a/chart-preview.mjs', 'a/style.css',
     'vendor/katex/katex.mjs', 'vendor/katex/katex.min.css', 'vendor/katex/LICENSE'].includes(name)
     || /^pages-data\/(manifest|model|formulas|charts|trends)\.json$/.test(name)
     || /^pages-data\/(?:predict\/[A-Za-z0-9_-]+--[A-Za-z0-9_-]+\.json|explain\/[A-Za-z0-9_-]+--[A-Za-z0-9_-]+\.json\.gz)$/.test(name)
+    || /^pages-data\/chart-preview\/(?:normal|anomaly)\/[A-Za-z0-9_-]+--[A-Za-z0-9_-]+\.json\.gz$/.test(name)
     || /^vendor\/katex\/fonts\/[A-Za-z0-9_-]+\.woff2$/.test(name);
 }
 module.exports = async function publishPages({context, core, directory='dist/pages', remote, token}) {
@@ -24,7 +25,7 @@ module.exports = async function publishPages({context, core, directory='dist/pag
     }
   }
   await walk(directory);
-  for(const name of ['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/anomaly-effects.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json']) {
+  for(const name of ['index.html','formulas.html','a/app.mjs','a/transport.mjs','a/anomaly-effects.mjs','a/chart-preview.mjs','a/style.css','.nojekyll','.gitignore','pages-data/manifest.json']) {
     if(!files.some(f=>f.name===name))throw Error('Missing website file: '+name);
   }
   if(!remote&&!token)throw Error('Missing publication token');
