@@ -1,6 +1,6 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p13-r2-routeb-20261130-1796024127634656286';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p13-r2-routeb-20261130-1796026862710462385';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p13-r2-routeb-20261130-1796024127634656286'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p13-r2-routeb-20261130-1796026862710462385'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -25,12 +25,44 @@ const fmtTime=ms=>{const s=Math.max(0,Number(ms)||0)/1000;const m=Math.floor(s/6
 const timelineTime=ms=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;};
 const LOAD_METRICS=[
  {key:'actions',label:'触键频率',unit:'次/秒',tag:'触键密集'},
+ {key:'movement',label:'双手位移强度',unit:'坐标单位/秒',tag:'位移密集'},
  {key:'judgments',label:'判定密度',unit:'次/秒',tag:'判定密集'},
  {key:'occupation',label:'平均占用',unit:'指',tag:'持续占用'}
 ];
 
-// Presentation only: never redistribute chart rating or use chart-wide physical
-// features as local measurements. The current payload has no local aim/burst data.
+// Presentation only: the contact-centre travel proxy never enters the model.
+// Within each hand, average simultaneous contact positions. Connect successive
+// supported poses linearly, including released gaps; no inferred initial pose.
+export function handTravel(contacts){
+ const moves=[];
+ for(const hand of ['L','R']){
+  const cs=contacts.filter(c=>c.finger?.startsWith(hand+'.')&&c.path?.length);
+  const events=new Map();
+  for(const c of cs)for(const k of c.path){
+   if(!Number.isFinite(k.timeMs)||!Array.isArray(k.point)||!k.point.every(Number.isFinite))continue;
+   if(!events.has(k.timeMs))events.set(k.timeMs,new Set());
+   events.get(k.timeMs).add(c);
+  }
+  const ordered=[...events.keys()].sort((a,b)=>a-b);
+  const starts=[...cs].sort((a,b)=>a.startMs-b.startMs),active=new Set();let cursor=0,previous;
+  const position=(c,t)=>{
+   const path=c.path;let lo=0,hi=path.length-1;
+   while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(path[mid].timeMs<=t)lo=mid;else hi=mid-1;}
+   const a=path[lo],b=path[Math.min(lo+1,path.length-1)];
+   const u=b.timeMs>a.timeMs?Math.max(0,Math.min(1,(t-a.timeMs)/(b.timeMs-a.timeMs))):0;
+   return a.point.map((v,i)=>v+u*(b.point[i]-v));
+  };
+  for(const t of ordered){
+   while(cursor<starts.length&&starts[cursor].startMs<=t)active.add(starts[cursor++]);
+   for(const c of active)if(c.endMs<t)active.delete(c);
+   const poses=[...new Set([...active,...events.get(t)])].map(c=>position(c,t));
+   const point=poses[0].map((_,i)=>poses.reduce((sum,p)=>sum+p[i],0)/poses.length);
+   if(previous&&t>previous.timeMs)moves.push({startMs:previous.timeMs,endMs:t,distance:Math.hypot(...point.map((v,i)=>v-previous.point[i]))});
+   previous={timeMs:t,point};
+  }
+ }
+ return moves;
+}
 export function buildLoadTimeline(payload){
  const segments=(payload.allSegments??payload.segments??[])
   .filter(s=>Number.isFinite(s.startMs)&&Number.isFinite(s.endMs)&&s.endMs>s.startMs)
@@ -45,6 +77,7 @@ export function buildLoadTimeline(payload){
   if(c.id!=null&&Number.isFinite(c.startMs)&&Number.isFinite(c.endMs)&&c.endMs>c.startMs&&!contactMap.has(c.id))contactMap.set(c.id,c);
  }
  const contacts=[...contactMap.values()].sort((a,b)=>a.startMs-b.startMs);
+ const moves=handTravel(contacts);
  // Union contact intervals per known finger: duplicates and overlapping contacts
  // must not inflate occupancy. Unknown finger assignments stay unknown.
  const fingers=new Map();
@@ -57,7 +90,7 @@ export function buildLoadTimeline(payload){
  }
  const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
  function measure(a,b){
-  const seconds=(b-a)/1000,metrics={actions:0,judgments:0,occupation:0,contribution:0};
+  const seconds=(b-a)/1000,metrics={actions:0,judgments:0,occupation:0,movement:0,contribution:0};
   metrics.actions=contacts.filter(c=>c.startMs>=a&&c.startMs<b).length/seconds;
   for(const s of segments){
    const fraction=overlap(a,b,s.startMs,s.endMs)/(s.endMs-s.startMs);
@@ -67,6 +100,7 @@ export function buildLoadTimeline(payload){
    if(allocated)metrics.contribution+=s.totalContribution*fraction/seconds;
   }
   for(const intervals of fingers.values())for(const [c,d] of intervals)metrics.occupation+=overlap(a,b,c,d)/(1000*seconds);
+  for(const move of moves)metrics.movement+=move.distance*overlap(a,b,move.startMs,move.endMs)/(move.endMs-move.startMs)/seconds;
   return {startMs:a,endMs:b,metrics};
  }
  const count=Math.max(2,Math.min(100,Math.max(60,Math.ceil(duration/2000))));
@@ -74,19 +108,12 @@ export function buildLoadTimeline(payload){
   const time=startMs+duration*i/(count-1);
   return {...measure(Math.max(startMs,time-1000),Math.min(endMs,time+1000)),time};
  });
- const maxima=Object.fromEntries(LOAD_METRICS.map(({key})=>[key,Math.max(...bins.map(b=>b.metrics[key]))]));
- const active=LOAD_METRICS.filter(({key})=>maxima[key]>0);
- // I(W) = mean_k(metric_k(W) / max_song_2s(metric_k)), omitting only
- // globally absent channels. Use allocated contribution/second instead when
- // every segment has a real allocation. Sample 60–100 overlapping 2s windows,
- // then scale the resulting curve to its own maximum (0–100%, within-song only).
- const score=m=>allocated?m.contribution:active.reduce((v,{key})=>v+m[key]/maxima[key],0)/(active.length||1);
- const maximum=Math.max(...bins.map(b=>score(b.metrics)),0);
- const intensity=m=>maximum>0?Math.max(0,Math.min(1,score(m)/maximum)):0;
- for(const bin of bins)bin.intensity=intensity(bin.metrics);
- const tags=metrics=>active.map(meta=>({...meta,value:metrics[meta.key]/maxima[meta.key]}))
-  .filter(m=>m.value>0).sort((a,b)=>b.value-a.value).slice(0,2)
-  .map(m=>m.key==='occupation'&&metrics.occupation>2?'多指并行':m.tag);
+ const channels=LOAD_METRICS.filter(m=>['actions','movement'].includes(m.key));
+ const maxima=Object.fromEntries(channels.map(({key})=>[key,Math.max(...bins.map(b=>b.metrics[key]))]));
+ const relative=(m,key)=>maxima[key]>0?Math.max(0,Math.min(1,m[key]/maxima[key])):0;
+ const intensity=m=>(relative(m,'actions')+relative(m,'movement'))/2;
+ for(const bin of bins){bin.relative=Object.fromEntries(channels.map(({key})=>[key,relative(bin.metrics,key)]));bin.intensity=intensity(bin.metrics);}
+ const tags=metrics=>channels.filter(m=>metrics[m.key]>0).sort((a,b)=>relative(metrics,b.key)-relative(metrics,a.key)).map(m=>m.tag);
  // Rank six-second mean-load windows; keep a full six-second gap between
  // windows. Short/empty charts produce fewer peaks rather than fabricated ones.
  const width=Math.min(6000,duration),candidates=[];
@@ -326,10 +353,8 @@ function renderLoadTimeline(data){
  cleanupLoadTimeline();
  const host=$('timeline'),cards=$('peak-highlights'),panel=$('timeline-panel');
  panel.hidden=false;host.replaceChildren();cards.replaceChildren();
- $('timeline-title').textContent=data.allocated?'谱段贡献时间线':'谱段负荷时间线';
- $('timeline-subtitle').textContent=data.allocated
-  ?'按真实分配贡献 / 秒绘制 · 2 秒平滑 · 强度仅比较本曲谱段'
-  :'触键频率、判定密度与手指占用等权归一 · 2 秒平滑 · 仅比较本曲谱段';
+ $('timeline-title').textContent='谱段负荷时间线';
+ $('timeline-subtitle').textContent='紫线：触键频率 · 青线：双手位移强度 · 各自按本曲峰值归一 · 2 秒平滑 · 排名取两项等权平均；位移按同手接触中心估算，松手空档直线连接';
  $('trace-status').textContent=`全长 ${timelineTime(data.endMs)} · 峰值位置 ${timelineTime(data.peakBin.time)}`;
  const tooltip=node('div',undefined,'timeline-tooltip');tooltip.hidden=true;tooltip.id='timeline-tooltip';tooltip.setAttribute('role','tooltip');
  const peakColors=['#e5a15b','#8b6bd6','#6b9cce'],cardNodes=[];
@@ -348,9 +373,9 @@ function renderLoadTimeline(data){
   sync(rank??data.peaks.find(p=>bin.time>=p.startMs&&bin.time<=p.endMs)?.rank);
   cursor.removeAttribute('hidden');cursorDot.removeAttribute('hidden');
   cursor.setAttribute('x1',x(bin.time));cursor.setAttribute('x2',x(bin.time));
-  cursorDot.setAttribute('cx',x(bin.time));cursorDot.setAttribute('cy',y(bin.intensity));
-  tooltip.replaceChildren(node('strong',`${timelineTime(bin.startMs)}–${timelineTime(bin.endMs)}`),node('b',`相对强度 ${Math.round(bin.intensity*100)}%`));
-  if(data.allocated)tooltip.append(node('span',`分配贡献 ${f(bin.metrics.contribution,4)} / 秒`));
+  for(const dot of cursorDot.children){dot.setAttribute('cx',x(bin.time));dot.setAttribute('cy',y(bin.relative[dot.dataset.channel]));}
+  tooltip.replaceChildren(node('strong',`${timelineTime(bin.startMs)}–${timelineTime(bin.endMs)}`),node('b',`两项平均强度 ${Math.round(bin.intensity*100)}%`));
+  tooltip.append(node('span',`触键 ${Math.round(bin.relative.actions*100)}% · 位移 ${Math.round(bin.relative.movement*100)}%`));
   for(const text of metricText(bin.metrics))tooltip.append(node('span',text));
   tooltip.hidden=false;
   tooltip.style.left=`${Math.max(0,Math.min(width-tooltip.offsetWidth,x(bin.time)+12))}px`;
@@ -393,20 +418,20 @@ function renderLoadTimeline(data){
   const nextWidth=Math.max(200,host.clientWidth);if(svg&&nextWidth===width)return;width=nextWidth;
   hide();bands=[];markers=[];
   svg=svgNode('svg',{viewBox:`0 0 ${width} 246`,tabindex:0,role:'group','aria-label':'负荷时间线：左右方向键查看谱段，回车查看手序依据','aria-describedby':tooltip.id});
-  const defs=svgNode('defs'),gradient=svgNode('linearGradient',{id:'timeline-fill',x1:0,y1:0,x2:0,y2:1});
-  gradient.append(svgNode('stop',{offset:'0%','stop-color':'#7c3aed','stop-opacity':'.27'}),svgNode('stop',{offset:'100%','stop-color':'#7c3aed','stop-opacity':'.04'}));defs.append(gradient);svg.append(defs);
   for(const value of [0,.5,1])svg.append(svgNode('line',{x1:18,x2:width-18,y1:y(value),y2:y(value),class:'timeline-reference'}));
   for(const peak of data.peaks){
    const band=svgNode('rect',{x:x(peak.startMs),y:48,width:x(peak.endMs)-x(peak.startMs),height:160,rx:6,fill:peakColors[peak.rank-1],opacity:'.09','data-peak':peak.rank});bands.push(band);svg.append(band);
   }
   // Monotone cubic interpolation: horizontal endpoint tangents keep each piece
   // inside its two real samples, avoiding negative/overshooting spline values.
-  let path='';data.bins.forEach((b,i)=>{
-   if(!i){path=`M${x(b.time)},${y(b.intensity)}`;return;}
-   const prev=data.bins[i-1],mid=(x(prev.time)+x(b.time))/2;
-   path+=`C${mid},${y(prev.intensity)} ${mid},${y(b.intensity)} ${x(b.time)},${y(b.intensity)}`;
-  });
-  svg.append(svgNode('path',{d:`${path}L${x(data.endMs)},208L${x(data.startMs)},208Z`,fill:'url(#timeline-fill)'}),svgNode('path',{d:path,fill:'none',stroke:'#7c3aed','stroke-width':2,'stroke-linecap':'round'}));
+  for(const [key,color] of [['actions','#7c3aed'],['movement','#159e98']]){
+   let path='';data.bins.forEach((b,i)=>{
+    if(!i){path=`M${x(b.time)},${y(b.relative[key])}`;return;}
+    const prev=data.bins[i-1],mid=(x(prev.time)+x(b.time))/2;
+    path+=`C${mid},${y(prev.relative[key])} ${mid},${y(b.relative[key])} ${x(b.time)},${y(b.relative[key])}`;
+   });
+   svg.append(svgNode('path',{d:path,'data-channel':key,fill:'none',stroke:color,'stroke-width':2,'stroke-linecap':'round'}));
+  }
   for(const peak of data.peaks){
    const bin=data.bins[nearest(peak.time)],px=x(peak.time),py=y(bin.intensity),group=svgNode('g',{class:'peak-marker','data-peak':peak.rank});
    const badgeX=Math.max(16,Math.min(width-16,px));
@@ -416,7 +441,9 @@ function renderLoadTimeline(data){
   const duration=data.endMs-data.startMs,step=(width<400||duration>210000)?60000:30000;
   const ticks=[data.startMs];for(let t=Math.ceil((data.startMs+1)/step)*step;t<data.endMs;t+=step)if(data.endMs-t>duration*65/width)ticks.push(t);ticks.push(data.endMs);
   for(const [i,t] of ticks.entries())svg.append(svgNode('text',{x:x(t),y:237,'text-anchor':i===0?'start':i===ticks.length-1?'end':'middle'},timelineTime(t)));
-  cursor=svgNode('line',{y1:48,y2:208,class:'timeline-cursor'});cursorDot=svgNode('circle',{r:4,fill:'#7c3aed',stroke:'var(--card)','stroke-width':2});svg.append(cursor,cursorDot);
+  cursor=svgNode('line',{y1:48,y2:208,class:'timeline-cursor'});cursorDot=svgNode('g');
+  for(const [key,color] of [['actions','#7c3aed'],['movement','#159e98']])cursorDot.append(svgNode('circle',{'data-channel':key,r:4,fill:color,stroke:'var(--card)','stroke-width':2}));
+  svg.append(cursor,cursorDot);
   const hit=svgNode('rect',{x:0,y:0,width,height:216,fill:'transparent',class:'timeline-hit'});svg.append(hit);
   const indexAt=e=>{const r=svg.getBoundingClientRect();return nearest(data.startMs+Math.max(0,Math.min(1,((e.clientX-r.left)*width/r.width-18)/(width-36)))*duration);};
   hit.addEventListener('pointermove',e=>show(indexAt(e)));hit.addEventListener('click',e=>inspect(data.bins[indexAt(e)]));svg.addEventListener('pointerleave',hide);
