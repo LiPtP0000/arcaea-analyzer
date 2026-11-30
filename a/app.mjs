@@ -1,6 +1,6 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p10-clean-20261129-1795980280655265740';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p13-r2-routeb-20261130-1796024127634656286';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p10-clean-20261129-1795980280655265740'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p13-r2-routeb-20261130-1796024127634656286'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -22,6 +22,87 @@ const ASPECT_META=[
 ];
 const f=(value,digits=4)=>value===null||value===undefined||Number.isNaN(Number(value))?'未定义':Number(value).toFixed(digits);
 const fmtTime=ms=>{const s=Math.max(0,Number(ms)||0)/1000;const m=Math.floor(s/60);const r=(s-m*60).toFixed(1).padStart(4,'0');return `${m}:${r}`;};
+const timelineTime=ms=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;};
+const LOAD_METRICS=[
+ {key:'actions',label:'触键频率',unit:'次/秒',tag:'触键密集'},
+ {key:'judgments',label:'判定密度',unit:'次/秒',tag:'判定密集'},
+ {key:'occupation',label:'平均占用',unit:'指',tag:'持续占用'}
+];
+
+// Presentation only: never redistribute chart rating or use chart-wide physical
+// features as local measurements. The current payload has no local aim/burst data.
+export function buildLoadTimeline(payload){
+ const segments=(payload.allSegments??payload.segments??[])
+  .filter(s=>Number.isFinite(s.startMs)&&Number.isFinite(s.endMs)&&s.endMs>s.startMs)
+  .slice().sort((a,b)=>a.startMs-b.startMs||a.endMs-b.endMs);
+ if(!segments.length)return null;
+ // End of supplied chart evidence, not an inferred audio-track duration.
+ const startMs=Math.min(0,segments[0].startMs),endMs=Math.max(...segments.map(s=>s.endMs));
+ const duration=endMs-startMs;if(!(duration>0))return null;
+ const allocated=payload.segmentContributionsAvailable!==false&&segments.every(s=>Number.isFinite(s.totalContribution)&&s.totalContribution>=0);
+ const contactMap=new Map();
+ for(const s of segments)for(const c of s.contacts||[]){
+  if(c.id!=null&&Number.isFinite(c.startMs)&&Number.isFinite(c.endMs)&&c.endMs>c.startMs&&!contactMap.has(c.id))contactMap.set(c.id,c);
+ }
+ const contacts=[...contactMap.values()].sort((a,b)=>a.startMs-b.startMs);
+ // Union contact intervals per known finger: duplicates and overlapping contacts
+ // must not inflate occupancy. Unknown finger assignments stay unknown.
+ const fingers=new Map();
+ for(const c of contacts){
+  if(!c.finger||['unknown','unassigned','?'].includes(c.finger))continue;
+  if(!fingers.has(c.finger))fingers.set(c.finger,[]);
+  const intervals=fingers.get(c.finger),last=intervals.at(-1);
+  if(last&&c.startMs<=last[1])last[1]=Math.max(last[1],c.endMs);
+  else intervals.push([c.startMs,c.endMs]);
+ }
+ const overlap=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
+ function measure(a,b){
+  const seconds=(b-a)/1000,metrics={actions:0,judgments:0,occupation:0,contribution:0};
+  metrics.actions=contacts.filter(c=>c.startMs>=a&&c.startMs<b).length/seconds;
+  for(const s of segments){
+   const fraction=overlap(a,b,s.startMs,s.endMs)/(s.endMs-s.startMs);
+   // Judgment IDs lack timestamps inside a slice. Deduplicate within each slice
+   // and apportion its count by overlap; this is a density, not invented hits.
+   metrics.judgments+=new Set(s.judgments||[]).size*fraction/seconds;
+   if(allocated)metrics.contribution+=s.totalContribution*fraction/seconds;
+  }
+  for(const intervals of fingers.values())for(const [c,d] of intervals)metrics.occupation+=overlap(a,b,c,d)/(1000*seconds);
+  return {startMs:a,endMs:b,metrics};
+ }
+ const count=Math.max(2,Math.min(100,Math.max(60,Math.ceil(duration/2000))));
+ const bins=Array.from({length:count},(_,i)=>{
+  const time=startMs+duration*i/(count-1);
+  return {...measure(Math.max(startMs,time-1000),Math.min(endMs,time+1000)),time};
+ });
+ const maxima=Object.fromEntries(LOAD_METRICS.map(({key})=>[key,Math.max(...bins.map(b=>b.metrics[key]))]));
+ const active=LOAD_METRICS.filter(({key})=>maxima[key]>0);
+ // I(W) = mean_k(metric_k(W) / max_song_2s(metric_k)), omitting only
+ // globally absent channels. Use allocated contribution/second instead when
+ // every segment has a real allocation. Sample 60–100 overlapping 2s windows,
+ // then scale the resulting curve to its own maximum (0–100%, within-song only).
+ const score=m=>allocated?m.contribution:active.reduce((v,{key})=>v+m[key]/maxima[key],0)/(active.length||1);
+ const maximum=Math.max(...bins.map(b=>score(b.metrics)),0);
+ const intensity=m=>maximum>0?Math.max(0,Math.min(1,score(m)/maximum)):0;
+ for(const bin of bins)bin.intensity=intensity(bin.metrics);
+ const tags=metrics=>active.map(meta=>({...meta,value:metrics[meta.key]/maxima[meta.key]}))
+  .filter(m=>m.value>0).sort((a,b)=>b.value-a.value).slice(0,2)
+  .map(m=>m.key==='occupation'&&metrics.occupation>2?'多指并行':m.tag);
+ // Rank six-second mean-load windows; keep a full six-second gap between
+ // windows. Short/empty charts produce fewer peaks rather than fabricated ones.
+ const width=Math.min(6000,duration),candidates=[];
+ for(let a=startMs;a<=endMs-width;a+=500){const w=measure(a,a+width);w.intensity=intensity(w.metrics);if(w.intensity>0)candidates.push(w);}
+ candidates.sort((a,b)=>b.intensity-a.intensity||a.startMs-b.startMs);
+ const peaks=[];
+ for(const w of candidates){
+  if(peaks.some(p=>w.startMs<p.endMs+6000&&w.endMs>p.startMs-6000))continue;
+  const inside=bins.filter(b=>b.time>=w.startMs&&b.time<=w.endMs);
+  const marker=inside.reduce((best,b)=>!best||b.intensity>best.intensity?b:best,null);
+  peaks.push({...w,rank:peaks.length+1,tags:tags(w.metrics),time:marker?.time??(w.startMs+w.endMs)/2});
+  if(peaks.length===3)break;
+ }
+ const peakBin=bins.reduce((best,b)=>b.intensity>best.intensity?b:best,bins[0]);
+ return {segments,contacts,startMs,endMs,bins,peaks,allocated,peakBin,tags};
+}
 export const findChart=(charts,key)=>charts.find(c=>c.id===key||c.key===key);
 export function previewPoint(payload,mode='normal'){
  if(!['normal','anomaly'].includes(mode))throw Error('未知的预览模式');
@@ -70,7 +151,6 @@ function attachProfileTooltip(target,text){
  target.addEventListener('keydown',e=>{if(e.key==='Escape'){hide();e.stopPropagation();}});
 }
 function error(message,legacyUrl){$('error').textContent=message;$('error').hidden=!message;if(legacyUrl&&!pagesMode){const link=node('a','打开原分析页');link.href=legacyUrl;$('error').append(node('br'),link);}}
-function formulaLink(key){const link=node('a',names[key]||key);link.href=pageUrl('/formulas.html#f-'+key);return link;}
 function equation(text){const el=node('div',undefined,'equation');try{if(!globalThis.katex)throw Error('Renderer unavailable');katex.render(text,el,{displayMode:true,throwOnError:true,strict:'error',trust:false});}catch(e){el.textContent=text;el.dataset.renderError=e.message;}return el;}
 
 function cssVar(name,fallback=''){
@@ -167,11 +247,23 @@ export function evaluateClient(features,model){
   if(missing){imputed.push(key);imputedSum+=contrib;}else observedSum+=contrib;
   if(direct.has(key)){if(missing)sComplete=false;else{sSum+=z;sCount++;}}
  }
+ let intercept=Number(model.parameters[0]||0);
+ if(model.outerCalibration){
+  const c=model.outerCalibration,[u1,u2,ref]=c.anchors,t=c.tau;
+  const soft=x=>t*(Math.max(x/t,0)+Math.log1p(Math.exp(-Math.abs(x/t))));
+  const sigmoid=x=>Math.exp(-(Math.max(-x,0)+Math.log1p(Math.exp(-Math.abs(x)))));
+  const curve=x=>Number(model.parameters[0])+x+c.gammaLo*(soft(u1-x)-soft(u1-ref))+c.gammaHi*(soft(x-u2)-soft(ref-u2));
+  const energy=observedSum+imputedSum;
+  intercept=curve(0);
+  const multiplier=energy>1e-8?(curve(energy)-intercept)/energy:1-c.gammaLo*sigmoid(u1/t)+c.gammaHi*sigmoid(-u2/t);
+  const derivative=1-c.gammaLo*sigmoid((u1-energy)/t)+c.gammaHi*sigmoid((energy-u2)/t);
+  for(const key of model.features){axisContributions[key]*=multiplier;localSensitivity[key]*=derivative;activeSlopes[key]*=derivative;}
+  observedSum*=multiplier;imputedSum*=multiplier;
+ }
  const totalM=Object.values(localSensitivity).reduce((a,b)=>a+b,0);
  const marginalShareDefined=totalM>0;
  const marginalShares={};
  for(const key of model.features)marginalShares[key]=marginalShareDefined?localSensitivity[key]/totalM:null;
- const intercept=Number(model.parameters[0]||0);
  return {
   intercept,estimate:intercept+observedSum+imputedSum,normalizedDemands,activeSlopes,axisContributions,localSensitivity,marginalShares,
   marginalShareDefined,affIndependentDemandIndex:null,
@@ -229,6 +321,118 @@ async function formulas(){
 const ns='http://www.w3.org/2000/svg';
 function svgNode(tag,attrs={},text){const el=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));if(text!==undefined)el.textContent=text;return el;}
 
+let cleanupLoadTimeline=()=>{};
+function renderLoadTimeline(data){
+ cleanupLoadTimeline();
+ const host=$('timeline'),cards=$('peak-highlights'),panel=$('timeline-panel');
+ panel.hidden=false;host.replaceChildren();cards.replaceChildren();
+ $('timeline-title').textContent=data.allocated?'谱段贡献时间线':'谱段负荷时间线';
+ $('timeline-subtitle').textContent=data.allocated
+  ?'按真实分配贡献 / 秒绘制 · 2 秒平滑 · 强度仅比较本曲谱段'
+  :'触键频率、判定密度与手指占用等权归一 · 2 秒平滑 · 仅比较本曲谱段';
+ $('trace-status').textContent=`全长 ${timelineTime(data.endMs)} · 峰值位置 ${timelineTime(data.peakBin.time)}`;
+ const tooltip=node('div',undefined,'timeline-tooltip');tooltip.hidden=true;tooltip.id='timeline-tooltip';tooltip.setAttribute('role','tooltip');
+ const peakColors=['#e5a15b','#8b6bd6','#6b9cce'],cardNodes=[];
+ let svg,cursor,cursorDot,bands=[],markers=[],width=0,activeIndex=0;
+ const x=time=>18+(width-36)*(time-data.startMs)/(data.endMs-data.startMs);
+ const y=value=>208-148*value;
+ const nearest=time=>data.bins.reduce((best,b,i)=>Math.abs(b.time-time)<Math.abs(data.bins[best].time-time)?i:best,0);
+ const metricText=metrics=>LOAD_METRICS.map(m=>`${m.label} ${m.key==='judgments'?'约 ':''}${f(metrics[m.key],1)} ${m.unit}`);
+ function sync(rank){
+  cardNodes.forEach((el,i)=>el.classList.toggle('is-active',i+1===rank));
+  bands.forEach((el,i)=>el.setAttribute('opacity',rank===i+1?'.24':'.09'));
+  markers.forEach((el,i)=>el.classList.toggle('is-active',i+1===rank));
+ }
+ function show(index,rank){
+  activeIndex=Math.max(0,Math.min(data.bins.length-1,index));const bin=data.bins[activeIndex];
+  sync(rank??data.peaks.find(p=>bin.time>=p.startMs&&bin.time<=p.endMs)?.rank);
+  cursor.removeAttribute('hidden');cursorDot.removeAttribute('hidden');
+  cursor.setAttribute('x1',x(bin.time));cursor.setAttribute('x2',x(bin.time));
+  cursorDot.setAttribute('cx',x(bin.time));cursorDot.setAttribute('cy',y(bin.intensity));
+  tooltip.replaceChildren(node('strong',`${timelineTime(bin.startMs)}–${timelineTime(bin.endMs)}`),node('b',`相对强度 ${Math.round(bin.intensity*100)}%`));
+  if(data.allocated)tooltip.append(node('span',`分配贡献 ${f(bin.metrics.contribution,4)} / 秒`));
+  for(const text of metricText(bin.metrics))tooltip.append(node('span',text));
+  tooltip.hidden=false;
+  tooltip.style.left=`${Math.max(0,Math.min(width-tooltip.offsetWidth,x(bin.time)+12))}px`;
+ }
+ function hide(){sync(0);tooltip.hidden=true;if(cursor){cursor.setAttribute('hidden','');cursorDot.setAttribute('hidden','');}}
+ function inspect(window){
+  const dialog=$('segment-detail');dialog.replaceChildren();
+  const header=node('div',undefined,'section-head');
+  const title=node('h3',`手序依据 · ${timelineTime(window.startMs)}–${timelineTime(window.endMs)}`);title.id='segment-detail-title';
+  const close=node('button','关闭','evidence-close');close.type='button';close.addEventListener('click',()=>dialog.close());header.append(title,close);dialog.append(header);
+  dialog.append(node('p',metricText(window.metrics).join(' · '),'muted compact-note'));
+  const contacts=data.contacts.filter(c=>c.startMs<window.endMs&&c.endMs>window.startMs);
+  const sourceCount=new Set(data.segments.filter(s=>s.startMs<window.endMs&&s.endMs>window.startMs).flatMap(s=>s.sources||[])).size;
+  dialog.append(node('p',`${contacts.length} 次接触 · ${new Set(contacts.map(c=>c.finger).filter(Boolean)).size} 个已记录手指 · ${sourceCount} 个来源对象`,'evidence-summary'));
+  if(contacts.length){
+   const wrap=node('div',undefined,'table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
+   for(const label of ['手指','开始时间','结束时间'])row.append(node('th',label));head.append(row);table.append(head);
+   const body=node('tbody');
+   for(const c of contacts.slice(0,12)){
+    const tr=node('tr');for(const text of [c.finger||'未标注',fmtTime(c.startMs),fmtTime(c.endMs)])tr.append(node('td',text));body.append(tr);
+   }
+   table.append(body);wrap.append(table);dialog.append(wrap);
+   if(contacts.length>12)dialog.append(node('p','按时间展示前 12 次接触；完整依据可从页面上方「谱段解释」下载。','muted compact-note'));
+  }else dialog.append(node('p','此窗口没有记录到接触动作。','muted'));
+  dialog.onclick=e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}};
+  hide();dialog.showModal();
+ }
+ for(const peak of data.peaks){
+  const card=node('button',undefined,'peak-card');card.type='button';card.dataset.peak=peak.rank;card.style.setProperty('--peak-color',peakColors[peak.rank-1]);
+  const heading=node('span',undefined,'peak-heading');heading.append(node('b',`#${peak.rank} ${['最高压段','次高压段','高能段'][peak.rank-1]}`),node('span',`${timelineTime(peak.startMs)}–${timelineTime(peak.endMs)}`));
+  const tags=node('span',undefined,'peak-tags');for(const tag of peak.tags)tags.append(node('span',tag));
+  const track=node('span',undefined,'peak-track'),fill=node('i');fill.style.width=`${peak.intensity*100}%`;track.append(fill);
+  const foot=node('span',`窗口平均强度 ${Math.round(peak.intensity*100)}%`,'peak-caption');
+  card.append(heading,tags,track,foot);card.setAttribute('aria-haspopup','dialog');
+  card.addEventListener('pointerenter',()=>show(nearest(peak.time),peak.rank));card.addEventListener('pointerleave',hide);
+  card.addEventListener('focus',()=>show(nearest(peak.time),peak.rank));card.addEventListener('blur',hide);card.addEventListener('click',()=>inspect(peak));
+  cardNodes.push(card);cards.append(card);
+ }
+ function draw(){
+  const nextWidth=Math.max(200,host.clientWidth);if(svg&&nextWidth===width)return;width=nextWidth;
+  hide();bands=[];markers=[];
+  svg=svgNode('svg',{viewBox:`0 0 ${width} 246`,tabindex:0,role:'group','aria-label':'负荷时间线：左右方向键查看谱段，回车查看手序依据','aria-describedby':tooltip.id});
+  const defs=svgNode('defs'),gradient=svgNode('linearGradient',{id:'timeline-fill',x1:0,y1:0,x2:0,y2:1});
+  gradient.append(svgNode('stop',{offset:'0%','stop-color':'#7c3aed','stop-opacity':'.27'}),svgNode('stop',{offset:'100%','stop-color':'#7c3aed','stop-opacity':'.04'}));defs.append(gradient);svg.append(defs);
+  for(const value of [0,.5,1])svg.append(svgNode('line',{x1:18,x2:width-18,y1:y(value),y2:y(value),class:'timeline-reference'}));
+  for(const peak of data.peaks){
+   const band=svgNode('rect',{x:x(peak.startMs),y:48,width:x(peak.endMs)-x(peak.startMs),height:160,rx:6,fill:peakColors[peak.rank-1],opacity:'.09','data-peak':peak.rank});bands.push(band);svg.append(band);
+  }
+  // Monotone cubic interpolation: horizontal endpoint tangents keep each piece
+  // inside its two real samples, avoiding negative/overshooting spline values.
+  let path='';data.bins.forEach((b,i)=>{
+   if(!i){path=`M${x(b.time)},${y(b.intensity)}`;return;}
+   const prev=data.bins[i-1],mid=(x(prev.time)+x(b.time))/2;
+   path+=`C${mid},${y(prev.intensity)} ${mid},${y(b.intensity)} ${x(b.time)},${y(b.intensity)}`;
+  });
+  svg.append(svgNode('path',{d:`${path}L${x(data.endMs)},208L${x(data.startMs)},208Z`,fill:'url(#timeline-fill)'}),svgNode('path',{d:path,fill:'none',stroke:'#7c3aed','stroke-width':2,'stroke-linecap':'round'}));
+  for(const peak of data.peaks){
+   const bin=data.bins[nearest(peak.time)],px=x(peak.time),py=y(bin.intensity),group=svgNode('g',{class:'peak-marker','data-peak':peak.rank});
+   const badgeX=Math.max(16,Math.min(width-16,px));
+   group.append(svgNode('circle',{cx:px,cy:py,r:4,fill:peakColors[peak.rank-1],stroke:'var(--card)','stroke-width':2}),svgNode('rect',{x:badgeX-14,y:py-31,width:28,height:20,rx:8,fill:'var(--card)',stroke:peakColors[peak.rank-1],'stroke-opacity':'.5'}),svgNode('text',{x:badgeX,y:py-17,'text-anchor':'middle',class:'peak-rank'},`#${peak.rank}`));
+   markers.push(group);svg.append(group);
+  }
+  const duration=data.endMs-data.startMs,step=(width<400||duration>210000)?60000:30000;
+  const ticks=[data.startMs];for(let t=Math.ceil((data.startMs+1)/step)*step;t<data.endMs;t+=step)if(data.endMs-t>duration*65/width)ticks.push(t);ticks.push(data.endMs);
+  for(const [i,t] of ticks.entries())svg.append(svgNode('text',{x:x(t),y:237,'text-anchor':i===0?'start':i===ticks.length-1?'end':'middle'},timelineTime(t)));
+  cursor=svgNode('line',{y1:48,y2:208,class:'timeline-cursor'});cursorDot=svgNode('circle',{r:4,fill:'#7c3aed',stroke:'var(--card)','stroke-width':2});svg.append(cursor,cursorDot);
+  const hit=svgNode('rect',{x:0,y:0,width,height:216,fill:'transparent',class:'timeline-hit'});svg.append(hit);
+  const indexAt=e=>{const r=svg.getBoundingClientRect();return nearest(data.startMs+Math.max(0,Math.min(1,((e.clientX-r.left)*width/r.width-18)/(width-36)))*duration);};
+  hit.addEventListener('pointermove',e=>show(indexAt(e)));hit.addEventListener('click',e=>inspect(data.bins[indexAt(e)]));svg.addEventListener('pointerleave',hide);
+  svg.addEventListener('focus',()=>show(activeIndex));svg.addEventListener('blur',hide);
+  svg.addEventListener('keydown',e=>{
+   if(['ArrowLeft','ArrowRight','Home','End','Enter',' ','Escape'].includes(e.key))e.preventDefault();
+   if(e.key==='ArrowLeft')show(activeIndex-1);if(e.key==='ArrowRight')show(activeIndex+1);
+   if(e.key==='Home')show(0);if(e.key==='End')show(data.bins.length-1);if(e.key==='Escape')hide();
+   if(e.key==='Enter'||e.key===' ')inspect(data.bins[activeIndex]);
+  });
+  host.replaceChildren(svg,tooltip);hide();
+ }
+ draw();const observer=new ResizeObserver(draw);observer.observe(host);
+ cleanupLoadTimeline=()=>observer.disconnect();
+}
+
 // Shared vector artwork keeps the inline badge and radar medal consistent.
 export function goldMedal(){
  const svg=svgNode('svg',{viewBox:'0 0 40 46',class:'gold-medal','aria-hidden':'true',focusable:'false'});
@@ -253,13 +457,13 @@ async function analysis(){
  $('coverage').textContent=`覆盖 ${library.supported}/${library.total} 张谱面`;
  const charts=library.charts,buttons=new Map();
  const anomalyEffects=createAnomalyEffects($('result'));
- let selected='',sequence=0,point=null,trends=null,trendsUnavailable=false,currentSegments=[],activeSegmentIndex=-1,trendAxisTouched=false,previewEnvelope=null;
+ let selected='',sequence=0,point=null,previewEnvelope=null;
  for(const mode of ['normal','anomaly'])$('designant-'+mode).addEventListener('click',()=>{
   if(previewEnvelope)select(findChart(charts,selected),previewEnvelope,mode);
  });
 
  initTheme(()=>{
-  if(point){renderProfile();renderTrend();if(currentSegments.length)renderTimelineSvg(currentSegments);}
+  if(point)renderProfile();
  });
 
  for(const [id,values] of [['difficulty-filter',[...new Set(charts.map(c=>String(c.difficulty)))]],['quality-filter',[...new Set(charts.map(c=>c.qualityTier).filter(Boolean))]]]){
@@ -422,39 +626,39 @@ const AXIS_COLORS={
 
 function renderTerms(){
   if(!point)return;
-  const sortByContrib=$('sort-by-contrib').checked,showZero=$('show-zero').checked;
-  const params=modelParametersFromBundle(model);
-  const paramMap=new Map(params.map(p=>[p.key,p]));
-  const allRows=model.features.map(key=>{
-   const missing=point.features[key]===null||point.features[key]===undefined;
-   const contrib=Number(point.axisContributions[key]||0);
-   const z=Number(point.normalizedDemands[key]||0);
-   const sens=Number(point.localSensitivity[key]||0);
-   const share=point.marginalShares[key];
-   const p=paramMap.get(key)||{scale:1,fallback:0,knot:1,lowSlope:0,upperSlope:0};
-   return {key,missing,contrib,z,sens,share,p,color:AXIS_COLORS[key]||'#c3a6fa'};
-  });
-
-  // 1) Render human-readable equation chips & stacked breakdown bar
-  const posRows=[...allRows].filter(r=>r.contrib>1e-5).sort((a,b)=>b.contrib-a.contrib);
+  const grouped=point.groupedContributions;
+  const rows=Object.entries(grouped||point.axisContributions||{}).map(([key,contrib])=>({
+   key,contrib,optional:['synergy','calibration'].includes(key),label:({density:'综合密度',bonus:'多指 Bonus',technique:'技巧',visual:'视觉',synergy:'协同加分',calibration:'校准'})[key]||names[key]||key,
+   color:ASPECT_META.find(m=>m.key===key)?.color||AXIS_COLORS[key]||'#a5a0ef'
+  })).filter(r=>Number.isFinite(r.contrib)&&r.contrib!==0);
+  // Optional additive payload terms only; never infer a residual from estimate.
+  for(const [field,key,label,color] of [['synergyContribution','synergy','协同加分','#ed94b8'],['calibrationContribution','calibration','校准','#70cdbf']]){
+   if(Number.isFinite(point[field])&&point[field]!==0&&!rows.some(r=>r.key===key))rows.push({key,label,color,contrib:point[field],optional:true});
+  }
+  const posRows=rows.filter(r=>r.contrib>0).sort((a,b)=>b.contrib-a.contrib);
+  const signed=value=>`${value>=0?'+':'−'}${f(Math.abs(value),2)}`;
   const eq=$('calc-equation');eq.replaceChildren();
   const baseChip=node('span',undefined,'eq-chip eq-base');
-  baseChip.append(document.createTextNode('基础起点 '),node('b',f(point.intercept,3)));
+  baseChip.append(document.createTextNode('基础起点 '),node('b',f(point.intercept,2)));
   eq.append(baseChip);
-  const topChips=posRows.slice(0,5),restChips=posRows.slice(5);
+  const regular=posRows.filter(r=>!r.optional),topChips=regular.slice(0,2),restChips=regular.slice(2);
   for(const r of topChips){
    eq.append(node('span','+','eq-op'));
    const chip=node('span',undefined,'eq-chip');
    const dot=node('i');dot.style.background=r.color;
-   chip.append(dot,document.createTextNode(`${names[r.key]||r.key} `),node('b',`+${f(r.contrib,3)}`));
+   chip.append(dot,document.createTextNode(`${r.label} `),node('b',f(r.contrib,2)));
    eq.append(chip);
   }
   if(restChips.length){
    const restSum=restChips.reduce((s,r)=>s+r.contrib,0);
    eq.append(node('span','+','eq-op'));
    const chip=node('span',undefined,'eq-chip');
-   chip.append(document.createTextNode(`其余 ${restChips.length} 项 `),node('b',`+${f(restSum,3)}`));
+   chip.append(document.createTextNode(`其余 ${restChips.length} 项 `),node('b',f(restSum,2)));
    eq.append(chip);
+  }
+  for(const r of rows.filter(r=>r.optional||r.contrib<0)){
+   eq.append(node('span',r.contrib>=0?'+':'−','eq-op'));
+   const chip=node('span',`${r.label} ${f(Math.abs(r.contrib),2)}`,'eq-chip eq-special');eq.append(chip);
   }
   eq.append(node('span','=','eq-op'));
   const resChip=node('span',undefined,'eq-chip eq-result');
@@ -469,73 +673,14 @@ function renderTerms(){
    const seg=node('div',undefined,'calc-seg');
    seg.style.width=`${pct.toFixed(2)}%`;
    seg.style.background=r.color;
-   seg.title=`${names[r.key]||r.key}：+${f(r.contrib,3)}（占总加分 ${pct.toFixed(1)}%）`;
+   seg.title=`${r.label}：${signed(r.contrib)}（占正加分 ${pct.toFixed(1)}%）`;
    stack.append(seg);
    const item=node('span',undefined,'calc-legend-item');
    const dot=node('i');dot.style.background=r.color;
-   item.append(dot,document.createTextNode(`${names[r.key]||r.key} +${f(r.contrib,2)} (${pct.toFixed(0)}%)`));
+   item.append(dot,document.createTextNode(`${r.label} ${signed(r.contrib)} · ${pct.toFixed(1)}%`));
    legend.append(item);
   }
-  const top1=posRows[0];
-  const normalizationText=model.normalization==='log1-ratio'?'log₂(1+x/尺度)':'ln(1+x)/ln(1+尺度)';
-  $('calc-subtitle').textContent=top1
-   ?`计算方式：先将各物理指标按对数刻度压缩为 z = ${normalizationText}，再按分段斜率累加加分。本谱最大加分项为「${names[top1.key]||top1.key}」（+${f(top1.contrib,2)}，占正加分 ${(100*top1.contrib/posTotal).toFixed(0)}%）。`
-   :'由基础起点与各项难度加分直接累加得到最终预测定数。';
-
-  // 2) Render detailed per-axis calculation table
-  let rows=[...allRows];
-  if(sortByContrib)rows.sort((a,b)=>b.contrib-a.contrib);
-  if(!showZero)rows=rows.filter(r=>Math.abs(r.contrib)>=1e-5||r.missing);
-  const maxC=Math.max(...allRows.map(r=>Math.abs(r.contrib)),1e-9);
-  $('terms').replaceChildren();
-  for(const r of rows){
-   const tr=node('tr');tr.dataset.axis=r.key;
-   if(Math.abs(r.contrib)<1e-5&&!r.missing)tr.classList.add('zero-row');
-   const nameCell=node('td');
-   const nameWrap=node('span',undefined,'axis-label-cell');
-   const dot=node('i');dot.style.background=r.color;
-   nameWrap.append(dot,formulaLink(r.key));
-   nameCell.append(nameWrap);tr.append(nameCell);
-
-   const rawCell=node('td');
-   rawCell.append(
-    document.createTextNode(r.missing?'未实测（按估算）':`原始 ${f(point.features[r.key],3)}`),
-    node('span',`压缩刻度 z = ${f(r.z,3)}（基准 ${f(r.p.scale,2)}）`,'sub-num')
-   );
-   tr.append(rawCell);
-
-   const exprCell=node('td',undefined,'formula-expr');
-   const knot=Number(r.p.knot??1),lo=Number(r.p.lowSlope||0),hi=Number(r.p.upperSlope||0);
-   if(Math.abs(lo)<1e-6&&Math.abs(hi)<1e-6){
-    exprCell.textContent='当前模型该项权重为 0';
-   }else if(r.z<=knot+1e-9){
-    exprCell.append(document.createTextNode(`${f(lo,2)} × ${f(r.z,3)} = `),node('b',`+${f(r.contrib,3)}`));
-   }else{
-    const hiPart=Math.max(0,r.z-knot);
-    exprCell.append(
-     document.createTextNode(`低段 ${f(lo,2)}×${f(knot,2)} + 高段 ${f(hi,2)}×${f(hiPart,3)} = `),
-     node('b',`+${f(r.contrib,3)}`)
-    );
-   }
-   tr.append(exprCell);
-
-   const cCell=node('td');const wrap=node('span',undefined,'contrib-cell');
-   wrap.append(node('span',r.contrib>=0?`+${f(r.contrib,3)}`:f(r.contrib,3)));
-   const bar=node('span',undefined,`contrib-bar${r.missing?' imputed':''}`);
-   bar.style.width=`${Math.min(86,Math.max(0,86*Math.abs(r.contrib)/maxC))}px`;
-   if(!r.missing)bar.style.background=r.color;
-   wrap.append(bar);cCell.append(wrap);tr.append(cCell);
-
-   const sensCell=node('td');
-   const shareText=r.share===null?'边际占比：未定义':`边际占比 ${(100*r.share).toFixed(1)}%`;
-   sensCell.append(document.createTextNode(`+${f(r.sens,3)} / 刻度`),node('span',shareText,'sub-num'));
-   tr.append(sensCell);
-
-   const srcCell=node('td');
-   const badge=node('span',r.missing?'期望估算':direct.has(r.key)?'谱面直接':'实测手序',`badge ${r.missing?'badge-imputed':direct.has(r.key)?'badge-aff':'badge-hand'}`);
-   srcCell.append(badge);tr.append(srcCell);
-   $('terms').append(tr);
-  }
+  $('calc-subtitle').textContent='基础起点与各项加分相加；色条展示正加分的构成。';
  }
 
  function renderPoint(result,chart){
@@ -581,122 +726,18 @@ function renderTerms(){
   $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download=pagesMode?'explanation.json.gz':'explanation.json';
   renderProfile();
   renderTerms();
-  if(!trendAxisTouched){
-   const activeAxis=model.features.find(k=>Number(result.localSensitivity?.[k]||0)>1e-6);
-   if(activeAxis)$('trend-axis').value=activeAxis;
-  }
-  $('accounting').textContent=`完整对账：基础起点 ${f(result.intercept,4)} + 实测指标加分 ${f(result.observedDemandContributionSum,4)} + 估算指标加分 ${f(result.imputedPopulationContributionSum,4)} = 预测定数 ${f(result.estimate,4)}`;
-  $('unused').textContent=model.features.includes('endurance')?'耐力已按当前模型参数纳入定数回归。':'说明：耐力已在上方雷达图展示；默认仅展开产生加分的维度，可勾选右上角查看权重为 0 的维度。';
-  $('s-index').textContent=`横轴 S = ${f(result.affIndependentDemandIndex,3)}（由谱面本身计算，不依赖最终预测定数）。${result.marginalShareDefined?'':'此谱当前总斜率为零，边际占比保持未定义。'}`;
-  renderTrend();
-  $('timeline').replaceChildren();$('segments').replaceChildren();$('segment-detail').hidden=true;$('trace-status').textContent='正在读取谱段…';
+  cleanupLoadTimeline();$('timeline-panel').hidden=true;$('trace-status').textContent='';
+  $('timeline').replaceChildren();$('peak-highlights').replaceChildren();
+  if($('segment-detail').open)$('segment-detail').close();
  }
-
- function renderTrend(){
-  $('s-trend').replaceChildren();if(!point)return;
-  const key=$('trend-axis').value,share=$('trend-metric').value==='share',field=share?'marginalShares':'localSensitivity';
-  const barColor=cssVar('--accent','#c3a6fa'),hiColor=cssVar('--chart-highlight','#e8c872');
-  const axisLine=cssVar('--line','#30303d'),scatter=cssVar('--chart-scatter','#5d6c7a'),cyan=cssVar('--cyan','#7acacc');
-  if(trendsUnavailable){
-   const rows=model.features.map(k=>({k,v:point[field][k]})).filter(r=>r.v!=null).sort((a,b)=>b.v-a.v);
-   const ymax=Math.max(...rows.map(r=>r.v),1e-6);
-   const svg=svgNode('svg',{viewBox:`0 0 900 ${Math.max(190,rows.length*22+30)}`,role:'img','aria-label':'当前谱面各轴局部敏感度'});
-   rows.forEach((r,idx)=>{
-    const y=18+idx*22,w=560*r.v/ymax;
-    svg.append(svgNode('text',{x:8,y:y+12},names[r.k]||r.k),svgNode('rect',{x:150,y:y+2,width:Math.max(2,w),height:13,rx:4,fill:r.k===key?hiColor:barColor}),svgNode('text',{x:725,y:y+12},share?`${(100*r.v).toFixed(1)}%`:f(r.v,4)));
-   });
-   $('s-trend').append(svg);
-   $('trend-note').textContent='当前运行进程未开启 /api/a/trends 分组接口，已自动展示本谱各轴局部敏感度。';
-   return;
-  }
-  if(!trends)return;
-  if(!trends.points.length){$('trend-note').textContent='没有完整 AFF 直接需求可用于 S 横轴。';return;}
-  const valid=trends.points.filter(p=>p[field][key]!=null);
-  const allX=trends.points.map(p=>p.S);
-  const min=Math.min(...allX,point.affIndependentDemandIndex??Infinity),max=Math.max(...allX,point.affIndependentDemandIndex??0);
-  const ymax=Math.max(...valid.map(p=>p[field][key]),...trends.groups.map(g=>g[field][key]??0),point[field][key]??0,1e-6);
-  const x=s=>55+800*(s-min)/(max-min||1),y=v=>235-205*v/ymax;
-  const svg=svgNode('svg',{viewBox:'0 0 900 272',role:'img','aria-label':`AFF 独立 S 横轴上的${names[key]||key}${share?'边际占比':'局部敏感度'}`});
-  svg.append(svgNode('path',{d:'M55 15V235H865',fill:'none',stroke:axisLine}));
-  for(const p of valid){const dot=svgNode('circle',{cx:x(p.S),cy:y(p[field][key]),r:2.5,fill:scatter,opacity:.65});dot.append(svgNode('title',{},`${p.chartId} · S ${f(p.S)} · ${f(p[field][key])}`));svg.append(dot);}
-  const groups=trends.groups.filter(g=>g[field][key]!=null);
-  svg.append(svgNode('polyline',{points:groups.map(g=>`${x(g.meanS)},${y(g[field][key])}`).join(' '),fill:'none',stroke:cyan,'stroke-width':3}));
-  for(const g of groups){const dot=svgNode('circle',{cx:x(g.meanS),cy:y(g[field][key]),r:5,fill:cyan});dot.append(svgNode('title',{},`S ${f(g.lower)}–${f(g.upper)} · n=${g.count} · 均值 ${f(g[field][key])}`));svg.append(dot);}
-  if(point.affIndependentDemandIndex!=null&&point[field][key]!=null)svg.append(svgNode('circle',{cx:x(point.affIndependentDemandIndex),cy:y(point[field][key]),r:7,fill:hiColor,stroke:cssVar('--card','#191922'),'stroke-width':2}));
-  svg.append(svgNode('text',{x:55,y:252},f(min,2)),svgNode('text',{x:820,y:252},f(max,2)),svgNode('text',{x:385,y:266},'AFF 独立需求指数 S'),svgNode('text',{x:62,y:14},`${share?'边际占比':'局部敏感度 m'} · 上界 ${f(ymax,3)}`));
-  $('s-trend').append(svg);
-  $('trend-note').textContent=`青线为 S 分位组均值，金点为当前谱面，浅点为快照逐谱值。${share?'总边际为零的谱面不计入占比均值。':''}`;
- }
-
- function renderTimelineSvg(all){
-  $('timeline').replaceChildren();
-  const hasAllocation=all.some(s=>s.totalContribution!==null);
-  const maximum=Math.max(...all.map(s=>s.totalContribution??0),1e-12);
-  const start=Math.min(...all.map(s=>s.startMs)),end=Math.max(...all.map(s=>s.endMs)),span=end-start||1;
-  const bar=cssVar('--chart-bar','#7acacc'),hi=cssVar('--chart-highlight','#e8c872'),line=cssVar('--line','#30303d');
-  const svg=svgNode('svg',{viewBox:'0 0 900 118',role:'img','aria-label':hasAllocation?'按谱段分配的模型贡献':'冻结 Source 与接触证据时间线；逐段贡献未分配'});
-  svg.append(svgNode('line',{x1:0,y1:98,x2:900,y2:98,stroke:line}));
-  all.forEach((segment,idx)=>{
-   const height=segment.totalContribution===null?16:84*segment.totalContribution/maximum;
-   const rect=svgNode('rect',{x:900*(segment.startMs-start)/span,y:98-height,width:Math.max(1,900*(segment.endMs-segment.startMs)/span),height:Math.max(.5,height),fill:idx===activeSegmentIndex?hi:bar,'data-idx':idx});
-   rect.append(svgNode('title',{},`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)} · ${segment.totalContribution===null?'Source / 接触证据，贡献未分配':`贡献 ${f(segment.totalContribution,4)}`}`));
-   svg.append(rect);
-  });
-  svg.append(svgNode('text',{x:4,y:113},fmtTime(start)),svgNode('text',{x:432,y:113},fmtTime((start+end)/2)),svgNode('text',{x:852,y:113},fmtTime(end)));
-  svg.addEventListener('click',e=>{const idx=e.target?.dataset?.idx;if(idx!==undefined)detail(all[Number(idx)],Number(idx));});
-  $('timeline').append(svg);
- }
-
- for(const key of model.features)$('trend-axis').append(new Option(names[key]||key,key));
- $('trend-axis').addEventListener('change',()=>{trendAxisTouched=true;renderTrend();});
- $('trend-metric').addEventListener('change',renderTrend);
- $('sort-by-contrib').addEventListener('change',renderTerms);
- $('show-zero').addEventListener('change',renderTerms);
- api('/api/a/trends').then(data=>{trends=data;renderTrend();}).catch(()=>{trendsUnavailable=true;renderTrend();});
 
  async function trace(result,token){
   try{
    const envelope=await api(result.explanationUrl);if(token!==sequence)return;
    const explanation=previewPoint(envelope,result.previewMode||'normal');
-   const all=explanation.allSegments||[];currentSegments=all;activeSegmentIndex=-1;
-   if(!all.length){$('trace-status').textContent='无可用谱段';return;}
-   renderTimelineSvg(all);
-   for(const segment of explanation.segments||[]){
-    const topAxis=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1])[0];
-    const topLabel=topAxis&&topAxis[1]>1e-6?`${names[topAxis[0]]||topAxis[0]}主导`:'';
-    const button=node('button',undefined,'segment');button.type='button';
-    button.append(node('span',`${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}`),node('small',segment.totalContribution===null?'动作证据 · 贡献未分配':`${topLabel} +${f(segment.totalContribution,3)}`));
-    button.addEventListener('click',()=>{const idx=all.findIndex(s=>s.startMs===segment.startMs&&s.endMs===segment.endMs);detail(segment,idx);});
-    $('segments').append(button);
-   }
-   $('trace-status').textContent=`${all.length} 段 · 总账已对账 ${f(explanation.accountedEstimate,6)}${explanation.segmentContributionsAvailable===false?'；逐段贡献未分配':''}`;
-  }catch(e){if(token===sequence)$('trace-status').textContent='谱段读取失败：'+e.message;}
- }
-
- function detail(segment,idx=-1){
-  const svg=$('timeline').querySelector('svg');
-  const bar=cssVar('--chart-bar','#7acacc'),hi=cssVar('--chart-highlight','#e8c872');
-  if(svg&&activeSegmentIndex>=0){const prev=svg.querySelector(`rect[data-idx="${activeSegmentIndex}"]`);if(prev)prev.setAttribute('fill',bar);}
-  activeSegmentIndex=idx;
-  if(svg&&idx>=0){const curr=svg.querySelector(`rect[data-idx="${idx}"]`);if(curr)curr.setAttribute('fill',hi);}
-  const panel=$('segment-detail');panel.replaceChildren();panel.hidden=false;
-  panel.append(node('h4',`谱段 ${fmtTime(segment.startMs)}–${fmtTime(segment.endMs)}（${f(segment.startMs/1000,2)}–${f(segment.endMs/1000,2)} 秒）`),
-               node('p',`${segment.totalContribution===null?'本候选逐段贡献未分配':`分配贡献 ${f(segment.totalContribution,6)}`} · 手序依据 ${qualityNames[segment.traceReliability]||segment.traceReliability}`,'muted compact-note'));
-  const list=node('dl');
-  const entries=Object.entries(segment.contributions||{}).sort((a,b)=>b[1]-a[1]);
-  for(const [key,value] of entries){
-   const box=node('div',undefined,'dl-pair'),dt=node('dt');dt.append(formulaLink(key));box.append(dt,node('dd',f(value,5)));list.append(box);
-  }
-  panel.append(list);
-  panel.append(node('h4',`接触与手指（${(segment.contacts||[]).length}）`));
-  const table=node('table'),head=node('tr');['接触 ID','手指','开始（秒）','结束（秒）'].forEach(v=>head.append(node('th',v)));table.append(head);
-  for(const c of segment.contacts||[]){const tr=node('tr');[c.id,c.finger,f(c.startMs/1000,3),f(c.endMs/1000,3)].forEach(v=>tr.append(node('td',v)));table.append(tr);}
-  const wrap=node('div',undefined,'table-wrap');wrap.append(table);panel.append(wrap);
-  const srcList=(segment.sources||[]).map(s=>typeof s==='string'?s:JSON.stringify(s));
-  panel.append(node('h4',`Source 对象（${srcList.length}）`),node('p',srcList.join('、')||'无','compact-ids'));
-  const jList=segment.judgments||[];
-  panel.append(node('h4',`判定 ID（${jList.length}）`),node('p',jList.join('、')||'无','compact-ids'));
-  const raw=node('details');raw.append(node('summary','原始 JSON'),node('pre',JSON.stringify(segment,null,2)));panel.append(raw);
+   const data=buildLoadTimeline(explanation);
+   if(data)renderLoadTimeline(data);
+  }catch(e){if(token===sequence)console.warn('谱段时间线暂不可用：'+e.message);}
  }
 
  $('search').addEventListener('input',debounce(filterLibrary));
