@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <tuple>
 
 namespace arcaea::schedule {
 namespace {
@@ -33,6 +34,65 @@ struct Input {
   }
 };
 bool discrete(const judgment::Object &o){return o.kind=="tap"||o.kind=="sky";}
+
+// A packet contains actual simultaneous downs, not planned source hints.
+// Within one (nominal time, kind) priority class, solve the rectangular
+// assignment problem: maximum consumption, then minimum squared box distance.
+// Dummy columns represent unmatched downs. Hungarian potentials also allow a
+// later augmenting path to undo an earlier overlap choice.
+std::vector<int> match_discrete(const judgment::Source &s,
+    const std::vector<Input> &inputs,const std::vector<Point> &positions,
+    const std::vector<int> &downs,std::vector<std::size_t> targets,double time) {
+  const int n=int(downs.size());
+  if(!n||targets.empty())return std::vector<int>(n,-1);
+  auto grid=[](double x){return static_cast<long long>(std::nearbyint(x*1e9));};
+  // Choose a reflection-covariant frame from physical input alone. At the
+  // exact centre, physical hand identity supplies the orientation (L <-> R).
+  int direction=0;
+  for(int index:downs){auto x=grid(positions[index][0])-500000000LL;
+    if(x){direction=x<0?-1:1;break;}}
+  if(!direction){const auto finger=inputs[downs.front()].record->at("finger").get<std::string>();direction=finger.at(0)=='L'?-1:1;}
+  auto key=[&](std::size_t oi){const auto &o=s.objects[oi];return std::make_tuple(
+    grid(o.point[1]),direction*(grid(o.point[0])-500000000LL),o.width,o.end,o.group,o.score);};
+  std::stable_sort(targets.begin(),targets.end(),[&](auto a,auto b){return key(a)<key(b);});
+  const int real=int(targets.size()),m=real+n;
+  using Cost=long long;
+  constexpr Cost unit=1000000000LL,inf=std::numeric_limits<Cost>::max()/4;
+  const Cost unmatched=(Cost(n)+1)*4*unit,forbidden=(Cost(n)+1)*unmatched;
+  std::vector<std::vector<Cost>> cost(n,std::vector<Cost>(m,unmatched));
+  for(int i=0;i<n;++i)for(int j=0;j<real;++j){const auto &o=s.objects[targets[j]];
+    auto point=positions[downs[i]];
+    if(!s.accepts(o,point,time)){cost[i][j]=forbidden;continue;}
+    // Use the Source sky clamp and box aspect ratio. The integer grid makes
+    // reflected distances agree despite binary subtraction roundoff; it does
+    // not change Source::accepts or any timing/geometry boundary.
+    double xradius=o.kind=="sky"?(1.9/8.5)*o.width:.25;
+    double yradius=2.5/8.5;
+    if(o.kind=="sky"&&o.point[1]<=5.5/8.5)point[1]=std::min(point[1],5.5/8.5);
+    long double dx=(grid(point[0])-grid(o.point[0]))/(1e9L*xradius);
+    long double dy=o.kind=="sky"?(grid(point[1])-grid(o.point[1]))/(1e9L*yradius):0;
+    cost[i][j]=std::llround((dx*dx+dy*dy)*unit);
+  }
+  std::vector<Cost> u(n+1),v(m+1);
+  std::vector<int> p(m+1),way(m+1);
+  for(int i=1;i<=n;++i){
+    p[0]=i;int j0=0;std::vector<Cost> best(m+1,inf);std::vector<bool> used(m+1);
+    do {
+      used[j0]=true;int i0=p[j0],j1=0;Cost delta=inf;
+      for(int j=1;j<=m;++j)if(!used[j]){
+        Cost next=cost[i0-1][j-1]-u[i0]-v[j];
+        if(next<best[j]){best[j]=next;way[j]=j0;}
+        if(best[j]<delta){delta=best[j];j1=j;}
+      }
+      for(int j=0;j<=m;++j)if(used[j]){u[p[j]]+=delta;v[j]-=delta;}else best[j]-=delta;
+      j0=j1;
+    }while(p[j0]);
+    do {int j1=way[j0];p[j0]=p[j1];j0=j1;}while(j0);
+  }
+  std::vector<int> result(n,-1);
+  for(int j=1;j<=real;++j)if(p[j]&&cost[p[j]-1][j-1]<unmatched)result[p[j]-1]=int(targets[j-1]);
+  return result;
+}
 }
 json replay_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
                      std::optional<double> through_ms,bool capture_boundary_state) {
@@ -118,7 +178,8 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
   std::vector<std::size_t> arcs;
   std::map<int,std::vector<int>> eligible;
   std::vector<int> choices;
-  std::vector<std::size_t> ordered_arcs;
+  std::vector<std::size_t> ordered_arcs, acquisition_packet;
+  std::vector<std::vector<int>> acquisition_candidates(s.objects.size());
   std::size_t discrete_cursor=0;
   double time=begin;
   while(time<=finish+eps){
@@ -156,25 +217,48 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
     for(auto index:active_inputs){positions[index]=inputs[index].at(time);
       for(auto oi:active_objects)if(s.objects[oi].kind=="hold"&&s.accepts(s.objects[oi],positions[index],time))hold_started[oi]=true;
     }
+    std::vector<int> downs;
+    std::map<int,double> hold_priority;
     while(ci<inputs.size()&&inputs[ci].start<=time+eps){
       int index=int(ci++);auto &input=inputs[index];active_inputs.insert(index);positions[index]=input.at(time);
-      std::optional<std::size_t> selected;
+      downs.push_back(index);
+      for(auto oi:active_objects){const auto &o=s.objects[oi];
+        if(o.kind!="hold"||hold_started[oi]||!s.accepts(o,positions[index],time))continue;
+        auto found=hold_priority.find(index);
+        if(found==hold_priority.end()||o.time<found->second)hold_priority[index]=o.time;
+        hold_started[oi]=true;
+      }
+    }
+    std::map<int,std::size_t> assignments;
+    if(!downs.empty()){
       while(discrete_cursor<s.discrete_order.size()){
         auto oi=s.discrete_order[discrete_cursor];
         if(!consumed[oi]&&time<=s.objects[oi].time+parameters.at("lateWindowMs").get<double>())break;
         ++discrete_cursor;
       }
+      std::vector<std::size_t> candidates;
       for(auto it=s.discrete_order.begin()+discrete_cursor;it!=s.discrete_order.end();++it){auto oi=*it;const auto &o=s.objects[oi];
         if(o.time>time+parameters.at("earlyLostMs").get<double>())break;
-        if(consumed[oi]||time>o.time+parameters.at("lateWindowMs").get<double>()||!s.accepts(o,positions[index],time))continue;
-        selected=oi;break;
+        if(!consumed[oi]&&time<=o.time+parameters.at("lateWindowMs").get<double>())candidates.push_back(oi);
       }
-      bool priority=false;
-      for(auto oi:active_objects){const auto &o=s.objects[oi];if(o.kind!="hold"||hold_started[oi]||!s.accepts(o,positions[index],time))continue;
-        if(selected&&s.objects[*selected].kind=="sky"&&o.time<=s.objects[*selected].time)priority=true;
-        hold_started[oi]=true;
+      std::set<int> blocked;
+      for(std::size_t a=0;a<candidates.size();){
+        std::size_t b=a+1;const auto &first=s.objects[candidates[a]];
+        while(b<candidates.size()&&s.objects[candidates[b]].time==first.time&&s.objects[candidates[b]].kind==first.kind)++b;
+        std::vector<int> available;
+        for(int index:downs)if(!assignments.count(index)&&!blocked.count(index)){
+          bool accepts=false;for(auto j=a;j<b;++j)if(s.accepts(s.objects[candidates[j]],positions[index],time)){accepts=true;break;}
+          if(!accepts)continue;
+          if(first.kind=="sky"&&hold_priority.count(index)&&hold_priority[index]<=first.time){blocked.insert(index);continue;}
+          available.push_back(index);
+        }
+        auto selected=match_discrete(s,inputs,positions,available,{candidates.begin()+a,candidates.begin()+b},time);
+        for(std::size_t j=0;j<available.size();++j)if(selected[j]>=0)assignments[available[j]]=std::size_t(selected[j]);
+        a=b;
       }
-      if(selected&&!priority){const auto &o=s.objects[*selected];consumed[*selected]=true;
+    }
+    for(int index:downs){auto &input=inputs[index];auto selected=assignments.find(index);
+      if(selected!=assignments.end()){const auto &o=s.objects[selected->second];consumed[selected->second]=true;
         bool target_hit=std::abs(time-o.time)<=parameters.at("bigPureMs").get<double>()+eps;
         physical_consumptions.push_back({{"source",o.id},{"judgment",s.ticks[o.ticks.front()].id},{"contact",input.record->at("id")},
           {"timeMs",time},{"targetJudgmentHit",target_hit},{"zeroScoreInput",o.score==0}});
@@ -186,26 +270,50 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
     // Oldest touch wins. Simultaneous competing color order is not fabricated.
     // A later gray release starts a new acquisition episode even for the same
     // contacts/colors. Chart-wide pair deduplication would hide that hazard.
-    std::set<std::pair<int,int>> ambiguous_owners,ambiguous_colors;
+    std::set<std::tuple<int,int,int>> ambiguous_owners;
+    std::set<std::pair<int,int>> ambiguous_colors;
     if(geometry_changed){ordered_arcs=arcs;std::stable_sort(ordered_arcs.begin(),ordered_arcs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});}
     for(auto &[color,list]:eligible)list.clear();
     for(auto oi:ordered_arcs){const auto &o=s.objects[oi];if(o.auxiliary)continue;int color=int(o.arc.color);
       if(released.count(color)||owner.count(color)||cooling[color]>time+eps)continue;
       auto &list=eligible[color];for(auto index:active_inputs)if(inputs[index].color<0&&s.accepts(o,positions[index],time)&&std::find(list.begin(),list.end(),int(index))==list.end())list.push_back(int(index));
     }
-    for(auto oi:ordered_arcs){const auto &o=s.objects[oi];if(o.auxiliary)continue;int color=int(o.arc.color);
-      if(released.count(color)||owner.count(color)||cooling[color]>time+eps)continue;
-      choices.clear();for(int index:eligible[color])if(inputs[index].color<0)choices.push_back(index);
-      if(choices.empty())continue;
-      std::stable_sort(choices.begin(),choices.end(),[&](int a,int b){return inputs[a].start<inputs[b].start;});
-      int selected=choices.front();
-      for(int other:choices)if(other!=selected&&std::abs(inputs[other].start-inputs[selected].start)<eps&&ambiguous_owners.emplace(selected,other).second)
-        ambiguities.push_back({{"kind","simultaneous-touch-priority"},{"timeMs",time},{"source",o.id},{"color",color},{"contacts",{inputs[selected].record->at("id"),inputs[other].record->at("id")}}});
-      for(auto other:ordered_arcs){const auto &q=s.objects[other];int second=int(q.arc.color);if(second==color||q.auxiliary||released.count(second)||owner.count(second)||cooling[second]>time+eps||std::abs(q.time-o.time)>eps)continue;
-        if(s.accepts(q,positions[selected],time)&&ambiguous_colors.emplace(std::min(color,second),std::max(color,second)).second)
-          ambiguities.push_back({{"kind","simultaneous-color-priority"},{"timeMs",time},{"sources",{o.id,q.id}},{"contact",inputs[selected].record->at("id")}});
+    for(std::size_t first=0;first<ordered_arcs.size();){
+      std::size_t last=first+1;double onset=s.objects[ordered_arcs[first]].time;
+      while(last<ordered_arcs.size()&&s.objects[ordered_arcs[last]].time==onset)++last;
+      std::size_t audit_last=last;
+      while(audit_last<ordered_arcs.size()&&s.objects[ordered_arcs[audit_last]].time-onset<=eps)++audit_last;
+      acquisition_packet.clear();
+      // Audit a simultaneous Source packet before any of its acquisitions
+      // mutate eligibility. An overlap is ambiguous only when the same touch
+      // is among the oldest actual candidates for both competing units.
+      // Keep the former Source-onset comparison resolution for the audit;
+      // actual acquisitions still follow the exact authored onset ordering.
+      for(auto i=first;i<audit_last;++i){auto oi=ordered_arcs[i];const auto &o=s.objects[oi];int color=int(o.arc.color);
+        if(o.auxiliary||released.count(color)||owner.count(color)||cooling[color]>time+eps)continue;
+        auto &list=acquisition_candidates[oi];list.clear();
+        for(int index:eligible[color])if(inputs[index].color<0&&s.accepts(o,positions[index],time))list.push_back(index);
+        std::stable_sort(list.begin(),list.end(),[&](int a,int b){return inputs[a].start<inputs[b].start;});
+        if(list.empty())continue;acquisition_packet.push_back(oi);
+        int selected=list.front();for(int other:list)if(other!=selected&&std::abs(inputs[other].start-inputs[selected].start)<eps&&ambiguous_owners.emplace(color,std::min(selected,other),std::max(selected,other)).second)
+          ambiguities.push_back({{"kind","simultaneous-touch-priority"},{"timeMs",time},{"source",o.id},{"color",color},{"contacts",{inputs[selected].record->at("id"),inputs[other].record->at("id")}}});
       }
-      owner[color]=selected;inputs[selected].color=color;log("acquire",time,color,selected);
+      for(std::size_t i=0;i<acquisition_packet.size();++i)for(std::size_t j=i+1;j<acquisition_packet.size();++j){
+        auto oi=acquisition_packet[i],qi=acquisition_packet[j];const auto &o=s.objects[oi],&q=s.objects[qi];int color=int(o.arc.color),second=int(q.arc.color);if(color==second)continue;
+        const auto &a=acquisition_candidates[oi],&b=acquisition_candidates[qi];int competing=-1;
+        for(int candidate:a){if(std::abs(inputs[candidate].start-inputs[a.front()].start)>=eps)break;
+          if(std::find(b.begin(),b.end(),candidate)!=b.end()&&std::abs(inputs[candidate].start-inputs[b.front()].start)<eps){competing=candidate;break;}}
+        if(competing>=0&&ambiguous_colors.emplace(std::min(color,second),std::max(color,second)).second)
+          ambiguities.push_back({{"kind","simultaneous-color-priority"},{"timeMs",time},{"sources",{o.id,q.id}},{"contact",inputs[competing].record->at("id")}});
+      }
+      // Preserve the original Source-onset acquisition and touch tie choices.
+      // Cached candidates were exact at this clock; only removals occurred.
+      for(auto oi:acquisition_packet){const auto &o=s.objects[oi];int color=int(o.arc.color);if(o.time!=onset||owner.count(color))continue;
+        choices.clear();for(int index:acquisition_candidates[oi])if(inputs[index].color<0)choices.push_back(index);
+        if(choices.empty())continue;int selected=choices.front();
+        owner[color]=selected;inputs[selected].color=color;log("acquire",time,color,selected);dye.back()["source"]=o.id;
+      }
+      first=last;
     }
     while(ti<ticks.size()&&s.ticks[ticks[ti]].time<=time+eps){if(!discrete(s.objects[s.ticks[ticks[ti]].object]))pending.insert(ticks[ti]);++ti;}
     for(auto it=pending.begin();it!=pending.end();){

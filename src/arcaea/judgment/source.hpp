@@ -43,12 +43,16 @@ struct Source {
   std::map<int,std::vector<Timing>> timings;
   json issues=json::array();
   explicit Source(const json &);
+  // Normalized AFF only, retained for independent reflected replay. No model
+  // or execution declarations are inputs to this judgment source.
+  const json &input() const { return input_; }
   double primitive(int group,double time) const;
   double onset_bpm(int group,double time) const;
   const std::vector<Interval> &windows(const Tick &tick) const {return tick.contact_windows;}
   std::vector<Interval> compute_windows(const Tick &) const;
   const std::vector<std::vector<Interval>> &presence_windows(double begin,double end) const;
 private:
+  json input_;
   // One exact range per Source; replay is serial and range changes replace it.
   mutable std::vector<std::vector<Interval>> presence_cache;
   mutable double presence_begin=0,presence_end=0;

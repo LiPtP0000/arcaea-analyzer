@@ -9,6 +9,9 @@
     "tests/judgment/test_source.py",
     "tests/execution/test_schedule.py"
   ],
+  "product-pytest": [
+    "tests/execution/test_corpus_runner_parallel.py"
+  ],
   "model": [
     "tests/model/test_active.py",
     "tests/model/test_independent.py"

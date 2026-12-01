@@ -2,60 +2,11 @@
 #include "arcaea/execution/control.hpp"
 #include <algorithm>
 #include <cmath>
-#include <functional>
-#include <set>
 
 namespace arcaea::control {
-static constexpr double eps = 1e-7, rx = 1.9 / 8.5, ry = 2.5 / 8.5;
+static constexpr double eps = 1e-7;
 static double dist(Point a, Point b) {
   return compat::hypot(a[0] - b[0], a[1] - b[1]);
-}
-static double travel(const std::vector<Knot> &path) {
-  double value = 0;
-  for (auto &m : geometry::path_motion(path))
-    value += m.distance;
-  return value;
-}
-static double turns(const std::vector<Knot> &path) {
-  double value = 0;
-  for (auto &c : geometry::path_corners(path))
-    value += c.weight;
-  return value;
-}
-static double peak(const std::vector<Knot> &path) {
-  double value = 0;
-  for (auto &m : geometry::path_motion(path))
-    value = std::max(value, m.speed);
-  return value;
-}
-static std::vector<Knot> shifted(const std::vector<Knot> &path, double dx, double dy, double dt) {
-  auto result = path;
-  for (auto &k : result) {
-    k.time += dt;
-    k.point[0] += dx;
-    k.point[1] += dy;
-  }
-  return result;
-}
-static std::optional<std::vector<Knot>> compact(std::vector<Knot> keys) {
-  std::stable_sort(keys.begin(), keys.end(), [](auto &a, auto &b) { return a.time < b.time; });
-  std::vector<Knot> out;
-  for (auto &p : keys) {
-    if (!out.empty() && std::abs(p.time - out.back().time) < eps) {
-      if (dist(p.point, out.back().point) > 1e-5)
-        return {};
-    } else
-      out.push_back(p);
-  }
-  return out;
-}
-static const execution::Click *head(const Context &ctx, int index) {
-  auto &chain = ctx.chart.chains[index];
-  int finger = ctx.owners[index];
-  for (auto &c : ctx.execution.chosen.clicks)
-    if (c.finger == finger && std::abs(c.time - chain.time) <= 2)
-      return &c;
-  return nullptr;
 }
 Context::Context(const execution::Prepared &c, const strategies::Chosen &e)
     : chart(c), execution(e) {
@@ -149,112 +100,6 @@ std::optional<std::vector<double>> verify(const std::vector<Knot> &path,
     times.push_back(*hit);
   }
   return times;
-}
-static const std::array<std::array<double, 3>, 6> safety = {{{rx * .1, 0, 0},
-                                                             {-rx * .1, 0, 0},
-                                                             {0, ry * .1, 0},
-                                                             {0, -ry * .1, 0},
-                                                             {0, 0, 20},
-                                                             {0, 0, -20}}};
-Protection protect(const std::vector<Knot> &path, const std::vector<Request> &requests) {
-  Protection result;
-  for (std::size_t i = 0; i < safety.size(); ++i) {
-    auto o = safety[i];
-    auto original = shifted(path, o[0], o[1], o[2]);
-    if (verify(original, requests))
-      result[i] = requests;
-    else
-      for (auto &r : requests)
-        if (verify(original, {r}))
-          result[i].push_back(r);
-  }
-  return result;
-}
-json robustness(const std::vector<Knot> &path, const std::vector<Request> &requests,
-                const Protection *baseline) {
-  json failures = json::array();
-  for (std::size_t i = 0; i < safety.size(); ++i) {
-    auto o = safety[i];
-    if (!verify(shifted(path, o[0], o[1], o[2]), baseline ? (*baseline)[i] : requests))
-      failures.push_back({{"dx", o[0]}, {"dy", o[1]}, {"dt", o[2]}});
-  }
-  return {{"method", "six finite spatial/phase perturbation witnesses"},
-          {"baselineRelative", baseline != nullptr},
-          {"spatialSafetyFraction", .1},
-          {"phaseSafetyMs", 20},
-          {"passed", failures.empty()},
-          {"failed", failures}};
-}
-static bool dense(const std::vector<Knot> &path, double interval) {
-  auto corners = geometry::path_corners(path);
-  std::size_t first = 0;
-  double angle = 0;
-  for (std::size_t i = 0; i < corners.size(); ++i) {
-    angle += corners[i].angle;
-    while (corners[i].time - corners[first].time > interval)
-      angle -= corners[first++].angle;
-    if (angle >= std::acos(-1.) / 3)
-      return true;
-  }
-  return false;
-}
-std::vector<std::vector<Knot>> smoothed(const std::vector<Knot> &centre, double start, double end,
-                                        double interval) {
-  std::set<double> times = {start, end};
-  for (double t = start; t < end; t += 20)
-    times.insert(t);
-  std::vector<std::vector<Knot>> result;
-  for (double factor : {.5, 1., 2.}) {
-    double window = std::max(20., interval * factor);
-    std::vector<Knot> path;
-    for (double time : times) {
-      auto original = geometry::path_position(centre, time);
-      Point sum = {0, 0};
-      double weight = 0;
-      for (int j = -2; j <= 2; ++j) {
-        double w = 3 - std::abs(j);
-        auto p = geometry::path_position(centre, std::clamp(time + j * window / 4, start, end));
-        sum[0] += w * p[0];
-        sum[1] += w * p[1];
-        weight += w;
-      }
-      double blend =
-          std::max(0., std::min({1., (time - start) / (window / 2), (end - time) / (window / 2)}));
-      path.push_back({time,
-                      {original[0] * (1 - blend) + sum[0] / weight * blend,
-                       original[1] * (1 - blend) + sum[1] / weight * blend}});
-    }
-    result.push_back(std::move(path));
-  }
-  return result;
-}
-static std::optional<std::vector<Knot>> hybrid(const geometry::Plan &local, const PathPlan &centre,
-                                               double start, double end,
-                                               const std::vector<Request> &requests, bool at_head,
-                                               bool at_tail) {
-  auto first = local.path.front().point, last = local.path.back().point;
-  auto first_ranges = geometry::contact_ranges(requests.front(), first),
-       last_ranges = geometry::contact_ranges(requests.back(), last);
-  if (first_ranges.empty() || last_ranges.empty())
-    return {};
-  double enter = at_head ? start : first_ranges.back()[1],
-         leave = at_tail ? end : last_ranges.front()[0];
-  if (enter > leave)
-    enter = leave = (enter + leave) / 2;
-  std::vector<Knot> keys;
-  if (!at_head)
-    keys.push_back({start, geometry::path_position(centre.path, start)});
-  keys.push_back({enter, first});
-  for (auto &k : local.path)
-    if (k.time > enter && k.time < leave)
-      keys.push_back(k);
-  keys.push_back({leave, last});
-  if (!at_tail)
-    keys.push_back({end, geometry::path_position(centre.path, end)});
-  auto path = compact(std::move(keys));
-  if (!path || !verify(*path, requests))
-    return {};
-  return path;
 }
 json serialize(const PathPlan &plan) {
   auto value = geometry::serialize(plan);

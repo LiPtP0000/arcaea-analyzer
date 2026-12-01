@@ -1,3 +1,5 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -22,20 +24,14 @@ Point at(const json &c,double t){
   auto x=j->at("point").get<Point>(),y=i->at("point").get<Point>();return {x[0]+f*(y[0]-x[0]),x[1]+f*(y[1]-x[1])};
 }
 std::set<std::string> hits(const json &r){std::set<std::string> v;for(const auto &h:r.at("judgmentHits"))v.insert(h.at("judgment"));return v;}
-std::set<std::string> risks(const json &r){std::set<std::string> v;for(const auto &h:r.at("warnings"))if(h.at("rule")=="T002")v.insert(h.at("judgment"));return v;}
+std::set<std::string> risks(const json &r){std::set<std::string> v;if(red_repair_phase)return v;for(const auto &h:r.at("warnings"))if(h.at("rule")=="T002")v.insert(h.at("judgment"));return v;}
 bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 struct Recipe {std::size_t index;double gap,up,down;std::string fresh;};
 double continuous_lateness(const judgment::Source &s,const json &report){
   return continuous_judgment_lateness(s,report);
 }
-std::set<std::string> issue_signatures(const json &report){
-  std::set<std::string> out;for(const auto &e:report.at("issues"))out.insert(json{{"rule",e.at("rule")},{"sources",e.at("sources")},{"reason",e.at("reason")}}.dump());return out;
-}
-std::set<std::string> ambiguity_signatures(const json &report){
-  std::set<std::string> out;for(const auto &e:report.at("timelineAudit").at("ambiguities")){
-    json key;for(const char *k:{"kind","timeMs","source","sources","color"})if(e.contains(k))key[k]=e.at(k);out.insert(key.dump());
-  }return out;
-}
+std::set<std::string> issue_signatures(const json &report){return stable_rule_keys(report);}
+std::set<std::string> ambiguity_signatures(const json &report){return stable_event_keys(report.at("timelineAudit").at("ambiguities"));}
 bool stationary_prefix_color_free(const judgment::Source &s,Point point,double lo,double hi){
   const double rx=1.9/8.5,ry=2.5/8.5,sky=5.5/8.5;
   double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction"),mx=rx*fraction,my=ry*fraction;
@@ -162,9 +158,6 @@ json optimize_compact_carry(const judgment::Source &s,const json &input,const js
   };
   auto baseline=optimize_index_roles(s,input);best=baseline;best["measurements"]=demands(s,best);
   double work_budget=std::min(demands(s,input).at("cost").at("total").get<double>(),best.at("measurements").at("cost").at("total").get<double>())*judgment::definition("execution").at("cost").at("burdenBudget").get<double>();
-  auto fixed_color=color_role_model(s,baseline,baseline.at("report"));
-  const bool use_color=two_hand||(judgment::definition("execution").at("search").at("roleOptimization").value("globalOrientation",json::object()).value("colorContinuity",json::object()).value("enabled",false)&&!fixed_color.preferred.empty());
-  auto color_score=[&](const json &p){auto model=color_role_model(s,p,p.at("report"));model.preferred=fixed_color.preferred;return model.score(p);};
   double base_tail=best.at("measurements").at("tail2s"),tail_limit=base_tail+judgment::definition("execution").at("cost").at("nearTieFraction").get<double>()*std::max(1.,base_tail);
   auto old_hits=hits(old),old_risks=risks(old),old_issues=issue_signatures(old),old_ambiguities=ambiguity_signatures(old);
   auto valid=[&](const json &p,const json &r,const Recipe &recipe,double up,const std::set<std::string> &required){
@@ -185,12 +178,11 @@ json optimize_compact_carry(const judgment::Source &s,const json &input,const js
       double e=candidate.at("measurements").at("ergonomics").at("baseIndexSideExposureCoordinateSquaredSeconds"),old_e=best.at("measurements").at("ergonomics").at("baseIndexSideExposureCoordinateSquaredSeconds");
       improvement=e<old_e-eps||(std::abs(e-old_e)<=eps&&work<old_work-eps);
     }
-    if(use_color&&nominal.size()==hits(best.at("report")).size()){auto a=color_score(candidate),b=color_score(best);if(!(a==b))improvement=a<b;}
     json witness={{"prefix",input.at("contacts").at(recipe.index).at("id")},{"suffix",recipe.fresh},{"actualDiscreteSource",actual_down[input.at("contacts").at(recipe.index).at("id")].front()},{"twoHandOverlap",two_hand},
       {"gapMs",recipe.gap},{"releaseMs",recipe.up},{"entryMs",recipe.down},{"W",work},{"fixedWorkBudget",work_budget},{"tail2s",tail},{"fixedTailLimit",tail_limit},{"continuousLatenessSeconds",lateness},{"phaseVariants",json::array()}};
     if(!improvement||work>work_budget+eps||tail>tail_limit+eps||!valid(candidate,candidate.at("report"),recipe,recipe.up,old_hits)){witness["status"]="nominal-or-objective-rejected";audit.push_back(std::move(witness));continue;}
     std::map<std::string,json> roles;for(const auto &c:candidate.at("contacts"))roles[c.at("id")]=c.at("finger");bool robust=true;
-    for(double us:{-phase,0.,phase}){if(!robust)break;for(double ds:{-phase,0.,phase}){
+    for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!robust)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
       auto variant=make(recipe,us,ds);for(auto &c:variant["contacts"])c["finger"]=roles.at(c.at("id"));auto r=check(s,variant);bool passed=valid(variant,r,recipe,recipe.up+us,nominal);
       witness["phaseVariants"].push_back({{"upShiftMs",us},{"entryShiftMs",ds},{"preservesActualLedgerAndBoundary",passed},{"hits",r.at("judgmentHits").size()},{"errors",r.at("counts").at("error")},{"risks",r.at("counts").at("risk")}});
       if(!passed){robust=false;break;}
@@ -201,6 +193,24 @@ json optimize_compact_carry(const judgment::Source &s,const json &input,const js
   auto result=finish(applied?"improved":"roles-baseline",applied);result["entryOptimization"]["nominalProposals"]=std::min(attempts,settings.value("maximumNominalProposals",2));
   result["entryOptimization"]["partialParentDiagnostic"]=partial;result["entryOptimization"]["frozenExtraBoundary"]=extra_boundary_audit(boundary);return result;
 }
+}
+judgment::Point input_interior(const judgment::Object &o,judgment::Point target){
+  const auto &margin=judgment::definition("techniques").at("margin");
+  double multiplier=judgment::definition("execution").at("search").at("discretePlacement").at("interiorMarginMultiplier");
+  double inset_x=1.9/8.5*margin.at("spatialRadiusFraction").get<double>()*multiplier,inset_y=2.5/8.5*margin.at("spatialRadiusFraction").get<double>()*multiplier;
+  double radius=o.kind=="tap"?.25:1.9/8.5*o.width;
+  target[0]=std::clamp(target[0],o.point[0]-radius+inset_x,o.point[0]+radius-inset_x);
+  if(o.kind=="tap")target[1]=std::clamp(target[1],o.point[1],(1+4.5*.4)/8.5-inset_y);
+  else target[1]=std::clamp(target[1],o.point[1]-2.5/8.5+inset_y,o.point[1]+2.5/8.5-inset_y);
+  return target;
+}
+std::vector<judgment::Point> input_entry_points(const judgment::Object &o,judgment::Point original,judgment::Point target){
+  auto projected=input_interior(o,target);std::vector<judgment::Point> out;
+  for(double xf:{0.,.5,1.})for(double yf:{0.,1.}){
+    judgment::Point q{original[0]+xf*(projected[0]-original[0]),original[1]+yf*(projected[1]-original[1])};
+    auto near=[&](judgment::Point p){return std::hypot(q[0]-p[0],q[1]-p[1])<=1e-7;};
+    if(!near(original)&&std::none_of(out.begin(),out.end(),near))out.push_back(q);
+  }return out;
 }
 json optimize_deferred_entry(const judgment::Source &s,const json &input){
   const auto settings=judgment::definition("execution").at("search").value("entryOptimization",json::object());
@@ -251,7 +261,7 @@ json optimize_deferred_entry(const judgment::Source &s,const json &input){
     bool improves=work<=budget+eps&&(tail<old_tail-tolerance||(std::abs(tail-old_tail)<=tolerance&&work<old_work-eps));
     if(!improves||!valid(candidate,candidate.at("report"),recipe,recipe.up)){witness["status"]="nominal-or-objective-rejected";audit.push_back(std::move(witness));continue;}
     std::map<std::string,json> roles;for(const auto &c:candidate.at("contacts"))roles[c.at("id")]=c.at("finger");bool robust=true;
-    for(double us:{-phase,0.,phase}){if(!robust)break;for(double ds:{-phase,0.,phase}){
+    for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!robust)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
       auto variant=split(input,recipe,us,ds);for(auto &c:variant["contacts"])c["finger"]=roles.at(c.at("id"));auto report=check(s,variant);bool passed=valid(variant,report,recipe,recipe.up+us);
       witness["phaseVariants"].push_back({{"upShiftMs",us},{"entryShiftMs",ds},{"valid",passed},{"hits",report.at("judgmentHits").size()},{"errors",report.at("counts").at("error")},{"risks",report.at("counts").at("risk")}});
       if(!passed){robust=false;break;}

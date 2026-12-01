@@ -1,7 +1,11 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/source_windows.hpp"
 #include <algorithm>
 #include <chrono>
 #include <set>
@@ -14,9 +18,9 @@ using judgment::Point;
 using Keys=std::set<std::string>;
 bool contains(const Keys &a,const Keys &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 Keys ledger(const json &r,const char *field,const char *key){Keys out;for(const auto &e:r.at(field))out.insert(e.at(key).dump());return out;}
-Keys issues(const json &r){Keys out;for(const auto &e:r.at("issues"))out.insert(e.at("rule").dump()+e.at("sources").dump());return out;}
-Keys risks(const json &r){Keys out;for(const auto &e:r.at("warnings"))if(e.at("rule")=="T002")out.insert(e.at("judgment").dump());return out;}
-Keys ambiguities(const json &r){Keys out;for(const auto &e:r.at("timelineAudit").at("ambiguities"))out.insert(json{{"kind",e.at("kind")},{"timeMs",e.at("timeMs")},{"source",e.value("source",json(nullptr))},{"sources",e.value("sources",json::array())}}.dump());return out;}
+Keys issues(const json &r){return stable_rule_keys(r);}
+Keys risks(const json &r){Keys out;if(red_repair_phase)return out;for(const auto &e:r.at("warnings"))if(e.at("rule")=="T002")out.insert(e.at("judgment").dump());return out;}
+Keys ambiguities(const json &r){return stable_event_keys(r.at("timelineAudit").at("ambiguities"));}
 std::size_t constraints(const json &r){return r.at("issues").size()+r.at("timelineAudit").at("ambiguities").size();}
 Point point(const json &c,double t){const auto &p=c.at("path");if(t<=p.front().at("timeMs").get<double>())return p.front().at("point").get<Point>();for(std::size_t i=1;i<p.size();++i)if(p[i].at("timeMs").get<double>()>=t){double a=p[i-1].at("timeMs"),b=p[i].at("timeMs"),f=std::clamp((t-a)/(b-a),0.,1.);auto x=p[i-1].at("point").get<Point>(),y=p[i].at("point").get<Point>();return {x[0]+f*(y[0]-x[0]),x[1]+f*(y[1]-x[1])};}return p.back().at("point").get<Point>();}
 json clip(json c,double a,double b,bool suffix){json path=json::array({{{"timeMs",a},{"point",point(c,a)}}});for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>a&&k.at("timeMs").get<double>()<b)path.push_back(k);path.push_back({{"timeMs",b},{"point",point(c,b)}});c["path"]=path;c["startMs"]=a;c["endMs"]=b;if(suffix){c["id"]=c.at("id").get<std::string>()+"/lns-suffix";c["pressSource"]=nullptr;}return c;}
@@ -52,20 +56,13 @@ Point chain_point(const judgment::Source &s,const Job &job,double t){
       return {a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])};}previous=&o;
   }return s.target(*previous,t);
 }
-json stitch(json a,const json &b,double phase){
-  double end=a.at("endMs"),start=b.at("startMs"),join=std::min(end,start),finish=std::min(b.at("endMs").get<double>(),std::max(end,start)+phase);
-  json path=json::array();for(const auto &k:a.at("path"))if(k.at("timeMs").get<double>()<join-1e-6)path.push_back(k);
-  path.push_back({{"timeMs",join},{"point",point(a,join)}});
-  if(start>end)path.push_back({{"timeMs",start},{"point",point(a,end)}});
-  path.push_back({{"timeMs",finish},{"point",point(b,finish)}});
-  for(const auto &k:b.at("path"))if(k.at("timeMs").get<double>()>finish)path.push_back(k);
-  a["endMs"]=b.at("endMs");a["path"]=path;
-  for(const auto &id:b.at("sources"))if(std::find(a["sources"].begin(),a["sources"].end(),id)==a["sources"].end())a["sources"].push_back(id);
-  return a;
+std::optional<json> stitch(const judgment::Source &s,const json &a,const json &b){
+  return source_window_stitch(s,a,b);
 }
 struct State{json contacts=json::array();std::map<std::string,json> originals;double end[2]={-1e30,-1e30};double cost=0;};
 }
 std::optional<json> replan_unresolved_windows(const judgment::Source &s,const json &input,json &audit,double seconds){
+  RedRepairPhase repair_phase(input.at("report"));
   json plan=input;
   auto started=std::chrono::steady_clock::now();auto cluster_deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
   auto expired=[&]{return std::chrono::steady_clock::now()>=cluster_deadline||std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=seconds;};
@@ -85,7 +82,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
     }
     return contains(hits,old_hits)&&contains(hits,nominal)&&contains(ledger(r.at("timelineAudit"),"physicalInputConsumptions","source"),ledger(old.at("timelineAudit"),"physicalInputConsumptions","source"))&&contains(issues(old),issues(r))&&contains(ambiguities(old),ambiguities(r))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&constraints(r)<constraints(old)&&preserves_extra_boundary(s,boundary,c,r,false);
   };
-  std::vector<double> events;for(const auto &e:old.at("issues")){std::string rule=e.at("rule");if(rule=="E001"||rule=="E006"||rule=="T003"||rule=="J006"||rule=="J007")events.push_back(e.value("startMs",e.value("timeMs",0.)));}for(const auto &e:old.at("timelineAudit").at("ambiguities"))events.push_back(e.at("timeMs"));
+  std::vector<double> events;for(const auto &e:old.at("issues")){std::string rule=e.at("rule");if(rule=="E001"||rule=="E006"||rule=="E007"||rule=="T003"||rule=="J006"||rule=="J007")events.push_back(e.value("startMs",e.value("timeMs",0.)));}for(const auto &e:old.at("timelineAudit").at("ambiguities"))events.push_back(e.at("timeMs"));
   if(events.empty()){audit.push_back({{"accepted",false},{"proposals",0},{"skipReason","no-unresolved-targets"}});return {};}
   std::sort(events.begin(),events.end());std::vector<std::pair<double,double>> clusters;for(double t:events){if(clusters.empty()||t-clusters.back().second>600||t-clusters.back().first>9500)clusters.push_back({t,t});else clusters.back().second=t;}
   auto wide=clusters;for(auto [a,b]:wide)if(b-a>4000)for(double x=a;x<b;x+=4000)clusters.push_back({x,std::min(b,x+4000)});
@@ -118,7 +115,8 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
       if(o.time<cl)lo=std::max(lo,o.time+3*phase);
       else if(o.time>cl)hi=std::min(hi,o.time-3*phase);
     }
-    lo=std::max(0.,lo);
+    double first_clock=0.;for(const auto &c:plan.at("contacts"))first_clock=std::min(first_clock,c.at("startMs").get<double>());
+    lo=std::max(first_clock,lo);
     auto skip=[&](const char *reason){audit.push_back({{"accepted",false},{"proposals",0},{"cluster",cluster},{"window",{lo,hi}},{"expanded",expanded},{"skipReason",reason}});};
     if(hi-lo<2*phase+4){skip("seam-too-narrow");continue;}
     if(request.bounded&&hi-lo>2400){skip("bounded-span-exceeded");continue;}
@@ -131,6 +129,9 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
     }
     for(const auto &h:old.at("timelineAudit").at("physicalInputConsumptions"))if(replaced.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)targets.insert(h.at("source"));
     auto scored=ledger(old,"judgmentHits","judgment");
+    // Acquisition without a scoring hit is still a hard control obligation.
+    for(const auto &e:old.at("issues"))if(e.at("rule")=="E007"&&e.at("startMs").get<double>()>=lo&&e.at("startMs").get<double>()<=hi)
+      for(const auto &id:e.at("sources"))for(auto ai:s.arc_objects)if(s.objects[ai].id==id)targets.insert(id);
     for(const auto &t:s.ticks)for(auto w:s.windows(t))if(w[1]>=lo&&w[0]<=hi&&!scored.count(json(t.id).dump()))targets.insert(s.objects[t.object].id);
     for(const auto &e:old.at("timelineAudit").at("ambiguities"))if(e.at("timeMs").get<double>()>=lo&&e.at("timeMs").get<double>()<=hi){for(const auto &id:e.value("sources",json::array()))targets.insert(id);if(e.contains("source")&&e.at("source").is_string())targets.insert(e.at("source"));}
     if(targets.empty()||targets.size()>(request.bounded?48u:settings.value("maximumObjects",96u))){
@@ -186,7 +187,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
     };
 
     for(int pass=0;pass<84&&!expired();++pass){if(std::chrono::duration<double>(cluster_deadline-std::chrono::steady_clock::now()).count()<.6)break;int mode=pass<72?(pass%2?36+pass/2:pass/2):pass;repair_checkpoint();std::vector<Job> jobs;
-      int strategy=mode%6;bool split_hold=mode>=18;int orientation=(mode/6)%3;
+      int strategy=mode%6;bool split_hold=mode>=18;
       std::vector<std::size_t> ordered;for(std::size_t i=0;i<s.objects.size();++i)if(targets.count(s.objects[i].id))ordered.push_back(i);
       std::stable_sort(ordered.begin(),ordered.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
       for(auto i:ordered){const auto &o=s.objects[i];bool discrete=o.kind=="tap"||o.kind=="sky";
@@ -234,7 +235,8 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
         struct Visit{std::size_t object;double a,b;std::size_t tick;double dwell;};std::vector<Visit> visits[2];bool possible=true;
         int flip=(mode-36)%2,hold_flip=((mode-36)/2)%2;bool has_hold=std::any_of(ordered.begin(),ordered.end(),[&](auto i){return s.objects[i].kind=="hold";});double dwell=(mode>=76?3:2)*phase+4;
         for(auto oi:ordered){const auto &o=s.objects[oi];if(o.kind!="hold"&&o.kind!="arc")continue;
-          int hand=o.kind=="arc"?(int(o.arc.color)^flip):((s.target(o,o.time)[0]>.5?1:0)^hold_flip);
+          auto required=o.kind=="arc"?required_arc_hand(int(o.arc.color)):std::string();
+          int hand=!required.empty()?(required=="R"):o.kind=="arc"?((s.target(o,o.time)[0]>.5?1:0)^flip):((s.target(o,o.time)[0]>.5?1:0)^hold_flip);
           if(hand<0||hand>1){possible=false;break;}
           for(auto ti:o.ticks){const auto &tick=s.ticks[ti];
             for(auto w:s.windows(tick)){if(w[1]<lo||w[0]>hi)continue;
@@ -267,7 +269,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
             for(double begin=origin;begin+dwell<=visit_limit;begin+=step,ground=!ground){
               const Visit *chosen=nullptr;double distance=1e100;
               for(const auto &v:obligations){const auto &o=s.objects[v.object];if(has_hold){if((o.kind=="hold")!=ground)continue;}
-                else {std::vector<std::size_t> competing;for(auto oi:ordered)if(s.objects[oi].kind=="arc"&&(int(s.objects[oi].arc.color)^flip)==hand)competing.push_back(oi);
+                else {std::vector<std::size_t> competing;for(auto oi:ordered)if(s.objects[oi].kind=="arc"&&arc_hand_allowed(s.objects[oi],hand?"R.index":"L.index")&&std::any_of(obligations.begin(),obligations.end(),[&](const Visit &q){return q.object==oi;}))competing.push_back(oi);
                   if(competing.empty()||v.object!=competing[turn%competing.size()])continue;}
                 if(o.kind=="hold"&&(begin<o.time||begin+dwell>o.end))continue;
                 if(o.kind=="arc"&&(begin>o.end||begin+dwell<o.time))continue;
@@ -418,7 +420,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
         if(possible)for(const auto &c:beam.front().contacts){int h=c.at("finger")=="R.index";beam.front().end[h]=c.at("endMs");}
       }
       for(const auto &job:jobs){std::vector<State> next;const auto &o=s.objects[job.objects.front()];for(const auto &st:beam)for(int hand=0;hand<2;++hand){
-          if(orientation<2&&o.kind=="arc"&&o.arc.color<2&&hand!=(int(o.arc.color)^orientation))continue;
+          if(std::any_of(job.objects.begin(),job.objects.end(),[&](auto oi){return !arc_hand_allowed(s.objects[oi],hand?"R.index":"L.index");}))continue;
           auto working=st;double begin=job.a;
           if(mode>=36&&(o.kind=="tap"||o.kind=="sky"))for(std::size_t ci=0;ci<working.contacts.size();++ci){auto old_contact=working.contacts[ci];
             if(old_contact.at("finger")!=(hand?"R.index":"L.index")||old_contact.at("startMs").get<double>()>=begin-3*phase||old_contact.at("endMs").get<double>()<=job.b+3*phase)continue;
@@ -490,7 +492,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
       // Several full assignments survive calendar construction; limit native
       // replay to two per strategy to bound chart-wide verification cost.
       std::map<std::string,json> replay_cache;
-      auto replay_cached=[&](const json &c){auto key=c.at("contacts").dump();auto it=replay_cache.find(key);if(it!=replay_cache.end())return it->second;auto r=check(s,c);if(replay_cache.size()<32)replay_cache.emplace(std::move(key),r);return r;};
+      auto replay_cached=[&](const json &c){auto key=std::string(outer_nominal_replay?"outer:":"nominal:")+c.at("contacts").dump();auto it=replay_cache.find(key);if(it!=replay_cache.end())return it->second;auto r=check(s,c);if(replay_cache.size()<32)replay_cache.emplace(std::move(key),r);return r;};
       int finalists=0;for(const auto &st:beam){if(finalists++>=2||expired())break;auto candidate_seams=seams;
         for(const auto &c:st.contacts){auto method=c.value("method","");if(method=="oscillation-discrete-prefix"||method=="oscillation-discrete-suffix")candidate_seams.push_back({c.at("id"),method=="oscillation-discrete-suffix"});}
         std::set<std::string> internal_seams;
@@ -514,7 +516,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
             for(auto &prev:merged)if(!(strategy==1&&std::any_of(seams.begin(),seams.end(),[&](const auto &seam){return !seam.second&&prev.at("id")==seam.first;}))&&c.at("startMs").get<double>()<=hi+phase&&prev.at("endMs").get<double>()>=lo-phase&&base(c)&&prev.at("finger")==c.at("finger")&&c.at("pressSource").is_null()&&
               c.at("startMs").get<double>()>=prev.at("endMs").get<double>()-2*phase&&c.at("startMs").get<double>()-prev.at("endMs").get<double>()<=2*phase&&
               c.at("endMs").get<double>()>prev.at("endMs").get<double>()){
-              prev=stitch(prev,c,phase);joined=true;break;}
+              if(auto scheduled=stitch(s,prev,c)){prev=std::move(*scheduled);joined=true;break;}}
             if(!joined)merged.push_back(c);
           }candidate["contacts"]=merged;return candidate;};auto candidate=make("",0);
         // A seam absorbed inside an episode has no physical up/down to shift.
@@ -530,9 +532,9 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
           continue;}
         if(constraints(r)==0)cluster_deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
         auto nominal=ledger(r,"judgmentHits","judgment");bool robust=true;int checks=0;std::size_t tier=recovered_risks(r)?2:1;
-        for(const auto &[id,suffix]:candidate_seams)for(double shift:{-phase,phase}){if(expired()){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"reason","deadline"}});robust=false;break;}auto v=make(id,shift);auto vr=replay_cached(v);++checks;if(recovered_risks(vr))tier=2;if(!valid(v,vr,nominal)||!exit_valid(v,vr)){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"seam",id},{"suffix",suffix},{"shiftMs",shift},{"variantConstraints",constraints(vr)},{"lostNominalHits",[&]{json lost=json::array();auto hits=ledger(vr,"judgmentHits","judgment");for(const auto &id:nominal)if(!hits.count(id)&&lost.size()<4)lost.push_back(json::parse(id));return lost;}()},{"variantIssues",[&]{json es=json::array();for(const auto &e:vr.at("issues"))if(es.size()<4)es.push_back(e);return es;}()},{"oldHitT002",[&]{json ids=json::array();for(const auto &id:risks(vr))if(old_hits.count(id)&&!old_risks.count(id)&&ids.size()<4)ids.push_back(json::parse(id));return ids;}()}});robust=false;break;}}
+        for(const auto &[id,suffix]:candidate_seams)for(double shift:endpoint_shifts(phase,false)){OuterNominalReplay outer_probe(shift!=0);if(expired()){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"reason","deadline"}});robust=false;break;}auto v=make(id,shift);auto vr=replay_cached(v);++checks;if(recovered_risks(vr))tier=2;if(!valid(v,vr,nominal)||!exit_valid(v,vr)){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"seam",id},{"suffix",suffix},{"shiftMs",shift},{"variantConstraints",constraints(vr)},{"lostNominalHits",[&]{json lost=json::array();auto hits=ledger(vr,"judgmentHits","judgment");for(const auto &id:nominal)if(!hits.count(id)&&lost.size()<4)lost.push_back(json::parse(id));return lost;}()},{"variantIssues",[&]{json es=json::array();for(const auto &e:vr.at("issues"))if(es.size()<4)es.push_back(e);return es;}()},{"oldHitT002",[&]{json ids=json::array();for(const auto &id:risks(vr))if(old_hits.count(id)&&!old_risks.count(id)&&ids.size()<4)ids.push_back(json::parse(id));return ids;}()}});robust=false;break;}}
         json phase_variants=json::array();
-        if(robust)for(double a:{-phase,0.,phase})for(double b:{-phase,0.,phase}){
+        if(robust)for(double a:endpoint_shifts(phase))for(double b:endpoint_shifts(phase)){OuterNominalReplay outer_probe(b!=0||a!=0);
           if(expired()){robust=false;break;}
           auto v=make("*",a,b);auto vr=replay_cached(v);++checks;if(recovered_risks(vr))tier=2;bool pass=valid(v,vr,nominal)&&exit_valid(v,vr);robust=robust&&pass;
           phase_variants.push_back({{"shiftsMs",{a,b}},{"passed",pass}});
@@ -541,16 +543,16 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
         // endpoints instead. Reclip from the original nominal merged paths.
         json release_variants=json::array();
         bool real_oscillation=std::any_of(st.contacts.begin(),st.contacts.end(),[](const json &c){return c.value("method","")=="real-down-oscillation";});
-        if(robust&&real_oscillation)for(double a:{-phase,0.,phase})for(double b:{-phase,0.,phase}){
+        if(robust&&real_oscillation)for(double a:endpoint_shifts(phase))for(double b:endpoint_shifts(phase)){OuterNominalReplay outer_probe(b!=0||a!=0);
           if(expired()){robust=false;break;}auto v=candidate;
           for(auto &c:v["contacts"])if(std::any_of(st.contacts.begin(),st.contacts.end(),[&](const json &g){return g.value("method","")=="real-down-oscillation"&&g.at("id")==c.at("id");}))
             c=clip(c,c.at("startMs"),c.at("endMs").get<double>()+(c.at("finger")=="L.index"?a:b),false);
           auto vr=replay_cached(v);++checks;bool pass=valid(v,vr,nominal)&&exit_valid(v,vr);robust&=pass;
           release_variants.push_back({{"shiftsMs",{a,b}},{"passed",pass}});
         }
-        if(real_oscillation&&release_variants.size()!=9)robust=false;
+        if(real_oscillation&&release_variants.size()!=endpoint_shifts(phase).size()*endpoint_shifts(phase).size())robust=false;
         if(real_oscillation)record["releasePhaseVariants"]=release_variants;
-        if(!robust||phase_variants.size()!=9){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"reason",expired()?"deadline":"phase-or-seam"},{"phaseVariants",phase_variants}});continue;}
+        if(!robust||phase_variants.size()!=endpoint_shifts(phase).size()*endpoint_shifts(phase).size()){record["phaseRejected"].push_back({{"mode",mode},{"constraints",constraints(r)},{"reason",expired()?"deadline":"phase-or-seam"},{"phaseVariants",phase_variants}});continue;}
         record["phaseVariants"]=phase_variants;
         double w=demands(s,candidate).at("cost").at("total");auto n=constraints(r);if(tier<best_tier||(tier==best_tier&&(n<best_n||(n==best_n&&w<best_w)))){candidate["report"]=r;best=std::move(candidate);best_n=n;best_w=w;best_tier=tier;record["acceptedMode"]=mode;record["riskTier"]=tier;record["newRecoveredRisks"]=recovered_risks(r);record["accepted"]=true;record["constraintsAfter"]=n;record["boundaryChecks"]=checks;if(n==0)return best;}
       }

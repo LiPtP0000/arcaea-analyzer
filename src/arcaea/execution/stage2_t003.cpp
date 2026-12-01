@@ -92,7 +92,7 @@ class Closure {
   void run() {
     // Every accepted transaction strictly reduces issues + ambiguities. Always
     // restart on its new ledger; never retain references into a replaced plan.
-    for (;;) {
+    for (int round=0;round<3;++round) {
       repair_checkpoint();
       std::vector<json> issues;
       std::set<std::pair<std::string, std::string>> seen;

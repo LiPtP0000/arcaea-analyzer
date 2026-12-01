@@ -36,13 +36,7 @@ struct Context {
   double active_seconds = 0;
   Context(const execution::Prepared &, const strategies::Chosen &);
 };
-using Protection = std::array<std::vector<Request>, 6>;
 std::optional<std::vector<double>> verify(const std::vector<Knot> &, const std::vector<Request> &);
-Protection protect(const std::vector<Knot> &, const std::vector<Request> &);
-json robustness(const std::vector<Knot> &, const std::vector<Request> &,
-                const Protection *baseline = nullptr);
-std::vector<std::vector<Knot>> smoothed(const std::vector<Knot> &, double start, double end,
-                                        double interval);
 void analyze_tracking(Context &);
 json summarize_tracking(const Context &, const std::vector<geometry::Motion> &handoffs = {},
                         const std::vector<int> &handoff_fingers = {});

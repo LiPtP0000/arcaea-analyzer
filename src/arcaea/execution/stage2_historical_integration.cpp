@@ -619,7 +619,7 @@ void run_unified_historical_e006_e001_closure(
   for (const auto &o : s.objects) objects.emplace(o.id, &o);
   // Every commit strictly reduces the unresolved ledger. The shared repair
   // deadline bounds failed searches; snapshots prevent invalidated references.
-  for (unsigned round = 0; round < 24; ++round) {
+  for (unsigned round = 0; round < 3; ++round) {
     repair_checkpoint();
     const json issues = best.at("report").at("issues");
     bool progress = false;

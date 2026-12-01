@@ -754,7 +754,7 @@
     },
     "note": "本轮离线需求只读取联合计划的真实手指、接入、释放和连续路径。J/E 逐判定检查硬约束，T 将普通低余量风险与不稳定简化分开。旧模型须保持原输入或重新校准，不能直接混用新判定与旧权重。 直接需求提取也独立复算指法准入与染色顺序，不信任外部提供的通过状态。",
     "cost": "固定物理代价：接触启动、同指重复、同指高速横移连打耦合项（movingRepeatWeight·max(0, r−1)·max(0, d−movingRepeatDeadzone)，仅当同指间隔短于 repeatReferenceSeconds 且位移超过 deadzone 时生效；慢速转移与原地纵连均为 0，仅抑制交互中夹带的同指快速大位移硬抗）、转移位移、额外手指和沿时间分布的连续移动。参数来自 rules/execution.json，不从官方定数或人工标注学习。 候选实验增加入场时越过中线的单手伸手代价：k·max(0,s_h(x−x_mid))²，L/R 的 s_h 为 +1/−1，参数由 execution 规则明确给出；跨手仍合法，也不能据此启用多指。",
-    "selection": "在逐判定回放合格的有限束搜索候选内，保留累计代价不超过最小候选代价给定倍数的方案，再最小化每手两秒压力中最高十分之一的平均值。近似平局选累计代价较低者。 最终候选先比较判定失败、源问题和真实染色顺序歧义；未解决时只在有指法范围证据的候选中选取默认方案，完整保留未获准的诊断备选。",
+    "selection": "原生主搜索先比较完整判定、Source问题、染色歧义和手指范围。在最低候选 W 的 burdenBudget 倍数内固定最低两秒尾部压力带，按辅助指偏好、实际路线峰速、M=sum(d²/秒)、W 比较。M 含同指接触之间的直线运动下界，不加入公开 W，不是人体能力上限。参数读 execution.cost，手序不从定数或标签学习。",
     "margin": "站桩及共享必须在 techniques 规定的位置半径比例和时间扰动下保留全部源判定。异色 Arc 按游戏平面距离小于200解除染色；AFF的横纵比例分别为850和450，分析器归一单位为850。接触框重叠本身不构成解除染色条件，辅助 noinput 蛇参与距离判断。 共享是否稳定由真实回放命中归属决定；大窗口中的尾端部分共享不能靠低余量自动获准，正常跟随和本来很短的判定窗口仍保留精度风险。 这里的共享指同时存在的控制需求；相邻连续单元按顺序跟随不因此被视为共享化简，普通提前释放的低余量保留为精度风险。",
     "dye": {
       "method": "chronological-global-dye/1",
@@ -781,7 +781,9 @@
     "capacity": "Count complete intersecting finalized history plus active episodes. Preserve per-source certified extra quotas and actual discrete-to-continuous carry. Arc entry can precede nominal head by early-Lost plus phase margin; all actual consumption is independently checked. Carried paths use source-free time to transfer continuously between the last completed endpoint and next head; their actual encoded paths determine travel cost. 连续判定可按真实窗口分给释放前的接触和按键后的返回接触。Hold 不因整条物件被虚拟锁手；Arc 的中途释放只在已验证无色阶段提议，完整回放保留原按键和每个判定。",
     "controlLocks": "Source-only first/last windows and no-proximity bounds define a mandatory span within the registered contiguous-color family. Actual endpoint hits must identify one index episode. A full discrete Pure window strictly inside an opposite-hand lock certifies forced repetition only within the two-index family. Candidate generation retains the source-proved connected owner; nominal unit completion alone cannot close a still-needed color episode. 必要多押同样检查完整 Pure 区间。早期曾无色的色组可用局部首尾判定窗口和全几何距离界证明后续占用；局部证据仅允许该按键增加必要手指，不授权整条蛇增加手指，也不绑定早期所有者。",
     "roleOptimization": "在两根食指都空闲的边界重新优化左右手角色，首次全局手身份固定。实际重叠的接触和名义多押包保持为完整块，块内不换指；仅交换整块 L/R。路径、按下、颜色和判定逐项回放保持一致，公开 W 与尾部压力决定候选；未学习参数。 在原累计代价预算内，尾部压力近似相同时先选较少交叉的离散多押，再比较累计代价；最低代价束搜索后，最多尝试规则登记数量的完整空闲块翻转；尾部容差始终参照修整前的同一个值，不能逐次累加。交叉仍合法，连续忙碌块内部不换手，也不增加手指。",
-    "placement": "主搜索默认保留中心点；直接扩展触点的实验因丢失束搜索路线而被拒绝。最终方案只在真实无连续及辅助几何的独立短按上尝试框内两倍空间余量位置，保留原方案，按实际路径重新优化左右手。实际输入、命中、风险、染色时间线和接触峰值必须逐项一致。"
+    "placement": "主搜索默认保留中心点；直接扩展触点的实验因丢失束搜索路线而被拒绝。最终方案只在真实无连续及辅助几何的独立短按上尝试框内两倍空间余量位置，保留原方案，按实际路径重新优化左右手。实际输入、命中、风险、染色时间线和接触峰值必须逐项一致。",
+    "trajectoryRefinement": "精修固定触点身份、手指与真实 down，允许释放余量和较宽的内部桥段；每个累计最终计划接受原谱与镜像的完整名义及六组相对扰动回放。按峰速、M、W、tail、side、节点数排序；M/W/峰速不增加，tail 与 side 使用相对原输入一次固定的 nearTieFraction 容许带。形状保护保留真实连续蛇形转向，不把离散输入后的接入桥段或非连贯角色的蛇头当成必须贴中心的极值。 真正转向的空间幅度在既有 ±phaseMs 时间邻域中保护；不把未连通 Arc 的尾头两个名义毫秒硬接。连续单元的趋近、转移和重新跟随均显式编码并完整重放。",
+    "freshGeneration": "全库入口默认只读 AFF 和当前规则，原生 solve 后独立 check；禁止历史手序索引、冻结输出或旧计划补位。仅可恢复规则和输入完全一致的本次运行记录。漏判、歧义、搜索未完成、精修中断与运动疑点分别报告；软件通过不宣布人类可行性。"
   },
   "independentA": {
     "featureVersion": "independent-demand-timeline/6",

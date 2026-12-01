@@ -1,3 +1,5 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/stage2_j010.hpp"
 #include "arcaea/execution/stage2_t003.hpp"
@@ -5,6 +7,7 @@
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair_budget.hpp"
+#include "arcaea/execution/control_roles.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -85,11 +88,14 @@ json overlay_fn(const json &orig, double a, double b,
                 const std::function<Point(double)> &fn,
                 double r, bool protect_down) {
   double start = orig.at("startMs"), end = orig.at("endMs");
+  // All overlay families use the same physical transition allowance. The
+  // sample interval (four milliseconds below) is not travel time.
+  r = std::max(r, judgment::definition("techniques").at("margin").at("phaseMs").get<double>());
   double min_t = start + (protect_down && !orig.at("pressSource").is_null() ? 8.0 : 0.0);
-  a = std::max(a, min_t);
+  a = std::max(a, min_t + (protect_down && !orig.at("pressSource").is_null() ? r : 0.0));
   b = std::min(b, end);
   if (a >= b - kEps) return orig;
-  double lo_keep = a - r, hi_keep = b + r;
+  double lo_keep = std::max(min_t,a - r), hi_keep = std::min(end,b + r);
   json c = orig;
   json path = json::array();
   for (const auto &k : orig.at("path")) {
@@ -101,7 +107,7 @@ json overlay_fn(const json &orig, double a, double b,
   double g0 = std::ceil((a + 1e-6) / 4.0) * 4.0;
   for (double t = g0; t < b - 1e-6; t += 4.0) push_knot(path, t, fn(t));
   push_knot(path, b, fn(b));
-  if (hi_keep <= end - kEps) push_knot(path, hi_keep, path_at(orig, hi_keep));
+  if (b < end - kEps) push_knot(path, hi_keep, path_at(orig, hi_keep));
   for (const auto &k : orig.at("path")) {
     double t = k.at("timeMs");
     if (t > hi_keep + kEps) push_knot(path, t, k.at("point").get<Point>());
@@ -115,31 +121,32 @@ json visit_box(const json &orig, double a, double b,
                const std::function<Point(double)> &fn,
                double r, bool high_poly, bool protect_down) {
   double start = orig.at("startMs"), end = orig.at("endMs");
-  double margin = high_poly ? 8.0 : r;
+  if (!high_poly) return overlay_fn(orig, a, b, fn, r, protect_down);
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  double margin = 4*phase;
   double min_t = start + (protect_down && !orig.at("pressSource").is_null() ? 8.0 : 0.0) + margin;
   double max_t = end - margin;
   if (a < min_t || b > max_t || a >= b - kEps) return orig;
-  if (!high_poly) return overlay_fn(orig, a, b, fn, r, protect_down);
-  Point prev = path_at(orig, a - 8.0);
-  Point next = path_at(orig, b + 8.0);
+  Point prev = path_at(orig, a - margin);
+  Point next = path_at(orig, b + margin);
   Point pa = fn(a), pb = fn(b);
   json c = orig;
   json path = json::array();
   for (const auto &k : orig.at("path")) {
-    if (k.at("timeMs").get<double>() < a - 8.0 - kEps) push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
+    if (k.at("timeMs").get<double>() < a - margin - kEps) push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
   }
-  push_knot(path, a - 8.0, prev);
-  push_knot(path, a - 6.0, {prev[0], 1.05});
-  push_knot(path, a - 2.0, {pa[0], 1.05});
+  push_knot(path, a - margin, prev);
+  push_knot(path, a - 3*phase, {prev[0], 1.05});
+  push_knot(path, a - phase, {pa[0], 1.05});
   push_knot(path, a, pa);
   double g0 = std::ceil((a + 1e-6) / 4.0) * 4.0;
   for (double t = g0; t < b - 1e-6; t += 4.0) push_knot(path, t, fn(t));
   push_knot(path, b, pb);
-  push_knot(path, b + 2.0, {pb[0], 1.05});
-  push_knot(path, b + 6.0, {next[0], 1.05});
-  push_knot(path, b + 8.0, next);
+  push_knot(path, b + phase, {pb[0], 1.05});
+  push_knot(path, b + 3*phase, {next[0], 1.05});
+  push_knot(path, b + margin, next);
   for (const auto &k : orig.at("path")) {
-    if (k.at("timeMs").get<double>() > b + 8.0 + kEps) push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
+    if (k.at("timeMs").get<double>() > b + margin + kEps) push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
   }
   c["path"] = std::move(path);
   normalize_path(c);
@@ -206,7 +213,7 @@ struct Ledger {
   std::set<std::string> t002;
   std::set<std::string> issue_keys;
   std::set<std::string> amb_keys;
-  std::size_t issues = 0;
+  std::size_t issues = 0,stable_count=0;
   std::size_t ambiguities = 0;
   int peak = 0;
   bool scope = false;
@@ -218,13 +225,10 @@ Ledger make_ledger(const judgment::Source &s, json &plan, const Necessity &nec, 
   const auto &r = plan.at("report");
   for (const auto &h : r.at("judgmentHits")) l.hits.insert(h.at("judgment").get<std::string>());
   for (const auto &p : r.at("timelineAudit").at("physicalInputConsumptions")) l.inputs.insert(p.at("source").get<std::string>());
-  for (const auto &w : r.at("warnings")) if (w.at("rule") == "T002") l.t002.insert(w.at("judgment").get<std::string>());
-  for (const auto &e : r.at("issues")) l.issue_keys.insert(e.at("rule").get<std::string>() + e.at("sources").dump());
-  for (const auto &a : r.at("timelineAudit").at("ambiguities")) {
-    l.amb_keys.insert(json{{"kind", a.at("kind")}, {"timeMs", a.at("timeMs")},
-        {"source", a.value("source", json(nullptr))}, {"sources", a.value("sources", json::array())}}.dump());
-  }
-  l.issues = r.at("issues").size();
+  if(!red_repair_phase)for (const auto &w : r.at("warnings")) if (w.at("rule") == "T002") l.t002.insert(w.at("judgment").get<std::string>());
+  l.issue_keys=stable_rule_keys(r);
+  l.amb_keys=stable_event_keys(r.at("timelineAudit").at("ambiguities"));
+  l.issues = r.at("issues").size();l.stable_count=stable_rule_events(r).size();
   l.ambiguities = r.at("timelineAudit").at("ambiguities").size();
   l.peak = r.at("physicalContactPeak").get<int>();
   if (with_policy) {
@@ -240,7 +244,7 @@ Ledger make_ledger(const judgment::Source &s, json &plan, const Necessity &nec, 
 
 bool ledger_physical_ok(const Ledger &base, const Ledger &cand, const Ledger *nom = nullptr) {
   if (cand.peak > base.peak) return false;
-  if (cand.issues + cand.ambiguities >= base.issues + base.ambiguities) return false;
+  if (cand.stable_count + cand.ambiguities >= base.stable_count + base.ambiguities) return false;
   if (cand.hits.size() < base.hits.size() || cand.inputs.size() < base.inputs.size()) return false;
   if (cand.t002.size() > base.t002.size()) return false;
   if (!std::includes(cand.hits.begin(), cand.hits.end(), base.hits.begin(), base.hits.end())) return false;
@@ -276,6 +280,7 @@ bool certify_and_apply(
     const char *method,
     const std::function<std::optional<json>(double, double)> &builder,
     bool two_clocks) {
+  spend_proposal();
   repair_checkpoint();
   auto base = make_ledger(s, best, nec, false);
   auto nom_opt = builder(0.0, 0.0);
@@ -287,10 +292,10 @@ bool certify_and_apply(
 
   const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
   json variants = json::array();
-  std::vector<double> bs = two_clocks ? std::vector<double>{-phase, 0.0, phase} : std::vector<double>{0.0};
+  std::vector<double> bs = two_clocks ? endpoint_shifts(phase) : std::vector<double>{0.0};
   bool pass = true;
-  for (double a : {-phase, 0.0, phase}) {
-    for (double b : bs) {
+  for (double a : endpoint_shifts(phase)) {OuterNominalReplay outer_probe(a!=0);
+    for (double b : bs) {OuterNominalReplay outer_probe(a!=0||b!=0);
       if (std::abs(a) < kEps && std::abs(b) < kEps) {
         variants.push_back({{"a", a}, {"b", b}, {"passed", true}});
         continue;
@@ -313,6 +318,7 @@ bool certify_and_apply(
                    {"issuesBefore", base.issues}, {"issuesAfter", nom.issues},
                    {"phaseVariants", variants}});
   if (!pass) return false;
+  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) return false;
   history.push_back({{"method", method},
                      {"errorsBefore", base.issues}, {"errorsAfter", nom.issues},
                      {"ambiguitiesBefore", base.ambiguities}, {"ambiguitiesAfter", nom.ambiguities},
@@ -330,6 +336,7 @@ bool certify_and_apply_down_phase(
     json &audit,
     const char *method,
     const std::function<std::optional<json>(double, double)> &builder) {
+  spend_proposal();
   repair_checkpoint();
   auto base = make_ledger(s, best, nec, false);
   auto nom_opt = builder(0.0, 0.0);
@@ -343,8 +350,8 @@ bool certify_and_apply_down_phase(
   const double probe = 5.0;
   json variants = json::array();
   bool pass = true;
-  for (double a : {-phase, 0.0, phase}) {
-    for (double d : {-probe, 0.0, probe}) {
+  for (double a : endpoint_shifts(phase)) {OuterNominalReplay outer_probe(a!=0);
+    for (double d : endpoint_shifts(probe)) {OuterNominalReplay outer_probe(d!=0);
       if (std::abs(a) < kEps && std::abs(d) < kEps) {
         variants.push_back({{"a", a}, {"d", d}, {"passed", true}});
         continue;
@@ -367,6 +374,7 @@ bool certify_and_apply_down_phase(
                    {"issuesBefore", base.issues}, {"issuesAfter", nom.issues},
                    {"phaseVariants", variants}});
   if (!pass) return false;
+  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) return false;
   history.push_back({{"method", method},
                      {"errorsBefore", base.issues}, {"errorsAfter", nom.issues},
                      {"ambiguitiesBefore", base.ambiguities}, {"ambiguitiesAfter", nom.ambiguities},
@@ -480,7 +488,7 @@ bool run_joint_fused_visit_calendar(
   std::map<std::string, std::size_t> tick_by_id;
   for (std::size_t i = 0; i < s.ticks.size(); ++i) tick_by_id[s.ticks[i].id] = i;
 
-  for (int iter = 0; iter < 12; ++iter) {
+  for (int iter = 0; iter < 3; ++iter) {
     repair_checkpoint();
     const auto &rep = best.at("report");
     struct MissItem {
@@ -551,7 +559,7 @@ bool run_joint_fused_visit_calendar(
         const auto &[owner_id, col] = key;
         std::size_t oi = cs.size();
         for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == owner_id) { oi = i; break; }
-        if (oi == cs.size()) continue;
+        if (oi == cs.size() || std::any_of(group.begin(), group.end(), [&](auto m) { return !arc_hand_allowed(*m->obj, cs[oi].at("finger")); })) continue;
         double max_t = -1e30;
         for (auto *mp : group) max_t = std::max(max_t, mp->max_t);
         if (cs[oi].at("endMs").get<double>() < max_t + 30.0) continue;
@@ -601,6 +609,7 @@ bool run_joint_fused_visit_calendar(
       auto r_ids = collect_finger_fragments(cs, "R.index", miss_lo - 100.0, miss_hi + 100.0);
       if (l_ids.empty() || r_ids.empty()) continue;
       for (int l_col : {0, 1}) {
+        if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !arc_hand_allowed(*m.obj, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
         if (step_improved) break;
         for (bool hp : {true, false}) {
           if (step_improved) break;
@@ -667,6 +676,7 @@ bool run_joint_fused_visit_calendar(
       if (m.obj->kind != "arc" || m.is_e006 || m.miss_ticks.empty()) continue;
       if (m.obj->end - m.obj->time < 400.0) continue;
       for (const char *finger : {"L.index", "R.index"}) {
+        if (!arc_hand_allowed(*m.obj, finger)) continue;
         if (step_improved) break;
         std::vector<std::size_t> cand_idx;
         for (std::size_t i = 0; i < cs.size(); ++i) {
@@ -740,7 +750,7 @@ bool run_joint_fused_visit_calendar(
         if (!owner_id.empty()) {
           std::size_t oi = cs.size();
           for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == owner_id) { oi = i; break; }
-          if (oi < cs.size() && cs[oi].at("endMs").get<double>() >= miss_hi + 40.0) {
+          if (oi < cs.size() && std::all_of(cl.begin(), cl.end(), [&](const auto &m) { return arc_hand_allowed(*m.obj, cs[oi].at("finger")); }) && cs[oi].at("endMs").get<double>() >= miss_hi + 40.0) {
             for (bool hp : {true, false}) {
               for (double off : {80.0, 100.0}) {
                 auto builder = [&](double shift_a, double) -> std::optional<json> {
@@ -776,6 +786,7 @@ bool run_joint_fused_visit_calendar(
         auto r_ids = collect_finger_fragments(cs, "R.index", miss_lo - 100.0, miss_hi + 100.0);
         if (!l_ids.empty() && !r_ids.empty()) {
           for (int l_col : {0, 1}) {
+            if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !arc_hand_allowed(*m.obj, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
             for (bool hp : {true, false}) {
               for (double off : {80.0, 100.0}) {
                 auto builder = [&](double shift_a, double shift_b) -> std::optional<json> {
@@ -903,545 +914,15 @@ bool run_joint_fused_visit_calendar(
 
 // V1b: Paired Fused High-Platform + Hold Visits
 // Triggers on dense short-Arc E001/E006/T003 clusters overlapping active Holds (Deinos FTR 154s, Tempestissimo 85-87s, Deinos INS 152.8-153.5s)
-bool run_paired_platform_hold_visits(
-    const judgment::Source &s, const Necessity &nec, json &best, json &history, json &audit) {
-  bool any_progress = false;
-  std::map<std::string, const judgment::Object *> obj_by_id;
-  for (const auto &o : s.objects) obj_by_id[o.id] = &o;
 
-  for (int iter = 0; iter < 4; ++iter) {
-    repair_checkpoint();
-    const auto &rep = best.at("report");
-    std::vector<const judgment::Object *> bad_arcs;
-    for (const auto &e : rep.at("issues")) {
-      std::string rule = e.at("rule");
-      if (rule != "E001" && rule != "E006" && rule != "T003") continue;
-      if (e.at("sources").empty()) continue;
-      auto it = obj_by_id.find(e.at("sources")[0].get<std::string>());
-      if (it != obj_by_id.end() && it->second->kind == "arc" && (it->second->end - it->second->time) <= 220.0) {
-        bad_arcs.push_back(it->second);
-      }
-    }
-    std::sort(bad_arcs.begin(), bad_arcs.end(), [](auto a, auto b) { return a->time < b->time; });
-    bad_arcs.erase(std::unique(bad_arcs.begin(), bad_arcs.end()), bad_arcs.end());
-    if (bad_arcs.size() < 4) break;
-
-    std::vector<std::vector<const judgment::Object *>> clusters;
-    for (auto *a : bad_arcs) {
-      if (clusters.empty() || a->time > clusters.back().back()->end + 400.0) {
-        clusters.push_back({a});
-      } else {
-        clusters.back().push_back(a);
-      }
-    }
-
-    bool step_improved = false;
-    const auto &cs = best.at("contacts");
-    for (const auto &cl : clusters) {
-      if (cl.size() < 4) continue;
-      double span_lo = 1e30, span_hi = -1e30;
-      double lx_sum = 0, rx_sum = 0, lx_min = 1e30, rx_max = -1e30;
-      int lc = 0, rc = 0;
-      for (auto *a : cl) {
-        span_lo = std::min(span_lo, a->time);
-        span_hi = std::max(span_hi, a->end);
-        Point p0 = s.target(*a, a->time), p1 = s.target(*a, a->end);
-        double xm = 0.5 * (p0[0] + p1[0]);
-        if (xm < 0.5) { lx_sum += xm; lx_min = std::min({lx_min, p0[0], p1[0]}); ++lc; }
-        else { rx_sum += xm; rx_max = std::max({rx_max, p0[0], p1[0]}); ++rc; }
-      }
-      if (lc == 0 || rc == 0) continue;
-
-      // Collect ALL active Holds (both already-hit and missing) overlapping [span_lo - 100, span_hi + 100]
-      std::vector<const judgment::Object *> left_holds, right_holds;
-      double max_hold_end = span_hi;
-      for (const auto &o : s.objects) {
-        if (o.kind != "hold") continue;
-        if (o.end < span_lo - 100.0 || o.time > span_hi + 100.0) continue;
-        max_hold_end = std::max(max_hold_end, o.end);
-        if (o.point[0] < 0.5) left_holds.push_back(&o);
-        else right_holds.push_back(&o);
-      }
-      if (left_holds.empty() && right_holds.empty()) continue;
-
-      auto l_ids = collect_finger_fragments(cs, "L.index", span_lo - 200.0, max_hold_end + 120.0);
-      auto r_ids = collect_finger_fragments(cs, "R.index", span_lo - 200.0, max_hold_end + 120.0);
-      if (l_ids.empty() || r_ids.empty()) continue;
-
-      std::set<std::string> l_set(l_ids.begin(), l_ids.end()), r_set(r_ids.begin(), r_ids.end());
-      double l_cur_end = -1e30, r_cur_end = -1e30;
-      for (const auto &c : cs) {
-        if (l_set.count(c.at("id"))) l_cur_end = std::max(l_cur_end, c.at("endMs").get<double>());
-        if (r_set.count(c.at("id"))) r_cur_end = std::max(r_cur_end, c.at("endMs").get<double>());
-      }
-      double l_next = next_contact_start(cs, "L.index", l_cur_end - 1.0, l_set);
-      double r_next = next_contact_start(cs, "R.index", r_cur_end - 1.0, r_set);
-      double ext_end = std::min({std::max(span_hi, max_hold_end) + 80.0, l_next - 40.0, r_next - 40.0});
-
-      std::vector<std::pair<Point, Point>> plat_opts = {
-        {{std::clamp(lx_sum / lc, -0.25, 0.25), 0.97}, {std::clamp(rx_sum / rc, 0.75, 1.25), 0.97}},
-        {{std::clamp(lx_min, -0.25, 0.25), 5.5 / 8.5}, {std::clamp(rx_max, 0.75, 1.25), 5.5 / 8.5}},
-      };
-      struct VisitCfg { int stride; double off; double hw; double r; bool extend_end; };
-      std::vector<VisitCfg> cfgs = {
-        {2, 85.0, 25.0, 2.0, false},
-        {1, 55.0, 12.0, 1.0, true},
-        {1, 55.0, 12.0, 1.0, false},
-        {2, 85.0, 25.0, 2.0, true},
-      };
-
-      for (const auto &[pl, pr] : plat_opts) {
-        if (step_improved) break;
-        for (const auto &cfg : cfgs) {
-          if (step_improved) break;
-          auto builder = [&](double shift_a, double shift_b) -> std::optional<json> {
-            json cand = best;
-            std::size_t li = fuse_by_ids(cand, l_ids);
-            std::size_t ri = fuse_by_ids(cand, r_ids);
-            for (std::size_t i = 0; i < cand["contacts"].size(); ++i)
-              if (cand["contacts"][i].at("id") == l_ids[0]) { li = i; break; }
-            if (li >= cand["contacts"].size() || ri >= cand["contacts"].size()) return std::nullopt;
-
-            if (cfg.extend_end && ext_end > cand["contacts"][li].at("endMs").get<double>() + 5.0) {
-              cand["contacts"][li] = clip_contact(cand["contacts"][li], cand["contacts"][li].at("startMs"), ext_end);
-            }
-            if (cfg.extend_end && ext_end > cand["contacts"][ri].at("endMs").get<double>() + 5.0) {
-              cand["contacts"][ri] = clip_contact(cand["contacts"][ri], cand["contacts"][ri].at("startMs"), ext_end);
-            }
-
-            double l_start = cand["contacts"][li].at("startMs"), l_end = cand["contacts"][li].at("endMs");
-            double r_start = cand["contacts"][ri].at("startMs"), r_end = cand["contacts"][ri].at("endMs");
-            double p_lo_l = std::max(span_lo - 35.0, l_start + (cand["contacts"][li].at("pressSource").is_null() ? 1.0 : 50.0));
-            double p_lo_r = std::max(span_lo - 35.0, r_start + (cand["contacts"][ri].at("pressSource").is_null() ? 1.0 : 50.0));
-            double p_hi_l = std::min(std::max(span_hi, max_hold_end) + 35.0, l_end);
-            double p_hi_r = std::min(std::max(span_hi, max_hold_end) + 35.0, r_end);
-
-            cand["contacts"][li] = overlay_fn(cand["contacts"][li], p_lo_l, p_hi_l, [&](double) { return pl; }, 1.0);
-            cand["contacts"][ri] = overlay_fn(cand["contacts"][ri], p_lo_r, p_hi_r, [&](double) { return pr; }, 1.0);
-
-            auto add_visits = [&](std::size_t ci, const std::vector<const judgment::Object *> &hs, double p_lo, double p_hi, double sh) {
-              for (auto *h : hs) {
-                for (std::size_t k = 0; k < h->ticks.size(); k += std::size_t(cfg.stride)) {
-                  double v = s.ticks[h->ticks[k]].time + cfg.off + sh;
-                  if (v - cfg.hw > p_lo + 4.0 && v + cfg.hw < std::min(p_hi, h->end + 15.0) - 4.0) {
-                    cand["contacts"][ci] = visit_box(cand["contacts"][ci], v - cfg.hw, v + cfg.hw,
-                        [&](double) { return h->point; }, cfg.r, false);
-                  }
-                }
-              }
-            };
-            add_visits(li, left_holds, p_lo_l, p_hi_l, shift_a);
-            add_visits(ri, right_holds, p_lo_r, p_hi_r, shift_b);
-            return cand;
-          };
-          if (certify_and_apply(s, nec, best, history, audit, "Stage2PairedPlatformHoldVisits", builder, true)) {
-            step_improved = true; any_progress = true;
-          }
-        }
-      }
-      if (step_improved) break;
-    }
-    if (!step_improved) break;
-  }
-  return any_progress;
-}
 
 // V1c: Actual Color Owner Extension/Reroute + Preserved Hold Visits + Wrong-Color Anti-Dye Guard
 // Handles Deinos FTR C490+O829+O835-838, Tempestissimo C891/C912 & C605+presence-tail
-bool run_owner_extension_with_hold_visit(
-    const judgment::Source &s, const Necessity &nec, json &best, json &history, json &audit) {
-  bool any_progress = false;
-  std::map<std::string, const judgment::Object *> obj_by_id;
-  for (const auto &o : s.objects) obj_by_id[o.id] = &o;
 
-  for (int iter = 0; iter < 8; ++iter) {
-    repair_checkpoint();
-    const auto &rep = best.at("report");
-
-    std::vector<const judgment::Object *> missing_arcs;
-    for (const auto &e : rep.at("issues")) {
-      if ((e.at("rule") == "E006" || e.at("rule") == "E001") && !e.at("sources").empty()) {
-        auto it = obj_by_id.find(e.at("sources")[0].get<std::string>());
-        if (it != obj_by_id.end() && it->second->kind == "arc") missing_arcs.push_back(it->second);
-      }
-    }
-    if (missing_arcs.empty()) break;
-    std::sort(missing_arcs.begin(), missing_arcs.end(), [](auto a, auto b) { return a->time < b->time; });
-    missing_arcs.erase(std::unique(missing_arcs.begin(), missing_arcs.end()), missing_arcs.end());
-
-    bool step_improved = false;
-    const auto &cs = best.at("contacts");
-    const auto &dye = rep.at("timelineAudit").at("dye");
-
-    // Pre-index hits by contact -> hit hold objects & times
-    std::map<std::string, std::map<std::string, std::vector<double>>> contact_hold_hits;
-    for (const auto &h : rep.at("judgmentHits")) {
-      auto oit = obj_by_id.find(h.value("source", ""));
-      std::string cid = h.value("contact", "");
-      if (oit != obj_by_id.end() && oit->second->kind == "hold" && !cid.empty()) {
-        contact_hold_hits[cid][oit->first].push_back(h.at("timeMs").get<double>());
-      }
-    }
-
-    std::set<std::string> tried;
-    for (auto *arc : missing_arcs) {
-      if (step_improved) break;
-      int color = int(arc->arc.color);
-
-      // Find connected same-color chain around arc
-      double chain_start = arc->time, chain_end = arc->end;
-      bool extended = true;
-      while (extended) {
-        extended = false;
-        for (auto ai : s.arc_objects) {
-          const auto &o = s.objects[ai];
-          if (o.auxiliary || int(o.arc.color) != color) continue;
-          if (o.time >= chain_start - 120.0 && o.time <= chain_end + 120.0) {
-            if (o.end > chain_end + kEps) { chain_end = o.end; extended = true; }
-            if (o.time < chain_start - kEps && o.end >= chain_start - 120.0) { chain_start = o.time; extended = true; }
-          }
-        }
-      }
-
-      // Case A: Wrong-color early acquisition guard + fuse no-down tail (e.g. Tempestissimo C605 + presence-tail)
-      // Trigger when `col = color` had a cooldown-start within 1000ms before arc->end caused by an index contact
-      // that has a no-down tail or active opposite-color chain (`1 - color`) right after!
-      for (const auto &d : dye) {
-        if (step_improved) break;
-        double cd_t = d.at("timeMs");
-        if (cd_t > arc->end + kEps) break;
-        if (cd_t < arc->time - 1000.0) continue;
-        if (d.value("kind", "") != "cooldown-start" || d.value("color", -1) != color) continue;
-        std::string cul_id = d.value("contact", "");
-        if (cul_id.empty()) continue;
-        std::size_t ci = cs.size();
-        for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == cul_id) { ci = i; break; }
-        if (ci == cs.size() || !is_index(cs[ci].at("finger"))) continue;
-        const auto &c = cs[ci];
-        double c_s = c.at("startMs");
-        int alt_col = 1 - color;
-        // Find when culprit wrongly acquired `color`
-        double wrong_t = 1e30;
-        for (const auto &d2 : dye) {
-          double dt = d2.at("timeMs");
-          if (dt > cd_t + kEps) break;
-          if (d2.value("contact", "") == cul_id && d2.value("kind", "") == "acquire" && d2.value("color", -1) == color && dt >= c_s) {
-            wrong_t = std::min(wrong_t, dt);
-          }
-        }
-        if (wrong_t > 1e20) continue;
-        // Find connected `alt_col` chain starting near `cd_t`
-        double alt_start = 1e30, alt_end = -1e30;
-        for (auto ai : s.arc_objects) {
-          const auto &o = s.objects[ai];
-          if (o.auxiliary || int(o.arc.color) != alt_col) continue;
-          if (o.time >= wrong_t - 50.0 && o.time <= cd_t + 300.0) {
-            alt_start = std::min(alt_start, o.time);
-            alt_end = std::max(alt_end, o.end);
-          }
-        }
-        if (alt_start > 1e20) continue;
-        bool ext_alt = true;
-        while (ext_alt) {
-          ext_alt = false;
-          for (auto ai : s.arc_objects) {
-            const auto &o = s.objects[ai];
-            if (o.auxiliary || int(o.arc.color) != alt_col) continue;
-            if (o.time >= alt_start && o.time <= alt_end + 80.0 && o.end > alt_end + kEps) {
-              alt_end = o.end; ext_alt = true;
-            }
-          }
-        }
-        if (!tried.insert("guard:" + cul_id + ":" + std::to_string(alt_col)).second) continue;
-
-        auto frag_ids = collect_finger_fragments(cs, c.at("finger"), c_s - 1.0, alt_end + 80.0);
-        if (frag_ids.empty() || frag_ids[0] != cul_id) continue;
-        Point guard_pt = {path_at(c, c_s)[0], 0.0};
-        double guard_lo = std::max(c_s + 50.0, wrong_t - 135.0);
-        double guard_hi = alt_start - 10.0;
-        if (guard_lo >= guard_hi - 10.0) continue;
-
-        auto builder = [&](double shift_a, double) -> std::optional<json> {
-          json cand = best;
-          std::size_t fi = fuse_by_ids(cand, frag_ids);
-          if (fi >= cand["contacts"].size()) return std::nullopt;
-          json fc = cand["contacts"][fi];
-          double f_end = fc.at("endMs");
-          fc = overlay_fn(fc, guard_lo + shift_a, guard_hi + shift_a, [&](double) { return guard_pt; }, 1.0);
-          double fol_lo = std::max(guard_hi + shift_a + 2.0, alt_start);
-          double fol_hi = std::min(alt_end, f_end);
-          if (fol_lo < fol_hi) {
-            fc = overlay_fn(fc, fol_lo, fol_hi, [&](double t) {
-              return color_chain_target(s, alt_col, t, path_at(cand["contacts"][fi], t));
-            }, 1.0);
-          }
-          cand["contacts"][fi] = std::move(fc);
-          return cand;
-        };
-        if (certify_and_apply(s, nec, best, history, audit, "Stage2WrongColorGuardAndFollow", builder, false)) {
-          step_improved = true; any_progress = true; break;
-        }
-      }
-      if (step_improved) break;
-
-      // Case B: Actual color owner extension/reroute + preserved Hold visits (Deinos FTR C490, Tempestissimo C891/C912)
-      std::string owner_id;
-      for (const auto &d : dye) {
-        if (d.at("timeMs").get<double>() > arc->end + kEps) break;
-        if (d.value("color", -1) == color && d.value("kind", "") == "acquire") owner_id = d.value("contact", "");
-      }
-      if (owner_id.empty()) continue;
-      std::size_t oi = cs.size();
-      for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == owner_id) { oi = i; break; }
-      if (oi == cs.size() || !is_index(cs[oi].at("finger"))) continue;
-      if (!tried.insert("ext:" + owner_id + ":" + std::to_string(color)).second) continue;
-
-      double orig_start = cs[oi].at("startMs"), orig_end = cs[oi].at("endMs");
-      double next_real = 1e30;
-      for (std::size_t j = 0; j < cs.size(); ++j) {
-        if (j != oi && cs[j].at("finger") == cs[oi].at("finger") && !cs[j].at("pressSource").is_null() &&
-            cs[j].at("startMs").get<double>() > orig_start + kEps) {
-          next_real = std::min(next_real, cs[j].at("startMs").get<double>());
-        }
-      }
-      std::vector<double> end_candidates;
-      double t1 = std::min(chain_end + 100.0, next_real - 30.0);
-      double t2 = std::min(chain_end + 30.0, next_real - 28.0);
-      if (t1 >= chain_end - 5.0) end_candidates.push_back(t1);
-      if (t2 >= chain_end - 5.0 && std::abs(t2 - t1) > 15.0) end_candidates.push_back(t2);
-      if (end_candidates.empty()) continue;
-
-      // Collect ALL holds previously hit by cs[oi] OR active inside [orig_start, t1] on same side
-      std::vector<std::pair<const judgment::Object *, double>> hold_visits;
-      if (auto hit_it = contact_hold_hits.find(owner_id); hit_it != contact_hold_hits.end()) {
-        for (const auto &[hid, times] : hit_it->second) {
-          const auto *ho = obj_by_id[hid];
-          for (double ht : times) hold_visits.push_back({ho, ht});
-        }
-      }
-      // Also check any Hold overlapping [orig_end - 80, t1] whose ticks might fall inside
-      for (const auto &o : s.objects) {
-        if (o.kind != "hold") continue;
-        if (o.end < orig_end - 80.0 || o.time > t1) continue;
-        bool already = false;
-        for (const auto &[ho, _] : hold_visits) if (ho == &o) { already = true; break; }
-        if (!already && !o.ticks.empty()) {
-          // Only if its x is on same side as owner
-          Point op = path_at(cs[oi], std::clamp(o.time, orig_start, orig_end));
-          if (std::abs(op[0] - o.point[0]) < 0.6) {
-            for (auto ti : o.ticks) {
-              double vt = s.ticks[ti].time + 60.0;
-              if (vt >= orig_start + 12.0 && vt <= t1 - 12.0) hold_visits.push_back({&o, vt});
-            }
-          }
-        }
-      }
-
-      for (double target_end : end_candidates) {
-        if (step_improved) break;
-        for (int high_exit : {0, 1}) {
-          if (step_improved) break;
-          auto builder = [&](double shift_a, double shift_b) -> std::optional<json> {
-            json cand = best;
-            double new_end = std::min(target_end + shift_a, next_real - 8.0);
-            if (new_end <= orig_start + 16.0) return std::nullopt;
-            json c = clip_contact(cand["contacts"][oi], orig_start, new_end);
-            double route_start = orig_start + (c.at("pressSource").is_null() ? 0.0 : 8.0);
-            c = overlay_fn(c, route_start, new_end, [&](double t) {
-              return color_chain_target(s, color, t, path_at(cand["contacts"][oi], t));
-            }, 1.0);
-            if (high_exit && new_end - 50.0 > route_start + 10.0) {
-              Point ep = color_chain_target(s, color, chain_end, {0.5, 5.5 / 8.5});
-              ep[1] = std::max(ep[1], 5.5 / 8.5);
-              c = overlay_fn(c, new_end - 50.0 + shift_b, new_end, [&](double) { return ep; }, 1.0);
-            }
-            for (const auto &[h, vt] : hold_visits) {
-              double lo = std::max(route_start + 4.0, vt - 12.0);
-              double hi = std::min(new_end - 4.0, vt + 12.0);
-              if (lo < hi - 2.0) c = visit_box(c, lo, hi, [&](double) { return h->point; }, 1.0, false);
-            }
-            cand["contacts"][oi] = std::move(c);
-            // Remove absorbed no-down fragments on the same finger inside (orig_end, new_end]
-            json next_cs = json::array();
-            for (std::size_t j = 0; j < cand["contacts"].size(); ++j) {
-              const auto &other = cand["contacts"][j];
-              if (j != oi && other.at("finger") == best["contacts"][oi].at("finger") &&
-                  other.at("pressSource").is_null() &&
-                  other.at("startMs").get<double>() >= orig_end - kEps &&
-                  other.at("endMs").get<double>() <= new_end + kEps) continue;
-              next_cs.push_back(std::move(cand["contacts"][j]));
-            }
-            cand["contacts"] = std::move(next_cs);
-            return cand;
-          };
-          if (certify_and_apply(s, nec, best, history, audit, "Stage2OwnerExtensionWithHoldVisit", builder, high_exit != 0)) {
-            step_improved = true; any_progress = true; break;
-          }
-        }
-      }
-    }
-    if (!step_improved) break;
-  }
-  return any_progress;
-}
 
 // V1d: Dual-Hold Alternating Visit + Early Short-Arc Release-Split + Cluster-End Handoff
 // Handles Deinos INS early repeating clusters (O518/O519+O522/O523 and O541/O542+O545/O546)
-bool run_dual_hold_alternating_with_split(
-    const judgment::Source &s, const Necessity &nec, json &best, json &history, json &audit) {
-  bool any_progress = false;
-  std::map<std::string, const judgment::Object *> obj_by_id;
-  for (const auto &o : s.objects) obj_by_id[o.id] = &o;
 
-  for (int iter = 0; iter < 6; ++iter) {
-    repair_checkpoint();
-    const auto &rep = best.at("report");
-    std::map<std::string, int> miss_hold_cnt;
-    std::vector<const judgment::Object *> miss_short_arcs;
-    for (const auto &e : rep.at("issues")) {
-      if (e.at("rule") != "E001" || e.at("sources").empty()) continue;
-      auto it = obj_by_id.find(e.at("sources")[0].get<std::string>());
-      if (it == obj_by_id.end()) continue;
-      if (it->second->kind == "hold") miss_hold_cnt[it->first]++;
-      else if (it->second->kind == "arc" && (it->second->end - it->second->time) <= 180.0)
-        miss_short_arcs.push_back(it->second);
-    }
-    std::sort(miss_short_arcs.begin(), miss_short_arcs.end(), [](auto a, auto b) { return a->time < b->time; });
-    miss_short_arcs.erase(std::unique(miss_short_arcs.begin(), miss_short_arcs.end()), miss_short_arcs.end());
-
-    bool step_improved = false;
-    const auto &cs = best.at("contacts");
-
-    for (const auto &[hid, cnt] : miss_hold_cnt) {
-      if (step_improved || cnt < 8) continue;
-      const auto *h_miss = obj_by_id[hid];
-      // Find concurrent already-hit Hold (h_hit) overlapping >= 70% of h_miss
-      const judgment::Object *h_hit = nullptr;
-      std::string holder_id;
-      for (const auto &o : s.objects) {
-        if (o.kind != "hold" || o.id == hid) continue;
-        double ov = std::min(o.end, h_miss->end) - std::max(o.time, h_miss->time);
-        if (ov < 0.7 * (h_miss->end - h_miss->time)) continue;
-        // Find which index contact holds `o`
-        std::map<std::string, int> hits_by_c;
-        for (const auto &h : rep.at("judgmentHits")) {
-          if (h.value("source", "") == o.id && !h.value("contact", "").empty()) hits_by_c[h.at("contact")]++;
-        }
-        int best_c = 0; std::string best_id;
-        for (const auto &[cid, n] : hits_by_c) if (n > best_c) { best_c = n; best_id = cid; }
-        if (best_c >= 8) { h_hit = &o; holder_id = best_id; break; }
-      }
-      if (!h_hit || holder_id.empty()) continue;
-
-      std::size_t ci = cs.size();
-      for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == holder_id) { ci = i; break; }
-      if (ci == cs.size() || !is_index(cs[ci].at("finger"))) continue;
-      std::string finger = cs[ci].at("finger");
-      double c_start = cs[ci].at("startMs");
-
-      // Collect missing short Arcs near the beginning of h_miss
-      std::vector<const judgment::Object *> early_arcs;
-      for (auto *a : miss_short_arcs) {
-        if (a->time >= h_miss->time && a->end <= h_miss->time + 600.0) early_arcs.push_back(a);
-      }
-
-      // Collect trailing no-down fragments on same finger overlapping [h_miss->end - 200, h_miss->end + 80]
-      std::vector<std::string> tail_frags;
-      for (const auto &c : cs) {
-        if (c.at("finger") == finger && c.at("id") != holder_id && c.at("pressSource").is_null() &&
-            c.at("startMs").get<double>() >= cs[ci].at("endMs").get<double>() - 5.0 &&
-            c.at("startMs").get<double>() <= h_miss->end + 60.0) {
-          tail_frags.push_back(c.at("id"));
-        }
-      }
-
-      // Find any active Arc near h_miss->end of the same color as early_arcs (or matching trailing fragment)
-      const judgment::Object *end_arc = nullptr;
-      int end_col = early_arcs.empty() ? 0 : int(early_arcs[0]->arc.color);
-      for (auto ai : s.arc_objects) {
-        const auto &o = s.objects[ai];
-        if (o.auxiliary || int(o.arc.color) != end_col) continue;
-        if (o.time <= h_miss->end && o.end >= h_miss->end - 50.0) { end_arc = &o; break; }
-      }
-
-      std::set<std::string> skip_ids = {holder_id};
-      skip_ids.insert(tail_frags.begin(), tail_frags.end());
-      double next_c = next_contact_start(cs, finger, c_start, skip_ids);
-      double target_end = std::min(h_miss->end + 45.0, next_c - 30.0);
-      if (target_end < h_miss->end) continue;
-
-      auto builder = [&](double shift_a, double shift_b) -> std::optional<json> {
-        json cand = best;
-        // Fuse holder + tail_frags (preserving original path so early hits like O516/520/521 stay intact!)
-        std::vector<std::string> fuse_ids = {holder_id};
-        fuse_ids.insert(fuse_ids.end(), tail_frags.begin(), tail_frags.end());
-        std::size_t fi = fuse_by_ids(cand, fuse_ids);
-        if (fi >= cand["contacts"].size()) return std::nullopt;
-        json full = clip_contact(cand["contacts"][fi], c_start, target_end);
-
-        double split_up = -1.0, split_res = -1.0;
-        if (!early_arcs.empty()) {
-          split_up = early_arcs.back()->end + 10.0 + shift_b;
-          split_res = split_up + 46.0;
-        }
-
-        // Sparse alternating visits on h_miss across the whole Hold (every 2nd tick)
-        double end_t = h_miss->end;
-        for (std::size_t k = 0; k < h_miss->ticks.size(); k += 2) {
-          double v = s.ticks[h_miss->ticks[k]].time + 95.0 + shift_a;
-          double lo = std::max(v - 25.0, c_start + 13.0);
-          double hi = std::min(v + 25.0, end_t - 133.0);
-          if (lo >= hi - 8.0) continue;
-          if (split_up > 0 && hi > split_up - 165.0 && lo < split_res + 45.0) continue;
-          full = visit_box(full, lo, hi, [&](double) { return h_miss->point; }, 1.0, false);
-        }
-
-        // Insert early short Arc visits + bridge h_miss visit between early_arcs + post-split h_miss visit
-        if (!early_arcs.empty()) {
-          for (std::size_t ea = 0; ea < early_arcs.size(); ++ea) {
-            auto *a = early_arcs[ea];
-            double mid = a->time + 30.0 + shift_a;
-            full = visit_box(full, mid - 12.0, mid + 12.0,
-                [&](double t) { return s.target(*a, std::clamp(t, a->time, a->end)); }, 1.0, false);
-            if (ea + 1 < early_arcs.size()) {
-              double gap_mid = 0.5 * ((a->time + 30.0 + 12.0) + (early_arcs[ea + 1]->time + 30.0 - 12.0)) + shift_a;
-              full = visit_box(full, gap_mid - 14.0, gap_mid + 14.0,
-                  [&](double) { return h_miss->point; }, 1.0, false);
-            }
-          }
-          full = visit_box(full, split_res + 10.0, split_res + 40.0,
-              [&](double) { return h_miss->point; }, 1.0, false);
-        }
-
-        // End sequence: h_hit platform -> h_miss last tick -> optional end_arc (keeps >20ms T002 margin on all three!)
-        full = overlay_fn(full, end_t - 131.0, end_t - 71.0, [&](double) { return h_hit->point; }, 1.0);
-        full = overlay_fn(full, end_t - 66.0, end_t - 36.0, [&](double) { return h_miss->point; }, 1.0);
-        if (end_arc) {
-          full = overlay_fn(full, end_t - 26.0, std::min(end_t + 20.0, target_end),
-              [&](double t) { return s.target(*end_arc, std::clamp(t, end_arc->time, end_arc->end)); }, 1.0);
-        }
-
-        if (split_up > c_start + 20.0 && split_res < target_end - 40.0) {
-          json part1 = clip_contact(full, c_start, split_up);
-          json part2 = clip_contact(full, split_res, target_end);
-          part2["id"] = holder_id + "/stage2-split";
-          part2["pressSource"] = nullptr;
-          cand["contacts"][fi] = std::move(part1);
-          cand["contacts"].push_back(std::move(part2));
-        } else {
-          cand["contacts"][fi] = std::move(full);
-        }
-        return cand;
-      };
-
-      if (certify_and_apply(s, nec, best, history, audit, "Stage2DualHoldAlternatingSplit", builder, true)) {
-        step_improved = true; any_progress = true; break;
-      }
-    }
-    if (!step_improved) break;
-  }
-  return any_progress;
-}
 
 } // namespace stage2_util
 
@@ -1462,98 +943,19 @@ void stage2_transactions_pass(
   if (is_clean(best)) return;
 
   const auto nec = finger_necessity(s);
+  const auto safety_deadline=std::min(outer_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(3000));
   auto run_slice = [&](int ms, auto fn) {
     if (is_clean(best)) return;
-    repair_deadline = std::min(outer_deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(ms));
-    try { fn(); } catch (const RepairDeadlineReached &) {}
+    stage2_util::ProposalBudget proposals(8);
+    repair_deadline=std::min(safety_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(ms));
+    try { fn(); } catch(const stage2_util::ProposalLimitReached &) {} catch(const RepairDeadlineReached &) {}
   };
-
-  auto has_rule = [&](const char *rule) -> bool {
-    for (const auto &e : best.at("report").at("issues")) if (e.at("rule") == rule) return true;
-    return false;
-  };
-  auto pure_t003 = [&]() -> bool {
-    const auto &issues = best.at("report").at("issues");
-    return !issues.empty() && std::all_of(issues.begin(), issues.end(), [](const json &e) { return e.at("rule") == "T003"; });
-  };
-  auto pure_j010 = [&]() -> bool {
-    return best.at("report").at("issues").empty() && !best.at("report").at("timelineAudit").at("ambiguities").empty();
-  };
-
-  // Issue-driven fast-path: pure J010 and pure T003 jump straight to their
-  // unified general closures instead of spending time on unrelated families.
-  if (pure_j010()) {
-    run_slice(12000, [&] { run_unified_j010_closure(s, nec, best, history, audit); });
-    if (is_clean(best)) { repair_deadline = outer_deadline; return; }
-  }
-  if (pure_t003()) {
-    run_slice(7500, [&] { run_unified_t003_closure(s, nec, best, history, audit); });
-    if (pure_j010()) {
-      run_slice(4000, [&] { run_unified_j010_closure(s, nec, best, history, audit); });
-    }
-    if (is_clean(best)) { repair_deadline = outer_deadline; return; }
-  }
-
-  if (has_rule("E006") || has_rule("E001")) {
-    run_slice(3500, [&] { run_unified_historical_e006_e001_closure(s, nec, best, history, audit); });
-  }
-  if (has_rule("T003")) {
-    run_slice(3000, [&] { run_unified_t003_closure(s, nec, best, history, audit); });
-  }
-  if (pure_j010()) {
-    run_slice(3500, [&] { run_unified_j010_closure(s, nec, best, history, audit); });
-    if (is_clean(best)) { repair_deadline = outer_deadline; return; }
-  }
-
-  // Only spend Wave 1 owner-extension budget when there is an E006 arc near an active Hold (e.g. Tempestissimo),
-  // avoiding wasted budget on pure-arc E006 charts handled by Wave 2/3.
-  auto has_e006_near_hold = [&]() -> bool {
-    const auto &rep = best.at("report");
-    for (const auto &e : rep.at("issues")) {
-      if (e.at("rule") != "E006" || e.at("sources").empty()) continue;
-      std::string oid = e.at("sources")[0];
-      for (auto ai : s.arc_objects) {
-        if (s.objects[ai].id != oid) continue;
-        double t0 = s.objects[ai].time - 250.0, t1 = s.objects[ai].end + 250.0;
-        for (const auto &o : s.objects) if (o.kind == "hold" && o.end >= t0 && o.time <= t1) return true;
-      }
-    }
-    return false;
-  };
-  if (has_e006_near_hold()) {
-    run_slice(1400, [&] { run_owner_extension_with_hold_visit(s, nec, best, history, audit); });
-  }
-  if (!pure_j010() && !pure_t003()) {
-    run_slice(1400, [&] { run_dual_hold_alternating_with_split(s, nec, best, history, audit); });
-  }
-  if (best.at("report").at("issues").empty() || best.at("report").at("timelineAudit").at("ambiguities").size() < 3) {
-    run_slice(2000, [&] { run_joint_fused_visit_calendar(s, nec, best, history, audit); });
-  }
-  auto has_missing_short_arc_near_hold = [&]() -> bool {
-    const auto &rep = best.at("report");
-    for (const auto &e : rep.at("issues")) {
-      if (e.at("rule") != "E001" || e.at("sources").empty()) continue;
-      std::string oid = e.at("sources")[0];
-      for (auto ai : s.arc_objects) {
-        const auto &ao = s.objects[ai];
-        if (ao.id != oid || (ao.end - ao.time) > 450.0) continue;
-        for (const auto &o : s.objects) if (o.kind == "hold" && o.end >= ao.time - 100.0 && o.time <= ao.end + 100.0) return true;
-      }
-    }
-    return false;
-  };
-  if (has_missing_short_arc_near_hold()) {
-    run_slice(1800, [&] { run_paired_platform_hold_visits(s, nec, best, history, audit); });
-  }
-  if (!is_clean(best)) {
-    stage2_wave2_pass(s, nec, best, history, audit, outer_deadline);
-  }
-  if (!is_clean(best) && has_rule("T003")) {
-    run_slice(2500, [&] { run_unified_t003_closure(s, nec, best, history, audit); });
-  }
-  if (!is_clean(best) && !best.at("report").at("timelineAudit").at("ambiguities").empty()) {
-    run_slice(2500, [&] { run_unified_j010_closure(s, nec, best, history, audit); });
-  }
+  auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
+  if(has_rule("E006")||has_rule("E001"))run_slice(750,[&]{run_unified_historical_e006_e001_closure(s,nec,best,history,audit);});
+  if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);});
+  if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(750,[&]{run_unified_j010_closure(s,nec,best,history,audit);});
+  if(best.at("report").at("issues").empty()||best.at("report").at("timelineAudit").at("ambiguities").size()<3)
+    run_slice(750,[&]{run_joint_fused_visit_calendar(s,nec,best,history,audit);});
   repair_deadline = outer_deadline;
 }
 

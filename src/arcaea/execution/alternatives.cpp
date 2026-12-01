@@ -1,3 +1,4 @@
+#include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/alternatives.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include <algorithm>
@@ -20,7 +21,7 @@ Point at(const json &c,double time){
   auto p=a.at("point").get<Point>(),q=next->at("point").get<Point>();return {p[0]+f*(q[0]-p[0]),p[1]+f*(q[1]-p[1])};
 }
 std::set<std::string> hits(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
-std::set<std::string> risks(const json &r){std::set<std::string> out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
+std::set<std::string> risks(const json &r){std::set<std::string> out;if(red_repair_phase)return out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
 bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 bool parent_supported(const json &plan,const json &report){
   if(report.at("status")!="valid"||!report.at("sourceIssues").empty()||!report.at("timelineAudit").at("ambiguities").empty())return false;
@@ -151,7 +152,7 @@ json verify_role_alternatives(const judgment::Source &s,const json &plan,const j
         {"nominal",nominal_check},{"WBefore",before},{"WAlternative",measures.at("cost").at("total")},{"tailBefore",old_measure.at("tail2s")},
         {"tailAlternative",measures.at("tail2s")},{"sourceJudgments",s.ticks.size()},{"phaseVariants",json::array()}};
       bool valid=nominal_check.at("valid")==true&&measures.at("cost").at("total").get<double>()<=before*budget+eps;
-      if(valid)for(double us:{-phase,0.,phase}){if(!valid)break;for(double ds:{-phase,0.,phase}){
+      if(valid)for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!valid)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
         auto changed=alternative(s,plan,*parsed,us,ds);auto r=check(s,changed);auto summary=inspect(report,r,changed,*parsed,us,ds,nominal_hits);summary["upShiftMs"]=us;summary["downShiftMs"]=ds;witness["phaseVariants"].push_back(summary);
         if(summary.at("valid")!=true){valid=false;break;}
       }}

@@ -3,17 +3,30 @@
 #include <functional>
 
 namespace arcaea::schedule {
+// User execution constraint, independent of Source geometry and game dye law.
+std::string required_arc_hand(int color);
+bool arc_hand_allowed(const judgment::Object &,const std::string &finger);
+// Proposal-only orientation from the whole AFF geometry, independent of
+// normalized Source/contact IDs. Reflection reverses it on asymmetric charts.
+bool source_search_mirror(const judgment::Source &);
+json source_search_key(const judgment::Object &,bool mirror);
+json arc_hand_violations(const judgment::Source &,const json &plan,const json &report);
+std::size_t actual_arc_hand_event_count(const judgment::Source &,const json &plan,const json &report);
+json actual_arc_hand_events(const judgment::Source &,const json &plan,const json &report);
+bool preserves_actual_arc_hand_events(const judgment::Source &,const json &before,
+    const json &before_report,const json &after,const json &after_report);
+json repair_arc_hand_controls(const judgment::Source &,const json &plan);
 struct ColorRoleEvent {std::string contact;int color;double time;};
 struct ColorRoleScore {
-  int convention=0,handovers=0;
-  bool operator<(const ColorRoleScore &b) const {return convention!=b.convention?convention<b.convention:handovers<b.handovers;}
-  bool operator==(const ColorRoleScore &b) const {return convention==b.convention&&handovers==b.handovers;}
+  int violations=0,handovers=0;
+  bool operator<(const ColorRoleScore &b) const {return violations!=b.violations?violations<b.violations:handovers<b.handovers;}
+  bool operator==(const ColorRoleScore &b) const {return violations==b.violations&&handovers==b.handovers;}
 };
 struct ColorRoleModel {
   std::vector<ColorRoleEvent> events;
-  std::map<int,int> preferred;
+  std::map<int,int> required;
   json anchors=json::array(),excluded=json::array();
-  // owner returns0/1 for a base index and-1 for a non-index/unknown contact.
+  // owner returns 0/1 for the actual left/right hand, -1 for unknown.
   ColorRoleScore score(const std::function<int(const std::string &)> &owner) const;
   ColorRoleScore score(const json &plan) const;
   json serialize(const json &plan) const;

@@ -29,8 +29,13 @@ def main(args):
     if args.suite=='native-core':
         return subprocess.run(['ctest','--test-dir',str(ROOT/'build/current'),'-R','^native-core$','--output-on-failure'],cwd=ROOT).returncode
     selected = ['product','model','research','browser','formulas'] if args.suite=='all' else [args.suite]
+    selected = [part for group in selected for part in ([group, 'product-pytest'] if group == 'product' else [group])]
     for group in selected:
-        if group=='browser':
+        if group=='product-pytest':
+            env = dict(os.environ, PYTHONPATH=str(ROOT/'src'))
+            result = subprocess.run([sys.executable, '-m', 'pytest', '-q', *suites[group]], cwd=ROOT, env=env)
+            if result.returncode: return result.returncode
+        elif group=='browser':
             result = subprocess.run(['node','--single-threaded',str(ROOT/'src/arcaea/app/browser.mjs')],cwd=ROOT)
             if result.returncode: return result.returncode
         elif group=='formulas':

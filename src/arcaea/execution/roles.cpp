@@ -17,6 +17,7 @@
 namespace arcaea::schedule {
 namespace {
 constexpr double eps=1e-7;
+double proposal_rank_key(double x){return std::isfinite(x)?std::nearbyint(x/eps):std::numeric_limits<double>::infinity();}
 struct Episode {std::size_t original;int owner;double start,end,travel;judgment::Point entry,exit;std::array<double,2> side;};
 struct Choice {int component;bool flip;std::shared_ptr<Choice> previous;};
 struct State {std::array<int,2> last{-1,-1};double work=0,side=0;int changes=0,crossed=0,entry_crossings=0;ColorRoleScore color;std::map<int,int> last_color_hand;std::shared_ptr<Choice> trace;};
@@ -86,6 +87,11 @@ std::optional<double> feasible_role_tail_minimum(const std::vector<std::pair<dou
   std::optional<double> result;
   for(auto [work,tail]:work_tail)if(work<=budget+eps&&(!result||tail<*result))result=tail;
   return result;
+}
+double base_index_side_exposure(const json &plan){
+  const double midline=judgment::definition("execution").at("cost").at("handMidlineX");double side=0;
+  for(const auto &c:plan.at("contacts"))if(index_contact(c))side+=side_exposure(c,c.at("finger")=="L.index"?0:1,midline);
+  return side;
 }
 json execution_ergonomics(const json &plan){
   const double midline=judgment::definition("execution").at("cost").at("handMidlineX");
@@ -168,7 +174,6 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   if(!s.issues.empty())return skip("unsupported-source");
   const bool orientation=settings.value("globalOrientation",json::object()).value("enabled",false);
   const bool sustained=orientation&&settings.value("globalOrientation",json::object()).value("sustainedPosture",json::object()).value("enabled",false);
-  const bool color_requested=orientation&&settings.value("globalOrientation",json::object()).value("colorContinuity",json::object()).value("enabled",false);
   const bool air_orientation=orientation&&settings.value("globalOrientation",json::object()).value("airCrossing",json::object()).value("enabled",false);
   const bool anchor_first=settings.value("anchorFirstComponent",true)&&!orientation;
   const double midline_x=judgment::definition("execution").at("cost").at("handMidlineX");
@@ -187,11 +192,9 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   }
   for(const auto &e:input.at("report").at("issues"))if(e.at("rule")=="E002"||e.at("rule")=="E003"||e.at("rule")=="E004"||e.at("rule")=="E005")return skip("invalid-physical-path-or-finger-timeline");
   if(input.at("contacts").empty())return skip("empty-plan");
-  const auto observed_color_model=color_requested?color_role_model(s,input,input.at("report")):ColorRoleModel{};
-  const bool color_continuity=color_requested&&!observed_color_model.preferred.empty();
-  const auto color_model=color_continuity?observed_color_model:ColorRoleModel{};
+  const auto color_model=color_role_model(s,input,input.at("report"));
   if(frozen_extras)initial_geometry=hand_geometry(input);
-  auto geometry_allowed=[&](const json &p){if(!frozen_extras)return true;auto g=hand_geometry(p);return g.coordination<=initial_geometry.coordination+eps&&g.exposure<=initial_geometry.exposure+eps&&g.peak<=initial_geometry.peak+eps;};
+  auto geometry_allowed=[&](const json &p){if(!arc_hand_violations(s,p,input.at("report")).empty())return false;if(!frozen_extras)return true;auto g=hand_geometry(p);return g.coordination<=initial_geometry.coordination+eps&&g.exposure<=initial_geometry.exposure+eps&&g.peak<=initial_geometry.peak+eps;};
   std::vector<Episode> episodes;
   for(std::size_t i=0;i<input.at("contacts").size();++i){const auto &c=input.at("contacts").at(i);if(!index_contact(c))continue;const auto &path=c.at("path");double travel=0;
     for(std::size_t k=1;k<path.size();++k)travel+=distance(path[k-1].at("point").get<judgment::Point>(),path[k].at("point").get<judgment::Point>());
@@ -201,7 +204,8 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   auto total_side=[&](const json &p){double value=0;for(const auto &e:episodes)value+=e.side[p.at("contacts").at(e.original).at("finger")=="L.index"?0:1];return value;};
   auto entry_crossing=[&](const Episode &e,int owner,int previous_other){if(previous_other<0)return 0;const auto &other=episodes[std::size_t(previous_other)];auto p=e.start<other.end?position(input.at("contacts").at(other.original),e.start):other.exit;
     return (owner==0?e.entry[0]>p[0]+eps:p[0]>e.entry[0]+eps)?1:0;};
-  std::stable_sort(episodes.begin(),episodes.end(),[](const auto &a,const auto &b){return a.start<b.start;});
+  const bool proposal_mirror=source_search_mirror(s);
+  std::stable_sort(episodes.begin(),episodes.end(),[&](const auto &a,const auto &b){return std::tuple{a.start,a.owner^int(proposal_mirror),a.end}<std::tuple{b.start,b.owner^int(proposal_mirror),b.end};});
   std::vector<bool> cuts(episodes.size(),false);double end=-1e30;
   std::map<std::string,std::size_t> contact_position;
   for(std::size_t i=0;i<episodes.size();++i){end=std::max(end,episodes[i].end);
@@ -225,8 +229,8 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   std::vector<std::size_t> component_of(episodes.size());
   for(std::size_t ci=0;ci<components.size();++ci)for(auto ei:components[ci])component_of[ei]=ci;
   std::vector<std::vector<const ColorRoleEvent*>> component_colors(components.size());
-  for(const auto &e:color_model.events)component_colors[component_of[contact_position.at(e.contact)]].push_back(&e);
-  auto color_score_owners=[&](const std::vector<int> &owners){return color_model.score([&](const std::string &id){return owners[contact_position.at(id)];});};
+  for(const auto &e:color_model.events)if(contact_position.count(e.contact))component_colors[component_of[contact_position.at(e.contact)]].push_back(&e);
+  auto color_score_owners=[&](const std::vector<int> &owners){return color_model.score([&](const std::string &id){auto i=contact_position.find(id);return i==contact_position.end()?-1:owners[i->second];});};
   std::vector<std::array<int,2>> crossed(components.size(),{0,0});
   for(std::size_t i=0;i<downs.size();){std::size_t end=i+1;while(end<downs.size()&&downs[end].first<=downs[i].first+packet)++end;
     for(auto a=i;a<end;++a)for(auto b=a+1;b<end;++b){const auto &x=episodes[downs[a].second],&y=episodes[downs[b].second];
@@ -260,23 +264,24 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
       if(ci==0&&flip&&anchor_first)continue;
       auto candidate=state;
       for(auto ei:components[ci]){const auto &e=episodes[ei];int owner=e.owner^int(flip);candidate.work+=work(e,owner,candidate.last[owner]);candidate.side+=e.side[owner];candidate.entry_crossings+=entry_crossing(e,owner,candidate.last[owner^1]);candidate.last[owner]=int(ei);}
-      for(auto event:component_colors[ci]){int owner=episodes[contact_position.at(event->contact)].owner^int(flip);auto preferred=color_model.preferred.find(event->color);
-        if(preferred!=color_model.preferred.end()&&preferred->second!=owner)++candidate.color.convention;
+      for(auto event:component_colors[ci]){int owner=episodes[contact_position.at(event->contact)].owner^int(flip);auto required=color_model.required.find(event->color);
+        if(required!=color_model.required.end()&&required->second!=owner)++candidate.color.violations;
         auto last=candidate.last_color_hand.find(event->color);if(last!=candidate.last_color_hand.end()&&last->second!=owner)++candidate.color.handovers;
         candidate.last_color_hand[event->color]=owner;
       }
+      if(candidate.color.violations>0)continue;
       candidate.crossed+=crossed[ci][int(flip)];
       candidate.changes+=flip;candidate.trace=std::make_shared<Choice>(Choice{int(ci),flip,state.trace});next.push_back(std::move(candidate));++searched;
     }
-    std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return a.work!=b.work?a.work<b.work:a.changes<b.changes;});
+    std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return std::tuple{proposal_rank_key(a.work),a.changes}<std::tuple{proposal_rank_key(b.work),b.changes};});
     std::map<std::array<int,2>,int> counts;beam.clear();
     if(!orientation){for(auto &state:next)if(int(beam.size())<width&&counts[state.last]++<per_pair)beam.push_back(std::move(state));}
     else {
       std::set<const Choice*> retained;
       // Equal total width. Keep both workload and sustained-posture histories;
       // neither proposal rank replaces the fixed final objective.
-      for(const auto &state:next)if(int(beam.size())<width/2&&counts[state.last]<((air_orientation||color_continuity)?std::max(1,per_pair/2):per_pair)){++counts[state.last];retained.insert(state.trace.get());beam.push_back(state);}
-      std::stable_sort(next.begin(),next.end(),[&](const auto &a,const auto &b){if(color_continuity&&!(a.color==b.color))return a.color<b.color;if(air_orientation&&a.entry_crossings!=b.entry_crossings)return a.entry_crossings<b.entry_crossings;return a.side!=b.side?a.side<b.side:a.work!=b.work?a.work<b.work:a.changes<b.changes;});
+      for(const auto &state:next)if(int(beam.size())<width/2&&counts[state.last]<(air_orientation?std::max(1,per_pair/2):per_pair)){++counts[state.last];retained.insert(state.trace.get());beam.push_back(state);}
+      std::stable_sort(next.begin(),next.end(),[&](const auto &a,const auto &b){if(air_orientation&&a.entry_crossings!=b.entry_crossings)return a.entry_crossings<b.entry_crossings;return std::tuple{proposal_rank_key(a.side),proposal_rank_key(a.work),a.changes}<std::tuple{proposal_rank_key(b.side),proposal_rank_key(b.work),b.changes};});
       for(const auto &state:next)if(int(beam.size())<width&&!retained.count(state.trace.get())&&counts[state.last]<per_pair){++counts[state.last];beam.push_back(state);}
     }
   }
@@ -310,7 +315,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   for(std::size_t i=0;i<finals.size();++i){const auto &f=finals[i];if(f.work>budget+eps)continue;
     if(orientation&&f.tail>orientation_tail_limit+eps)continue;
     if(!selected){selected=i;continue;}const auto &best=finals[*selected];double tolerance=cost.at("nearTieFraction").get<double>()*std::max(1.,best.tail);
-    if(orientation){if(color_continuity&&!(f.color==best.color)){if(f.color<best.color)selected=i;continue;}if(air_orientation&&std::abs(f.air-best.air)>eps){if(f.air<best.air)selected=i;continue;}if(f.side<best.side-eps||(std::abs(f.side-best.side)<=eps&&(f.crossed<best.crossed||(f.crossed==best.crossed&&f.work<best.work-eps))))selected=i;continue;}
+    if(orientation){if(air_orientation&&std::abs(f.air-best.air)>eps){if(f.air<best.air)selected=i;continue;}if(f.side<best.side-eps||(std::abs(f.side-best.side)<=eps&&(f.crossed<best.crossed||(f.crossed==best.crossed&&f.work<best.work-eps))))selected=i;continue;}
     bool near=std::abs(f.tail-best.tail)<=tolerance;
     bool posture_better=posture_ties&&f.crossed<best.crossed;
     bool same_posture=!posture_ties||f.crossed==best.crossed;
@@ -332,11 +337,10 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
     double gain=0;for(auto ei:components[ci]){const auto &e=episodes[ei];int owner=e.owner^flip;gain+=e.side[owner]-e.side[owner^1];}
     int packet_gain=crossed[ci][flip]-crossed[ci][flip^1];
     auto color=posture_color;
-    if(color_continuity){auto owners=posture_owners;for(auto ei:components[ci])owners[ei]^=1;color=color_score_owners(owners);}
-    if(packet_gain<=0&&(!sustained||gain<=eps)&&(!color_continuity||!(color<posture_color)))continue;
+    if(packet_gain<=0&&(!sustained||gain<=eps))continue;
     posture_candidates.push_back({ci,gain,packet_gain,color});
   }
-  if(sustained||color_continuity)std::stable_sort(posture_candidates.begin(),posture_candidates.end(),[&](const auto &a,const auto &b){if(color_continuity&&!(a.color==b.color))return a.color<b.color;return a.gain!=b.gain?a.gain>b.gain:a.packet_gain!=b.packet_gain?a.packet_gain>b.packet_gain:a.component<b.component;});
+  if(sustained)std::stable_sort(posture_candidates.begin(),posture_candidates.end(),[&](const auto &a,const auto &b){return std::tuple{-proposal_rank_key(a.gain),-a.packet_gain,a.component}<std::tuple{-proposal_rank_key(b.gain),-b.packet_gain,b.component};});
   for(const auto &proposal:posture_candidates){
     if(posture_proposals>=posture_limit)break;
     auto ci=proposal.component;auto first=episodes[components[ci].front()].original;
@@ -344,8 +348,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
     ++posture_proposals;auto candidate=best;
     for(auto ei:components[ci]){auto &c=candidate["contacts"][episodes[ei].original];c["finger"]=c.at("finger")=="L.index"?"R.index":"L.index";}
     if(!geometry_allowed(candidate))continue;
-    if(orientation){auto old_color=color_model.score(best),new_color=color_model.score(candidate);if(color_continuity&&old_color<new_color)continue;
-      if(!color_continuity||old_color==new_color){double old_air=air_orientation?crossing_exposure(best):0,new_air=air_orientation?crossing_exposure(candidate):0;
+    if(orientation){{double old_air=air_orientation?crossing_exposure(best):0,new_air=air_orientation?crossing_exposure(candidate):0;
         if(new_air>old_air+eps||(std::abs(new_air-old_air)<=eps&&total_side(candidate)>total_side(best)+eps))continue;}}
     auto measured=demands(s,candidate);double work=measured.at("cost").at("total"),tail=measured.at("tail2s");
     if(work>budget+eps||tail>tail_limit+eps)continue;
@@ -431,7 +434,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
           for(auto ci=a;ci<b;++ci){auto ei=components[ci].front();int flip=base_owner[ei]^episodes[ei].owner;posture+=crossed[ci][flip^1]-crossed[ci][flip];}
           ranked.push_back({a,b,candidate_work,tail,posture,candidate_side,candidate_pose,color_score_owners(candidate_owner)});++preview_count;
         }
-        std::stable_sort(ranked.begin(),ranked.end(),[&](const auto &a,const auto &b){if(color_continuity&&!(a.color==b.color))return a.color<b.color;if(air_orientation&&a.pose!=b.pose)return a.pose<b.pose;if(orientation&&a.side!=b.side)return a.side<b.side;return a.tail!=b.tail?a.tail<b.tail:a.work!=b.work?a.work<b.work:a.a!=b.a?a.a<b.a:a.b<b.b;});
+        std::stable_sort(ranked.begin(),ranked.end(),[&](const auto &a,const auto &b){if(air_orientation&&a.pose!=b.pose)return a.pose<b.pose;if(orientation&&proposal_rank_key(a.side)!=proposal_rank_key(b.side))return proposal_rank_key(a.side)<proposal_rank_key(b.side);return std::tuple{proposal_rank_key(a.tail),proposal_rank_key(a.work),a.a,a.b}<std::tuple{proposal_rank_key(b.tail),proposal_rank_key(b.work),b.a,b.b};});
         auto current=demands(s,best);double current_work=current.at("cost").at("total"),current_tail=current.at("tail2s");
         std::optional<json> improved;std::optional<Window> accepted_window;double accepted_work=current_work,accepted_tail=current_tail,accepted_side=total_side(best),accepted_air=air_orientation?crossing_exposure(best):0;int accepted_crossed=selected_crossed;
         auto accepted_color=color_model.score(best);
@@ -524,7 +527,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
             (actual_tail<accepted_tail-tolerance||(near&&(posture_better||(same_posture&&actual_work<accepted_work-eps))));
           double actual_air=air_orientation?actual.at("ergonomics").at("estimatedIndexCrossingCoordinateSquaredSeconds").get<double>():0;
           if(air_orientation&&std::abs(actual_air-accepted_air)>eps)wins=actual_air<accepted_air;
-          auto actual_color=color_model.score(candidate);if(color_continuity&&!(actual_color==accepted_color))wins=actual_color<accepted_color;
+          auto actual_color=color_model.score(candidate);
           if(wins){
             candidate["measurements"]=std::move(actual);improved=std::move(candidate);accepted_window=proposal;
             accepted_work=actual_work;accepted_tail=actual_tail;accepted_crossed=actual_crossed;accepted_side=actual_side;accepted_air=actual_air;
@@ -574,13 +577,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
     {"maximumExactProposals",posture_limit},{"exactProposals",posture_proposals},{"additionalSearchPass",false},{"gainUnit","analyzer-coordinate-squared-seconds"},
     {"ranking","existing integrated side-exposure reduction, crossed-packet reduction, canonical component order"},{"legalityOrNecessityClaim",false}};
   if(orientation)best["roleOptimization"]["globalOrientation"]={{"method","global-work-and-side-exposure-frontier/1"},{"exposureBefore",total_side(input)},{"exposureAfter",total_side(best)},{"exposureUnit","analyzer-coordinate-squared-seconds"},{"fixedTailLimit",orientation_tail_limit},{"minimumFinalistTail",orientation_min_tail},{"beamWidth",width},{"originalFirstOrientationPreserved",false},{"objective","unchanged replay and scope; fixed W budget; fixed minimum-tail band; side exposure, crossed packets, W"}};
-  if(color_continuity){best["roleOptimization"]["globalOrientation"]["colorContinuity"]={{"before",color_model.serialize(input)},{"after",color_model.serialize(best)},
-      {"objective","Within unchanged replay/scope/W/fixed-tail gates: known initial-color convention disagreements, same-color handovers, side exposure, crossed packets, W"},
-      {"stateBoundary","Actual acquisition roles and previous role per color carried through the full common-idle component beam"},{"beamWidth",width},{"legalityOrNecessityClaim",false}};
-    best["roleOptimization"]["globalOrientation"]["objective"]="unchanged replay/scope; fixed W and feasible minimum-tail band; color convention, color handovers, side exposure, crossed packets, W";}
-  if(color_requested&&!color_continuity)best["roleOptimization"]["globalOrientation"]["colorContinuity"]={{"status","unresolved-initial-orientation"},
-    {"before",observed_color_model.serialize(input)},{"after",observed_color_model.serialize(best)},
-    {"usedBySearch",false},{"fallback","unchanged global-side frontier; no unknown anchor is filled"},{"legalityOrNecessityClaim",false}};
+  best["roleOptimization"]["arcHandAssignment"]={{"rule","E007"},{"hardConstraint",true},{"violations",arc_hand_violations(s,best,best.at("report"))}};
   if(air_orientation)best["roleOptimization"]["globalOrientation"]["airCrossing"]={{"enabled",true},{"estimatedExposureBefore",crossing_exposure(input)},{"estimatedExposureAfter",crossing_exposure(best)},{"objective","Within fixed replay/scope/W/tail gates: exact estimated air crossing, side exposure, fresh-packet crossings, W"},{"proposalRanking","Latest known opposite-index pose at actual entries; full path interpolation only for exact admission"},{"physicalInputOrNecessityClaim",false}};
   if(frozen_extras)best["roleOptimization"]["frozenExtras"]={{"method",diagnostic_extra?"unresolved-extra-frozen-diagnostic-base-index-graph/1":"source-certified-frozen-extra-base-index-graph/1"},{"contacts",extras},{"actualConsumption",consumption},{"extraEpisodes",original_policy.at("extraEpisodes")},
     {"contactsExactlyPreserved",true},{"actualConsumptionExactlyPreserved",true},{"necessityAndQuotaRechecked",true},{"geometryBefore",geometry_json(initial_geometry)},{"geometryAfter",geometry_json(hand_geometry(best))},{"geometryAdmission","No increase in same-hand overlap seconds, exact squared-span exposure or peak span; ergonomic gate, not game legality"}};

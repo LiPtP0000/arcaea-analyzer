@@ -27,7 +27,19 @@ target_include_directories(analyzer-core PUBLIC src vendor/native PRIVATE ${SQLI
 target_compile_definitions(analyzer-core PRIVATE ARCAEA_RULES_DIR="${CMAKE_SOURCE_DIR}/rules")
 target_link_libraries(analyzer-core PUBLIC OpenSSL::Crypto ${SQLITE_LIBRARY} Threads::Threads)
 target_compile_options(analyzer-core PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
+# GCC13 can ICE in cprop/try_forward_edges in several JSON/sort-heavy units.
+# Other compiler generations retain their normal optimization pipeline.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+  target_compile_options(analyzer-core PRIVATE -fno-gcse)
+endif()
 set_source_files_properties(src/arcaea/execution/repair.cpp PROPERTIES COMPILE_OPTIONS "-fno-if-conversion;-fno-if-conversion2")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+  # GCC13 into_cfglayout/try_forward_edges ICE in the large repair lambdas.
+  # Bound the workaround to this translation unit and compiler generation.
+  set_property(SOURCE src/arcaea/execution/repair.cpp APPEND PROPERTY COMPILE_OPTIONS "-O1;-fno-thread-jumps")
+  # The bounded joint planner hits the same GCC13 try_forward_edges defect.
+  set_property(SOURCE src/arcaea/execution/joint_planner.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
+endif()
 set_source_files_properties(src/arcaea/execution/policy.cpp PROPERTIES COMPILE_OPTIONS "-fno-gcse")
 if(ARCAEA_ENABLE_TCMALLOC)
   find_library(TCMALLOC_LIBRARY NAMES tcmalloc_minimal libtcmalloc_minimal.so.4)

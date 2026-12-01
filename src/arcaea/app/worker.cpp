@@ -15,9 +15,8 @@
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/legalize.hpp"
 #include "arcaea/execution/recovery.hpp"
-#include "arcaea/execution/placement.hpp"
+#include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/route_windows.hpp"
-#include "arcaea/execution/retime.hpp"
 #include "arcaea/execution/timeline.hpp"
 #include <iostream>
 using namespace arcaea;
@@ -40,12 +39,12 @@ int main(int argc,char **argv) {
                       {"reading",reading::analyze(chart)},{"executionSearchUsed",false}}).dump()<<'\n';
       return 0;
     }
-    if(command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="polish"||command=="recover-inputs"||command=="positions"||command=="route-windows"||command=="boundary-state"||command=="retime") {
+    if(command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);json plan;
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
-        plan=read_json(argv[3]);plan["report"]=schedule::check(*chart.judgments,plan);
-        if(command!="check"&&command!="boundary-state"&&judgment::definition("execution").at("search").at("roleOptimization").value("freshInputBudget",json::object()).value("enabled",false)&&
+        plan=read_json(argv[3]);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
+        if(command!="check"&&command!="boundary-state"&&command!="refine"&&judgment::definition("execution").at("search").at("roleOptimization").value("freshInputBudget",json::object()).value("enabled",false)&&
            plan.contains("search")&&plan.at("search").contains("objective")&&plan.at("search").at("objective").contains("minimumCandidateBurden")){
           auto current=schedule::demands(*chart.judgments,plan);auto claimed=plan.at("search").at("objective").at("minimumCandidateBurden");
           plan["search"]["objective"]["minimumCandidateBurden"]=current.at("cost").at("total");
@@ -54,7 +53,7 @@ int main(int argc,char **argv) {
         auto necessity=schedule::finger_necessity(*chart.judgments);
         if(command=="window-replan"){json audit=json::array();auto result=schedule::replan_unresolved_windows(*chart.judgments,plan,audit);if(result)plan=std::move(*result);plan["localWindowReplanAudit"]=audit;}
         if(command=="repair"){
-          double seconds=1e9;
+          double seconds=plan.value("repairOptions",json::object()).value("maximumSeconds",1e9);
           if(argc>=6&&std::string(argv[4])=="--timeout")seconds=std::max(.01,std::stod(argv[5]));
           schedule::RepairBudget budget(seconds);plan=schedule::repair_dye_tracks(*chart.judgments,plan);
         }
@@ -65,17 +64,24 @@ int main(int argc,char **argv) {
         if(command=="entries")plan=schedule::optimize_deferred_entry(*chart.judgments,plan);
         if(command=="legalize")plan=schedule::legalize_local_path(*chart.judgments,plan);
         if(command=="optimize")plan=schedule::optimize_execution_phases(*chart.judgments,plan);
-        if(command=="polish")plan=schedule::polish_local_bridges(*chart.judgments,plan);
         if(command=="recover-inputs")plan=schedule::recover_discrete_inputs(*chart.judgments,plan);
-        if(command=="positions")plan=schedule::optimize_input_positions(*chart.judgments,plan);
         if(command=="route-windows")plan=schedule::optimize_route_windows(*chart.judgments,plan);
-        if(command=="retime")plan=schedule::retime_stationary_departures(*chart.judgments,plan);
+        if(command=="refine")plan=schedule::refine_trajectory(*chart.judgments,plan,plan.value("refinementOptions",json::object()));
+        if(command=="refine"&&(!plan.contains("report")||plan.at("trajectoryRefinement").at("replayChecks")==0||
+           (!plan.at("trajectoryRefinement").at("completed").get<bool>()&&plan.at("trajectoryRefinement").at("replayChecks").get<int>()<=1))){
+          // A watchdog can fire before the initial checkpoint exists. Produce
+          // an independently checked diagnostic; never reuse a supplied report.
+          plan["report"]=schedule::check(*chart.judgments,plan);
+          plan["trajectoryRefinement"]["fallbackReplayChecks"]=1;
+          plan["trajectoryRefinement"]["replayChecks"]=plan.at("trajectoryRefinement").at("replayChecks").get<int>()+1;
+        }
         // A supplied report or cost is a claim. Recompute both against these
         // actual contacts so checked candidates share the current fixed W.
         plan["measurements"]=schedule::demands(*chart.judgments,plan);
         plan["fingerPolicy"]=schedule::finger_policy(*chart.judgments,plan,necessity);
       }
       else plan=schedule::solve(*chart.judgments,argc>=4?read_json(argv[3]):json::object());
+      if(command=="solve")plan["generation"]={{"method","aff-only-native-search/1"},{"historicalContactsRead",false},{"frozenOutputFallback",false},{"executionRevision",judgment::definition("execution").at("revision")}};
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
       plan["inputProfile"]=judgment::definition("execution").at("profile");

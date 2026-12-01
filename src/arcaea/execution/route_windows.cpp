@@ -1,3 +1,5 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/route_windows.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -23,11 +25,11 @@ Point at(const json &c,double time){
 }
 void knot(json &path,double t,Point p){path.push_back({{"timeMs",t},{"point",p}});}
 std::set<std::string> hits(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
-std::set<std::string> risks(const json &r){std::set<std::string> out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
+std::set<std::string> risks(const json &r){std::set<std::string> out;if(red_repair_phase)return out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
 std::set<std::string> issues(const json &r,bool continuous){std::set<std::string> out;for(const auto &e:r.at("issues")){
   auto rule=e.at("rule").get<std::string>();if((continuous&&rule=="E006")||(!continuous&&rule!="E001"&&rule!="E006"))out.insert(rule+e.at("sources").dump());
 }return out;}
-std::set<std::string> ambiguities(const json &r){std::set<std::string> out;for(const auto &a:r.at("timelineAudit").at("ambiguities"))out.insert(a.dump());return out;}
+std::set<std::string> ambiguities(const json &r){return stable_event_keys(r.at("timelineAudit").at("ambiguities"));}
 bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 struct Recipe {std::size_t first,second;double start,rejoin,blend;bool window;std::string judgment;};
 json exchange(const json &input,const Recipe &r,double start_shift,double rejoin_shift){
@@ -100,10 +102,12 @@ std::optional<std::string> route_margin_witness_signature(const judgment::Source
   return margin_key(s,plan,report,issue);
 }
 std::set<std::string> route_structural_signatures(const judgment::Source &s,const json &plan,const json &report,bool identity_invariant_margins){
-  std::set<std::string> out;for(const auto &e:report.at("issues")){
-    auto rule=e.at("rule").get<std::string>();if(rule=="E001"||rule=="E006")continue;
-    if(rule=="T003"&&identity_invariant_margins){auto key=margin_key(s,plan,report,e);if(key){out.insert(*key);continue;}}
-    out.insert(rule+e.at("sources").dump());
+  // T003's optional exact geometric witness is proof data, separate from
+  // stable problem identity. Preserve its anti-shortcut contract.
+  auto out=stable_rule_keys(report,{"E001","E006","T003"});
+  for(const auto &e:report.at("issues"))if(e.at("rule")=="T003"){
+    if(identity_invariant_margins){auto key=margin_key(s,plan,report,e);if(key){out.insert(*key);continue;}}
+    out.insert(stable_event_key(e));
   }return out;
 }
 json optimize_route_windows(const judgment::Source &s,const json &input){
@@ -209,7 +213,7 @@ json optimize_route_windows(const judgment::Source &s,const json &input){
             witness["W"]=work;witness["tail2s"]=tail;
             if(work>work_budget+eps||tail>tail_limit+eps){witness["reason"]="fixed-input-work-or-pressure-budget";remember(candidate,report,witness);audit.push_back(std::move(witness));continue;}
             bool robust=true;
-            for(double ss:{-phase,0.,phase}){if(!robust)break;for(double rs:{-phase,0.,phase}){
+            for(double ss:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ss!=0);if(!robust)break;for(double rs:endpoint_shifts(phase)){OuterNominalReplay outer_probe(rs!=0);
               // A full-suffix control has only one cut; retain the same common
               // nine-clock upper budget and record its redundant second clock.
               bool pass=true;std::size_t n=nominal.size(),errors=report.at("issues").size();json validation=witness.at("validation");

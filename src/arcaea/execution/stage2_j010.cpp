@@ -291,7 +291,7 @@ void run_unified_j010_closure(const judgment::Source &s, const Necessity &nec,
   const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
   // Every committed transaction strictly reduces issues + ambiguities. Re-read
   // the report after each commit; contact ownership can change downstream.
-  for (;;) {
+  for (int round=0;round<3;++round) {
     repair_checkpoint();
     if (best.at("report").at("timelineAudit").at("ambiguities").empty()) return;
     if (stagger_starts(s, nec, best, history, audit, phase)) continue;

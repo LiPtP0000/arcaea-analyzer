@@ -28,10 +28,9 @@
     "maximumBeamWidth": 64,
     "timeoutSeconds": 180,
     "binding": "actual-down-replay",
-    "continuousSharing": "retain-colored-unit-tails-and-same-color-gap-bridges",
+    "continuousSharing": "One coupled arrival/departure clock per serial Source unit; constant units use actual first/last required windows; slow discontinuous heads may use their first requirement when the authored head remains inside its Source box; every candidate retains full validity/stability replay; interpolate each authored span once without overlapping pair rejoins",
     "proposal": {
       "initialSideWeight": 0.15,
-      "oppositeColorWeight": 0.15,
       "thirdFingerIncrement": 0.25,
       "sharedControlIncrement": 0.02,
       "sharedPressIncrement": 0.05,
@@ -40,8 +39,9 @@
       "mixedColorCarryWeight": 0.35
     },
     "continuationReservation": "connected future ticks with deadlines before shared episode end",
+    "isolatedDownCarry": "Conservatively reject a cost-saving isolated Tap/Sky carry when its actual proposed waiting route enters an opposite-color Arc box; retain the real short down and search a fresh correctly handed continuous episode instead. Full actual acquisition/hit replay remains mandatory.",
     "mixedColorAdmission": "chronological actual hits; release must include the currently held color",
-    "ranking": "same physical W for finalized and active episodes, plus declared side/color proposal priors",
+    "ranking": "Existing constraints/actual hand events/time-sensitive physics before work; all proposal ties, contact serialization and role episode expansion use the whole-Source reflected frame. Finalist and role proposal scalars use the existing numerical guard only for ordering; actual native rules, W and motion metrics remain raw.",
     "beamDiversity": "distinct active ownership and route before timing variants",
     "fingerAdmission": "two-index-first; source-certified extra quotas during expansion; final episode proof; unproved alternatives stay diagnostic",
     "replayRepair": {
@@ -51,14 +51,14 @@
       "maximumSeconds": 24,
       "maximumProposalsPerRound": 12,
       "blendMs": 20,
-      "admission": "preserve old judgment hits, no new structural issue or fragile hit, no peak/ambiguity increase; strictly improve errors or coverage",
+      "admission": "Phase A: stable Source/controller event multiset strictly decreases with zero new nominal rule/dye errors and no lost old hit/input; continuous physical peak gate remains mandatory. Nominal T003 is enforced; independent endpoint/global stress is offline evidence only.",
       "proposalIdentity": "distinct owner/controller/cut; preserve original suffix endpoints and exchange future roles",
       "round2Continuity": "Only after existing families stall: at most24 nominal proposals perround; each accepted redistribution, actual-owner excursion or no-required-down bridge passes all9 independent full replays, preserves old+nominalnew judgments and physical inputs, introduces no issue/risk/ambiguity or peak increase, and uses indices only. Separate bounded family admits at most one candidate into round selection. No protection/cooldown exemptions.",
-      "exclusiveIngress": "Try all original straight acquisitions before four orthogonal two-knot detours. All9 independent arrival/departure replays remain mandatory. Offsets and search grids are proposals, not game laws.",
+      "exclusiveIngress": "Try all original straight acquisitions before four orthogonal two-knot detours. Admission uses the common Phase A nominal event/motion contract; legacy clock stress is offline evidence. Offsets and search grids are proposals, not game laws.",
       "sharedMarginTracking": "T003-only local Source-centre path proposals before/around/after the actual hit; complete replay must remove issues with no lost hits, new issue/risk/ambiguity or increased peak. Same-index endpoint extension only within its actual free calendar, subject to identical admission. No margin thresholds change.",
-      "progressBudget": "Legacy repair retains first choice with min(40% of the effective parent budget,4.5s). Restore the outer deadline for unresolved stage-two transactions; bound continuous, calendar and pair projection slices before packet completion and LNS. Never extend the parent deadline.",
+      "progressBudget": "Legacy rounds use at most two rounds and min(configured,16) finalist proposals per round; causal calls spend at most32 proposals across all subfamilies. Large calendars receive a 4.5s emergency ceiling bounded by the parent, without percentage/reserve-based round skipping. Stage-two uses four fixed eight-proposal slices with three progressing iterations and a shared 3s emergency ceiling. No parent deadline is extended.",
       "midEpisode": "Actual color owner at a failed tick can exchange complete suffixes of two existing contacts, preserving both prefixes and opening discrete downs, then exchange future finger roles.",
-      "reacquisitionSpread": "Visit all source-order ambiguity events within the shared deadline, with compact per-event detour proposals. Spread two existing contacts inside robust own boxes and outside competing colored boxes; preserve all inputs and validate9 independent detour-time shifts. No parking or invented grace.",
+      "reacquisitionSpread": "Visit all source-order ambiguity events within the shared deadline, with compact per-event detour proposals. Spread two existing contacts inside robust own boxes and outside competing colored boxes; preserve all inputs and validate nominal event preservation and motion. No parking or invented grace.",
       "spreadGridSteps": 3,
       "sourceFreeReentry": "Try at most two reentries per round across a genuine gap. Preserve the original down and prefix, and every source hit, under nine independent up/down phase variants. Check actual geometric absence of earlier units; nominal tails alone do not establish a gap under special scroll.",
       "protectedPressExcursion": {
@@ -120,7 +120,7 @@
         "maximumNominalProposals": 40,
         "gridSteps": 3,
         "scope": "Base indices only: color-priority and every touch-priority participant, including stationary, short and discrete-carry contacts. Local subdivided offsets try arrival displacements {-2,-1,0,1,2} phases; non-press delayed starts, early tail release and single-contact reentry are proposals subject to complete replay.",
-        "admission": "All9 independent detour arrival/departure shifts preserve old and nominal new judgments, six-direction margins, structural issues and peak; strictly reduce actual dye ambiguity count.",
+        "admission": "Stable Source/controller issue and ambiguity identities, complete real input/hit preservation and strict nominal error reduction, frozen certified extras and nonincreasing physical peak. A nominal simplified/shared shape must still pass unchanged single-layer T003. Independent endpoint and unrelated global perturbations are optional offline evidence only.",
         "compactHalfWidthsPhases": [
           1,
           2,
@@ -165,29 +165,30 @@
         "causalExpansion": "E006 traces acquire, cooldown-start, proximity-release and protected-up up to 2500ms earlier; replace all intersecting base-index contacts including idle-window and idle-follow, retaining outer prefixes and suffixes."
       },
       "causalRemedies": "Cooldown hold-through follows authoritative same-color Source components and absorbs intervening non-press contacts on the same actual finger; short discrete blockers may move only to the opposite index. Also try safe early release, recent post-gray owner delay, T003 early tail release, opposite-index boundary coverage and centre tracking through 12 phases. Every admitted proposal preserves complete old and nominal hits, physical consumptions, T002, issue and ambiguity sets, peak and frozen extras through nine independent replays.",
-      "coupledExclusiveReentry": "Dual-index parking or split reentry at exclusive Source regions; carry keeps exact eight-ms opening discrete down. Two independent endpoints per contact: nine single-contact or 81 dual-contact full replays after nominal prefilter. No change to dye, judgment or margin laws.",
+      "coupledExclusiveReentry": "Dual-index parking or split reentry at exclusive Source regions; retain the exact eight-ms real input dwell and unchanged nominal T003 protection. Nominal full replay uses the common Phase A contract. Independent endpoint clocks are optional offline diagnostics only.",
       "sharedEpisodeRepair": "T003 proposals preserve exact opening press dwell, intersect all concurrently controlled Source boxes, try terminal down shifts or opposite indices, and stitch free successors. Every causal proposal passes nine independent full replays with old and nominal ledgers preserved.",
       "postGrayRecovery": "E006 as well as ambiguity episodes seed dual-color reentry proposals at the last observed proximity release within 2000ms. Exchange existing suffixes with independent seam clocks; keep original press prefixes. Full replay governs admission.",
       "dualContactJ010": "Simultaneous exclusive-color spread on both actual indices, both color assignments and asymmetric 20/40ms arrival offsets; preserve opening eight-ms press dwell and outgoing full-chart dye effects. All 81 independent four-endpoint replays must pass. Short discrete competitors also try +/-4/5ms shifts with full replay.",
-      "singleContactExactJ010": true
+      "singleContactExactJ010": true,
+      "motionTransitions": "Bridges use the registered phase duration; withdrawal target is derived from the minimum Arc y, acceptance radius and margin. No sub-millisecond escape bridges."
     },
     "capacity": "full intersecting finalized history plus active slots on the candidate time interval",
     "entryCarry": "retain a previous discrete down into a later continuous control when full geometry/phase/source replay permits",
-    "eventOrder": "time; continuous before discrete; sky before ground; canonical content order, never lexicographic display ID",
+    "eventOrder": "time; continuous before discrete; sky before ground; Hold before Arc; Source geometry in the canonical reflected proposal frame, independent of display IDs",
     "arcPreentry": "nominal head minus early-Lost window and declared phase margin; no mandatory Arc head-down",
     "prefixReplay": {
-      "checkpoints": 0,
+      "checkpoints": 6,
       "maximumCheckpoints": 32,
       "minimumObjects": 32,
       "candidateMultiplier": 2,
       "horizon": "current nominal time minus early-Lost window and phase margin",
       "meaning": "search ranking only; future contacts can still rewrite prefix; never a necessity certificate",
       "ignore": "proposal pressSource mismatch J007; actual consumption rebound before final independent replay",
-      "status": "experimental-disabled: two-chart pilot regressed actual coverage"
+      "status": "active-e007-ranking: bounded checkpoints rank by irreversible actualWrongHandEvents without letting tentative coverage errors drop states"
     },
     "contiguousOwnership": "Source-proved no-release locks retain one proposed owner; every finalized lift checks future connected obligations, including ticks at the same nominal boundary that were not in this contact.",
     "gapTransfer": "When no declared continuous source is geometrically present, interpolate from the most recent completed source endpoint (after an8ms real discrete down) to the next control head; full actual-input replay checks unintended dye and consumption.",
-    "finalistConstraints": "Game errors, source issues and actual dye-acquisition ambiguities precede work and tail pressure.",
+    "finalistConstraints": "Full Source errors and dye ambiguity first; fixed original work and minimum-tail bands, then explicit finger preference and actual route peak/M. Motion screening remains separate from game legality.",
     "unresolvedFallback": "Choose actual two-index or source/episode-supported extra-finger scope before replay error and work. Preserve all complete attempts, including unadmitted diagnosticAlternative; a better partial plan is still unresolved.",
     "entryReach": "Fixed public entry-position cost, using cost.entryReachWeight. With idle role optimization, k=0 failed the rest monotonicity fixture and k=0.5 passed. No difficulty labels are used. Crossing remains legal and cannot certify extra fingers.",
     "roleOptimization": {
@@ -247,13 +248,6 @@
           "budget": "Replace crossed-packet-only one-component proposals within the same maximumPostureProposals limit; no additional pass or beam width.",
           "ranking": "Existing exact integrated side-exposure reduction, crossed-packet reduction, canonical component order. Requires globalOrientation; unchanged W and fixed-tail gates. Sustained cross-body occupation remains legal."
         },
-        "colorContinuity": {
-          "enabled": false,
-          "method": "source-head-anchored-acquisition-roles/1",
-          "anchors": "Fresh actual base-index dye acquisitions and consumed playable Source Arcs only. One clear initial head or two opposite-side initial heads; midline, ambiguous, inconsistent and more-color anchors stay unknown. No fixed color-to-hand table.",
-          "objective": "Within unchanged replay/scope/W/fixed-tail gates: acquisition convention disagreements, same-color handovers, side exposure, crossed packets,W. Counts have acquisition/handover units, no learned coefficient or new legality law.",
-          "budget": "Same beam32 and one/adjacent-component exact proposal limits; retain work-first and convention-first histories with complete previous-color-role state."
-        },
         "airCrossing": {
           "enabled": false,
           "method": "estimated-index-air-crossing/1",
@@ -275,19 +269,6 @@
       "interiorMarginMultiplier": 2
     },
     "localColorLocks": "Require the full Pure interval strictly inside the source window span and a no-release bound. Local locks after earlier gray geometry authorize only the fresh down, not the whole Arc group. Only global locks bind candidate ownership. Any earlier same-color whole-group end before the required span ends invalidates the uninterrupted-lock proof because stored next-up protection may remain. Reject the proof explicitly; do not reject or reclassify the chart.",
-    "postPlacement": {
-      "enabled": true,
-      "interiorMarginMultiplier": 2,
-      "method": "isolated-discrete-interior/1",
-      "scope": "Index-only, stationary 8 ms presses with no continuous or auxiliary geometry available within the phase neighborhood. Preserve the exact input and dye replay. Reoptimize whole idle hand-role components and retain the original plan under the same work budget and tail objective.",
-      "frozenCertifiedExtras": {
-        "enabled": false,
-        "diagnosticOnly": {
-          "enabled": false
-        },
-        "admission": "Freeze all extra records/actual hits and fresh Source quotas/span. Only stationary<=8ms base-index contacts outside continuous/auxiliary availability and fixed-extra phase envelopes get existing interior positions. Diagnostic policy remains exactly equal and unaccepted. Full final-role common replay and independent spatial9 probes."
-      }
-    },
     "certificateApplication": "Emit independent no-roll cores for fresh packets of three or more inputs. Select the strongest applicable actual certificate for each extra source. Check active extra fingers at entry and quotas of applied certificates; protection-budget spans require both endpoint judgments and sweep simultaneous extra fingers instead of total episode count; unrelated family failures remain diagnostic. A partial plan remains unresolved until full replay passes.",
     "packetCompletion": {
       "enabled": true,
@@ -395,18 +376,6 @@
       "method": "existing-contact-source-detour/1",
       "proposal": "MissingHoldorconstantArcSourcewindow;onlywhole2index. Localplateauwithinexistingcontact,retainoriginaldowns/ups/prefix/suffix. First8eligible/max6lo-mid-hi nominalproposals. NativeSourcecentre;20msindependentendpoints/8msbridgesfromexistingrules.",
       "admission": "All9fullreplaysAFTERfinalrolemap preserveold+nominalnewhits/targetgain/strictissueimprovement/no newrisk/structural/dye/peak/scope. OriginalinputW*existingbudget. Fallbackoriginalrolesifoptimisedrolesfailphaseproof. Oneexperimentalstructuralphaseperlineage. No newcontactorwarningwaiver.",
-      "bridgePolish": {
-        "enabled": false,
-        "scaleFactors": [
-          2,
-          4,
-          8
-        ],
-        "maximumTrials": 3,
-        "method": "margin-safe-wider-detour-bridges/1",
-        "objective": "Keepallroles/downs/ups/plateau;widenbridgesfromcurrentoldpath. Strictlyreducebridgepeakspeed(analyzerunits/s),Wnonincreasingandtailwithinfixedinitialneartie;notaphysicalspeedcapornewcostweight.",
-        "admission": "VerifycurrentSourceconstanttarget/score/window/point;all9independentplateauendpointsretainallcurrent+nominalnewhits/no newrisk/structural/dye/peak/scope. Oneexistingstructuraldetourpolished,no newmovecount. Preservepriorselectedproofonidempotentrecheck."
-      },
       "frozenCertifiedExtras": {
         "enabled": false,
         "method": "source-certified-frozen-extra-boundary/1",
@@ -437,22 +406,6 @@
         "admission": "Only base-index continuous controller; one split with all old+nominal new hits, fixed W and frozen-extra boundary. Full common-timeline9 independent release/down clocks. Actual unprotected colored cooldown at new up is rejected; a color-free Hold up needs no artificial protection. Prior plan is fixed; no composition proof for its old perturbations."
       }
     },
-    "motionRetiming": {
-      "enabled": false,
-      "ranking": "energy-reduction",
-      "maximumNominalProposals": 36,
-      "maximumReplayChecks": 260,
-      "allowUnresolvedExtraDiagnostic": false,
-      "method": "whole-plan-single-stationary-departure/1",
-      "scope": "One base-index interior equal-position departure knot; all actual contacts, points, endpoints and extra obligations fixed. Full nominal report and six equal final-hand perturbations independently replayed. M=sum distance squared/time in analyzer coordinate squared per second; no added W coefficient or capability law.",
-      "admission": "Fixed input nonincreasing W/side/peak, decreasing measured M, fixed existing tail band; exact actual report/policy and frozen extras. Original/other alternatives retained; no old structural clock composition claim.",
-      "actualGameAdmission": {
-        "enabled": false,
-        "method": "whole-source-obligation-and-frozen-extra-admission/1",
-        "scope": "Fresh complete physical/score/color timeline. Preserve actual physical ledger, old judgments, full Source margin witnesses, source/errors/risk/ambiguity and actual extra contact/consumption/dye/policy/geometry. Rebuild all six final-hand perturbed boundaries; nominal new judgments must survive them. Base dye/hit details may change only under these checks.",
-        "gameplayLawAdded": false
-      }
-    },
     "unsupportedPacketRetention": {
       "method": "source-certified-six-input-unsupported-retention/1",
       "maximumPackets": 16,
@@ -468,7 +421,57 @@
       "scope": "Beam, finalist, packet and repair step boundaries; always return a complete native check report."
     },
     "legalityRepairBoundary": "Strictly progressing legality repair preserves frozen auxiliary contacts, score/physical consumptions, dye events, supported scope and extra episodes, with zero E002/E003/E004/E005. Same-hand geometry may increase; ergonomic polish retains the default nonincreasing geometry guard.",
-    "protectionBudgetFamily": "Single or dual locked colors; full cooldown coverage, no refills/clears and no proximity release. Mandatory tick windows separate no-roll packets. Under two fingers each packet forces max(0,min(K,multiplicity-(2-K))) colored lifts. Sum exceeding entering token upper bound proves minimum 3, extra 1; no promotion to 4."
+    "protectionBudgetFamily": "Single or dual locked colors; full cooldown coverage, no refills/clears and no proximity release. Mandatory tick windows separate no-roll packets. Under two fingers each packet forces max(0,min(K,multiplicity-(2-K))) colored lifts. Sum exceeding entering token upper bound proves minimum 3, extra 1; no promotion to 4.",
+    "trajectoryRelaxation": {
+      "enabled": true,
+      "maximumSeconds": 8.0,
+      "maximumExtremumRetractionFraction": 0.05,
+      "budgets": {
+        "small": {
+          "maximumReplayChecks": 32,
+          "maximumNominalProposals": 8
+        },
+        "normal": {
+          "maximumReplayChecks": 64,
+          "maximumNominalProposals": 32
+        },
+        "deep": {
+          "maximumReplayChecks": 256,
+          "maximumNominalProposals": 128
+        }
+      },
+      "scope": "Source-window local routing with fixed contact identities. Ordinary smoothing fixes fingers and down/up clocks; an all-three-clock strict speed-bound proof may authorize at most two bounded ECO rounds of non-arc base-index hand swaps or non-press idle-clock trimming. Real input dwells share one variable; independent regions may compose. Auxiliary contacts and outside-window contact records remain frozen.",
+      "admission": "Phase B: complete nominal red, target yellow clearance and local motion decrease, outside nonincrease, healthy shape frozen, fresh mirrored replay. Configured coherent outer perturbations use nominal-only inner replay. localRefinementProbes selects actual cumulative edited windows; every local perturbed candidate retains full nominal red legality and unchanged tight regions remain fixed.",
+      "objective": "Nonincreasing continuous-window yellow severity, true peak speed and physical motion energy at every commit, within the fixed input W/tail/side gates. Node counts never establish physical improvement.",
+      "shapeProtection": "Freeze normal RAW caller coordinates outside the original yellow supports plus registered context, across all transactions and outer calls. Proposal coordinate normalization never edits frozen normal geometry. Only explicitly listed local supports authorize simplification; healthy snakes bypass refinement unchanged.",
+      "mirrorContract": "Whole-AFF Source-content frame independent of contact IDs; proposal-only integer coordinate ordering. Local construction bounds shrink inward at the existing1e-7ms numerical guard. Raw original exemption ranges and unmodified game/motion replay remain authoritative in both orientations; no unfinished proof commits.",
+      "strengthContract": "Strength changes only proposal/replay budgets, never red legality, yellow thresholds, local exemption scope or normal shape protection.",
+      "operatorOrder": "Within each initial yellow region: common stationary placement, box-constrained amplitude smoothing, then movement-clock widening inside actual Source windows. Compose disjoint clearing regions and replay the complete composition in both AFF orientations; no independent local proof bypasses final replay.",
+      "completionSemantics": "completed means the red/yellow refinement goal is met. searchCompleted means the bounded configured search ended; neither implies global optimality. Deadlines keep only previously committed complete replay checkpoints."
+    },
+    "robustnessAcceptance": {
+      "enabled": true,
+      "phaseMs": 20,
+      "spatialRadiusFraction": 0.1,
+      "legacyEndpointDiagnostics": false,
+      "localRefinementProbes": true,
+      "checkerLayer": "Outer perturbed paths use nominal game replay only; never nest checker T002/T003 margin probes.",
+      "redRepair": "Strict stable nominal event decrease, no new errors/ambiguities, no lost hit/input. Preserve the existing peak/continuity gate and nonincreasing maximum continuous yellow severity; individual non-dominant displacement/reversal submetrics are diagnostics, not extra independent vetoes. Unchanged nominal T003 protects simplified/shared control. Unrelated outer stress never vetoes red repair.",
+      "legacyMode": "Optional offline diagnostic only. Independent endpoint clocks are excluded from normal admission.",
+      "minimumLocalRampMs": 40,
+      "maximumLocalClockSlopeChange": 0.5,
+      "localScope": "Actual cumulative changed piecewise-linear intervals only. Unchanged contacts/regions remain fixed. Spatial/clock displacement tapers continuously at internal boundaries; uniform at actual episode edges. Whole episodes translate uniformly at the configured phase. Internally bounded local shifts are at most configured phase and span*slope/2, so time remains strictly increasing. No independent entry/exit clocks."
+    },
+    "upstreamPlanning": {
+      "stateAwareRetention": true,
+      "futureReservation": true,
+      "maximumFutureSources": 8,
+      "futureGroups": 2,
+      "jointConflictWindows": true,
+      "maximumWindowStates": 64,
+      "maximumWindowSeconds": 0.02,
+      "maximumChartJointSeconds": 0.25
+    }
   },
   "cost": {
     "repeatReferenceSeconds": 0.13,
@@ -552,9 +555,22 @@
         "color-ownership",
         "auxiliary-exchange"
       ]
+    },
+    {
+      "id": "E007",
+      "level": "hard",
+      "name": "Fixed Arc color hand assignment",
+      "detector": "Blue Arc color 0 belongs to the left hand; red Arc color 1 belongs to the right hand. Check actual dye acquisitions and Arc hits against current physical finger names; source annotations and supplied reports cannot exempt a violation.",
+      "witnesses": [
+        "blue-left",
+        "red-right",
+        "crossed-blue-right-rejected",
+        "crossed-red-left-rejected",
+        "incidental-dye-hand"
+      ]
     }
   ],
-  "implementationRevision": "certified-packets-inset-pocket-repair/13",
+  "implementationRevision": "stable-event-identity-ablation/1",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",
@@ -565,7 +581,7 @@
     "continuous-hold-arc-oscillation",
     "delayed-exclusive-acquisition"
   ],
-  "revision": "unified-two-pillar-ergonomic-occupancy/45",
+  "revision": "stable-event-identity-ablation/1",
   "fingerPolicySchemeA": {
     "basis": [
       "necessary",
@@ -615,5 +631,35 @@
       "basis": "ergonomic occupancy preference; never a strict necessary minimum-finger proof",
       "downSources": "All members of the 25ms packet, including migrated index downs"
     }
+  },
+  "arcHandAssignment": {
+    "method": "fixed-blue-left-red-right/1",
+    "rule": "E007",
+    "colorToHand": {
+      "0": "L",
+      "1": "R"
+    },
+    "colors": {
+      "0": "blue",
+      "1": "red"
+    },
+    "scope": "Every actual colored Arc acquisition and consumed Arc judgment, including incidental and auxiliary dye; every finger of the assigned hand. Independent of x position, chart ID, difficulty or work objective.",
+    "admission": "Hard execution constraint. No cost, motion, coverage, protection token, repair or extra-finger certificate permits the opposite hand.",
+    "unmappedColors": "No additional hand assignment"
+  },
+  "motionReview": {
+    "method": "continuous-time-physical-yellow-line/1",
+    "distanceRadius": 0.22352941176470587,
+    "windowMs": [
+      20,
+      100
+    ],
+    "reversalWindowMs": [20, 40],
+    "reversalSpeedRatio": 0.90,
+    "touchAreaStability": {"radiusFraction": 0.10, "minimumStability": 0.995},
+    "peakSpeedBasis": "distanceRadius / registered phase seconds",
+    "redLine": "Coverage, actual judgments/dye/E007 and physical temporal consistency remain independent hard replay constraints",
+    "yellowLine": "Exact piecewise-linear peak speed and fixed real-time window displacement/excess travel; canonical velocity runs remove redundant segmentation; no adjacent-node count in acceptance",
+    "thresholdStatus": "Heuristic Source-scale review triggers; no physiological calibration or human impossibility proof"
   }
 }

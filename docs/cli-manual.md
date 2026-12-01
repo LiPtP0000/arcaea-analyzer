@@ -94,11 +94,9 @@ analyzer_work='runs/manual-example'
 | `execution entries` | 拆分离散按键与较晚的持续控制起点 |
 | `execution legalize` | 通过既有触点内的局部路径补回持续判定 |
 | `execution optimize` | 从同一原始输入比较多个结构变化 |
-| `execution polish` | 调整已有绕行的运动桥段 |
 | `execution recover-inputs` | 在实际空隙中尝试恢复离散输入 |
-| `execution positions` | 在判定允许范围内调整孤立按键落点，再优化手别 |
 | `execution route-windows` | 有界地比较双手局部路线；实验性操作 |
-| `execution retime` | 调整一处静止后出发的时刻，比较运动指标 |
+| `execution refine` | 对红线合法且触发连续时间窗黄线的局部片段统一精修，默认保留正常形状；`--strength small/normal/deep` 只控制预算 |
 | `execution alternatives` | 验证某段重复是否存在交替反例，保留独立方案 |
 | `execution boundary-state` | 观察既有完整重放时刻，额外必填 `--time-ms` |
 
@@ -106,10 +104,12 @@ analyzer_work='runs/manual-example'
 
 ```sh
 ./analyzer execution roles --file chart.aff --plan plan.json --output roles.json
-./analyzer execution positions --file chart.aff --plan plan.json --output positions.json
+./analyzer execution refine --file chart.aff --plan plan.json --strength normal --output refined.json
 ```
 
-`disabled-by-rule`、`unchanged` 表示没有应用改进，即使命令退出码为 0。检查各操作自己的审计对象，如 `roleOptimization`、`positionOptimization`、`motionRetiming`。运动能量、速度等是声明的程序指标，不是人体能量或能力上限。
+`disabled-by-rule`、`unchanged` 表示没有应用改进，即使命令退出码为 0。检查各操作自己的审计对象，如 `roleOptimization`、`trajectoryRefinement`。运动能量、速度等是声明的程序指标，不是人体能量或能力上限。
+
+精修固定手指、触点身份与真实 down 时刻，允许经完整重放的释放余量优化；静止 Arc 起始不会因删点而消失。`watchdog-interrupted` 表示未完成，只保留此前完整验收的检查点；不得把中断结果纳入正常完成结果的严格镜像认证。具体合同见 [轨迹精修](execution-refinement.md)。
 
 查看规则和开关：
 

@@ -8,4 +8,6 @@ int physical_finger_id(const std::string &);
 json solve(const judgment::Source &,const json &settings=json::object());
 json check(const judgment::Source &,const json &plan);
 json demands(const judgment::Source &,const json &plan);
+// Same fixed W/tail/side scalars, without detailed diagnostic geometry.
+json refinement_gate_measurements(const judgment::Source &,const json &plan);
 }

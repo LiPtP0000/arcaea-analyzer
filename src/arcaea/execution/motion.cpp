@@ -1,7 +1,9 @@
 #include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <limits>
 
 namespace arcaea::schedule {
 namespace {
@@ -41,5 +43,221 @@ json measure_contact_motion(const json &plan){
     {"byFinger",by_finger},{"distanceUnit","analyzer coordinate"},{"timeUnit","second"},
     {"formula","Length=sum d; speed=d/dt; energy=sum d*d/dt over positive actual segment times; no nominal-tail or free-transfer substitution"},
     {"rawPathMeasurementOnly",true},{"addedToWorkObjective",false},{"physicalAbilityOrLegalityThreshold",nullptr}};
+}
+json measure_route_motion(const json &plan){
+  double energy=0,peak=0;std::size_t untimed=0;
+  std::map<std::string,std::vector<const json*>> fingers;
+  auto add=[&](const judgment::Point &a,const judgment::Point &b,double ms){
+    double d=compat::hypot(b[0]-a[0],b[1]-a[1]);
+    if(ms<=0){if(d>1e-7)++untimed;return;}
+    energy+=d*d*1000/ms;peak=std::max(peak,d*1000/ms);
+  };
+  for(const auto &c:plan.at("contacts")){
+    const auto &p=c.at("path");if(p.empty()){++untimed;continue;}fingers[c.at("finger")].push_back(&c);
+    for(std::size_t i=1;i<p.size();++i)add(p[i-1].at("point"),p[i].at("point"),p[i].at("timeMs").get<double>()-p[i-1].at("timeMs").get<double>());
+  }
+  for(auto &[finger,cs]:fingers){std::sort(cs.begin(),cs.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
+    for(std::size_t i=1;i<cs.size();++i)add(cs[i-1]->at("path").back().at("point"),cs[i]->at("path").front().at("point"),cs[i]->at("startMs").template get<double>()-cs[i-1]->at("endMs").template get<double>());
+  }
+  return {{"motionDemand",untimed?json(nullptr):json(energy)},{"peakSpeed",untimed?json(nullptr):json(peak)},{"untimedDisplacements",untimed},{"freeTransfersAreLowerBounds",true}};
+}
+namespace {
+using Point=judgment::Point;
+constexpr double motion_eps=1e-9;
+struct RouteKnot {double time;Point point;};
+Point interpolate(const std::vector<RouteKnot> &path,double t){
+  auto b=std::upper_bound(path.begin(),path.end(),t,[](double time,const auto &k){return time<k.time;});
+  if(b==path.begin())return b->point;if(b==path.end())return path.back().point;
+  auto a=std::prev(b);double r=(t-a->time)/(b->time-a->time);
+  return {a->point[0]+r*(b->point[0]-a->point[0]),a->point[1]+r*(b->point[1]-a->point[1])};
+}
+double length(Point a,Point b){return compat::hypot(b[0]-a[0],b[1]-a[1]);}
+void append_route(std::vector<RouteKnot> &out,double t,Point p){
+  if(!out.empty()&&t==out.back().time&&length(out.back().point,p)<1e-12)return;
+  out.push_back({t,p});
+  while(out.size()>=3){auto c=out.back(),b=out[out.size()-2],a=out[out.size()-3];
+    if(c.time<=a.time||b.time<=a.time||c.time<=b.time)break;
+    double r=(b.time-a.time)/(c.time-a.time);Point q{a.point[0]+r*(c.point[0]-a.point[0]),a.point[1]+r*(c.point[1]-a.point[1])};
+    if(length(q,b.point)>1e-10)break;out.erase(out.end()-2);
+  }
+}
+}
+double route_peak_speed_trigger(){
+  double radius=judgment::definition("execution").at("motionReview").at("distanceRadius");
+  double phase=judgment::definition("techniques").at("margin").at("phaseMs");return radius*1000/phase;
+}
+double speed_excess_energy(double displacement,double duration_ms,double trigger){
+  if(!std::isfinite(displacement)||!std::isfinite(duration_ms)||!std::isfinite(trigger)||displacement<0||duration_ms<0||trigger<=0)return std::numeric_limits<double>::infinity();
+  if(duration_ms==0)return displacement==0?0:std::numeric_limits<double>::infinity();
+  double speed=displacement*1000/duration_ms;if(!std::isfinite(speed))return std::numeric_limits<double>::infinity();
+  double excess=std::max(0.,speed-trigger);return (excess*duration_ms/1000)*excess;
+}
+double measure_route_speed_excess(const json &plan){
+  double total=0,trigger=route_peak_speed_trigger();std::map<std::string,std::vector<const json*>> fingers;
+  auto add=[&](const judgment::Point &a,const judgment::Point &b,double ms){total+=speed_excess_energy(compat::hypot(b[0]-a[0],b[1]-a[1]),ms,trigger);};
+  for(const auto &c:plan.at("contacts")){
+    const auto &p=c.at("path");if(p.empty())return std::numeric_limits<double>::infinity();fingers[c.at("finger")].push_back(&c);
+    for(std::size_t i=1;i<p.size();++i)add(p[i-1].at("point"),p[i].at("point"),p[i].at("timeMs").get<double>()-p[i-1].at("timeMs").get<double>());
+  }
+  for(auto &[finger,cs]:fingers){std::sort(cs.begin(),cs.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
+    for(std::size_t i=1;i<cs.size();++i)add(cs[i-1]->at("path").back().at("point"),cs[i]->at("path").front().at("point"),cs[i]->at("startMs").template get<double>()-cs[i-1]->at("endMs").template get<double>());
+  }return total;
+}
+
+namespace {
+struct TransitionSegment {std::string finger;double lo,hi,speed;bool authored;};
+struct TransitionMotion {std::vector<TransitionSegment> segments;std::size_t invalid=0;};
+TransitionMotion transition_segments(const judgment::Source &s,const json &plan){
+  TransitionMotion out;std::map<std::string,std::vector<const json*>> fingers;
+  auto add=[&](std::string finger,double t0,Point p0,double t1,Point p1,bool intra){
+    double dt=t1-t0,d=length(p0,p1);
+    if(!std::isfinite(dt)||!std::isfinite(d)||dt<0||(dt==0&&d>0)){++out.invalid;return;}
+    bool authored=false;
+    if(intra&&dt>0)for(auto oi:s.arc_objects){const auto &o=s.objects[oi];
+      if(o.auxiliary||o.end<=o.time||t0<o.time-1e-6||t1>o.end+1e-6)continue;
+      if(!s.accepts(o,p0,t0)||!s.accepts(o,p1,t1))continue;
+      auto a=s.target(o,t0),b=s.target(o,t1);Point da{b[0]-a[0],b[1]-a[1]},dp{p1[0]-p0[0],p1[1]-p0[1]};
+      double n=length({},da);Point mid{(p0[0]+p1[0])/2,(p0[1]+p1[1])/2};
+      if(n>1e-9&&length(dp,da)<=1e-4+.05*n&&s.accepts(o,mid,(t0+t1)/2)){authored=true;break;}
+    }
+    out.segments.push_back({finger,t0,t1,dt>0?d*1000/dt:0,authored});
+  };
+  for(const auto &c:plan.at("contacts")){const auto &p=c.at("path");if(p.empty()){++out.invalid;continue;}
+    double start=c.at("startMs"),end=c.at("endMs");
+    if(!std::isfinite(start)||!std::isfinite(end)||end<=start||std::abs(p.front().at("timeMs").get<double>()-start)>1e-7||std::abs(p.back().at("timeMs").get<double>()-end)>1e-7)++out.invalid;
+    fingers[c.at("finger")].push_back(&c);
+    for(std::size_t i=1;i<p.size();++i)add(c.at("finger"),p[i-1].at("timeMs"),p[i-1].at("point"),p[i].at("timeMs"),p[i].at("point"),true);
+  }
+  for(auto &[finger,cs]:fingers){std::stable_sort(cs.begin(),cs.end(),[](auto a,auto b){return a->at("startMs")<b->at("startMs");});
+    for(std::size_t i=1;i<cs.size();++i)add(finger,cs[i-1]->at("endMs"),cs[i-1]->at("path").back().at("point"),cs[i]->at("startMs"),cs[i]->at("path").front().at("point"),false);
+  }return out;
+}
+}
+json measure_transition_motion(const judgment::Source &s,const json &plan){
+  auto m=transition_segments(s,plan);double peak=0,authored=0,excess=0;std::size_t count=0;
+  for(const auto &v:m.segments)if(v.authored){++count;authored=std::max(authored,v.speed);}else{
+    peak=std::max(peak,v.speed);double e=std::max(0.,v.speed-route_peak_speed_trigger());excess+=e*e*(v.hi-v.lo)/1000;
+  }
+  return {{"transitionPeakSpeed",m.invalid?json(nullptr):json(peak)},{"transitionSpeedExcess",m.invalid?json(nullptr):json(excess)},
+    {"authoredFastFollowingPeakSpeed",authored},{"authoredFastFollowingSegments",count},{"transitionSegments",m.segments.size()-count},{"untimedDisplacements",m.invalid}};
+}
+json review_repair_admission(const judgment::Source &s,const json &before,const json &candidate){
+  if(before.at("contacts")==candidate.at("contacts"))return {{"contactsChanged",false},{"admitted",false},{"reason","no-actual-contact-change"}};
+  auto a=measure_transition_motion(s,before),b=measure_transition_motion(s,candidate);
+  double limit=std::max(route_peak_speed_trigger(),a.at("transitionPeakSpeed").is_number()?a.at("transitionPeakSpeed").get<double>():0.);
+  bool admitted=b.at("untimedDisplacements")==0&&b.at("transitionPeakSpeed").is_number()&&b.at("transitionPeakSpeed").get<double>()<=limit+1e-7;
+  return {{"contactsChanged",true},{"admitted",admitted},{"reason",admitted?"actual-contact-change":"transition-peak-regression"},
+    {"transitionPeakBefore",a.at("transitionPeakSpeed")},{"transitionPeakCandidate",b.at("transitionPeakSpeed")},{"transitionPeakLimit",limit},
+    {"authoredFastFollowingExemptCount",b.at("authoredFastFollowingSegments")},{"peakBefore",a.at("transitionPeakSpeed")},{"peakCandidate",b.at("transitionPeakSpeed")},{"peakLimit",limit}};
+}
+json review_repair_admission(const json &before,const json &candidate){
+  if(before.at("contacts")==candidate.at("contacts"))return {{"contactsChanged",false},{"admitted",false},{"reason","no-actual-contact-change"}};
+  auto a=measure_route_motion(before),b=measure_route_motion(candidate);const auto &old_peak=a.at("peakSpeed"),&new_peak=b.at("peakSpeed");
+  double limit=old_peak.is_null()?route_peak_speed_trigger():std::max(route_peak_speed_trigger(),old_peak.get<double>());
+  bool admitted=!new_peak.is_null()&&new_peak.get<double>()<=limit+1e-7;
+  return {{"contactsChanged",true},{"admitted",admitted},{"reason",admitted?"actual-contact-change":"physical-peak-regression"},{"peakBefore",old_peak},{"peakCandidate",new_peak},{"peakLimit",limit}};
+}
+json review_route_motion(const json &plan){
+  const auto settings=judgment::definition("execution").at("motionReview");
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double radius=settings.at("distanceRadius"),speed_limit=route_peak_speed_trigger();
+  std::map<std::string,std::vector<const json*>> fingers;
+  for(const auto &c:plan.at("contacts"))fingers[c.at("finger")].push_back(&c);
+  json events=json::array(),windows=json::array(),regions=json::array();
+  double peak=0,max_displacement_ratio=0,max_reversal_ratio=0;std::size_t invalid=0;
+  std::size_t legacy_short=0,legacy_micro=0;
+  const double packet=judgment::definition("techniques").at("taxonomy").at("packetMs");
+  auto legacy=[&](Point a,Point b,double dt){if(length(a,b)>radius&&dt<phase){++legacy_short;if(dt<=packet)++legacy_micro;}};
+  for(auto &[finger,cs]:fingers){
+    std::stable_sort(cs.begin(),cs.end(),[](auto a,auto b){return a->at("startMs")<b->at("startMs");});
+    std::size_t invalid_before=invalid;std::vector<RouteKnot> route;
+    for(std::size_t ci=0;ci<cs.size();++ci){const auto &c=*cs[ci];const auto &path=c.at("path");if(path.empty()){++invalid;continue;}
+      if(ci&&!cs[ci-1]->at("path").empty()){const auto &previous=*cs[ci-1];if(c.at("startMs").get<double>()<previous.at("endMs").get<double>())++invalid;
+        legacy(previous.at("path").back().at("point"),path.front().at("point"),c.at("startMs").get<double>()-previous.at("endMs").get<double>());}
+      for(std::size_t i=0;i<path.size();++i){double t=path[i].at("timeMs");auto q=path[i].at("point").get<Point>();
+        if(!route.empty()&&(t<route.back().time||(t==route.back().time&&length(q,route.back().point)>1e-7)))++invalid;
+        if(i)legacy(path[i-1].at("point"),q,t-path[i-1].at("timeMs").get<double>());
+        append_route(route,t,q);
+      }
+    }
+    if(route.size()<2||invalid>invalid_before)continue;
+    auto event=[&](const char *kind,double a,double b,double value,double limit,double window=0.){
+      json ids=json::array();bool free=false;double covered=0;
+      for(auto c:cs){double lo=std::max(a,c->at("startMs").get<double>()),hi=std::min(b,c->at("endMs").get<double>());if(hi>=lo){ids.push_back(c->at("id"));covered+=std::max(0.,hi-lo);}}
+      free=covered<b-a-motion_eps;
+      events.push_back({{"kind",kind},{"finger",finger},{"contacts",ids},{"startMs",a},{"endMs",b},{"witnessStartMs",a},{"witnessEndMs",b},{"windowMs",window},{"value",value},{"threshold",limit},{"ratio",value/limit},{"freeTransferLowerBound",free}});
+    };
+    std::vector<double> cumulative(route.size());
+    for(std::size_t i=1;i<route.size();++i){double dt=route[i].time-route[i-1].time,d=length(route[i-1].point,route[i].point);cumulative[i]=cumulative[i-1]+d;
+      if(dt<=0){++invalid;continue;}double v=d*1000/dt;peak=std::max(peak,v);
+      if(v>speed_limit+motion_eps)event("peak-speed",route[i-1].time,route[i].time,v,speed_limit);
+    }
+    auto arclength=[&](double t){auto b=std::upper_bound(route.begin(),route.end(),t,[](double time,const auto &k){return time<k.time;});if(b==route.begin())return 0.;if(b==route.end())return cumulative.back();std::size_t i=std::size_t(b-route.begin());return cumulative[i-1]+length(route[i-1].point,interpolate(route,t));};
+    const auto displacement_windows=settings.at("windowMs").get<std::vector<double>>();
+    const auto reversal_windows=settings.at("reversalWindowMs").get<std::vector<double>>();
+    auto configured_windows=displacement_windows;
+    configured_windows.insert(configured_windows.end(),reversal_windows.begin(),reversal_windows.end());
+    std::sort(configured_windows.begin(),configured_windows.end());
+    configured_windows.erase(std::unique(configured_windows.begin(),configured_windows.end()),configured_windows.end());
+    for(double configured:configured_windows){
+      const bool measure_displacement=std::find(displacement_windows.begin(),displacement_windows.end(),configured)!=displacement_windows.end();
+      const bool measure_reversal=std::find(reversal_windows.begin(),reversal_windows.end(),configured)!=reversal_windows.end();
+      double w=std::min(configured,route.back().time-route.front().time);if(w<=0)continue;
+      std::vector<double> cuts{route.front().time,route.back().time-w};
+      for(const auto &k:route)for(double t:{k.time,k.time-w})if(t>cuts.front()&&t<route.back().time-w)cuts.push_back(t);
+      std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end(),[](double a,double b){return std::abs(a-b)<1e-9;}),cuts.end());
+      double best_d=-1,best_r=-1,td=cuts.front(),tr=cuts.front();
+      auto displacement=[&](double t){return length(interpolate(route,t),interpolate(route,t+w));};
+      auto reversal=[&](double t){return std::max(0.,(arclength(t+w)-arclength(t)-displacement(t))/2);};
+      double dlimit=speed_limit*w/1000,rlimit=settings.at("reversalSpeedRatio").get<double>()*speed_limit*(w/1000.)/2;
+      for(double t:cuts){double d=displacement(t),r=reversal(t);if(d>best_d){best_d=d;td=t;}if(r>best_r){best_r=r;tr=t;}
+        if(measure_displacement&&d>dlimit+motion_eps)event("window-displacement",t,t+w,d,dlimit,w);
+        if(measure_reversal&&r>rlimit+motion_eps)event("acute-reversal",t,t+w,r,rlimit,w);
+      }
+      // On a cell excess travel is affine minus the norm of an affine
+      // vector. Solve its only interior stationary point analytically.
+      if(measure_reversal)for(std::size_t i=1;i<cuts.size();++i){double lo=cuts[i-1],hi=cuts[i],h=hi-lo;if(h<=0)continue;
+        auto a0=interpolate(route,lo),b0=interpolate(route,lo+w),a1=interpolate(route,hi),b1=interpolate(route,hi+w);
+        Point d{b0[0]-a0[0],b0[1]-a0[1]},v{(b1[0]-a1[0]-d[0])/h,(b1[1]-a1[1]-d[1])/h};
+        double speed=compat::hypot(v[0],v[1]);if(speed<=1e-14)continue;
+        double z=(d[0]*v[0]+d[1]*v[1])/speed,perp=std::max(0.,d[0]*d[0]+d[1]*d[1]-z*z);
+        double k=(arclength(hi+w)-arclength(hi)-arclength(lo+w)+arclength(lo))/h;
+        double u=-z/speed;
+        if(perp>1e-20){if(std::abs(k)>=speed)continue;u=(k*std::sqrt(perp/(speed*speed-k*k))-z)/speed;}
+        if(u>0&&u<h){double t=lo+u,r=reversal(t);if(r>best_r){best_r=r;tr=t;}if(measure_reversal&&r>rlimit+motion_eps)event("acute-reversal",t,t+w,r,rlimit,w);}
+      }
+      json measurement={{"finger",finger},{"windowMs",w},{"configuredWindowMs",configured}};
+      if(measure_displacement){
+        max_displacement_ratio=std::max(max_displacement_ratio,best_d/dlimit);
+        measurement.update({{"maximumDisplacement",best_d},{"displacementThreshold",dlimit},{"displacementStartMs",td}});
+      }
+      if(measure_reversal){
+        max_reversal_ratio=std::max(max_reversal_ratio,best_r/rlimit);
+        measurement.update({{"maximumReversalDistance",best_r},{"reversalThreshold",rlimit},{"reversalStartMs",tr}});
+      }
+      windows.push_back(std::move(measurement));
+
+    }
+  }
+  // Coalesce continuous supports by physical trigger/window, not by node
+  // count. Interior reversal extrema and every partition endpoint contribute
+  // witnesses, rather than exposing only one global maximum per finger.
+  std::sort(events.begin(),events.end(),[](const auto &a,const auto &b){return std::tuple{a.at("finger"),a.at("kind"),a.at("windowMs"),a.at("startMs")}<std::tuple{b.at("finger"),b.at("kind"),b.at("windowMs"),b.at("startMs")};});
+  json joined=json::array();for(const auto &event:events){
+    if(!joined.empty()){auto &last=joined.back();if(last.at("finger")==event.at("finger")&&last.at("kind")==event.at("kind")&&last.at("windowMs")==event.at("windowMs")&&event.at("startMs").get<double>()<=last.at("endMs").get<double>()+motion_eps){last["endMs"]=std::max(last.at("endMs").get<double>(),event.at("endMs").get<double>());last["freeTransferLowerBound"]=last.at("freeTransferLowerBound").get<bool>()||event.at("freeTransferLowerBound").get<bool>();for(const auto &id:event.at("contacts"))if(std::find(last["contacts"].begin(),last["contacts"].end(),id)==last["contacts"].end())last["contacts"].push_back(id);if(event.at("ratio").get<double>()>last.at("ratio").get<double>())for(const char *key:{"value","threshold","ratio","witnessStartMs","witnessEndMs"})last[key]=event.at(key);continue;}}
+    joined.push_back(event);
+  }events=std::move(joined);
+  // Merge trigger support before adding the one-phase editing context. The
+  // regions, rather than adjacent-node counts, authorize local shape relief.
+  for(const auto &[finger,cs]:fingers){std::vector<std::pair<double,double>> spans;
+    for(const auto &e:events)if(e.at("finger")==finger)spans.push_back({e.at("startMs").get<double>()-phase,e.at("endMs").get<double>()+phase});
+    std::sort(spans.begin(),spans.end());std::vector<std::pair<double,double>> merged;
+    for(auto span:spans){if(!merged.empty()&&span.first<=merged.back().second+motion_eps)merged.back().second=std::max(merged.back().second,span.second);else merged.push_back(span);}
+    for(auto [a,b]:merged){json ids=json::array();for(auto c:cs)if(c->at("startMs").get<double>()<=b&&c->at("endMs").get<double>()>=a)ids.push_back(c->at("id"));regions.push_back({{"finger",finger},{"startMs",a},{"endMs",b},{"contacts",ids}});}
+  }
+  bool clear=events.empty()&&invalid==0;json examples=events;
+  std::sort(examples.begin(),examples.end(),[](const auto &a,const auto &b){if(std::abs(a.at("ratio").template get<double>()-b.at("ratio").template get<double>())>1e-9)return a.at("ratio")>b.at("ratio");return std::tie(a.at("finger"),a.at("startMs"))<std::tie(b.at("finger"),b.at("startMs"));});
+  if(examples.size()>16)examples.erase(examples.begin()+16,examples.end());
+  return {{"format","execution-motion-review/2"},{"status",clear?"yellow-clear":"yellow-triggered"},{"yellowLineClear",clear},{"yellowRegions",regions},{"yellowEvents",events},{"yellowRegionCount",regions.size()},{"windowMeasurements",windows},{"peakSpeedThreshold",speed_limit},{"peakSpeedRatio",peak/speed_limit},{"maximumDisplacementRatio",max_displacement_ratio},{"maximumReversalRatio",max_reversal_ratio},{"invalidRouteConditions",invalid},{"segmentationInvariant",true},{"shortWideTransitions",legacy_short},{"microWideTransitions",legacy_micro},{"legacyAdjacentCountsDiagnosticOnly",true},{"phaseMs",phase},{"distanceRadius",radius},{"examples",examples},{"route",measure_route_motion(plan)},{"humanFeasibilityCertified",false},{"gameLegalityRule",false},{"thresholdBasis","Explicit Source-scale review triggers, not calibrated human capability limits"}};
 }
 }

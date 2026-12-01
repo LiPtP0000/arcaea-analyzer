@@ -9,6 +9,8 @@ namespace arcaea::schedule {
 json optimize_index_roles(const judgment::Source &,const json &);
 // Raw, dimensioned convenience measures. No game or human capability limits.
 json execution_ergonomics(const json &);
+// Exact scalar used by refinement gates, without unrelated geometry ledgers.
+double base_index_side_exposure(const json &);
 // Only actual W-feasible finalists may establish the fixed tail band.
 std::optional<double> feasible_role_tail_minimum(const std::vector<std::pair<double,double>> &,double budget);
 // A fixed extra boundary for structural base-index proposals. "supported"

@@ -1,3 +1,5 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/reentry.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -20,14 +22,10 @@ Point at(const json &c,double time){
   return {p[0]+f*(q[0]-p[0]),p[1]+f*(q[1]-p[1])};
 }
 std::set<std::string> hits(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
-std::set<std::string> risks(const json &r){std::set<std::string> out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
-std::set<std::string> issues(const json &r){std::set<std::string> out;for(const auto &e:r.at("issues"))out.insert(e.at("rule").get<std::string>()+e.at("sources").dump());return out;}
+std::set<std::string> risks(const json &r){std::set<std::string> out;if(red_repair_phase)return out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
+std::set<std::string> issues(const json &r){return stable_rule_keys(r);}
 bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
-std::set<std::string> ambiguity_episodes(const json &r){
-  std::set<std::string> out;
-  for(const auto &e:r.at("timelineAudit").at("ambiguities"))out.insert(json{{"kind",e.at("kind")},{"timeMs",e.at("timeMs")},{"sources",e.value("sources",json::array())}}.dump());
-  return out;
-}
+std::set<std::string> ambiguity_episodes(const json &r){return stable_event_keys(r.at("timelineAudit").at("ambiguities"));}
 }
 std::optional<json> protected_owner_refresh(const judgment::Source &s,const json &plan,json &audit,int &proposals){
   const auto settings=judgment::definition("execution").at("search").at("replayRepair").at("protectedOwnerRefresh");
@@ -118,7 +116,7 @@ std::optional<json> protected_owner_refresh(const judgment::Source &s,const json
         {"errorsBefore",old.at("issues").size()},{"errorsAfter",candidate.at("report").at("issues").size()},
         {"ambiguitiesBefore",old.at("timelineAudit").at("ambiguities").size()},{"ambiguitiesAfter",candidate.at("report").at("timelineAudit").at("ambiguities").size()},
         {"allContactsBaseIndices",!boundary.hasExtras},{"minimumPerturbedGapMs",dwell},{"phaseVariants",json::array()}};
-      if(robust)for(double us:{-phase,0.,phase}){if(!robust)break;for(double ds:{-phase,0.,phase}){
+      if(robust)for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!robust)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
         auto changed=make(us,ds);auto r=check(s,changed);bool passed=valid(r,us)&&preserves_extra_boundary(s,boundary,changed,r);
         witness["phaseVariants"].push_back({{"upShiftMs",us},{"returnShiftMs",ds},{"hits",r.at("judgmentHits").size()},
           {"errors",r.at("issues").size()},{"risks",r.at("warnings").size()},{"preservesLedgerMarginsAndProtection",passed}});
@@ -177,7 +175,7 @@ std::optional<json> ordered_color_reentry(const judgment::Source &s,const json &
       for(int i=steps;i>=1;--i){grid.push_back(-(1-2*fraction)*i/steps);grid.push_back((1-2*fraction)*i/steps);}
       for(double x:grid)for(double y:grid){
         Point p{centre[0]+rx*x,std::clamp(centre[1]+ry*y,1./8.5,5.5/8.5)};bool robust=true;
-        for(double shift:{-phase,0.,phase}){if(!robust)break;for(Point delta:std::array<Point,5>{{{0,0},{rx*fraction,0},{-rx*fraction,0},{0,ry*fraction},{0,-ry*fraction}}}){
+        for(double shift:endpoint_shifts(phase)){OuterNominalReplay outer_probe(shift!=0);if(!robust)break;for(Point delta:std::array<Point,5>{{{0,0},{rx*fraction,0},{-rx*fraction,0},{0,ry*fraction},{0,-ry*fraction}}}){OuterNominalReplay spatial_probe(delta[0]!=0||delta[1]!=0);
           Point q{p[0]+delta[0],p[1]+delta[1]};double t=entry[first]+shift;
           if(!s.accepts(*targets[first],q,t)||s.color_released(*targets[first],t)){robust=false;break;}
           for(const auto &other:s.objects)if((other.kind=="arc"||other.auxiliary)&&other.arc.color!=targets[first]->arc.color&&s.present(other,t)&&!s.color_released(other,t)&&s.accepts(other,q,t)){robust=false;break;}
@@ -222,7 +220,7 @@ std::optional<json> ordered_color_reentry(const judgment::Source &s,const json &
         {"releaseMs",up},{"entriesMs",entry},{"firstSource",targets[first]->id},{"exclusivePoint",*point},{"ambiguitiesBefore",old_ambiguities},{"ambiguitiesAfter",ambiguities},
         {"allContactsBaseIndices",!boundary.hasExtras},{"phaseVariants",json::array()}};
       bool robust=valid(nominal,{0,0,0,0})&&preserves_extra_boundary(s,boundary,candidate,nominal);
-      if(robust)for(int variant=0;variant<81;++variant){std::array<double,4> shifts{};int code=variant;for(auto &shift:shifts){shift=(code%3-1)*phase;code/=3;}
+      if(robust&&repair_outer_gate())for(int variant=0;variant<81;++variant){std::array<double,4> shifts{};OuterNominalReplay outer_probe(variant!=40);int code=variant;for(auto &shift:shifts){shift=(code%3-1)*phase;code/=3;}
         auto changed=make(shifts);auto r=check(s,changed);bool passed=valid(r,shifts)&&preserves_extra_boundary(s,boundary,changed,r);
         witness["phaseVariants"].push_back({{"shiftsMs",shifts},{"hits",r.at("judgmentHits").size()},{"errors",r.at("issues").size()},{"risks",r.at("warnings").size()},
           {"ambiguities",r.at("timelineAudit").at("ambiguities").size()},{"preservesLedgerMarginsAndAcquisition",passed}});

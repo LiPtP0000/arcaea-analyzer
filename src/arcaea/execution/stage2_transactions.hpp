@@ -11,6 +11,16 @@
 namespace arcaea::schedule {
 
 namespace stage2_util {
+// Each closure spends a fixed proposal allowance before its emergency fuse.
+struct ProposalLimitReached {};
+inline thread_local int *proposal_allowance=nullptr;
+struct ProposalBudget {
+  int left;int *previous;
+  explicit ProposalBudget(int count):left(count),previous(proposal_allowance){proposal_allowance=&left;}
+  ~ProposalBudget(){proposal_allowance=previous;}
+};
+inline void spend_proposal(){if(proposal_allowance&&(*proposal_allowance)--<=0)throw ProposalLimitReached{};}
+
 using judgment::Point;
 constexpr double kEps = 1e-7;
 
@@ -58,13 +68,7 @@ bool certify_and_apply_down_phase(
     const char *method,
     const std::function<std::optional<json>(double, double)> &builder);
 
-void stage2_wave2_pass(
-    const judgment::Source &s,
-    const Necessity &nec,
-    json &best,
-    json &history,
-    json &audit,
-    std::chrono::steady_clock::time_point outer_deadline);
+
 
 } // namespace stage2_util
 

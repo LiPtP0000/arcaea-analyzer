@@ -1,3 +1,5 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/recovery.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -11,9 +13,9 @@ namespace arcaea::schedule {
 namespace {
 constexpr double eps=1e-7;
 std::set<std::string> hits(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
-std::set<std::string> risks(const json &r){std::set<std::string> out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
+std::set<std::string> risks(const json &r){std::set<std::string> out;if(red_repair_phase)return out;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")out.insert(w.at("judgment"));return out;}
 std::set<std::string> hard(const json &r){std::set<std::string> out;for(const auto &e:r.at("issues"))if(e.at("rule")!="E001"&&e.at("rule")!="E006")out.insert(e.at("rule").get<std::string>()+e.at("sources").dump());return out;}
-std::set<std::string> ambiguities(const json &r){std::set<std::string> out;for(const auto &e:r.at("timelineAudit").at("ambiguities"))out.insert(json{{"kind",e.at("kind")},{"timeMs",e.at("timeMs")},{"sources",e.value("sources",json::array())}}.dump());return out;}
+std::set<std::string> ambiguities(const json &r){return stable_event_keys(r.at("timelineAudit").at("ambiguities"));}
 bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 judgment::Point path_point(const json &c,double t){
   const auto &p=c.at("path");auto i=std::upper_bound(p.begin(),p.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
@@ -170,7 +172,7 @@ std::optional<json> recover(const judgment::Source &s,const json &input,json &au
   });
   for(auto &candidate:candidates){
     auto nominal=hits(candidate.plan.at("report"));bool robust=true;
-    for(double us:{-phase,0.,phase}){if(!robust)break;for(double ds:{-phase,0.,phase}){
+    for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!robust)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
       auto changed=make(candidate.proposal,us,ds);auto r=check(s,changed);bool passed=valid(changed,r,nominal,candidate.proposal);
       candidate.witness["phaseVariants"].push_back({{"upShiftMs",us},{"downShiftMs",ds},{"hits",r.at("judgmentHits").size()},
         {"errors",r.at("issues").size()},{"risks",r.at("warnings").size()},{"preservesLedgerAndMargins",passed},{"preservesOldHits",includes(hits(r),old_hits)},{"preservesNominalHits",includes(hits(r),nominal)},{"preservesRisks",includes(old_risks,risks(r))},{"preservesHardIssues",includes(old_hard,hard(r))},{"preservesAmbiguities",includes(old_ambiguities,ambiguities(r))}});
@@ -292,7 +294,7 @@ json recover_discrete_inputs(const judgment::Source &s,const json &input,bool re
   for(auto &candidate:candidates){
     auto nominal=hits(candidate.plan.at("report"));bool robust=true;
     const double down_probe=repair_context?std::min(phase,std::max(0.,pure-phase)):phase;
-    for(double ds:{-down_probe,0.,down_probe}){if(!robust)break;for(double us:{-phase,0.,phase}){
+    for(double ds:endpoint_shifts(down_probe)){OuterNominalReplay outer_probe(ds!=0);if(!robust)break;for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);
       auto variant=make(candidate.down,ds,us);auto r=check(s,variant);bool pass=valid(variant,r,candidate.down,nominal,ds,us);
       candidate.witness["phaseVariants"].push_back({{"downShiftMs",ds},{"upShiftMs",us},{"hits",r.at("judgmentHits").size()},{"errors",r.at("issues").size()},
         {"reportedRisks",r.at("warnings")},{"duplicateTemporalProbeJudgment",ds!=0&&risks(r).count(candidate.down.tick->id)?json(candidate.down.tick->id):json(nullptr)},{"preservesLedgerAndBoundary",pass}});

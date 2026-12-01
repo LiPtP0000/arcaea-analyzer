@@ -64,7 +64,7 @@ std::vector<Interval> long_ticks(double start,double end,double bpm,bool incomin
   }
   return out;
 }
-Source::Source(const json &parsed) {
+Source::Source(const json &parsed) : input_(parsed) {
   double factor=density(parsed);
   if(factor<0)issues.push_back({{"rule","J008"},{"status","unsupported"},{"reason","Negative timing density has conflicting source descriptions"}});
   for(const auto &e:parsed.at("events"))if(e.value("kind","")=="timing")
@@ -224,10 +224,12 @@ Point Source::target(const Object &o,double t) const {
   return geometry::position(o.arc,std::clamp(t,o.time,o.end));
 }
 bool Source::accepts(const Object &o,Point point,double t) const {
-  if(o.kind=="tap")return std::abs(point[0]-o.point[0])<.25&&point[1]<=(1+4.5*.4)/8.5;
+  // Keep the ground box open, treating roundoff at either edge as the edge.
+  // Use the same strict comparison resolution as judgment connectivity.
+  if(o.kind=="tap")return strict(std::abs(point[0]-o.point[0]),.25)&&point[1]<=(1+4.5*.4)/8.5;
   if(o.kind=="sky") {double y=o.point[1]<=sky?std::min(point[1],sky):point[1];return std::abs(point[0]-o.point[0])<=rx*o.width+eps&&std::abs(y-o.point[1])<=ry+eps;}
   if(!present(o,t))return false;
-  if(o.kind=="hold")return std::abs(point[0]-o.point[0])<.25&&point[1]<=(1+4.5*.4)/8.5;
+  if(o.kind=="hold")return strict(std::abs(point[0]-o.point[0]),.25)&&point[1]<=(1+4.5*.4)/8.5;
   auto p=target(o,t);double y=p[1]<=sky?std::min(point[1],sky):point[1];
   return std::abs(point[0]-p[0])<=rx+eps&&std::abs(y-p[1])<=ry+eps;
 }

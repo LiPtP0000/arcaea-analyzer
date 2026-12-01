@@ -1,73 +1,211 @@
+#include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/repair_budget.hpp"
+#include "arcaea/execution/roles.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 namespace arcaea::schedule {
 namespace {
-int index_owner(const json &contact){return contact.at("finger")=="L.index"?0:contact.at("finger")=="R.index"?1:-1;}
+int contact_hand(const json &contact){auto name=contact.at("finger").get<std::string>();return name.rfind("L.",0)==0?0:name.rfind("R.",0)==0?1:-1;}
 }
 ColorRoleScore ColorRoleModel::score(const std::function<int(const std::string &)> &owner) const {
   ColorRoleScore out;std::map<int,int> previous;
   for(const auto &e:events){int hand=owner(e.contact);if(hand<0)continue;
-    auto p=preferred.find(e.color);if(p!=preferred.end()&&p->second!=hand)++out.convention;
+    auto p=required.find(e.color);if(p!=required.end()&&p->second!=hand)++out.violations;
     auto last=previous.find(e.color);if(last!=previous.end()&&last->second!=hand)++out.handovers;
     previous[e.color]=hand;
   }return out;
 }
 ColorRoleScore ColorRoleModel::score(const json &plan) const {
-  std::map<std::string,int> owners;for(const auto &c:plan.at("contacts"))owners[c.at("id")]=index_owner(c);
+  std::map<std::string,int> owners;for(const auto &c:plan.at("contacts"))owners[c.at("id")]=contact_hand(c);
   return score([&](const std::string &id){auto i=owners.find(id);return i==owners.end()?-1:i->second;});
 }
 json ColorRoleModel::serialize(const json &plan) const {
   auto m=score(plan);json rows=json::array();for(const auto &e:events)rows.push_back({{"contact",e.contact},{"color",e.color},{"timeMs",e.time}});
-  return {{"method","source-head-anchored-acquisition-roles/1"},{"conventionDisagreements",m.convention},{"sameColorHandovers",m.handovers},
-    {"unit","actual base-index acquisition episodes and handovers"},{"anchors",anchors},{"acquisitions",rows},{"excludedAcquisitions",excluded},
-    {"declaredRolesUsed",false},{"legalityOrNecessityClaim",false},{"unknownAnchorsFilled",false}};
+  return {{"method","rules-fixed-arc-hand-assignment/1"},{"acquisitionHandViolations",m.violations},{"sameColorHandovers",m.handovers},
+    {"unit","actual physical-hand acquisition episodes and handovers"},{"assignments",anchors},{"acquisitions",rows},
+    {"declaredRolesUsed",false},{"hardExecutionConstraint",true},{"gameMechanismClaim",false}};
 }
-ColorRoleModel color_role_model(const judgment::Source &s,const json &plan,const json &report){
-  ColorRoleModel out;if(!report.contains("timelineAudit"))return out;
-  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+std::string required_arc_hand(int color){
+  const auto &hands=judgment::definition("execution").at("arcHandAssignment").at("colorToHand");
+  auto key=std::to_string(color);return hands.contains(key)?hands.at(key).get<std::string>():std::string();
+}
+bool arc_hand_allowed(const judgment::Object &o,const std::string &finger){
+  if(o.kind!="arc")return true;auto hand=required_arc_hand(int(o.arc.color));
+  return hand.empty()||(!finger.empty()&&finger.substr(0,1)==hand);
+}
+json source_search_key(const judgment::Object &o,bool mirror){
+  // Integer coordinates describe ordering only. No emitted path, Source
+  // geometry, judgment clock or native acceptance threshold is rounded.
+  auto coordinate=[](double x){return static_cast<long long>(std::nearbyint(x*1000000000.));};
+  auto x=[&](double value){return mirror?1000000000LL-coordinate(value):coordinate(value);};
+  json key={o.time,o.end,o.kind,o.group,o.score,o.width,o.auxiliary};
+  if(o.kind=="arc"||o.kind=="auxiliary"){
+    double color=o.arc.color;if(mirror&&(color==0||color==1))color=1-color;
+    key.push_back({o.arc.curve,color,x(o.arc.x0),x(o.arc.x1),coordinate(o.arc.y0),coordinate(o.arc.y1)});
+  }else key.push_back({x(o.point[0]),coordinate(o.point[1])});
+  return key;
+}
+bool source_search_mirror(const judgment::Source &s){
+  std::vector<json> direct,reflected;direct.reserve(s.objects.size());reflected.reserve(s.objects.size());
+  for(const auto &o:s.objects){direct.push_back(source_search_key(o,false));reflected.push_back(source_search_key(o,true));}
+  std::sort(direct.begin(),direct.end());std::sort(reflected.begin(),reflected.end());
+  return reflected<direct;
+}
+namespace {
+json arc_hand_observations(const judgment::Source &s,const json &plan,const json &report,bool deduplicate=false){
+  std::map<std::string,std::string> fingers;for(const auto &c:plan.at("contacts"))fingers[c.at("id")]=c.at("finger");
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  std::map<std::string,std::set<const judgment::Object*>> actual_arcs;
-  for(const auto &h:report.at("judgmentHits")){auto i=objects.find(h.at("source"));if(i==objects.end())continue;const auto &o=*i->second;
-    if(o.kind=="arc"&&!o.auxiliary)actual_arcs[h.at("contact")].insert(&o);
-  }
-  const auto &audit=report.at("timelineAudit");std::set<int> observed;std::map<int,json> first;
-  const double midline=judgment::definition("execution").at("cost").at("handMidlineX");
-  const double margin=1.9/8.5*judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
-  for(const auto &e:audit.at("dye")){
-    if(e.at("kind")!="acquire")continue;
-    std::string id=e.at("contact");int color=e.at("color");double time=e.at("timeMs");
-    auto c=contacts.find(id);if(c==contacts.end()||index_owner(*c->second)<0){out.excluded.push_back({{"event",e},{"reason","not-a-base-index-acquisition"}});continue;}
-    bool ambiguous=false;
-    for(const auto &a:audit.at("ambiguities"))if(std::abs(a.at("timeMs").get<double>()-time)<1e-7){
-      if(a.contains("color")&&a.at("color")==color)ambiguous=true;
-      if(a.contains("sources"))for(const auto &key:a.at("sources")){auto o=objects.find(key);if(o!=objects.end()&&o->second->kind=="arc"&&int(o->second->arc.color)==color)ambiguous=true;}
+  json out=json::array();std::set<std::pair<std::string,int>> seen;
+  auto observe=[&](const std::string &id,int color,double time,const json &source,const char *kind,const json &tick){
+    auto hand=required_arc_hand(color);auto f=fingers.find(id);if(hand.empty()||f==fingers.end()||f->second.substr(0,1)==hand||(deduplicate&&!seen.emplace(id,color).second))return;
+    out.push_back({{"contact",id},{"finger",f->second},{"color",color},{"requiredHand",hand},{"timeMs",time},{"source",source},{"evidence",kind}});
+    if(!deduplicate&&!tick.is_null())out.back()["judgment"]=tick;
+  };
+  // Acquisition counts even if no tick was earned; labels on a contact do not
+  // authorize a hand. Incidental control and auxiliary dye are included.
+  if(report.contains("timelineAudit"))for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire"){
+    // Native replay records the unit that actually acquired this contact.
+    // Other simultaneously present units of the same color are not evidence.
+    json source=e.value("source",json(nullptr));
+    if(source.is_null())for(const auto &c:plan.at("contacts"))if(c.at("id")==e.at("contact")){
+      double t=e.at("timeMs");auto p=stage2_util::path_at(c,t);
+      for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(o.arc.color==e.at("color").get<int>()&&s.present(o,t)&&s.accepts(o,p,t)){source=o.id;break;}}
     }
-    if(ambiguous){out.excluded.push_back({{"event",e},{"reason","ambiguous-actual-acquisition"}});continue;}
-    out.events.push_back({id,color,time});
-    if(!observed.insert(color).second)continue;
-    json anchor={{"color",color},{"contact",id},{"acquisitionMs",time},{"status","unknown"}};
-    const judgment::Object *head=nullptr;bool tied=false;
-    for(auto o:actual_arcs[id])if(int(o->arc.color)==color&&s.present(*o,time)){
-      if(!head||o->time<head->time){head=o;tied=false;}
-      else if(o->time==head->time&&o->point!=head->point)tied=true;
-    }
-    if(head&&!tied){double x=head->point[0];anchor["source"]=head->id;anchor["sourceHead"]=head->point;anchor["nominalHeadMs"]=head->time;
-      if(std::abs(x-midline)>margin){anchor["initialSide"]=x<midline?"L":"R";anchor["candidateHand"]=x<midline?0:1;}
-      else anchor["reason"]="source-head-inside-midline-uncertainty-margin";
-    }else anchor["reason"]="no-unique-present-actually-consumed-playable-arc";
-    first[color]=std::move(anchor);
+    observe(e.at("contact"),e.at("color"),e.at("timeMs"),source,"actual-dye-acquisition",nullptr);
   }
-  bool admit=first.size()==1&&first.begin()->second.contains("candidateHand");
-  if(first.size()==2){auto a=first.begin(),b=std::next(a);admit=a->second.contains("candidateHand")&&b->second.contains("candidateHand")&&a->second.at("candidateHand")!=b->second.at("candidateHand");}
-  for(auto &[color,anchor]:first){
-    if(admit){out.preferred[color]=anchor.at("candidateHand");anchor["status"]="source-anchored-conventional-initial-side";anchor["preferredHand"]=anchor.at("initialSide");}
-    else if(!anchor.contains("reason"))anchor["reason"]="initial-color-heads-do-not-form-an-unambiguous-one-or-two-hand-anchor";
-    anchor.erase("candidateHand");out.anchors.push_back(anchor);
+  if(report.contains("judgmentHits"))for(const auto &h:report.at("judgmentHits")){
+    auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc")observe(h.at("contact"),int(o->second->arc.color),h.at("timeMs"),h.at("source"),"actual-arc-judgment",h.at("judgment"));
   }
   return out;
+}
+using HandLedger=std::map<std::string,std::size_t>;
+HandLedger hand_ledger(const json &observations){
+  HandLedger out;for(const auto &v:observations)++out[json({v.at("contact"),v.at("color"),v.at("source"),v.at("evidence"),v.value("judgment",json(nullptr))}).dump()];return out;
+}
+bool ledger_contains(const HandLedger &before,const HandLedger &after){
+  for(const auto &[key,count]:after){auto i=before.find(key);if(i==before.end()||i->second<count)return false;}return true;
+}
+}
+json arc_hand_violations(const judgment::Source &s,const json &plan,const json &report){
+  // Public E007 accounting stays one issue per actual contact/color pair.
+  // Repair progress additionally needs every acquisition and judgment, so
+  // correcting one episode does not require clearing all other episodes first.
+  return arc_hand_observations(s,plan,report,true);
+}
+std::size_t actual_arc_hand_event_count(const judgment::Source &s,const json &plan,const json &report){return arc_hand_observations(s,plan,report).size();}
+json actual_arc_hand_events(const judgment::Source &s,const json &plan,const json &report){
+  auto observations=arc_hand_observations(s,plan,report);json ledger=json::object();
+  for(const auto &[key,count]:hand_ledger(observations))ledger[key]=count;
+  return {{"count",observations.size()},{"ledger",ledger},{"identity","Source-keyed actual acquisitions and stable consumed judgment IDs, with multiplicity; clocks excluded"}};
+}
+bool preserves_actual_arc_hand_events(const judgment::Source &s,const json &before,const json &old,const json &after,const json &next){
+  return ledger_contains(hand_ledger(arc_hand_observations(s,before,old)),hand_ledger(arc_hand_observations(s,after,next)));
+}
+ColorRoleModel color_role_model(const judgment::Source &,const json &,const json &report){
+  ColorRoleModel out;
+  const auto &hands=judgment::definition("execution").at("arcHandAssignment").at("colorToHand");
+  for(auto it=hands.begin();it!=hands.end();++it){int color=std::stoi(it.key());out.required[color]=it.value()=="L"?0:1;out.anchors.push_back({{"color",color},{"requiredHand",it.value()},{"basis","hard-rule-E007"}});}
+  if(report.contains("timelineAudit"))for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire")out.events.push_back({e.at("contact"),e.at("color"),e.at("timeMs")});
+  return out;
+}
+json repair_arc_hand_controls(const judgment::Source &s,const json &input){
+  RedRepairPhase repair_phase(input.at("report"));
+  auto best=input;json audit=json::array();
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  static const double transfer_ms=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
+  const double rx=1.9/8.5,ry=2.5/8.5;
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  auto hits=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("judgmentHits"))ids.insert(h.at("judgment"));return ids;};
+  auto failures=[](const json &r){return stable_rule_keys(r,{"E007"});};
+  auto risks=[](const json &r){std::set<std::string> ids;if(red_repair_phase)return ids;for(const auto &h:r.at("warnings"))ids.insert(h.at("rule").get<std::string>()+h.at("judgment").get<std::string>());return ids;};
+  auto physical=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("timelineAudit").at("physicalInputConsumptions"))ids.insert(json({h.at("source"),h.at("contact"),h.at("targetJudgmentHit")}).dump());return ids;};
+  auto contains=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
+  auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
+  auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
+  auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
+  RepairBudget deadline(2.);int proposals=0;
+  std::set<std::pair<std::string,std::string>> attempted;
+  try{
+    best["report"]=check(s,best);
+    auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)return best;
+    for(int round=0;round<12;++round){
+      auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
+      auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
+      // Repeated acquisition clocks alone are not progress: stable Source
+      // identities and judgment IDs above form a multiset. A candidate must
+      // remove actual events without introducing any other wrong-hand event.
+      bad=before_observations;
+      auto old_motion=measure_route_motion(best);const auto &old_peak=old_motion.at("peakSpeed");
+      double peak_limit=route_peak_speed_trigger();
+      if(!old_peak.is_null())peak_limit=std::max(peak_limit,old_peak.get<double>());
+      bool progress=false;
+      auto admit=[&](json candidate,const char *method){
+        repair_checkpoint();if(proposals>=24)return false;++proposals;
+        if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return false;
+        auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7)return false;
+        auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size()||!preserves_extra_boundary(s,boundary,candidate,r))return false;
+        if(repair_outer_gate())for(double shift:{-phase,phase}){OuterNominalReplay outer_probe;auto old=shifted(best,shift),next=shifted(candidate,shift);auto before=check(s,old),after=check(s,next);old["report"]=before;auto shifted_boundary=freeze_extra_boundary(s,old);if(!preserves(next,after,old,before)||!preserves_extra_boundary(s,shifted_boundary,next,after))return false;}
+        audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
+        candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
+      };
+      for(const auto &v:bad){
+        if(proposals>=24)break;
+        if(!attempted.emplace(v.at("contact").get<std::string>(),v.at("source").dump()).second)continue;
+        repair_checkpoint();auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(ci==best.at("contacts").end())continue;
+        std::size_t index=ci-best.at("contacts").begin();auto c=*ci;if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;
+        // A carried down with no correctly handed continuous duty may lift
+        // after its real down. The proper owner must recover every old tick.
+        bool own_duty=false;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")){const auto &o=*objects.at(h.at("source"));if(o.kind=="hold"||(o.kind=="arc"&&arc_hand_allowed(o,c.at("finger"))))own_duty=true;}
+        double start=c.at("startMs");
+        if(!own_duty&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()>start+8){auto p=best;auto &down=p["contacts"][index];auto point=c.at("path").front().at("point");down["endMs"]=start+8;down["path"]={{{"timeMs",start},{"point",point}},{{"timeMs",start+8},{"point",point}}};if(admit(std::move(p),"release-discrete-carrier-before-wrong-color"))break;}
+        // A true stationary down can choose an interior position which still
+        // consumes the same physical input without acquiring the other color.
+        bool stationary=true;for(const auto &k:c.at("path"))if(k.at("point")!=c.at("path").front().at("point"))stationary=false;
+        if(stationary&&!c.at("pressSource").is_null()){
+          auto q=c.at("path").front().at("point").get<judgment::Point>();const auto &down=*objects.at(c.at("pressSource"));
+          for(double dx:{-.75*rx,.75*rx,0.})for(double dy:{0.,-.75*ry,.75*ry}){if(progress)break;auto point=q;point[0]+=dx;point[1]+=dy;if(!s.accepts(down,point,start))continue;auto p=best;for(auto &k:p["contacts"][index]["path"])k["point"]=point;admit(std::move(p),"discrete-down-color-clearance");}
+          if(progress)break;
+        }
+        if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // A planned proper controller may start after the first actual hit.
+        // Bring that real controller into the preceding idle Source window;
+        // changing declarations alone cannot repair a physically absent hand.
+        double actual=v.at("timeMs");
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+          const auto &carrier=best.at("contacts").at(other);if(carrier.at("finger").get<std::string>()!=required_arc_hand(int(o.arc.color))+".index")continue;
+          // Only the already planned future controller can be advanced.
+          // Filter before scanning its idle prefix; most contacts are unrelated.
+          if(!carrier.at("pressSource").is_null()||carrier.at("startMs").get<double>()<=actual||std::find(carrier.at("sources").begin(),carrier.at("sources").end(),json(o.id))==carrier.at("sources").end())continue;
+          double free_begin=-std::numeric_limits<double>::infinity(),start=carrier.at("startMs");
+          for(const auto &peer:best.at("contacts"))if(peer.at("finger")==carrier.at("finger")&&peer.at("id")!=carrier.at("id")&&peer.at("startMs").get<double>()<start)free_begin=std::max(free_begin,peer.at("endMs").get<double>()+transfer_ms);
+          auto extended=source_window_early_entry(s,carrier,o,actual,free_begin);if(!extended)continue;
+          auto p=best;p["contacts"][other]=std::move(*extended);
+          auto before=measure_route_motion(best).at("peakSpeed"),after=measure_route_motion(p).at("peakSpeed");
+          if(before.is_null()||after.is_null()||after.get<double>()>before.get<double>()+1e-7)continue;
+          if(admit(std::move(p),"required-hand-first-source-window-entry"))break;
+        }
+        if(progress)break;
+        // On released colors the first geometric hit still belongs to the
+        // required hand. Visit its actual Source window before an incidental
+        // opposite-hand hit can consume it; no game clocks are reinterpreted.
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){const auto &carrier=best.at("contacts").at(other);if(carrier.at("finger").get<std::string>()!=required_arc_hand(int(o.arc.color))+".index")continue;
+          for(double offset:{0.,-phase,phase}){double t=v.at("timeMs").get<double>()+offset;if(t<carrier.at("startMs").get<double>()+8+2*phase||t>carrier.at("endMs").get<double>()-2*phase)continue;auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});if(admit(std::move(p),"required-hand-source-window-visit"))break;}
+        }
+        if(progress)break;
+      }
+      if(!progress)break;
+    }
+  }catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  best["arcHandRepairAudit"]=std::move(audit);return best;
 }
 double continuous_judgment_lateness(const judgment::Source &s,const json &report){
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -78,8 +216,16 @@ double continuous_judgment_lateness(const judgment::Source &s,const json &report
 json execution_quality_measurements(const judgment::Source &s,const json &plan,const json &report){
   std::map<std::string,std::string> kinds;for(const auto &o:s.objects)kinds[o.id]=o.kind;
   std::size_t continuous=0;for(const auto &h:report.at("judgmentHits")){auto k=kinds.at(h.at("source"));if(k=="arc"||k=="hold")++continuous;}
-  return {{"format","execution-quality-measurements/1"},{"continuousJudgmentLatenessSeconds",continuous_judgment_lateness(s,report)},
+  auto hand_violations=arc_hand_violations(s,plan,report),color_roles=color_role_model(s,plan,report).serialize(plan);color_roles["hardRuleViolations"]=hand_violations.size();
+  auto observations=hand_violations.empty()?json::array():arc_hand_observations(s,plan,report);
+  json event_ledger=json::object();for(const auto &[key,count]:hand_ledger(observations))event_ledger[key]=count;
+  json actual_events={{"count",observations.size()},{"ledger",event_ledger},{"identity","Source-keyed acquisitions with multiplicity and stable consumed judgment IDs; event clocks excluded"}};
+  bool red_clear=report.at("status")=="valid"&&report.at("coverage").get<double>()==1.&&report.at("timelineAudit").at("ambiguities").empty()&&plan.value("fingerPolicy",json::object()).value("accepted",false)&&plan.value("fingerPolicy",json::object()).value("fingerScopeSupported",false);
+  return {{"redLine",{{"clear",red_clear},{"hardReplayRequired",true},{"physicalTimeRules",{"no-zero-time-displacement","no-time-reversal","no-same-finger-overlap"}},{"speedLimitIsHardRule",false}}},{"format","execution-quality-measurements/2"},{"continuousJudgmentLatenessSeconds",continuous_judgment_lateness(s,report)},
+    {"motionReview",review_route_motion(plan)},
+    {"transitionMotion",measure_transition_motion(s,plan)},
+    {"touchAreaStability",measure_touch_area_stability(s,plan,report)},
     {"continuousJudgmentsConsumed",continuous},{"latenessFormula","Sum max(0,actualHitMs-nominalJudgmentMs)/1000 for consumed Arc/Hold requirements, regardless of score weight"},
-    {"colorRoles",color_role_model(s,plan,report).serialize(plan)},{"freshNativeLedgerRequired",true},{"missingJudgmentsAreSeparate",true},{"wholeBOrNecessityAcceptance",false}};
+    {"colorRoles",color_roles},{"arcHandAssignmentViolations",hand_violations},{"arcHandActualEvents",actual_events},{"freshNativeLedgerRequired",true},{"missingJudgmentsAreSeparate",true},{"wholeBOrNecessityAcceptance",false}};
 }
 }

@@ -57,7 +57,7 @@ def parser():
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
-    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','repair','complete','roles','handoffs','entries','legalize','optimize','polish','recover-inputs','positions','route-windows','boundary-state','retime','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
+    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
         sub = commands.add_parser(stage, help=f'Run the {stage} stage.').add_subparsers(dest='action', required=True)
         for action in actions:
             q = sub.add_parser(action)
@@ -95,9 +95,11 @@ def parser():
                 q.add_argument('--references',type=Path,required=True)
                 q.add_argument('--output',type=Path)
                 continue
+            if stage=='execution' and action=='refine':
+                q.add_argument('--strength',choices=('small','normal','deep'),default='normal')
             if stage=='execution' and action=='boundary-state':
                 q.add_argument('--time-ms',type=float,required=True,help='Observe an existing full-clock event in normalized ExecutionPlan milliseconds.')
-            q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','polish','recover-inputs','positions','route-windows','boundary-state','retime','alternatives','explain'))
+            q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
             q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=180)
             q.add_argument('--beam-width', type=int, default=12)
             if stage=='execution' and action=='solve':
@@ -172,8 +174,9 @@ def main():
                 value=explain(source,plan,plan['report'],rule_definitions()['techniques.json'])
             elif args.command=='execution':
                 prepared_plan=load(args.plan) if args.plan else None
+                if args.action=='refine':prepared_plan['refinementOptions']=dict(strength=args.strength)
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
-                value = native(args.action if args.action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','polish','recover-inputs','positions','route-windows','boundary-state','retime','alternatives') else 'solve', args.file,
+                value = native(args.action if args.action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
                                plan=prepared_plan,
                                settings=dict(beamWidth=args.beam_width,diagnosticTimings=args.diagnostic_timings) if args.action=='solve' else None, timeout=args.timeout)
             else:

@@ -28,7 +28,7 @@ from arcaea.model.independent import point_details, read
 from arcaea.model.recompute_728 import extract_features
 
 VERSION = 'execution-a-sensitivity/2'
-OPERATORS = ('roles', 'positions', 'retime')
+OPERATORS = ('roles', 'refine')
 # Separate measurements, not interchangeable estimates of human effort.
 BURDENS = ('W', 'tail2s', 'sideExposure', 'motionEnergy', 'peakSpeed', 'contactPeak')
 
@@ -113,12 +113,8 @@ def operator_profiles(folder):
         roles['freshInputBudget']['enabled'] = True
         roles['frozenCertifiedExtras']['enabled'] = True
         roles['adjacentWindows']['retainReplayPassingAlternatives'] = True
-        if operator == 'positions':
-            search['postPlacement']['enabled'] = True
-            search['postPlacement']['frozenCertifiedExtras']['enabled'] = True
-        if operator == 'retime':
-            search['motionRetiming'].update(enabled=True, maximumNominalProposals=8,
-                                           maximumReplayChecks=64)
+        if operator == 'refine':
+            search['trajectoryRelaxation']['enabled'] = True
         target = folder / operator
         for name, deck in decks.items():
             atomic_json(target / name, deck)
@@ -283,7 +279,7 @@ def audit_chart(row, b_row, directory, model, profiles, reference, timeout, max_
         try:
             with profile(profiles[operator]):
                 proposed = native(operator, path, plan=bare(base), timeout=timeout, work=work)
-            key = {'roles': 'roleOptimization', 'positions': 'positionOptimization', 'retime': 'motionRetiming'}[operator]
+            key = {'roles': 'roleOptimization', 'refine': 'trajectoryRefinement'}[operator]
             audit = proposed.get(key, {})
             consider(operator, proposed, audit)
             # Retain alternative full assignments even when the native operator
