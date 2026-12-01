@@ -729,7 +729,16 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
               const judgment::Object *control=nullptr;
               for(const auto &sid:c.at("sources"))for(const auto &o:s.objects)if(o.id==sid&&(o.kind=="arc"||o.kind=="hold")&&!o.auxiliary&&o.time<=it->time&&o.end>=it->time+8)control=&o;
               if(!control)continue;
-              auto &path=c["path"];for(auto &k:path)if(std::abs(k.at("timeMs").get<double>()-it->time)<=40)k["point"]=s.target(*control,k.at("timeMs"));
+              // Removing the down removes its complete index excursion. A
+              // nearby-knot patch can leave short controls on a return chord.
+              auto &path=c["path"];
+              double lo=std::max(c.at("startMs").get<double>(),control->time);
+              double hi=std::min(c.at("endMs").get<double>(),control->end);
+              for(auto &k:path){double t=k.at("timeMs");if(t>=lo&&t<=hi)k["point"]=s.target(*control,t);}
+              for(double t:control->target_times)if(t>=lo&&t<=hi)path.push_back({{"timeMs",t},{"point",s.target(*control,t)}});
+              for(double t:{lo,hi})path.push_back({{"timeMs",t},{"point",s.target(*control,t)}});
+              std::stable_sort(path.begin(),path.end(),[](const json &a,const json &b){return a.at("timeMs").get<double>()<b.at("timeMs").get<double>();});
+              path.erase(std::unique(path.begin(),path.end(),[](const json &a,const json &b){return a.at("timeMs")==b.at("timeMs");}),path.end());
               if(c.at("pressSource")==id)c["pressSource"]=nullptr;
               json retained=json::array();for(const auto &sid:c.at("sources"))if(sid!=id)retained.push_back(sid);c["sources"]=retained;offloaded=true;
             }
