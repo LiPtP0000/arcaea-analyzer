@@ -25,6 +25,7 @@ using namespace arcaea;
 #include "refine_cases.hpp"
 #include "source_window_cases.hpp"
 #include "joint_planner_cases.hpp"
+#include "sprint3_dye_cases.hpp"
 static void check(bool v, const char *text) {
   if (!v)
     throw std::runtime_error(text);
@@ -604,6 +605,7 @@ int main(int argc,char **argv) {
     rejects([&] {
       db.annotate({{"taskId", "task"}, {"definitionVersion", "wrong"}, {"answer", "left"}});
     });
+    sprint3_dye_cases();
     std::cout << "native core: passed\n";
     return 0;
   } catch (const std::exception &e) {
