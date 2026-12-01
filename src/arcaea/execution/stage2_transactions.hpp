@@ -72,6 +72,8 @@ bool certify_and_apply_down_phase(
 
 } // namespace stage2_util
 
+json repair_acquisition_packets(const judgment::Source &, const json &);
+
 void stage2_transactions_pass(
     const judgment::Source &s,
     json &best,

@@ -119,7 +119,17 @@ ColorRoleModel color_role_model(const judgment::Source &,const json &,const json
 }
 json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   RedRepairPhase repair_phase(input.at("report"));
-  auto best=input;json audit=json::array();
+  // Draft construction retains its existing budget. Explicit whole-plan
+  // repair first closes composite input/margin obligations, then separates
+  // the remaining physical acquisition packets.
+  auto best=input;
+  if(input.contains("repairOptions")){
+    const auto &pending=input.at("report").at("issues");
+    bool composite=pending.size()>8&&std::any_of(pending.begin(),pending.end(),[](const json &e){return e.at("rule")=="E001"||e.at("rule")=="T003";});
+    if(composite){json history=json::array(),prelude=json::array();stage2_transactions_pass(s,best,history,prelude,repair_deadline);if(!prelude.empty())best["acquisitionPreludeAudit"]=prelude;}
+    best=repair_acquisition_packets(s,best);
+  }
+  json audit=json::array();
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   static const double transfer_ms=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
   const double rx=1.9/8.5,ry=2.5/8.5;
