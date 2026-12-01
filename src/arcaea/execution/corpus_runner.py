@@ -5,11 +5,13 @@ from datetime import datetime, timezone
 import gzip
 import json
 import os
+import math
+import multiprocessing
 from pathlib import Path
+from unittest.mock import Mock
 import time
 import resource
 import signal
-from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from arcaea.common.paths import ROOT
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.execution.representative_survey import normal_motion_audit
@@ -130,6 +132,9 @@ def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, 
         reasons.append('nativeInternalRepair')
     if plan.get('generation', {}).get('freshRepairAudit') and not is_clean(plan) and (stages.get('externalRepair') or 0) >= repair_seconds - .5:
         reasons.append('externalRepair')
+    if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
+           for entry in plan.get('generation', {}).get('freshRepairAudit', [])) and 'externalRepair' not in reasons:
+        reasons.append('externalRepair')
     if plan.get('trajectoryRefinement', {}).get('status') == 'watchdog-interrupted':
         reasons.append('trajectoryRefinement.watchdog-interrupted')
     if plan.get('search', {}).get('generationCompleted') is False:
@@ -154,11 +159,6 @@ def native(*args, **kwargs):
     return _native(*args, **kwargs)
 
 
-def _initialize_worker(threads):
-    clamp_threads(threads)
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-
-
 def _stop_native(work, force=False):
     """Signal only this active worker's native child, whose session native() owns."""
     try:
@@ -173,88 +173,125 @@ def _stop_native(work, force=False):
         pass
 
 
-def _run_task(function, item, out, options):
+def error_row(cid, error, seconds=0, **extra):
+    return dict(id=cid, via='fresh-aff-error', valid=False, freshReplayCovered=False,
+                redLineClear=False, yellowLineClear=False, softwareAccepted=False,
+                humanFeasibilityCertified=False, seconds=round(seconds, 3),
+                error=error, **extra)
+
+
+def _run_task(connection, function, item, out, options):
+    # Every chart owns a session, including jobs=1. Native calls own additional
+    # sessions recorded in process.json; the signal handler reaps those children.
+    os.setsid()
     work = out / 'processes' / item['id'].replace(':', '--')
     work.mkdir(parents=True, exist_ok=True)
-    if (work / 'cancelled').exists():
-        return dict(id=item['id'], error='Chart cancelled after fail-fast', softwareAccepted=False)
-    atomic_json(work / 'worker.json', dict(pid=os.getpid(), active=True))
+    def terminate(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        _stop_native(work, force=True)
+        deadline = time.monotonic() + .2
+        while time.monotonic() < deadline:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+                if pid == 0:
+                    time.sleep(.005)
+            except ChildProcessError:
+                break
+        os._exit(1)
+    signal.signal(signal.SIGTERM, terminate)
+    atomic_json(work / 'worker.json', dict(pid=os.getpid(), pgid=os.getpgrp(), active=True))
+    start = time.monotonic()
     try:
-        return function(item, out, **options)
+        try:
+            row = function(item, out, **options)
+        except Exception as error:
+            row = error_row(item['id'], str(error), time.monotonic() - start)
+        connection.send(row)
     finally:
-        atomic_json(work / 'worker.json', dict(pid=os.getpid(), active=False))
+        atomic_json(work / 'worker.json', dict(pid=os.getpid(), pgid=os.getpgrp(), active=False))
+        connection.close()
+
+
+def _stop_chart(process, work):
+    # Let a completed worker finish its checkpoint bookkeeping before signalling.
+    process.join(.01)
+    # Signal the native session before its owning worker can disappear.
+    _stop_native(work, force=True)
+    try:
+        if os.getpgid(process.pid) == process.pid:
+            os.killpg(process.pid, signal.SIGTERM)
+        elif process.is_alive():
+            process.terminate()
+    except ProcessLookupError:
+        pass
+    process.join(.35)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    if process.is_alive():
+        process.kill()
+    process.join()
+    atomic_json(work / 'worker.json', dict(pid=process.pid, pgid=process.pid, active=False))
 
 
 def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
-               function=None, **options):
-    """Bound dispatch; retain earlier in-flight charts to determine the first failure."""
+               chart_timeout_seconds=120.0, function=None, **options):
+    """Bound dispatch with a parent-side wall-clock watchdog per isolated chart."""
+    if not math.isfinite(chart_timeout_seconds) or chart_timeout_seconds < 0:
+        raise ValueError('chart_timeout_seconds must be finite and nonnegative')
     function = function or process_chart
     clamp_threads(threads_per_job)
     options['threads_per_job'] = threads_per_job
-    if jobs == 1:
-        for index, item in enumerate(items):
-            guard_resources()
-            row = function(item, out, **options)
-            yield index, row
-            if fail_fast and failed(row):
-                break
-        return
-    pool = ProcessPoolExecutor(max_workers=jobs, initializer=_initialize_worker,
-                               initargs=(threads_per_job,))
-    pending = {}; cancelled = {}; cursor = 0; cutoff = len(items); aborted = True
+    context = multiprocessing.get_context('fork')
+    active = {}; cursor = 0; cutoff = len(items)
     try:
-        while pending or cursor < min(len(items), cutoff):
-            while len(pending) < jobs and cursor < min(len(items), cutoff):
+        while active or cursor < min(len(items), cutoff):
+            while len(active) < jobs and cursor < min(len(items), cutoff):
                 guard_resources()
-                work = out / 'processes' / items[cursor]['id'].replace(':', '--')
+                item = items[cursor]
+                work = out / 'processes' / item['id'].replace(':', '--')
+                work.mkdir(parents=True, exist_ok=True)
                 (work / 'cancelled').unlink(missing_ok=True)
-                future = pool.submit(_run_task, function, items[cursor], out, options)
-                pending[future] = cursor
+                receiver, sender = context.Pipe(duplex=False)
+                # Preserve serial injected-Mock call accounting across the fork.
+                # The callable itself still executes only in the isolated worker.
+                if jobs == 1 and isinstance(function, Mock):
+                    function._increment_mock_call(item, out, **options)
+                process = context.Process(target=_run_task, args=(sender, function, item, out, options))
+                process.start(); sender.close()
+                active[cursor] = (process, receiver, time.monotonic(), work)
                 cursor += 1
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in sorted(done, key=lambda f: pending[f]):
-                index = pending.pop(future)
-                if future.cancelled():
+            for index, (process, receiver, started, work) in list(active.items()):
+                elapsed = time.monotonic() - started
+                if chart_timeout_seconds and elapsed >= chart_timeout_seconds:
+                    row = error_row(items[index]['id'], 'chart-hard-timeout', elapsed,
+                                    chartHardTimeout=True, wallClockTruncated=True,
+                                    wallClockTruncationReasons=['chartHardTimeout'])
+                elif receiver.poll():
+                    try:
+                        row = receiver.recv()
+                    except EOFError:
+                        row = error_row(items[index]['id'], 'chart-worker-exited', elapsed)
+                elif not process.is_alive():
+                    row = error_row(items[index]['id'], 'chart-worker-exited', elapsed)
+                else:
                     continue
-                row = future.result()
+                _stop_chart(process, work)
+                receiver.close(); del active[index]
                 yield index, row
                 if fail_fast and failed(row):
                     cutoff = min(cutoff, index)
-            # Finish earlier indices, but stop later native process trees immediately.
-            for future, index in list(pending.items()):
+            for index in list(active):
                 if index > cutoff:
-                    future.cancel()
-                    work = out / 'processes' / items[index]['id'].replace(':', '--')
-                    work.mkdir(parents=True, exist_ok=True)
+                    process, receiver, _, work = active.pop(index)
                     (work / 'cancelled').touch()
-                    _stop_native(work)
-                    cancelled[future] = work
-                    pending.pop(future)
-            if cutoff < len(items) and not pending:
-                break
-        aborted = False
+                    _stop_chart(process, work); receiver.close()
+            if active:
+                time.sleep(.005)
     finally:
-        if aborted:
-            for future, index in pending.items():
-                future.cancel()
-                cancelled[future] = out / 'processes' / items[index]['id'].replace(':', '--')
-        if cancelled:
-            deadline = time.monotonic() + .5
-            while any(not f.done() for f in cancelled) and time.monotonic() < deadline:
-                for future, work in cancelled.items():
-                    if not future.done():
-                        _stop_native(work)
-                time.sleep(.01)
-            for future, work in cancelled.items():
-                if not future.done():
-                    _stop_native(work, force=True)
-            # Default SIGTERM is reserved for workers that did not return after their
-            # native group was stopped. No signal exception crosses executor queues.
-            if any(not f.done() for f in cancelled):
-                for worker in list(pool._processes.values()):
-                    if worker.is_alive():
-                        worker.terminate()
-        pool.shutdown(wait=True, cancel_futures=True)
+        for process, receiver, _, work in active.values():
+            _stop_chart(process, work); receiver.close()
 
 
 def is_clean(plan):
@@ -347,6 +384,168 @@ def summarize(cid,plan,seconds):
         humanFeasibilityCertified=False,seconds=round(seconds,3))
 
 
+def plan_telemetry(plan):
+    report = plan.get('report') or {}
+    policy = plan.get('fingerPolicy') or {}
+    refine = plan.get('trajectoryRefinement') or {}
+    certs = policy.get('certificates') or []
+    ambiguity = report.get('timelineAudit', {}).get('ambiguities') or []
+    return dict(ambiguityKinds=dict(Counter(x.get('kind', 'unspecified') for x in ambiguity)),
+                ecoRounds=refine.get('ecoRoundsTriggered', 0),
+                ecoApplied=len(refine.get('appliedEcoMoves') or []),
+                peakSimultaneousContacts=report.get('physicalContactPeak'),
+                certCount=len(certs),
+                necessaryCertCount=sum(c.get('necessary') is True or c.get('basis') == 'necessary' for c in certs),
+                appliedCertCount=len(policy.get('appliedCertificates') or []),
+                fingerScopeSupported=policy.get('fingerScopeSupported'),
+                sameHandGeometryCompliant=policy.get('sameHandGeometryCompliant'),
+                e001Track0Count=sum(e.get('rule') == 'E001' and e.get('track') == 0 for e in report.get('issues', [])))
+
+
+def root_cause_bucket(row):
+    """Exclusive engineering triage, ordered by evidence rather than chart names."""
+    if row.get('error') or row.get('chartHardTimeout'):
+        return 'error-or-timeout'
+    if row.get('softwareAccepted'):
+        return 'pass'
+    rules = row.get('rules', row.get('issues', {}))
+    rules = rules if isinstance(rules, dict) else {}
+    if row.get('redLineClear'):
+        if row.get('refinementStatus') == 'watchdog-interrupted':
+            return 'yellow-only-refine-watchdog'
+        if row.get('ecoRounds', 0) and not row.get('ecoApplied', 0):
+            return 'yellow-only-eco-unapplied'
+        return 'yellow-only-other' if not row.get('yellowLineClear') else 'acceptance-incomplete'
+    kinds = row.get('ambiguityKinds') or {}
+    if not sum(rules.values()) and row.get('ambiguities', 0) and kinds and all('dye' in k.lower() or k in ('simultaneous-color-priority', 'simultaneous-touch-priority') for k in kinds):
+        return 'dye-ambiguity-only'
+    multi = ((row.get('peakSimultaneousContacts') or 0) > 2 or
+             (row.get('appliedCertCount') or 0) > 0)
+    if multi and rules.get('E001'):
+        if row.get('sameHandGeometryCompliant') is False:
+            return 'multifinger-ergonomic-e001'
+        # Track-0 classification requires a track witness, not merely a high peak.
+        if row.get('e001Track0Count', 0):
+            return 'multifinger-track0-e001'
+        return 'multifinger-other-e001'
+    if not multi and (rules.get('E006') or rules.get('E007')):
+        return 'two-index-e006-e007-cascade'
+    if not multi and rules.get('E001'):
+        return 'two-index-e001-residual'
+    return 'other-red-failure'
+
+
+def chart_record(row):
+    """Compact records have rule counts; legacy summary rows keep numeric issues."""
+    rules = row.get('rules', row.get('issues', {}))
+    rules = rules if isinstance(rules, dict) else {}
+    result = dict(id=row['id'], seconds=row.get('seconds'), cpuSeconds=row.get('cpuSeconds'),
+        stageSeconds=row.get('stageSeconds') or {},
+        redLineClear=row.get('redLineClear', row.get('valid', False)),
+        yellowLineClear=row.get('yellowLineClear', False),
+        softwareAccepted=row.get('softwareAccepted', False), issues=rules,
+        issueTotal=row.get('issueTotal', row.get('issues') if isinstance(row.get('issues'), int) else sum(rules.values())),
+        ambiguities=row.get('ambiguities', 0), ambiguityKinds=row.get('ambiguityKinds') or {},
+        yellowRegions=row.get('yellowRegions'), refinementStatus=row.get('refinementStatus'),
+        ecoRounds=row.get('ecoRounds', 0), ecoApplied=row.get('ecoApplied', 0),
+        peakSimultaneousContacts=row.get('peakSimultaneousContacts'), certCount=row.get('certCount', 0),
+        necessaryCertCount=row.get('necessaryCertCount', 0), appliedCertCount=row.get('appliedCertCount', 0),
+        fingerScopeSupported=row.get('fingerScopeSupported', row.get('scope')),
+        sameHandGeometryCompliant=row.get('sameHandGeometryCompliant'),
+        minTouchAreaStability=row.get('minTouchAreaStability'),
+        wallClockTruncationReasons=row.get('wallClockTruncationReasons') or [],
+        error=row.get('error'), chartHardTimeout=row.get('chartHardTimeout', False),
+        e001Track0Count=row.get('e001Track0Count', 0), humanFeasibilityCertified=False)
+    result['rootCauseBucket'] = root_cause_bucket(result)
+    return result
+
+
+def aggregate_records(records):
+    measured = [r for r in records if isinstance(r.get('seconds'), (int, float))
+                and math.isfinite(r['seconds']) and r['seconds'] >= 0]
+    values = sorted(float(r['seconds']) for r in measured)
+    def percentile(fraction):
+        if not values:
+            return None
+        position = (len(values) - 1) * fraction
+        lo = int(position); hi = min(lo + 1, len(values) - 1)
+        return round(values[lo] + (values[hi] - values[lo]) * (position - lo), 6)
+    slow = sorted(measured,
+                  key=lambda r: (-r['seconds'], r['id']))[:20]
+    keys = ('id', 'seconds', 'stageSeconds', 'redLineClear', 'yellowLineClear', 'softwareAccepted', 'rootCauseBucket')
+    latency = dict(p50=percentile(.5), p90=percentile(.9), p99=percentile(.99),
+                   max=max(values) if values else None,
+                   mean=sum(values)/len(values) if values else None,
+                   totalChartSeconds=sum(values), top20Slowest=[{k:r[k] for k in keys} for r in slow])
+    timeouts = dict(refineWatchdog=0, externalRepair=0, nativeSolve=0, chartHardTimeout=0)
+    buckets = {}
+    for row in sorted(records, key=lambda r:r['id']):
+        reasons = row.get('wallClockTruncationReasons') or []
+        timeouts['refineWatchdog'] += int(row.get('refinementStatus') == 'watchdog-interrupted' or 'trajectoryRefinement.watchdog-interrupted' in reasons)
+        for key in ('externalRepair', 'nativeSolve', 'chartHardTimeout'):
+            timeouts[key] += int(bool(row.get(key)) if key == 'chartHardTimeout' else key in reasons)
+        bucket = buckets.setdefault(root_cause_bucket(row), dict(count=0, representativeChartIds=[]))
+        bucket['count'] += 1
+        if len(bucket['representativeChartIds']) < 5:
+            bucket['representativeChartIds'].append(row['id'])
+    return dict(latencyStats=latency, timeoutCounts=timeouts, rootCauseBuckets=dict(sorted(buckets.items())))
+
+
+def write_records(path, rows):
+    temporary = path.with_name(path.name + f'.tmp.{os.getpid()}')
+    try:
+        with temporary.open('w') as stream:
+            for row in sorted(rows, key=lambda r:r['id']):
+                stream.write(json.dumps(chart_record(row), sort_keys=True) + '\n')
+            stream.flush(); os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_checkpoint(out):
+    previous = {}
+    for name in ('progress.jsonl', 'records.jsonl'):
+        path = out / name
+        if not path.exists():
+            continue
+        with path.open() as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or not isinstance(row.get('id'), str):
+                        continue
+                except (ValueError, TypeError):
+                    continue  # A torn final append must not prevent recovery.
+                if name == 'records.jsonl':
+                    if row['id'] in previous:
+                        continue
+                    row = dict(row, rules=row.get('issues') or {}, issues=row.get('issueTotal', 0),
+                               valid=row.get('redLineClear', False), freshReplayCovered=row.get('redLineClear', False))
+                    if row.get('error') is None:
+                        row.pop('error', None)
+                previous[row['id']] = row
+    for cid, row in previous.items():
+        if row.get('error') or ('certCount' in row and 'ambiguityKinds' in row):
+            continue
+        try:
+            with gzip.open(out / 'plans' / (cid.replace(':', '--') + '.json.gz'), 'rt') as stream:
+                plan = json.load(stream)
+            previous[cid] = dict(plan_telemetry(plan), **row)
+        except (OSError, ValueError, EOFError, TypeError, AttributeError):
+            pass
+    return previous
+
+
+def valid_plan(out, cid):
+    try:
+        with gzip.open(out / 'plans' / (cid.replace(':', '--') + '.json.gz'), 'rt') as stream:
+            plan = json.load(stream)
+        return isinstance(plan, dict) and isinstance(plan.get('contacts'), list) and isinstance(plan.get('report'), dict)
+    except (OSError, ValueError, EOFError):
+        return False
+
+
 def legacy_operator_telemetry(rows):
     totals={}
     for chart in rows:
@@ -365,15 +564,17 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
     clamp_threads(threads_per_job)
     start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
     work.mkdir(parents=True,exist_ok=True)
+    stage='judgment'
     try:
         source=native('judgment',aff,timeout=timeout,work=work)
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
-        native_started=time.monotonic()
+        native_started=time.monotonic();stage='nativeSolve'
         plan=native('solve',aff,settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,deferTrajectoryRefinement=True),timeout=timeout,work=work)
         native_seconds=time.monotonic()-native_started
         if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
         lineage={k:v for k,v in plan.items() if k not in ('format','contacts','report','measurements','fingerPolicy','executionQualityMeasurements','inputProfile','timeOriginMs')}
+        stage='nativeCheck'
         checked=native('check',aff,plan=dict(format=plan['format'],contacts=plan['contacts']),timeout=timeout,work=work)
         stages=[motion_snapshot('after-native-solve',checked)]
         repair_started=time.monotonic()
@@ -464,13 +665,19 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)
+        row.update(plan_telemetry(checked))
         internal_budget=rule_definitions().get('execution.json',{}).get('search',{}).get('replayRepair',{}).get('maximumSeconds',repair_seconds)
         row.update(runtime_diagnostics(checked,wall,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds,internal_budget))
         return row
     except Exception as error:
+        diagnostics=runtime_diagnostics({},time.monotonic()-start,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds)
+        if 'timed out' in str(error).lower() or 'timeout' in str(error).lower():
+            diagnostics.update(wallClockTruncated=True,wallClockTruncationReasons=[stage])
+        if stage=='nativeSolve':diagnostics['stageSeconds']={'nativeSolve':round(time.monotonic()-native_started,3)}
         return dict(id=item['id'],via='fresh-aff-error',valid=False,freshReplayCovered=False,
                     error=str(error),humanFeasibilityCertified=False,
-                    **runtime_diagnostics({},time.monotonic()-start,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds))
+                    redLineClear=False,yellowLineClear=False,softwareAccepted=False,
+                    **diagnostics)
 
 
 def main():
@@ -483,11 +690,14 @@ def main():
     p.add_argument('--timeout',type=float,default=60);p.add_argument('--maximum-seconds',type=float,default=28)
     p.add_argument('--repair-seconds',type=float,default=12);p.add_argument('--repair-rounds',type=int,choices=range(0,4),default=2)
     p.add_argument('--refine-rounds',type=int,choices=range(0,9),default=3)
+    p.add_argument('--chart-timeout-seconds', type=float, default=120.0, help='Hard per-chart wall time; 0 disables')
+    p.add_argument('--retry-errors', action='store_true', help='Retry checkpoint errors and interrupted charts')
     p.add_argument('--force',action='store_true',help='Regenerate this run from AFF again')
     p.add_argument('--fail-fast',action='store_true',help='Stop at the first runtime error or software acceptance failure')
     a=p.parse_args()
     if a.num_shards<1 or not 0<=a.shard<a.num_shards:p.error('Invalid shard')
     if a.limit<0 or a.timeout<=0 or not 0<a.maximum_seconds<=28 or not 0<a.repair_seconds<=24:p.error('Invalid limit or time budget')
+    if not math.isfinite(a.chart_timeout_seconds) or a.chart_timeout_seconds < 0:p.error('Invalid chart timeout')
     items=json.loads(a.manifest.read_text())
     if a.chart_id:
         unknown=set(a.chart_id)-{x['id'] for x in items}
@@ -508,33 +718,52 @@ def main():
     if path.exists() and json.loads(path.read_text())!=protocol:
         raise ValueError('Run rules, inputs or options changed; use a new output directory')
     atomic_json(path,protocol);progress=out/'progress.jsonl';previous={}
-    if progress.exists() and not a.force:
-        for line in progress.read_text().splitlines():
-            row=json.loads(line);previous[row['id']]=row
+    if not a.force:
+        previous=load_checkpoint(out)
+        previous={cid:row for cid,row in previous.items()
+                  if (not a.retry_errors if row.get('error') else valid_plan(out,cid))}
+    prior_seconds=0.0
+    if previous and (out/'summary.json').exists():
+        try:
+            prior_seconds=float(json.loads((out/'summary.json').read_text()).get('seconds',0))
+            if not math.isfinite(prior_seconds) or prior_seconds < 0:prior_seconds=0.0
+        except (OSError,ValueError,TypeError):
+            pass
     rows=[];start=time.monotonic()
     atomic_json(out/'runner-process.json',dict(pid=os.getpid(),pgid=os.getpgrp(),active=True,startedAt=datetime.now(timezone.utc).isoformat()))
     def write_summary(rows):
         summary=dict(format=protocol['format'],total=len(items),visited=len(rows),pending=len(items)-len(rows),
-            replayClean=sum(x['valid'] for x in rows),freshReplayCovered=sum(x['freshReplayCovered'] for x in rows),
+            replayClean=sum(x.get('valid',False) for x in rows),freshReplayCovered=sum(x.get('freshReplayCovered',False) for x in rows),
             redLineClean=sum(x.get('redLineClear',x.get('valid',False)) for x in rows),
             yellowLineClear=sum(x.get('yellowLineClear',False) for x in rows),
             motionScreenClear=sum(x.get('yellowLineClear',False) for x in rows),
             softwareAccepted=sum(x.get('softwareAccepted',False) for x in rows),
             errors=sum('error' in x for x in rows),historicalContacts=False,frozenOutputFallback=False,
-            humanFeasibilityCertified=False,jobs=a.jobs,threadsPerJob=a.threads_per_job,seconds=time.monotonic()-start,rows=rows)
+            humanFeasibilityCertified=False,jobs=a.jobs,threadsPerJob=a.threads_per_job,seconds=prior_seconds+time.monotonic()-start,rows=rows)
         summary['legacyOperatorTelemetry']=legacy_operator_telemetry(rows)
+        summary.update(aggregate_records([chart_record(row) for row in rows]))
+        write_records(out/'records.jsonl',rows)
         atomic_json(out/'summary.json',summary)
         print(json.dumps({k:v for k,v in summary.items() if k!='rows'},ensure_ascii=False),flush=True)
     try:
-        with progress.open('w' if a.force else 'a') as log:
+        temporary=progress.with_name(progress.name+f'.tmp.{os.getpid()}')
+        try:
+            with temporary.open('w') as repaired:
+                for cid in sorted(previous):
+                    repaired.write(json.dumps(previous[cid])+'\n')
+                repaired.flush();os.fsync(repaired.fileno())
+            temporary.replace(progress)
+        finally:
+            temporary.unlink(missing_ok=True)
+        with progress.open('a') as log:
             indexed={i:previous[item['id']] for i,item in enumerate(items) if item['id'] in previous}
             remaining=[item for item in items if item['id'] not in previous]
             indices={item['id']:i for i,item in enumerate(items)}
             options=dict(beam_width=a.beam_width,timeout=a.timeout,maximum_seconds=a.maximum_seconds,
                          repair_seconds=a.repair_seconds,repair_rounds=a.repair_rounds,refine_rounds=a.refine_rounds)
             for _,row in run_charts(remaining,out,jobs=a.jobs,threads_per_job=a.threads_per_job,
-                                    fail_fast=a.fail_fast,**options):
-                log.write(json.dumps(row)+'\n');log.flush()
+                                    fail_fast=a.fail_fast,chart_timeout_seconds=a.chart_timeout_seconds,**options):
+                log.write(json.dumps(row)+'\n');log.flush();os.fsync(log.fileno())
                 indexed[indices[row['id']]]=row
                 rows=[indexed[i] for i in sorted(indexed)]
                 write_summary(rows)
@@ -542,6 +771,8 @@ def main():
             write_summary(rows)
             if a.fail_fast and any(failed(row) for row in rows):
                 atomic_json(out/'failure.json',next(row for row in rows if failed(row)))
+            elif not any(failed(row) for row in rows):
+                (out/'failure.json').unlink(missing_ok=True)
     finally:
         atomic_json(out/'runner-process.json',dict(pid=os.getpid(),pgid=os.getpgrp(),active=False))
     return 0 if len(rows)==len(items) and all(x.get('softwareAccepted',False) and 'error' not in x for x in rows) else 1

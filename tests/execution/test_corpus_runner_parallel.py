@@ -45,6 +45,8 @@ def delayed_chart(item, out, **options):
 def test_cli(monkeypatch, argv, expected):
     monkeypatch.setattr(runner.os, 'cpu_count', lambda: 8)
     monkeypatch.setattr(runner, 'guard_resources', lambda: dict(availableBytes=16*1024**3, reserveBytes=2*1024**3))
+    original_read = Path.read_text
+    monkeypatch.setattr(Path, 'read_text', lambda path, *a, **kw: 'MemAvailable: 16777216 kB\n' if str(path) == '/proc/meminfo' else original_read(path, *a, **kw))
     parser = argparse.ArgumentParser()
     runner.add_parallel_arguments(parser)
     args = parser.parse_args(argv)
@@ -236,3 +238,257 @@ def test_eco_shape_audit_never_authorizes_press_down_shift():
     after['contacts'][0]['path'][0]['timeMs'] = 1
     move = dict(kind='eco-clock-relax', contacts=['episode'], windowMs=[-20, 40])
     assert runner.refinement_shape_audit(before, after, [move])['normalGeometryChanged']
+
+
+def record_fixture(cid='a', **kwargs):
+    return dict(id=cid, seconds=1., valid=True, freshReplayCovered=True,
+                redLineClear=True, yellowLineClear=True, softwareAccepted=True,
+                rules={}, issues=0, **kwargs)
+
+
+def test_records_schema_and_summary_latency(tmp_path, monkeypatch):
+    _, summary = invoke_main(tmp_path, monkeypatch, 2)
+    rows = [json.loads(line) for line in (tmp_path/'out/records.jsonl').read_text().splitlines()]
+    assert [r['id'] for r in rows] == ['a', 'b', 'c']
+    required = set('id seconds cpuSeconds stageSeconds redLineClear yellowLineClear softwareAccepted issues issueTotal ambiguities ambiguityKinds yellowRegions refinementStatus ecoRounds ecoApplied peakSimultaneousContacts certCount necessaryCertCount appliedCertCount fingerScopeSupported sameHandGeometryCompliant minTouchAreaStability wallClockTruncationReasons error rootCauseBucket'.split())
+    assert required <= rows[0].keys()
+    assert all(isinstance(r['issues'], dict) for r in rows)
+    assert summary['rootCauseBuckets']['pass']['count'] == 3
+    assert summary['historicalContacts'] is summary['frozenOutputFallback'] is summary['humanFeasibilityCertified'] is False
+    assert all(isinstance(r.get('issues', 0), int) for r in summary['rows'])
+
+
+def test_latency_interpolation_and_timeout_counts():
+    rows = [runner.chart_record(dict(record_fixture(str(i)), seconds=i)) for i in range(1, 101)]
+    rows[0].update(chartHardTimeout=True, wallClockTruncationReasons=['nativeSolve','externalRepair'], refinementStatus='watchdog-interrupted')
+    aggregate = runner.aggregate_records(rows)
+    latency = aggregate['latencyStats']
+    assert latency['p50'] == 50.5
+    assert latency['p90'] == 90.1
+    assert latency['p99'] == 99.01
+    assert latency['max'] == 100 and latency['mean'] == 50.5 and latency['totalChartSeconds'] == 5050
+    assert len(latency['top20Slowest']) == 20 and latency['top20Slowest'][0]['id'] == '100'
+    assert aggregate['timeoutCounts'] == dict(refineWatchdog=1, externalRepair=1, nativeSolve=1, chartHardTimeout=1)
+    assert runner.aggregate_records([])['latencyStats']['p50'] is None
+
+
+@pytest.mark.parametrize('fields,bucket', [
+    ({'softwareAccepted':True}, 'pass'),
+    ({'error':'oops'}, 'error-or-timeout'),
+    ({'redLineClear':True, 'refinementStatus':'watchdog-interrupted'}, 'yellow-only-refine-watchdog'),
+    ({'redLineClear':True, 'ecoRounds':2, 'ecoApplied':0}, 'yellow-only-eco-unapplied'),
+    ({'redLineClear':True}, 'yellow-only-other'),
+    ({'ambiguities':2, 'ambiguityKinds':{'simultaneous-color-priority':2}}, 'dye-ambiguity-only'),
+    ({'ambiguities':2, 'ambiguityKinds':{'unknown':2}}, 'other-red-failure'),
+    ({'issues':{'E001':1}, 'peakSimultaneousContacts':4, 'e001Track0Count':1}, 'multifinger-track0-e001'),
+    ({'issues':{'E001':1}, 'peakSimultaneousContacts':4, 'sameHandGeometryCompliant':False}, 'multifinger-ergonomic-e001'),
+    ({'issues':{'E006':1,'E007':2}}, 'two-index-e006-e007-cascade'),
+    ({'issues':{'E001':1}}, 'two-index-e001-residual'),
+    ({'issues':{'T003':1}}, 'other-red-failure'),
+])
+def test_root_cause_classification(fields, bucket):
+    row = dict(id='chart', softwareAccepted=False, redLineClear=False, yellowLineClear=False)
+    row.update(fields)
+    assert runner.chart_record(row)['rootCauseBucket'] == bucket
+
+
+def checkpoint_chart(item, out, **options):
+    with (out/'calls.jsonl').open('a') as stream:
+        stream.write(json.dumps(item['id'])+'\n')
+    if item['id'] == 'bad' and not (out/'retry-ready').exists():
+        return runner.error_row(item['id'], 'synthetic-error')
+    runner.atomic_gzip(out/'plans'/(item['id']+'.json.gz'), dict(contacts=[], report={}))
+    return record_fixture(item['id'])
+
+
+def test_resume_retry_errors_records_fallback_and_force(tmp_path, monkeypatch):
+    manifest = tmp_path/'manifest.json'
+    manifest.write_text(json.dumps([dict(id='ok'),dict(id='bad')]))
+    out = tmp_path/'out'
+    monkeypatch.setattr(runner, 'process_chart', checkpoint_chart)
+    monkeypatch.setattr(runner, 'rule_definitions', lambda:{})
+    monkeypatch.setattr(runner, 'configuration', lambda:{})
+    args = ['runner','--manifest',str(manifest),'--out',str(out)]
+    def invoke(*extra):
+        monkeypatch.setattr(sys,'argv',args+list(extra))
+        return runner.main()
+    assert invoke() == 1
+    calls = (out/'calls.jsonl').read_text()
+    # A torn progress tail does not invalidate earlier completed rows.
+    with (out/'progress.jsonl').open('a') as stream:
+        stream.write('{"id":')
+    assert invoke() == 1
+    assert (out/'calls.jsonl').read_text() == calls
+    (out/'progress.jsonl').unlink()
+    (out/'retry-ready').touch()
+    assert invoke('--retry-errors') == 0
+    assert [json.loads(x) for x in (out/'calls.jsonl').read_text().splitlines()] == ['bad','ok','bad']
+    assert invoke('--retry-errors') == 0
+    assert len((out/'records.jsonl').read_text().splitlines()) == 2
+    (out/'plans/ok.json.gz').write_bytes(b'broken')
+    assert invoke() == 0  # Invalid completed plan is regenerated.
+    assert len((out/'calls.jsonl').read_text().splitlines()) == 4
+    assert invoke('--force') == 0
+    assert len((out/'calls.jsonl').read_text().splitlines()) == 6
+
+
+def hanging_chart(item, out, **options):
+    if item['id'] == 'good':
+        return record_fixture('good')
+    from arcaea.app.pipeline import native
+    native('solve', out/'native.pid', work=out/'processes'/item['id'], timeout=30)
+    return record_fixture(item['id'])
+
+
+@pytest.mark.parametrize('jobs', [1, 2])
+def test_hard_timeout_reaps_native_and_continues(tmp_path, monkeypatch, jobs):
+    from arcaea.app import pipeline
+    binary = tmp_path/'fake-native'
+    binary.write_text('#!'+sys.executable+'\nimport os,sys,time,signal\nfrom pathlib import Path\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nPath(sys.argv[2]).write_text(str(os.getpid()))\ntime.sleep(30)\n')
+    binary.chmod(0o755)
+    monkeypatch.setattr(pipeline,'configuration',lambda:dict(engine=str(binary),rules='rules'))
+    start = time.monotonic()
+    rows = dict((row['id'],row) for _,row in runner.run_charts(
+        [dict(id='bad'),dict(id='good')],tmp_path,jobs=jobs,function=hanging_chart,chart_timeout_seconds=.3))
+    assert time.monotonic()-start < 3
+    assert rows['bad']['error'] == 'chart-hard-timeout' and rows['bad']['chartHardTimeout']
+    assert all(rows['bad'][key] is False for key in ('redLineClear','yellowLineClear','softwareAccepted'))
+    assert rows['good']['softwareAccepted']
+    pid = int((tmp_path/'native.pid').read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid,0)
+    assert all(not json.loads(p.read_text())['active'] for p in (tmp_path/'processes').glob('*/worker.json'))
+
+
+def test_timeout_disabled(tmp_path):
+    rows = list(runner.run_charts([dict(id='a',delay=.1)],tmp_path,function=delayed_chart,chart_timeout_seconds=0))
+    assert rows[0][1]['softwareAccepted']
+
+
+def test_plan_telemetry():
+    row = runner.plan_telemetry(dict(report=dict(physicalContactPeak=4, timelineAudit=dict(ambiguities=[dict(kind='dye')])),
+        fingerPolicy=dict(certificates=[dict(basis='necessary'),dict(basis='ergonomic')],appliedCertificates=['c'],fingerScopeSupported=True,sameHandGeometryCompliant=True),
+        trajectoryRefinement=dict(ecoRoundsTriggered=2,appliedEcoMoves=[{}])))
+    assert row['necessaryCertCount'] == 1 and row['certCount'] == 2 and row['appliedCertCount'] == 1
+    assert row['ecoRounds'] == 2 and row['ecoApplied'] == 1 and row['ambiguityKinds'] == {'dye':1}
+
+
+def write_test_run(path, rows, legacy=False):
+    path.mkdir()
+    runner.atomic_json(path/'summary.json',dict(total=len(rows),visited=len(rows),seconds=10,rows=rows))
+    if not legacy:
+        runner.write_records(path/'records.jsonl',rows)
+    return path
+
+
+def test_report_single_compare_subsets_and_cli(tmp_path, capsys):
+    from arcaea.execution import sprint3_728_report as report
+    a = record_fixture('a')
+    b = dict(record_fixture('b'), softwareAccepted=False,redLineClear=False,rules={'E001':2},issues=2)
+    baseline = write_test_run(tmp_path/'before',[a,b])
+    final = write_test_run(tmp_path/'after',[dict(a,softwareAccepted=False),dict(b,softwareAccepted=True,redLineClear=True)])
+    manifest = tmp_path/'subset.json'
+    manifest.write_text(json.dumps([dict(id='a'),dict(id='b'),dict(id='missing')]))
+    text = report.render_report(final,baseline,manifest,manifest)
+    assert '**REGRESSION DETECTED**' in text and 'Baseline -> final' in text
+    assert '27-group subset' in text and '42-chart subset' in text and 'missing' in text
+    assert 'E001/E006/E007=' in text and 'Top-20 slowest' in text
+    assert '| softwareAccepted | 1 | b | 1 | a |' in text
+    assert '| softwareAccepted | 1/3 | a, missing | b | a |' in text
+    destination = tmp_path/'report.md'
+    assert report.main(['--run',str(final),'--out-md',str(destination)]) == 0
+    assert destination.read_text() == capsys.readouterr().out
+    assert 'REGRESSION DETECTED' not in destination.read_text()
+
+
+def test_report_legacy_plan_enrichment(tmp_path, monkeypatch):
+    from arcaea.execution import sprint3_728_report as report
+    directory = write_test_run(tmp_path/'legacy',[dict(record_fixture(),rules={'E001':1},issues=1,softwareAccepted=False,redLineClear=False)],legacy=True)
+    plan = dict(contacts=[],report=dict(physicalContactPeak=4),fingerPolicy=dict(certificates=[dict(basis='necessary')]),trajectoryRefinement=dict(ecoRoundsTriggered=2))
+    runner.atomic_gzip(directory/'plans/a.json.gz',plan)
+    _, rows = report.load_run(directory)
+    assert rows['a']['certCount'] == 1 and rows['a']['necessaryCertCount'] == 1
+    assert rows['a']['issues'] == {'E001':1} and rows['a']['seconds'] == 1
+    text = report.render_report(directory)
+    assert 'multifinger-other-e001' in text and 'p99Seconds' in text
+    (directory/'plans/a.json.gz').write_bytes(b'bad gzip')
+    assert report.load_run(directory)[1]['a']['issues'] == {'E001':1}
+
+
+def crashing_chart(item, out, **options):
+    if item['id'] == 'exit':
+        os._exit(3)
+    raise RuntimeError('worker exception')
+
+
+def test_worker_crash_and_exception_are_structured(tmp_path):
+    rows = [row for _,row in runner.run_charts([dict(id='exit'),dict(id='raise')],tmp_path,
+                                             function=crashing_chart,jobs=2)]
+    assert {r['error'] for r in rows} == {'chart-worker-exited','worker exception'}
+    assert all(not r['softwareAccepted'] for r in rows)
+
+
+@pytest.mark.parametrize('value', ['-1', 'nan', 'inf'])
+def test_invalid_hard_timeout_cli(tmp_path, monkeypatch, value):
+    monkeypatch.setattr(sys,'argv',['runner','--out',str(tmp_path),'--chart-timeout-seconds',value])
+    with pytest.raises(SystemExit):
+        runner.main()
+
+
+def test_report_compare_cli_and_missing_baseline_pass(tmp_path):
+    before = write_test_run(tmp_path/'before',[record_fixture('missing')])
+    after = write_test_run(tmp_path/'after',[record_fixture('new')])
+    result = subprocess.run([sys.executable,'-m','arcaea.execution.sprint3_728_report',
+        '--run',str(after),'--compare',str(before)],capture_output=True,text=True,
+        env=dict(os.environ,PYTHONPATH=str(Path(runner.__file__).parents[2])),timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert '**REGRESSION DETECTED**' in result.stdout
+    assert '| Missing from final | 1 | missing |' in result.stdout
+    assert '| softwareAccepted | 0 | — | 1 | missing |' in result.stdout
+
+
+def test_report_plan_only_summary_does_not_invent_latency(tmp_path):
+    from arcaea.execution import sprint3_728_report as report
+    directory = tmp_path/'old'
+    directory.mkdir()
+    runner.atomic_json(directory/'summary.json',dict(total=1,visited=1,seconds=3))
+    plan = dict(contacts=[],report=dict(status='valid',coverage=1,issues=[],sourceIssues=[],timelineAudit={}),
+                fingerPolicy=dict(accepted=True,fingerScopeSupported=True),search=dict(generationCompleted=True),
+                trajectoryRefinement=dict(status='early-accept',completed=True),
+                executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,invalidRouteConditions=0,route=dict(untimedDisplacements=0))))
+    runner.atomic_gzip(directory/'plans/chart--future.json.gz',plan)
+    _, rows = report.load_run(directory)
+    assert rows['chart:future']['softwareAccepted']
+    assert rows['chart:future']['seconds'] is None
+    assert '| p50Seconds | — |' in report.render_report(directory)
+
+
+def test_serial_injected_mock_is_still_isolated(tmp_path):
+    from unittest.mock import Mock
+    function = Mock(side_effect=lambda item,out,**options:dict(id=item['id'],pid=os.getpid(),softwareAccepted=True))
+    rows = list(runner.run_charts([dict(id='a')],tmp_path,function=function))
+    function.assert_called_once()
+    assert rows[0][1]['pid'] != os.getpid()
+
+
+def test_native_solve_timeout_is_counted_below_soft_budget(tmp_path, monkeypatch):
+    def timeout_native(command, aff, **kwargs):
+        if command == 'solve':
+            raise ValueError('Native worker timed out; its process group was stopped.')
+        return fake_native(command,aff,**kwargs)
+    monkeypatch.setattr(runner,'native',timeout_native)
+    row = runner.process_chart(dict(id='a',path='a.aff'),tmp_path,timeout=.01)
+    assert not row['softwareAccepted']
+    assert row['wallClockTruncationReasons'] == ['nativeSolve']
+    assert runner.aggregate_records([runner.chart_record(row)])['timeoutCounts']['nativeSolve'] == 1
+    diagnostics = runner.runtime_diagnostics(dict(generation=dict(freshRepairAudit=[dict(error='Native worker timed out')])),1,1)
+    assert 'externalRepair' in diagnostics['wallClockTruncationReasons']
+
+
+def test_legacy_checkpoint_recovers_plan_telemetry(tmp_path):
+    (tmp_path/'progress.jsonl').write_text(json.dumps(record_fixture('a'))+'\n')
+    runner.atomic_gzip(tmp_path/'plans/a.json.gz',dict(contacts=[],report={},
+        fingerPolicy=dict(certificates=[dict(basis='necessary')],appliedCertificates=['c'])))
+    row = runner.load_checkpoint(tmp_path)['a']
+    assert row['certCount'] == row['necessaryCertCount'] == row['appliedCertCount'] == 1
+    assert row['issues'] == 0 and row['softwareAccepted']
