@@ -303,6 +303,10 @@ static void joint_planner_regressions(){
       const auto replay=schedule::check(source,fixed->plan);const auto after=schedule::review_route_motion(fixed->plan);
       require(replay.at("status")=="valid"&&replay.at("timelineAudit").at("ambiguities").empty()&&replay.at("judgmentHits").size()==source.ticks.size(),"Split preserves every duty and unambiguous replay");
       require(after.at("route").at("peakSpeed").get<double>()<before.at("route").at("peakSpeed").get<double>()&&after.at("yellowLineClear").get<bool>(),"Split removes the donor speed spike");
+      for(const auto &c:fixed->plan.at("contacts"))if(c.at("pressSource")==sky->id){
+        const auto q=c.at("path").front().at("point").get<judgment::Point>();
+        require(std::abs(q[0]-sky_point[0])<=1e-9&&q[1]==sky_point[1],"Detached Motion presses use the Source center in either canonical frame");
+      }
       const auto &new_donor=fixed->plan.at("contacts").front();
       require(new_donor.at("pressSource").is_null()&&new_donor.at("finger")==donor.at("finger")&&new_donor.at("startMs")==donor.at("startMs")&&new_donor.at("endMs")==donor.at("endMs"),"Continuous donor retains ownership and real exterior clocks");
       require(new_donor.at("path").back()==donor.at("path").back(),"Continuous exterior suffix is frozen exactly");
@@ -316,6 +320,8 @@ static void joint_planner_regressions(){
       for(std::size_t i=0;i<fixed->contacts.size();++i)for(std::size_t j=i+1;j<fixed->contacts.size();++j){const auto &a=fixed->contacts[i],&b=fixed->contacts[j];require(a.finger!=b.finger||a.end_ms<=b.begin_ms||b.end_ms<=a.begin_ms,"Reconstructed episodes never overlap on one finger");}
       json repeat_audit=json::array();auto repeat=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{0,40,120},schedule::ReplanReason::Motion,repeat_audit);
       require(repeat&&repeat->plan==fixed->plan&&repeat_audit==audit,"Motion ECO is deterministic");
+      require(audit.back().at("nativeReplays").get<int>()<=2,"Primary splits and fallback chain handoffs share a two-replay budget");
+
       if(!mirrored){original_contacts=fixed->plan.at("contacts");original_peak=after.at("route").at("peakSpeed");}
       else{
         const auto &cs=fixed->plan.at("contacts");require(cs.size()==original_contacts.size(),"Mirror preserves reconstructed topology");
@@ -327,4 +333,36 @@ static void joint_planner_regressions(){
       }
     }
   }
+  // A neutral continuous duty can cross hands without introducing a third
+  // simultaneous finger when the receiver is already a live controller.
+  auto chain_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,500,1.25,1.25,s,0,0,1,none,false);hold(400,1000,1);hold(400,1000,2);"),false);
+  const auto &chain_source=*chain_chart.judgments;
+  auto donor=contact("chain-donor","R.index",0,1000,{1.25,1./8.5},{-.25,0});
+  donor["path"]={{{"timeMs",0},{"point",{1.25,1./8.5}}},{{"timeMs",500},{"point",{1.25,1./8.5}}},{{"timeMs",517},{"point",{-.25,0}}},{{"timeMs",1000},{"point",{-.25,0}}}};
+  auto receiver=contact("chain-receiver","L.index",400,1000,{.25,0},{.25,0});
+  for(const auto &o:chain_source.objects){if(o.kind=="arc"||o.point[0]<0)donor["sources"].push_back(o.id);else receiver["sources"].push_back(o.id);}
+  auto chain_plan=plan({donor,receiver});auto chain_report=schedule::check(chain_source,chain_plan);
+  require(chain_report.at("status")=="valid","Continuous chain handoff fixture starts red clean");
+  json chain_audit=json::array();auto handoff=schedule::replan_window(chain_source,schedule::replan_contacts(chain_plan),chain_plan,chain_report,{480,640,120},schedule::ReplanReason::Motion,chain_audit);
+  require(chain_audit.back().at("nativeReplays").get<int>()<=2,"Continuous chain handoff obeys the native replay cap");
+  require(bool(handoff),"A busy receiver can accept a bounded neutral continuous handoff");
+  if(handoff){auto checked=schedule::check(chain_source,handoff->plan);require(checked.at("status")=="valid"&&checked.at("physicalContactPeak").get<int>()<=2,"A returned cross-hand continuous handoff preserves two-index scope and red legality");}
+
+  // Exercise the paired suffix proposal in both canonical Source frames.
+  // The receiver is already down, so introducing another index is forbidden.
+  for(bool mirrored:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,500,1.25,1.25,s,0,0,1,none,false);hold(400,1000,1);hold(400,1000,2);");
+    auto input=chain_plan;
+    if(mirrored){
+      for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}else if(e["kind"]=="hold")e["lane"]=5-e["lane"].get<int>();}
+      for(auto &c:input["contacts"]){auto finger=c["finger"].get<std::string>();finger[0]=finger[0]=='L'?'R':'L';c["finger"]=finger;for(auto &k:c["path"])k["point"][0]=1-k["point"][0].get<double>();}
+    }
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto report=schedule::check(source,input);require(report["status"]=="valid","Mirrored paired-suffix fixture starts red clean");
+    json audit=json::array();auto fixed=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{480,640,120},schedule::ReplanReason::Motion,audit);
+    require(audit.back().value("suffixPairsTried",0)>0,"Both active controllers participate in the neutral suffix search");
+    require(bool(fixed)&&schedule::check(source,fixed->plan)["status"]=="valid","Paired suffix alternatives retain every continuous judgment in both frames");
+    require(fixed->report["physicalContactPeak"].get<int>()<=2,"Cross-hand suffix search preserves pure two-index scope");
+  }
+
 }

@@ -40,7 +40,7 @@ std::pair<double,double> best_hit_touch_area_stability(const judgment::Source &s
     return value;
   };
   std::pair<double,double> best{stability(hit_time),hit_time};
-  if(o.kind=="tap"||o.kind=="sky")return best;
+  if(o.kind=="tap"||o.kind=="sky"||best.first>=1.)return best;
   auto evaluate=[&](double t){
     double value=stability(t);
     if(value>best.first)best={value,t};
@@ -49,10 +49,11 @@ std::pair<double,double> best_hit_touch_area_stability(const judgment::Source &s
   for(auto window:s.windows(tick)){
     double lo=std::max(window[0],contact.at("startMs").get<double>()),hi=std::min(window[1],contact.at("endMs").get<double>());
     if(lo>hi)continue;
-    evaluate(lo);evaluate(hi);
+    evaluate(lo);if(best.first>=1.)return best;
+    evaluate(hi);if(best.first>=1.)return best;
     auto knot=std::lower_bound(path.begin(),path.end(),lo,[](const json &k,double t){return k.at("timeMs").get<double>()<t;});
-    for(;knot!=path.end()&&knot->at("timeMs").get<double>()<=hi;++knot)evaluate(knot->at("timeMs"));
-    for(double t=lo+4;t<hi;t+=4)evaluate(t);
+    for(;knot!=path.end()&&knot->at("timeMs").get<double>()<=hi;++knot){evaluate(knot->at("timeMs"));if(best.first>=1.)return best;}
+    for(double t=lo+4;t<hi;t+=4){evaluate(t);if(best.first>=1.)return best;}
   }
   return best;
 }
@@ -98,6 +99,20 @@ json measure_touch_area_stability(const judgment::Source &s,const json &plan,con
     if(worst.is_null()||stability<minimum){minimum=stability;worst=h;worst["witnessTimeMs"]=time;worst["point"]=interpolate(c,time);worst["target"]=s.target(o,time);worst["stability"]=stability;}
   }
   return {{"radiusFraction",radius},{"threshold",threshold},{"minimumStability",minimum},{"belowThresholdCount",below},{"worstWitness",worst}};
+}
+std::vector<json> failing_touch_area_witnesses(const judgment::Source &s,const json &plan,const json &report){
+  const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
+  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+  std::vector<json> out;
+  for(const auto &h:report.at("judgmentHits")){
+    auto ci=contacts.find(h.at("contact"));if(ci==contacts.end())continue;
+    const auto &o=*objects.at(h.at("source"));const auto &c=*ci->second;
+    auto [stability,time]=best_hit_touch_area_stability(s,o,*ticks.at(h.at("judgment")),c,h.at("timeMs"),radius);
+    if(stability<threshold){auto w=h;w["witnessTimeMs"]=time;w["point"]=interpolate(c,time);w["target"]=s.target(o,time);w["stability"]=stability;out.push_back(std::move(w));}
+  }
+  return out;
 }
 bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness){
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");

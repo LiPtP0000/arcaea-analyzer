@@ -492,3 +492,188 @@ def test_legacy_checkpoint_recovers_plan_telemetry(tmp_path):
     row = runner.load_checkpoint(tmp_path)['a']
     assert row['certCount'] == row['necessaryCertCount'] == row['appliedCertCount'] == 1
     assert row['issues'] == 0 and row['softwareAccepted']
+
+
+def test_task_replan_split_checks_exterior_geometry_and_transfers():
+    import copy
+    def contact(cid, finger, lo, hi, x):
+        return dict(id=cid, finger=finger, startMs=lo, endMs=hi,
+                    sources=[], pressSource=None,
+                    path=[dict(timeMs=lo, point=[x,0]), dict(timeMs=hi, point=[x,0])])
+    before = dict(contacts=[contact('donor','L.index',0,100,0),
+                            contact('outside','R.index',150,200,1)])
+    after = copy.deepcopy(before)
+    after['contacts'].append(contact('split','R.index',40,48,0))
+    move = dict(kind='eco-task-replan',contacts=['donor','split'],windowMs=[20,80])
+    audit = runner.refinement_shape_audit(before,after,[move])
+    assert not audit['normalGeometryChanged']
+    assert not audit['outsideSpeedIncreased']
+    assert runner.refinement_shape_audit(before,after,[])['normalGeometryChanged']
+    escaped = copy.deepcopy(after)
+    escaped['contacts'][1]['path'][0]['point'][0] = .9
+    assert runner.refinement_shape_audit(before,escaped,[move])['normalGeometryChanged']
+    escaped = copy.deepcopy(after)
+    escaped['contacts'][0]['path'][0]['point'][0] = .1
+    assert runner.refinement_shape_audit(before,escaped,[move])['normalGeometryChanged']
+    assert runner.refinement_shape_audit(before,after,[dict(move,windowMs=[50,80])])['normalGeometryChanged']
+    auxiliary = copy.deepcopy(after)
+    auxiliary['contacts'][-1]['finger'] = 'R.thumb'
+    assert runner.refinement_shape_audit(before,auxiliary,[move])['normalGeometryChanged']
+
+
+def test_clock_relax_can_trim_release_without_moving_real_press():
+    import copy
+    c = dict(id='pressed',finger='L.index',startMs=0,endMs=100,
+             pressSource='tap',sources=['tap'],
+             path=[dict(timeMs=0,point=[0,0]),dict(timeMs=100,point=[0,0])])
+    before=dict(contacts=[c]);after=copy.deepcopy(before)
+    after['contacts'][0]['endMs']=80
+    after['contacts'][0]['path'][-1]['timeMs']=80
+    move=dict(kind='eco-clock-relax',contacts=['pressed'],windowMs=[60,120])
+    assert not runner.refinement_shape_audit(before,after,[move])['normalGeometryChanged']
+    after['contacts'][0]['startMs']=1
+    after['contacts'][0]['path'][0]['timeMs']=1
+    assert runner.refinement_shape_audit(before,after,[dict(move,windowMs=[0,120])])['normalGeometryChanged']
+
+
+def test_progressing_short_repair_retains_configured_followup(tmp_path, monkeypatch):
+    calls=[]
+    def progressing(command,aff,**kwargs):
+        if command=='repair':calls.append(kwargs['plan']['repairOptions']['maximumSeconds'])
+        value=fake_native(command,aff,**kwargs)
+        if command=='judgment':return value
+        count=max(0,2-len(calls))
+        value['report'].update(status='unresolved' if count else 'valid',coverage=1,
+            issues=[dict(rule='E001',sources=[str(i)]) for i in range(count)],
+            judgmentHits=[],timelineAudit=dict(ambiguities=[]))
+        review=value['executionQualityMeasurements']['motionReview']
+        review.update(peakSpeedThreshold=10,route=dict(peakSpeed=0,motionDemand=0,untimedDisplacements=0))
+        return value
+    monkeypatch.setattr(runner,'native',progressing)
+    monkeypatch.setattr(runner,'rule_definitions',lambda:{})
+    row=runner.process_chart(dict(id='progress:future',path='progress:future.aff'),tmp_path)
+    assert 'error' not in row,row
+    assert calls==[6,12]
+    assert row['redLineClear']
+
+
+@pytest.mark.parametrize('eco',[False,True])
+def test_refinement_topology_cost_allowance_requires_authorized_eco(tmp_path, monkeypatch, eco):
+    import copy
+    def contact(cid, finger, lo, hi):
+        return dict(id=cid,finger=finger,startMs=lo,endMs=hi,pressSource=None,sources=[],
+                    path=[dict(timeMs=lo,point=[0,0]),dict(timeMs=hi,point=[0,0])])
+    def cost_native(command,aff,**kwargs):
+        value=fake_native(command,aff,**kwargs)
+        if command=='judgment':return value
+        contacts=copy.deepcopy(kwargs.get('plan',{}).get('contacts',[contact('donor','L.index',0,100)]))
+        polished=command=='refine' or any(c.get('method')=='polished' for c in contacts)
+        if command=='refine':
+            contacts[0]['method']='polished'
+            if eco:
+                added=contact('press','R.index',40,48);added['pressSource']='sky'
+                contacts.append(added)
+            value['trajectoryRefinement']=dict(status='refined',completed=True,searchCompleted=True,
+                ecoRoundsTriggered=1 if eco else 0,
+                appliedEcoMoves=[dict(kind='eco-task-replan',contacts=['donor','press'],windowMs=[0,100])] if eco else [])
+        value['contacts']=contacts
+        value['measurements']=dict(cost=dict(total=11 if polished else 10),tail2s=11 if polished else 10,
+            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
+        value['executionQualityMeasurements']['motionReview'].update(yellowRegionCount=0 if polished else 1,
+            yellowRegions=[dict(finger='L.index',startMs=0,endMs=100,contacts=['donor'])],
+            yellowLineClear=polished,route=dict(peakSpeed=5 if polished else 20,motionDemand=8 if polished else 10,untimedDisplacements=0))
+        return value
+    monkeypatch.setattr(runner,'native',cost_native)
+    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':{'cost':{'nearTieFraction':.001}}})
+    row=runner.process_chart(dict(id='cost:future',path='cost:future.aff'),tmp_path,refine_rounds=1)
+    assert 'error' not in row,row
+    assert row['softwareAccepted'] is eco
+
+
+def test_clock_relax_early_nonpress_entry_requires_free_bounded_calendar():
+    import copy
+    def episode(cid, lo, hi):
+        return dict(id=cid, finger='L.index', startMs=lo, endMs=hi,
+                    pressSource=None, sources=[],
+                    path=[dict(timeMs=lo, point=[0, 0]), dict(timeMs=hi, point=[0, 0])])
+    before = dict(contacts=[episode('previous', 0, 10), episode('arc', 40, 80)])
+    after = copy.deepcopy(before)
+    after['contacts'][1]['startMs'] = 20
+    after['contacts'][1]['path'][0]['timeMs'] = 20
+    move = dict(kind='eco-clock-relax', contacts=['arc'], windowMs=[15, 90])
+    audit = runner.refinement_shape_audit(before, after, [move])
+    assert not audit['normalGeometryChanged']
+    assert not audit['outsideSpeedIncreased']
+    assert runner.refinement_shape_audit(before, after, [dict(move, windowMs=[30, 90])])['normalGeometryChanged']
+    assert runner.refinement_shape_audit(before, after, [dict(move, kind='eco-hand-swap')])['normalGeometryChanged']
+    pressed = copy.deepcopy(before)
+    pressed['contacts'][1]['pressSource'] = 'tap'
+    assert runner.refinement_shape_audit(pressed, after, [move])['normalGeometryChanged']
+    overlap = copy.deepcopy(after)
+    overlap['contacts'][0]['endMs'] = 25
+    overlap['contacts'][0]['path'][-1]['timeMs'] = 25
+    assert runner.refinement_shape_audit(before, overlap, [move])['normalGeometryChanged']
+
+
+@pytest.mark.parametrize('progress', [True, False])
+def test_watchdog_round_continues_only_after_applied_region_progress(tmp_path, monkeypatch, progress):
+    import copy
+    calls = []
+    def progressing(command, aff, **kwargs):
+        value = fake_native(command, aff, **kwargs)
+        if command == 'judgment':
+            return value
+        contacts = copy.deepcopy(kwargs.get('plan', {}).get('contacts', [dict(
+            id='arc', finger='L.index', startMs=0, endMs=100, pressSource=None, sources=[],
+            path=[dict(timeMs=0, point=[0, 0]), dict(timeMs=100, point=[0, 0])])]))
+        if command == 'refine':
+            calls.append(command)
+            contacts[0]['round'] = len(calls)
+            value['trajectoryRefinement'] = dict(status='watchdog-interrupted' if len(calls) == 1 else 'refined',
+                completed=len(calls) > 1, searchCompleted=len(calls) > 1, appliedEcoMoves=[])
+        round_number = contacts[0].get('round', 0)
+        regions = max(0, 2-round_number) if progress else 2
+        value['contacts'] = contacts
+        value['measurements'] = dict(cost=dict(total=1), tail2s=1,
+            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
+        value['executionQualityMeasurements']['motionReview'].update(
+            yellowRegionCount=regions, yellowLineClear=regions == 0,
+            yellowRegions=[dict(finger='L.index',startMs=0,endMs=100,contacts=['arc'])],
+            route=dict(peakSpeed=20-regions if not progress else 20-round_number,
+                       motionDemand=10-round_number, untimedDisplacements=0))
+        return value
+    monkeypatch.setattr(runner, 'native', progressing)
+    monkeypatch.setattr(runner, 'rule_definitions', lambda: {'execution.json': {'cost': {'nearTieFraction': .001}}})
+    row = runner.process_chart(dict(id='rounds:future',path='rounds:future.aff'),tmp_path)
+    assert 'error' not in row, row
+    assert len(calls) == (2 if progress else 1)
+    assert row['softwareAccepted'] is progress
+
+
+def test_ta_polish_authorizes_only_hit_support_and_absolute_speed():
+    import copy
+    before = dict(contacts=[dict(id='arc',finger='L.index',startMs=0,endMs=200,
+        pressSource=None,sources=[],path=[dict(timeMs=t,point=[0,0]) for t in (0,60,100,140,200)])],
+        report=dict(judgmentHits=[dict(contact='arc',timeMs=100)]))
+    after = copy.deepcopy(before)
+    after['contacts'][0]['path'][2]['point'][0] = .001
+    after['executionQualityMeasurements'] = dict(motionReview=dict(yellowLineClear=True,
+        peakSpeedThreshold=10,route=dict(peakSpeed=.025,motionDemand=.001)))
+    window = dict(contact='arc',finger='L.index',startMs=60,endMs=140,hitTimeMs=100)
+    assert not runner.refinement_shape_audit(before,after,[],[window])['normalGeometryChanged']
+    assert runner.refinement_shape_audit(before,after,[])['normalGeometryChanged']
+    assert runner.refinement_shape_audit(before,after,[],[dict(window,startMs=0)])['normalGeometryChanged']
+    after['executionQualityMeasurements']['motionReview']['route']['peakSpeed'] = 11
+    assert runner.refinement_shape_audit(before,after,[],[window])['normalGeometryChanged']
+
+
+def test_recorded_ta_floor_is_required_for_software_acceptance():
+    plan = dict(
+        report=dict(status='valid',coverage=1,sourceIssues=[],issues=[],timelineAudit={}),
+        fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
+        search=dict(generationCompleted=True),trajectoryRefinement=dict(completed=True,status='refined'),
+        executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,
+            route=dict(untimedDisplacements=0)),touchAreaStability=dict(minimumStability=.9949,belowThresholdCount=1)))
+    assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
+    plan['executionQualityMeasurements']['touchAreaStability'].update(minimumStability=.995,belowThresholdCount=0)
+    assert runner.summarize('synthetic:future',plan,0)['softwareAccepted']

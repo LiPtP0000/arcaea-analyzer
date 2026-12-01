@@ -74,6 +74,7 @@ json coherent_local_perturb(json plan,const json &windows,PhysicalOffset offset)
 double disk_box_area_ratio(judgment::Point center,double radius,judgment::Point low,judgment::Point high);
 double touch_area_stability(const judgment::Source &,const judgment::Object &,judgment::Point,double time,double radius_fraction);
 json measure_touch_area_stability(const judgment::Source &,const json &plan,const json &report);
+std::vector<json> failing_touch_area_witnesses(const judgment::Source &,const json &plan,const json &report);
 // Edited contacts must meet the configured floor at actual hits and moving
 // Arc phase samples. Existing unedited judgments may never lose stability.
 bool refinement_touch_area_admitted(const judgment::Source &,const json &before,const json &old_report,const json &candidate,const json &report,json *witness=nullptr);

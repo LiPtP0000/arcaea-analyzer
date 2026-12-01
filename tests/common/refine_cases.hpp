@@ -92,6 +92,16 @@ static void trajectory_refinement_regressions(){
   require(!schedule::refinement_touch_area_admitted(*chart.judgments,stable_plan,stable_report,edge_plan,edge_report),"Refinement rejects edited hits below the strict TA floor");
   auto area=schedule::measure_touch_area_stability(*chart.judgments,edge_plan,edge_report);
   require(area["belowThresholdCount"].get<int>()>0&&area["minimumStability"].get<double>()<.995&&!area["worstWitness"].is_null(),"TA ledger records the exact actual-hit worst witness");
+  for(bool mirrored_case:{false,true}){
+    auto initial=mirrored_case?reflected(edge_plan):edge_plan;
+    const auto &prepared=mirrored_case?mirror:chart;
+    auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    auto report=schedule::check(*prepared.judgments,polished);
+    auto ta=schedule::measure_touch_area_stability(*prepared.judgments,polished,report);
+    require(report["status"]=="valid"&&schedule::review_route_motion(polished)["yellowLineClear"]==true,"TA polish keeps the complete red and yellow gates clear");
+    require(ta["minimumStability"].get<double>()>=.995&&ta["belowThresholdCount"]==0,"A yellow-clear edge grazer is polished above the strict TA floor in both frames");
+    require(!polished["trajectoryRefinement"]["taPolishWindows"].empty(),"TA-only geometry edits expose bounded hit supports to the runner audit");
+  }
   auto approach=plan(contact("approach","L.index",{{100,{.2+1.9/8.5,y}},{120,{.2,y}},{1000,{.2,y}}}));
   auto approach_report=schedule::check(*chart.judgments,approach);
   require(approach_report["judgmentHits"].front()["timeMs"]==100,"Approaching bridge records first outer-edge entry, before reaching center");
@@ -139,6 +149,10 @@ static void trajectory_refinement_regressions(){
   auto together=schedule::refine_trajectory(*chart.judgments,two,{{"strength","small"}});
   require(together["trajectoryRefinement"]["completed"].template get<bool>()&&schedule::review_route_motion(together)["yellowLineClear"].template get<bool>(),"One bounded composition clears independent Source-window hotspots");
   bool composed=false;for(const auto &w:together["trajectoryRefinement"]["audit"])if(w["status"]=="accepted"&&w.value("targetRegions",json::array()).size()>1)composed=true;
+  for(const auto &entry:together["trajectoryRefinement"]["candidateConstruction"]){
+    const auto family=entry.value("family",std::string());
+    require(family.find("safe-box")==std::string::npos&&family.find("zigzag-clock-relaxation")==std::string::npos,"A successful nominal composition never activates fallback operators");
+  }
   require(composed&&together["trajectoryRefinement"]["replayChecks"].template get<int>()<=32,"Independent regions share one complete proof inside the existing small budget");
   for(double t:{0.,400.,800.,1000.}){bool exact=false;for(const auto &k:together["contacts"][0]["path"])if(k["timeMs"]==t&&k["point"]==Point{raw_x,y})exact=true;require(exact,"Non-grid normal coordinates outside exemptions remain exactly original");}
   auto two_mirror=schedule::refine_trajectory(*mirror.judgments,reflected(two),{{"strength","small"}});
@@ -146,12 +160,12 @@ static void trajectory_refinement_regressions(){
   auto bounded=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);arc(0,400,1.8,1.8,s,1,1,0,none,false);"),false);
   auto narrow=plan(contact("narrow-clock","L.index",{{0,{-.25,0}},{8,{-.25,0}},{12,{1.8,y}},{400,{1.8,y}}}));narrow["contacts"][0]["pressSource"]=bounded.judgments->objects[0].id;
   require(schedule::check(*bounded.judgments,narrow)["status"]=="valid","Clock-box obstruction fixture is red-legal before physical screening");
-  auto blocked=schedule::refine_trajectory(*bounded.judgments,narrow,{{"strength","small"}});bool bounded_rejection=false;
+  auto blocked=schedule::refine_trajectory(*bounded.judgments,narrow,{{"strength","small"},{"ecoRoundsUsed",8}});bool bounded_rejection=false;
   for(const auto &c:blocked["trajectoryRefinement"]["candidateConstruction"])if(c.value("reason","")=="unreachable-selected-clock-boxes"){
     bounded_rejection=true;require(c["minimumRequiredPeakSpeed"].get<double>()>c["peakSpeedLimit"].get<double>(),"Pruning carries a strict necessary speed lower-bound witness");
     require(c.contains("infeasibilityScope"),"A fixed-clock rejection never claims whole-chart infeasibility");
   }
-  require(bounded_rejection&&blocked["contacts"]==narrow["contacts"]&&!blocked["trajectoryRefinement"]["completed"].get<bool>(),"Unreachable chosen clocks are pruned without changing the legal checkpoint or claiming completion");
+  require(bounded_rejection&&blocked["contacts"]==narrow["contacts"]&&!blocked["trajectoryRefinement"]["completed"].get<bool>(),"With the ECO budget exhausted, unreachable chosen clocks preserve the legal checkpoint without claiming completion");
   auto swap_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(20,4);");
   auto swap_chart=execution::prepare(swap_source,false),swap_mirror=execution::prepare(reflect(swap_source),false);
   auto swap_plan=plan(contact("first","L.index",{{0,{-.25,0}},{8,{-.25,0}}}));
@@ -160,9 +174,9 @@ static void trajectory_refinement_regressions(){
   require(schedule::check(*swap_chart.judgments,swap_plan)["status"]=="valid","ECO jump fixture is red clean before rerouting");
   auto swapped=schedule::refine_trajectory(*swap_chart.judgments,swap_plan,{{"strength","deep"}});
   require(swapped["trajectoryRefinement"]["ecoRoundsTriggered"]==1&&swapped["trajectoryRefinement"]["yellowLineClear"]==true&&!swapped["trajectoryRefinement"]["appliedEcoMoves"].empty(),"An all-clock unreachable jump triggers one bounded ECO and clears yellow");
-  require(swapped["trajectoryRefinement"]["appliedEcoMoves"][0]["kind"]=="eco-hand-swap"&&schedule::check(*swap_chart.judgments,swapped)["status"]=="valid","ECO hand swap retains independent nominal legality");
-  auto capped_swap=schedule::refine_trajectory(*swap_chart.judgments,swap_plan,{{"strength","deep"},{"ecoRoundsUsed",2}});
-  require(capped_swap["contacts"]==swap_plan["contacts"]&&capped_swap["trajectoryRefinement"]["ecoRoundsTriggered"]==2&&capped_swap["trajectoryRefinement"]["appliedEcoMoves"].empty(),"The per-chart ECO cap survives repeated outer refinement calls");
+  require((swapped["trajectoryRefinement"]["appliedEcoMoves"][0]["kind"]=="eco-hand-swap"||swapped["trajectoryRefinement"]["appliedEcoMoves"][0]["kind"]=="eco-task-replan")&&schedule::check(*swap_chart.judgments,swapped)["status"]=="valid","ECO hand swap retains independent nominal legality");
+  auto capped_swap=schedule::refine_trajectory(*swap_chart.judgments,swap_plan,{{"strength","deep"},{"ecoRoundsUsed",8}});
+  require(capped_swap["contacts"]==swap_plan["contacts"]&&capped_swap["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&capped_swap["trajectoryRefinement"]["appliedEcoMoves"].empty(),"The per-chart ECO cap survives repeated outer refinement calls");
   auto swap_reflected=schedule::refine_trajectory(*swap_mirror.judgments,reflected(swap_plan),{{"strength","deep"}});
   require(reflected(swapped)["contacts"]==swap_reflected["contacts"]&&schedule::check(*swap_mirror.judgments,swap_reflected)["status"]=="valid","ECO canonical candidates and complete commits have exact mirror symmetry");
   auto calendar=schedule::source_window_calendar(*bounded.judgments,narrow["contacts"][0],{1});
@@ -196,5 +210,72 @@ static void trajectory_refinement_regressions(){
   auto mirror_stress=schedule::coherent_local_perturb(reflected(local_after),schedule::changed_motion_windows(reflected(local_before),reflected(local_after)),{-.01,0,20});
   auto expected=reflected(stressed);require(expected["contacts"][0]["path"].size()==mirror_stress["contacts"][0]["path"].size(),"Mirrored local probes retain identical physical topology");
   for(std::size_t i=0;i<trajectory.size();++i){const auto &a=expected["contacts"][0]["path"][i],&b=mirror_stress["contacts"][0]["path"][i];require(a["timeMs"]==b["timeMs"]&&std::abs(a["point"][0].get<double>()-b["point"][0].get<double>())<1e-12,"Local coherent probes have mirrored clocks and reflected physical coordinates");}
+
+  // Short boundary episodes fail the same coherent phase in independent
+  // regions. One composition must retain every failing contact witness.
+  auto boundary_source=parse_aff("AudioOffset:0\n-\ntiming(0,216,4);arc(100,146,0,1,s,1,1,0,none,false);arc(900,946,0,1,s,1,1,0,none,false);arc(1800,2800,.2,.2,s,1,1,0,none,false);");
+  auto boundary_plan=plan(contact("short-a","L.index",{{123,{.5,y}},{125,{1,y}},{180,{1,y}}}));
+  boundary_plan["contacts"].push_back(contact("short-b","L.index",{{923,{.5,y}},{925,{1,y}},{980,{1,y}}}));
+  boundary_plan["contacts"].push_back(contact("smooth-control","L.index",{{1800,{.2,y}},{2200,{.2,y}},{2210,{1.2,y}},{2220,{.2,y}},{2800,{.2,y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(boundary_source):boundary_source,false);
+    auto initial=mirrored_case?reflected(boundary_plan):boundary_plan;
+    require(schedule::check(*prepared.judgments,initial)["status"]=="valid","Independent short boundary episodes start red legal");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    require(schedule::check(*prepared.judgments,result)["status"]=="valid","Boundary phase pruning preserves the complete red checkpoint");
+
+    for(const auto &entry:result["trajectoryRefinement"]["audit"]){
+
+      if(!entry.contains("failedProbe"))continue;
+      const auto &probe=entry["failedProbe"];
+      if(probe.value("issues",json::array()).size()<2||!probe.contains("sourceWitness"))continue;
+      require(probe["sourceWitness"].is_array()&&probe["sourceWitness"].size()>=2,"A multi-issue composition extracts all boundary witnesses together");
+
+    }
+    require(result["trajectoryRefinement"]["appliedTransactions"].get<int>()>0,"Boundary clock safety still permits the independent smooth region to commit");
+    // A stronger clock corridor can prevent the old failure during construction.
+    // If replay exposes it, the exclusion must survive unrelated commits.
+    std::set<std::size_t> excluded;
+    for(const auto &entry:result["trajectoryRefinement"]["audit"]){
+      if(entry.value("family",std::string{})=="composition"){
+        for(const auto &target:entry.at("targetRegions"))require(!excluded.count(target.get<std::size_t>()),"Failed composition regions stay excluded across local commits");
+        json failures=entry.value("nominalFailureWitness",json::array());
+        if(entry.contains("failedProbe"))failures=entry["failedProbe"].value("sourceWitness",json::array());
+        if(!failures.is_array())failures=json::array({failures});
+        for(const auto &failure:failures)if(failure.contains("contact")&&failure.contains("sampleTimeMs"))
+          for(const auto &target:entry.at("targetRegions")){
+            const auto &region=result["trajectoryRefinement"]["constructionScope"].at(target.get<std::size_t>()-1);
+            const double t=failure.at("sampleTimeMs");
+            if(t>=region["startMs"].get<double>()-20&&t<=region["endMs"].get<double>()+20)
+              for(const auto &id:region["contacts"])if(id==failure["contact"])excluded.insert(target.get<std::size_t>());
+          }
+      }
+      if(entry.value("status",std::string{})=="accepted"&&entry.value("family",std::string{}).find("eco-")==0)excluded.clear();
+    }
+  }
+  // Two simultaneous moving colors share the clock solver, including the
+  // boundary return. Both physical orientations retain full native legality.
+  auto dual_source=parse_aff("AudioOffset:0\n-\ntiming(0,600,4);arc(0,40,.1,.6,s,0,0,0,none,false);arc(40,80,.6,.1,s,0,0,0,none,false);arc(0,40,.9,.4,s,1,1,1,none,false);arc(40,80,.4,.9,s,1,1,1,none,false);");
+  auto dual_plan=plan(contact("dual-left","L.index",{{0,{.1,1./8.5}},{40,{.6,1./8.5}},{80,{.1,1./8.5}}}));
+  dual_plan["contacts"].push_back(contact("dual-right","R.index",{{0,{.9,y}},{40,{.4,y}},{80,{.9,y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(dual_source):dual_source,false);
+    auto initial=mirrored_case?reflected(dual_plan):dual_plan;
+    require(schedule::check(*prepared.judgments,initial)["status"]=="valid","Dual zigzag fixture starts red legal");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    require(schedule::check(*prepared.judgments,result)["status"]=="valid","Dual clock relaxation never commits opposite-color or boundary failures");
+    require(result["trajectoryRefinement"]["yellowLineClear"]==true,"Simultaneous dual-hand zigzag clocks clear yellow in both frames");
+  }
+  auto transit_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,500,.2,.2,s,1,1,0,none,false);arc(0,500,.9,.9,s,1,1,1,none,false);");
+  auto transit_plan=plan(contact("idle-entry","L.index",{{0,{1.4,y}},{80,{.2,y}},{500,{.2,y}}}));
+  transit_plan["contacts"].push_back(contact("opposite-controller","R.index",{{0,{.9,y}},{500,{.9,y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(transit_source):transit_source,false);
+    auto initial=mirrored_case?reflected(transit_plan):transit_plan;
+    require(schedule::check(*prepared.judgments,initial)["status"]=="valid","Hitless entry has an independently controlled opposite color");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    require(schedule::check(*prepared.judgments,result)["status"]=="valid","Hitless transit refinement preserves opposite-color legality");
+    require(result["trajectoryRefinement"]["appliedTransactions"].get<int>()>0,"Hitless transit fixture exercises a committed refinement");
+  }
 
 }

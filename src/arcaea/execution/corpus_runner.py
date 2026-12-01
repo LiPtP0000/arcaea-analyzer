@@ -14,7 +14,7 @@ import resource
 import signal
 from arcaea.common.paths import ROOT
 from arcaea.common.runtime import atomic_json, guard_resources
-from arcaea.execution.representative_survey import normal_motion_audit
+from arcaea.execution.representative_survey import normal_motion_audit, point_at
 from arcaea.execution.event_identity import event_rows, rule_events
 from arcaea.app.pipeline import native as _native, configuration, rule_definitions
 
@@ -70,10 +70,107 @@ def atomic_gzip(target, value):
         temporary.unlink(missing_ok=True)
 
 
-def refinement_shape_audit(before, after, moves):
+def refinement_shape_audit(before, after, moves, ta_windows=()):
     """Authorize only actual bounded ECO changes; retain independent outside review."""
+    if ta_windows:
+        import copy
+        reference = copy.deepcopy(before)
+        regions = reference.setdefault('executionQualityMeasurements', {}).setdefault('motionReview', {}).setdefault('yellowRegions', [])
+        old = {c['id']: c for c in before['contacts']}
+        hits = before.get('report', {}).get('judgmentHits', [])
+        for w in ta_windows:
+            c = old.get(w.get('contact'))
+            lo, hi, hit = w.get('startMs'), w.get('endMs'), w.get('hitTimeMs')
+            if (c is None or c['finger'] != w.get('finger') or
+                    any(not isinstance(t, (int, float)) or not math.isfinite(t) for t in (lo, hi, hit)) or
+                    not c['startMs'] <= lo <= hit <= hi <= c['endMs'] or
+                    lo < hit - 40 or hi > hit + 40 or
+                    not any(h.get('contact') == c['id'] and abs(h['timeMs'] - hit) <= 40 for h in hits)):
+                return dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
+            regions.append(dict(finger=c['finger'], startMs=lo, endMs=hi))
+        review = after.get('executionQualityMeasurements', {}).get('motionReview', {})
+        if not review.get('yellowLineClear') or review.get('route', {}).get('peakSpeed', math.inf) > review.get('peakSpeedThreshold', 0) + 1e-7:
+            return dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
+        return refinement_shape_audit(reference, after, moves)
     if not moves:
         return normal_motion_audit(before, after)
+    if any(m.get('kind') == 'eco-task-replan' for m in moves):
+        bad = dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
+        windows = []
+        for move in moves:
+            if move.get('kind') not in ('eco-task-replan', 'eco-hand-swap', 'eco-clock-relax'):
+                return bad
+            lo, hi = move['windowMs']
+            if not math.isfinite(lo) or not math.isfinite(hi) or hi < lo:
+                return bad
+            windows.append((lo, hi))
+        before_yellow = list(before.get('executionQualityMeasurements', {}).get('motionReview', {}).get('yellowRegions', []))
+        def inside_eco(t):
+            return any(lo - 1e-7 <= t <= hi + 1e-7 for lo, hi in windows)
+        def inside_any_path_window(finger, t):
+            if inside_eco(t):
+                return True
+            return any(r.get('finger') == finger and r['startMs'] - 1e-7 <= t <= r['endMs'] + 1e-7 for r in before_yellow)
+        old = {c['id']: c for c in before['contacts']}
+        new = {c['id']: c for c in after['contacts']}
+        changed = []
+        for cid in old.keys() | new.keys():
+            a, b = old.get(cid), new.get(cid)
+            if a == b:
+                continue
+            if a is None or b is None:
+                c = a or b
+                if c['finger'] not in ('L.index', 'R.index'):
+                    return bad
+                if not any(lo - 1e-7 <= c['startMs'] <= c['endMs'] <= hi + 1e-7 for lo, hi in windows):
+                    return bad
+                changed.append(c)
+                continue
+            topo_changed = False
+            for key in ('finger', 'startMs', 'endMs', 'pressSource', 'sources'):
+                if a.get(key) != b.get(key):
+                    topo_changed = True
+                    if a['finger'] not in ('L.index', 'R.index') or b['finger'] not in ('L.index', 'R.index'):
+                        return bad
+                    if key == 'sources':
+                        if not any(a['startMs'] <= hi and a['endMs'] >= lo for lo, hi in windows):
+                            return bad
+                        continue
+                    if key == 'pressSource' and inside_eco(a['startMs']) and inside_eco(b['startMs']):
+                        continue
+                    if key == 'finger' and all(inside_eco(c[t]) for c in (a,b) for t in ('startMs','endMs')):
+                        continue
+                    if key in ('startMs','endMs') and inside_eco(a[key]) and inside_eco(b[key]):
+                        continue
+                    return bad
+            if topo_changed:
+                changed.extend((a, b))
+            for t in {k['timeMs'] for c in (a,b) for k in c['path']}:
+                if not inside_any_path_window(a['finger'], t) and math.dist(point_at(a,t), point_at(b,t)) > 1e-7:
+                    return bad
+        # Only the free transfer immediately touching an edited endpoint is
+        # padded. Contact geometry above is checked against unpadded windows.
+        padded = list(windows)
+        for plan in (before, after):
+            for finger in ('L.index', 'R.index'):
+                cs = sorted((c for c in plan['contacts'] if c['finger']==finger), key=lambda c:c['startMs'])
+                for a,b in zip(cs,cs[1:]):
+                    if (a in changed and inside_eco(a['endMs'])) or (b in changed and inside_eco(b['startMs'])):
+                        padded.append((a['endMs'], b['startMs']))
+        regions = list(before.get('executionQualityMeasurements', {}).get('motionReview', {}).get('yellowRegions', []))
+        regions.extend(dict(finger=f,startMs=lo,endMs=hi) for lo,hi in padded for f in ('L.index','R.index'))
+        # Route-only records preserve the real knots and transfers while giving
+        # normal_motion_audit identical topology for its independent comparison.
+        fingers = sorted({c['finger'] for c in before['contacts']} & {c['finger'] for c in after['contacts']})
+        def route_plan(plan):
+            contacts = []
+            for finger in fingers:
+                path = [k for c in sorted(plan['contacts'],key=lambda c:c['startMs']) if c['finger']==finger for k in c['path']]
+                if not path:
+                    continue
+                contacts.append(dict(id=finger,finger=finger,startMs=0,endMs=0,path=path))
+            return dict(contacts=contacts,executionQualityMeasurements=dict(motionReview=dict(yellowRegions=regions)))
+        return normal_motion_audit(route_plan(before), route_plan(after))
     reference = dict(before)
     quality = dict(before.get('executionQualityMeasurements', {}))
     review = dict(quality.get('motionReview', {}))
@@ -102,16 +199,31 @@ def refinement_shape_audit(before, after, moves):
                 max(a['endMs'], b['endMs']) <= m['windowMs'][1] for m in episodes)
         for clock in ('startMs', 'endMs'):
             if a[clock] != b[clock]:
-                valid = valid and a.get('pressSource') is None and any(m['kind'] == 'eco-clock-relax' and
+                valid = valid and (clock == 'endMs' or a.get('pressSource') is None) and any(m['kind'] == 'eco-clock-relax' and
                     m['windowMs'][0] <= min(a[clock], b[clock]) <= max(a[clock], b[clock]) <= m['windowMs'][1]
                     for m in episodes)
-        valid = valid and b['startMs'] >= a['startMs'] and b['endMs'] <= a['endMs']
+        valid = valid and b['endMs'] <= a['endMs']
+        if b['startMs'] < a['startMs']:
+            valid = valid and a.get('pressSource') is None and any(
+                m['kind'] == 'eco-clock-relax' and
+                m['windowMs'][0] <= b['startMs'] < a['startMs'] <= a['endMs'] <= m['windowMs'][1]
+                for m in episodes)
+            valid = valid and not any(c['id'] != cid and c['finger'] == b['finger'] and
+                c['startMs'] < b['endMs'] and c['endMs'] > b['startMs']
+                for c in after['contacts'])
         if not valid:
             return dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
         authorized[cid] = b
     # Compare real before/after routes, with an explicit ECO window exemption.
     # Normal geometry auditing additionally understands authorized clock/finger
     # changes through its optional contact-specific authorization map.
+    for plan in (before, after):
+        for finger in ('L.index','R.index'):
+            cs=sorted((c for c in plan['contacts'] if c['finger']==finger),key=lambda c:c['startMs'])
+            for a,b in zip(cs,cs[1:]):
+                if any((a['id'] in m['contacts'] and m['windowMs'][0]<=a['endMs']<=m['windowMs'][1]) or
+                       (b['id'] in m['contacts'] and m['windowMs'][0]<=b['startMs']<=m['windowMs'][1]) for m in moves):
+                    regions.append(dict(finger=finger,startMs=a['endMs'],endMs=b['startMs']))
     review['yellowRegions'] = regions
     quality['motionReview'] = review
     reference['executionQualityMeasurements'] = quality
@@ -301,6 +413,11 @@ def is_clean(plan):
             p.get('accepted') is True and p.get('fingerScopeSupported') is True)
 
 
+def ta_clear(plan):
+    ta = plan.get('executionQualityMeasurements', {}).get('touchAreaStability', {})
+    return not ta or (ta.get('minimumStability', 0) >= .995 and ta.get('belowThresholdCount', 1) == 0)
+
+
 def motion_clear(plan):
     m=plan.get('executionQualityMeasurements',{}).get('motionReview',{})
     return m.get('yellowLineClear') is True and m.get('invalidRouteConditions',0)==0 and m.get('route',{}).get('untimedDisplacements')==0
@@ -380,7 +497,7 @@ def summarize(cid,plan,seconds):
         rules=dict(Counter(x['rule'] for x in r.get('issues',[]))),motionStatus=m.get('status','not-measured'),
         shortWideTransitions=m.get('shortWideTransitions'),microWideTransitions=m.get('microWideTransitions'),routeMotion=m.get('route'),refinementStatus=t.get('status'),
         refinementCompleted=t.get('completed',False),freshReplayCovered=is_clean(plan),
-        softwareAccepted=bool(complete and is_clean(plan) and refined and motion_clear(plan)),
+        softwareAccepted=bool(complete and is_clean(plan) and refined and motion_clear(plan) and ta_clear(plan)),
         humanFeasibilityCertified=False,seconds=round(seconds,3))
 
 
@@ -581,6 +698,7 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
         repair_audit=[]
         def failures(value):
             report=value['report'];return (len(report['issues'])+len(report['timelineAudit']['ambiguities']),-len(report['judgmentHits']))
+        requested_repair_seconds=repair_seconds
         for step in range(repair_rounds):
             if is_clean(checked):break
             if step == 0 and plan.get('multiFingerRepairBypass', {}).get('bypassed'):
@@ -589,9 +707,9 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
             if (step == 0 and not plan.get('repairBudgetExhausted', False)
                     and plan.get('generationCompleted', plan.get('search', {}).get('generationCompleted', True))
                     and checked['contacts'] == plan['contacts'] and native_seconds < maximum_seconds - 2):
-                repair_rounds = min(repair_rounds, 1)
-                repair_seconds = min(repair_seconds, 6)
+                repair_seconds = min(requested_repair_seconds, 6)
             if step >= repair_rounds:break
+            if step > 0:repair_seconds=requested_repair_seconds
             try:
                 proposal=native('repair',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],
                     repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
@@ -627,10 +745,11 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
         refinement_started=time.monotonic()
         refinement_audit=[];initial=checked['measurements'] if 'measurements' in checked else None
         shape_reference=checked
+        ta_windows=[]
         initial_route=checked.get('executionQualityMeasurements',{}).get('motionReview',{}).get('route',{})
         for step in range(refine_rounds):
             review=checked.get('executionQualityMeasurements',{}).get('motionReview',{})
-            if not is_clean(checked) or motion_clear(checked):break
+            if not is_clean(checked) or (motion_clear(checked) and ta_clear(checked)):break
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
@@ -643,20 +762,29 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
             before=review['route'];after=candidate['executionQualityMeasurements']['motionReview']['route']
             if any(v[k] is None for v in (before,after,initial_route) for k in ('peakSpeed','motionDemand')):
                 refinement_audit.append(dict(round=step+1,applied=False,reason='incomplete-motion-measurement'));break
-            improved=(after['peakSpeed'],after['motionDemand'])<(before['peakSpeed'],before['motionDemand'])
+            before_yreg=review['yellowRegionCount']
+            after_yreg=candidate['executionQualityMeasurements']['motionReview']['yellowRegionCount']
+            eco_moves=polished['trajectoryRefinement'].get('appliedEcoMoves',[])
+            ta_improved=(after_yreg == before_yreg == 0 and not ta_clear(checked) and ta_clear(candidate))
+            improved=ta_improved or after_yreg<before_yreg or (after_yreg<=before_yreg and
+                (after['peakSpeed'],after['motionDemand'])<(before['peakSpeed'],before['motionDemand']))
             band=rule_definitions()['execution.json']['cost']['nearTieFraction']
-            shape_audit=refinement_shape_audit(shape_reference,candidate,polished['trajectoryRefinement'].get('appliedEcoMoves',[]))
+            candidate_ta_windows=ta_windows+polished['trajectoryRefinement'].get('taPolishWindows',[])
+            shape_audit=refinement_shape_audit(shape_reference,candidate,polished['trajectoryRefinement'].get('appliedEcoMoves',[]),candidate_ta_windows)
             metrics=candidate['measurements'];physical=(initial is not None and is_clean(candidate) and
                 not shape_audit['normalGeometryChanged'] and not shape_audit['outsideSpeedIncreased'] and
                 shape_audit.get('outsideMotionAfter',0)<=shape_audit.get('outsideMotionBefore',0)+1e-7 and
-                metrics['cost']['total']<=initial['cost']['total']+1e-7 and
+                (bool(eco_moves) or (ta_improved and bool(candidate_ta_windows)) or (metrics['cost']['total']<=initial['cost']['total']+1e-7 and
                 metrics['tail2s']<=initial['tail2s']+band*max(1,initial['tail2s'])+1e-7 and
-                metrics['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']<=initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']+band*max(1,initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds'])+1e-7 and
-                after['peakSpeed']<=initial_route['peakSpeed']+1e-7 and after['motionDemand']<=initial_route['motionDemand']+1e-7)
+                metrics['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']<=initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']+band*max(1,initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds'])+1e-7)) and
+                after_yreg<=before_yreg and
+                ((ta_improved and after['peakSpeed'] <= candidate['executionQualityMeasurements']['motionReview']['peakSpeedThreshold']+1e-7) or
+                 (after['peakSpeed']<=initial_route['peakSpeed']+1e-7 and after['motionDemand']<=initial_route['motionDemand']+1e-7)))
             refinement_audit.append(dict(round=step+1,status=polished['trajectoryRefinement']['status'],before=before,after=after,shapeAudit=shape_audit,proof=polished['trajectoryRefinement'],applied=bool(improved and physical)))
             if not improved or not physical:break
-            checked=candidate;lineage['trajectoryRefinement']=polished['trajectoryRefinement']
-            if not polished['trajectoryRefinement'].get('searchCompleted',polished['trajectoryRefinement'].get('completed')):break
+            checked=candidate;ta_windows=candidate_ta_windows;lineage['trajectoryRefinement']=polished['trajectoryRefinement']
+            if (not polished['trajectoryRefinement'].get('searchCompleted',polished['trajectoryRefinement'].get('completed'))
+                    and after_yreg >= before_yreg):break
         stages.append(motion_snapshot('after-local-refinement',checked))
         lineage['generation']['stageSeconds']=dict(nativeSolve=native_seconds,nativeInternalRepair=plan.get('nativeStageSeconds',{}).get('repair'),jointPlanning=plan.get('nativeStageSeconds',{}).get('jointPlanning'),externalRepair=repair_elapsed,externalRefinement=time.monotonic()-refinement_started,nativePostDraft=plan.get('nativeInitialDraft',{}).get('nativePostDraftSeconds'))
         lineage['generation']['motionStages']=stages
