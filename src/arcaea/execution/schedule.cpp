@@ -895,7 +895,13 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     return source_keys[a]!=source_keys[b]?source_keys[a]<source_keys[b]:a<b;
   });
   std::size_t width=std::clamp(settings.value("beamWidth",judgment::definition("execution").at("search").at("beamWidth").get<int>()),1,judgment::definition("execution").at("search").at("maximumBeamWidth").get<int>());
-  if(mode==1)width=std::min<std::size_t>(width,necessity.necessary_extra_sources.empty()?10:12);
+  if(mode==1){
+    std::size_t cap=order.size()>600?4:6;
+    // Sparse certified families retain the wider ownership portfolio: their
+    // few extra branches already fit a complete chronological traversal.
+    if(necessity.certificates.size()<=24)cap=necessity.necessary_extra_sources.empty()?10:12;
+    width=std::min(width,cap);
+  }
   if(mode==2)width=std::min<std::size_t>(width,4);
   // Build input-box alternatives once per Source/finger, outside the beam.
   // The same projection/grid is used by the independently replayed entry
@@ -926,7 +932,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     }
   }
   const auto prefix_rules=judgment::definition("execution").at("search").at("prefixReplay");
-  const int prefix_limit=std::clamp(settings.value("prefixCheckpoints",prefix_rules.at("checkpoints").get<int>()),0,prefix_rules.at("maximumCheckpoints").get<int>());
+  const int prefix_limit=mode==1?0:std::clamp(settings.value("prefixCheckpoints",prefix_rules.at("checkpoints").get<int>()),0,prefix_rules.at("maximumCheckpoints").get<int>());
   const std::size_t prefix_stride=std::max(prefix_rules.at("minimumObjects").get<std::size_t>(),
     (order.size()+std::max(1,prefix_limit)-1)/std::max(1,prefix_limit));
   double prefix_seconds=0;
@@ -964,6 +970,29 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       if(state.actual_state_key)key+=*state.actual_state_key;
     }
     return key;
+  };
+  // Apply the same source, quota and span contract to fresh downs and every
+  // carry/continuation, including continuous contacts with no new down.
+  auto scoped_contact=[&](const State &state,const Contact &c){
+    if(mode!=1)return true;
+    if(c.owner<2)return true;
+    std::size_t quota=finger_count;
+    for(auto oi:c.objects){
+      if(!necessity.eligible_extra_sources.count(oi))return false;
+      if(c.owner!=6&&c.owner!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))return false;
+      auto it=necessity.extra_limit.find(oi);if(it==necessity.extra_limit.end())return false;
+      quota=std::min(quota,it->second);
+    }
+    std::vector<std::pair<double,int>> edges{{c.start,1},{c.end,-1}};
+    auto add=[&](const Contact &other){
+      if(other.owner<2||other.owner==c.owner)return;
+      double lo=std::max(c.start,other.start),hi=std::min(c.end,other.end);
+      if(hi>lo+eps){edges.push_back({lo,1});edges.push_back({hi,-1});}
+    };
+    for(const auto &active:state.active)if(active)add(*active);
+    for(auto trace=state.trace;trace&&trace->max_end>c.start;trace=trace->previous)add(trace->contact);
+    std::sort(edges.begin(),edges.end());int n=0;for(auto [t,delta]:edges){n+=delta;if(n>int(quota))return false;}
+    return true;
   };
   std::vector<std::array<double,2>> down_color_risk(s.objects.size());
   if(reserve_future)for(auto oi:order){const auto &o=s.objects[oi];if(!discrete(o))continue;
@@ -1065,9 +1094,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
             if(peer_shift){auto [g,shift]=*peer_shift;
               if(g==f||!candidate.active[g])continue;
               auto &peer=*candidate.active[g];peer.offset=shift;
-              if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||!down_safe(s,candidate,peer))continue;
+              if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||(!down_safe(s,candidate,peer)||!scoped_contact(candidate,peer)))continue;
             }
-            if(!down_safe(s,candidate,c)||c.press||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
+            if((!down_safe(s,candidate,c)||!scoped_contact(candidate,c))||c.press||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
             if(candidate.active[f]){
               if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
               append(s,work_cache,candidate,*candidate.active[f]);
@@ -1119,12 +1148,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       for(int fallback=0;fallback<2&&!possible;++fallback){
         auto coarse_valid=[&](const Contact &v){return valid(s,v);};
         auto coarse_down_safe=[&](State &v,Contact &c){
-          if(!down_safe(s,v,c))return false;
-          if(mode==1&&c.owner>=2)for(auto object:c.objects){
-            if(!necessity.eligible_extra_sources.count(object))return false;
-            if(c.owner!=6&&c.owner!=7&&necessity.thumb_only_extra_sources.count(object)&&!necessity.necessary_extra_sources.count(object))return false;
-          }
-          return true;
+          // down_safe can bind an incidental real down and append its Source.
+          // Check the final object set, including that down's extra quota.
+          return down_safe(s,v,c)&&scoped_contact(v,c);
         };
         for(int f:work_cache.fingers) {
         if(!arc_hand_allowed(o,owners[f]))continue;
@@ -1208,7 +1234,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
               if(continuation) {
                 auto joined=old;joined.end=std::max(old.end,c.end);joined.objects.push_back(oi);
                 joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=false;
-                if(coarse_valid(joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))) {
+                if(coarse_valid(joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))) {
                   candidate.active[f]=joined;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;
                   if(f<2)base_available=true;++searched;continue;
                 }
@@ -1220,7 +1246,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
             if(!discrete(o)&&old.press&&old.end<=a&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);joined.objects.push_back(oi);
               joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=false;
-              if(coarse_valid(joined)&&stable(s,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))){
+              if(coarse_valid(joined)&&stable(s,joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))){
                 auto carried=candidate;carried.active[f]=joined;rank(s,work_cache,carried);next.push_back(std::move(carried));
                 possible=true;if(f<2)base_available=true;++searched;
               }
@@ -1385,6 +1411,23 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     }
     if(binding_changed)report=check(s,plan);
     plan["search"]["bindings"]="actual-down-replay";
+    if(mode==1){
+      json removed=json::array();
+      // Certificate control endpoints are an actual-replay obligation. A search
+      // prefix or a changed down binding must never admit an uncovered episode.
+      for(;;){
+        plan["report"]=report;auto policy=finger_policy(s,plan,necessity);
+        if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>())break;
+        std::set<std::string> rejected;
+        for(const auto &episode:policy.at("extraEpisodes"))
+          if(episode.at("status")=="two-index-search-unresolved"||!policy.at("sameHandGeometryCompliant").get<bool>())rejected.insert(episode.at("contact"));
+        if(rejected.empty())break;
+        auto &cs=plan["contacts"];
+        cs.erase(std::remove_if(cs.begin(),cs.end(),[&](const json &c){if(!rejected.count(c.at("id")))return false;removed.push_back(c.at("id"));return true;}),cs.end());
+        report=check(s,plan);
+      }
+      plan["search"]["scopeSanitizer"]={{"removedContacts",removed},{"method","actual-certificate-control-coverage"}};
+    }
     auto measures=measure_demands(s,plan,false);double burden=measures.at("cost").at("total"),tail=measures.at("tail2s");
     plan["report"]=report;plan["measurements"]=std::move(measures);
     auto hand_events=actual_arc_hand_event_count(s,plan,report);
@@ -1441,6 +1484,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   const double repair_max_seconds=judgment::definition("execution").at("search").at("replayRepair").value("maximumSeconds",18.);
   double repair_until=std::min(clock_seconds()+(mode==2?2.:repair_max_seconds),settings.value("_repairDeadlineSeconds",std::numeric_limits<double>::infinity()));
   if(mode==0&&!necessity.necessary_extra_sources.empty())repair_until=std::min(repair_until,clock_seconds()+.5);
+  // Dense certified families need the remaining slice for packet completion,
+  // rather than replaying a large repair portfolio for each beam finalist.
+  if(mode==1&&necessity.certificates.size()>24)repair_until=std::min(repair_until,clock_seconds()+2.);
   int repair_attempts=0;
   if(mode==2)repair_limit=1;
   for(std::size_t i=0;i<repair_order.size()&&int(i)<repair_limit;++i){
@@ -1619,6 +1665,15 @@ json solve(const Source &s,const json &settings) {
   auto finish=[&](json plan){
     if(!native_draft.is_null()){plan["nativeInitialDraft"]=native_draft;plan["search"]["coarseDrcSignoff"]=native_draft.at("coarseDrcSignoff");}
     plan["nativeStageSeconds"]={{"repair",internal_repair_seconds},{"jointPlanning",planning_chart_seconds}};
+    if(!necessity.necessary_extra_sources.empty()&&!solve_expired(2.5)&&
+       !arc_hand_violations(s,plan,plan.at("report")).empty()){
+      // Compare complete mode winners before spending the remaining hand-DRC
+      // slice; an early narrow-beam repair must not decide the final E007 count.
+      RepairBudget hand_budget(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-2.));
+      auto candidate=repair_arc_hand_controls(s,plan);
+      auto policy=finger_policy(s,candidate,necessity);
+      if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>())plan=std::move(candidate);
+    }
     plan=apply_ergonomic_candidates(s,plan,necessity);
     plan=complete_certified(std::move(plan));
     auto ready=plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);
@@ -1736,7 +1791,11 @@ json solve(const Source &s,const json &settings) {
     attempts.push_back({{"selection",candidate->at("selection")},{"coverage",candidate->at("report").at("coverage")},
       {"constraintErrors",constraint_errors(candidate->at("report"))},{"fingerScopeSupported",scoped},
       {"fingerPolicy",candidate->at("fingerPolicy").at("status")}});
-    if(!scoped)continue;
+    if(!scoped||!candidate->at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>())continue;
+    if(has_necessary_extra){
+      auto count=[](const json &p,const char *rule){return std::count_if(p.at("report").at("issues").begin(),p.at("report").at("issues").end(),[&](const json &e){return e.at("rule")==rule;});};
+      if(count(*candidate,"E001")>count(base,"E001")||count(*candidate,"E007")>count(base,"E007"))continue;
+    }
     auto errors=constraint_errors(candidate->at("report")),best_errors=constraint_errors(chosen->at("report"));
     if(errors<best_errors||(errors==best_errors&&candidate->at("measurements").at("cost").at("total").get<double>()<chosen->at("measurements").at("cost").at("total").get<double>()))chosen=candidate;
   }
