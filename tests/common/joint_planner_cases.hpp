@@ -1,6 +1,7 @@
 #pragma once
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -248,6 +249,82 @@ static void joint_planner_regressions(){
       }
       require(schedule::repair_deadline==previous,"Parent budget restores the enclosing deadline");
       require(exhausted.at("report")==schedule::check(s,exhausted),"Expired repair returns an independently replayable report");
+    }
+  }
+  // Motion ECO operates on scoring duties, including a continuous Source that
+  // extends well beyond the local window. Run all fixtures in both Source frames.
+  for(int fixture=0;fixture<3;++fixture){
+    json original_contacts,original_stage;double original_peak=0;
+    for(bool mirrored:{false,true}){
+      const int duration=fixture==2?4000:1000;
+      std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(0,"+std::to_string(duration)+",.25,.25,s,1,1,0,none,false);arc(0,1,.9,.9,s,1,1,0,none,true)[arctap(0)];";
+      if(fixture==1)text+="hold(120,300,3);";
+      auto aff=parse_aff(text);
+      if(mirrored)for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();if(e["color"]==0||e["color"]==1)e["color"]=1-e["color"].get<int>();}else if(e["kind"]=="hold")e["lane"]=5-e["lane"].get<int>();}
+      auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+      const judgment::Object *arc=nullptr,*sky=nullptr,*hold=nullptr;
+      for(const auto &o:source.objects){if(o.kind=="arc"&&!o.auxiliary)arc=&o;if(o.kind=="sky")sky=&o;if(o.kind=="hold")hold=&o;}
+      require(arc&&sky,"Synthetic split contains Arc and Sky tasks");
+      auto sky_point=source.target(*sky,0),arc_point=source.target(*arc,0);
+      auto donor=contact("donor",mirrored?"R.index":"L.index",0,duration+4,sky_point,arc_point);
+      donor["pressSource"]=sky->id;donor["sources"]={sky->id,arc->id};
+      donor["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
+      if(fixture==0)donor["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",8.4},{"point",arc_point}},{{"timeMs",8.8},{"point",sky_point}},{{"timeMs",9.2},{"point",arc_point}},{{"timeMs",9.6},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
+      auto input=plan({donor});
+      if(hold){auto q=source.target(*hold,120);auto receiver=contact("hold",mirrored?"L.index":"R.index",120,304,q,q);receiver["sources"]={hold->id};input["contacts"].push_back(receiver);}
+      if(!hold){auto q=judgment::Point{mirrored?.2:.8,5.5/8.5};input["contacts"].push_back(contact("receiver",mirrored?"L.index":"R.index",120,304,q,q));}
+      auto report=schedule::check(source,input);
+      require(report.at("status")=="valid"&&report.at("judgmentHits").size()==source.ticks.size(),"Split fixture starts judgment clean");
+      const auto before=schedule::review_route_motion(input);json audit=json::array();
+      auto fixed=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{0,40,120},schedule::ReplanReason::Motion,audit);
+      if(!fixed)std::cerr<<"split fixture "<<fixture<<" mirrored "<<mirrored<<": "<<audit.dump()<<"\n";
+      require(bool(fixed),"Motion ECO splits shared Sky/Arc duty in either Source frame");
+      require(audit.back().at("nativeReplays").get<int>()<=2,"Motion ECO uses at most two native screenings");
+      if(fixture==0){
+        // A clearing in-box route retains priority over a topology change.
+        auto local=schedule::refine_trajectory(source,input,{{"strength","deep"}});
+        require(local.at("trajectoryRefinement").at("yellowLineClear").get<bool>()&&local.at("trajectoryRefinement").at("appliedEcoMoves").empty(),"Stage 3 keeps an in-box clearing route local");
+        auto stage_input=input;stage_input["contacts"][0]["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
+        auto &receiver=stage_input["contacts"][1];auto q=receiver.at("path")[0].at("point").get<judgment::Point>(),far=q;far[0]=mirrored?-.4:1.4;
+        receiver["path"]={{{"timeMs",120},{"point",q}},{{"timeMs",200},{"point",q}},{{"timeMs",200.4},{"point",far}},{{"timeMs",200.8},{"point",q}},{{"timeMs",201.2},{"point",far}},{{"timeMs",201.6},{"point",q}},{{"timeMs",202},{"point",far}},{{"timeMs",304},{"point",q}}};
+        require(schedule::check(source,stage_input).at("status")=="valid","Stage 3 split fixture starts red clean");
+        auto staged=schedule::refine_trajectory(source,stage_input,{{"strength","deep"}});
+        if(staged.at("trajectoryRefinement").at("appliedEcoMoves").empty())std::cerr<<staged.at("trajectoryRefinement").dump()<<"\n";
+        require(!staged.at("trajectoryRefinement").at("appliedEcoMoves").empty()&&staged.at("trajectoryRefinement").at("yellowLineClear").get<bool>(),"Stage 3 admits and smooths a real task split through its unified final gate");
+        require(schedule::check(source,staged).at("status")=="valid","Stage 3 task split has a fresh legal replay");
+        auto again=schedule::refine_trajectory(source,stage_input,{{"strength","deep"}});require(again.at("contacts")==staged.at("contacts"),"Stage 3 task reconstruction is deterministic");
+        if(!mirrored)original_stage=staged;
+        else{const auto &a=original_stage.at("contacts"),&b=staged.at("contacts");require(a.size()==b.size(),"Stage 3 split is mirror equivariant in topology");
+          for(std::size_t i=0;i<a.size();++i){require(a[i].at("finger")!=b[i].at("finger")&&a[i].at("path").size()==b[i].at("path").size(),"Stage 3 mirrors hands and splice knots");
+            for(std::size_t j=0;j<a[i].at("path").size();++j){const auto &u=a[i].at("path")[j],&v=b[i].at("path")[j];double x=u.at("point")[0],y=v.at("point")[0];if(u.at("timeMs")!=v.at("timeMs")||std::abs((1-x)-y)>8*std::numeric_limits<double>::epsilon()||u.at("point")[1]!=v.at("point")[1])std::cerr<<"Stage split mirror "<<a[i].at("id")<<" "<<u.dump()<<" "<<v.dump()<<"\n";require(u.at("timeMs")==v.at("timeMs")&&std::abs((1-x)-y)<=8*std::numeric_limits<double>::epsilon()&&u.at("point")[1]==v.at("point")[1],"Stage 3 task split stays within eight ULP of reflection");}
+          }
+        }
+      }
+      const auto replay=schedule::check(source,fixed->plan);const auto after=schedule::review_route_motion(fixed->plan);
+      require(replay.at("status")=="valid"&&replay.at("timelineAudit").at("ambiguities").empty()&&replay.at("judgmentHits").size()==source.ticks.size(),"Split preserves every duty and unambiguous replay");
+      require(after.at("route").at("peakSpeed").get<double>()<before.at("route").at("peakSpeed").get<double>()&&after.at("yellowLineClear").get<bool>(),"Split removes the donor speed spike");
+      const auto &new_donor=fixed->plan.at("contacts").front();
+      require(new_donor.at("pressSource").is_null()&&new_donor.at("finger")==donor.at("finger")&&new_donor.at("startMs")==donor.at("startMs")&&new_donor.at("endMs")==donor.at("endMs"),"Continuous donor retains ownership and real exterior clocks");
+      require(new_donor.at("path").back()==donor.at("path").back(),"Continuous exterior suffix is frozen exactly");
+      bool boundary=false;for(const auto &k:new_donor.at("path"))if(k.at("timeMs")==fixed->end_ms){boundary=true;require(k.at("point")==arc_point,"Long Arc boundary coordinate remains pinned");}
+      require(boundary,"Long Arc is spliced at the local window boundary");
+      if(hold)require(fixed->plan.at("contacts")[1]==input.at("contacts")[1],"Receiver's nearby Hold is unchanged");
+      if(hold){auto blocked=input;auto &h=blocked["contacts"][1];h["startMs"]=-40;h["path"][0]["timeMs"]=-40;auto checked=schedule::check(source,blocked);json blocked_audit=json::array();
+        auto rejected=schedule::replan_window(source,schedule::replan_contacts(blocked),blocked,checked,{0,40,120},schedule::ReplanReason::Motion,blocked_audit);
+        require(!rejected,"Motion ECO rejects a receiver Hold overlapping the proposed press dwell");
+      }
+      for(std::size_t i=0;i<fixed->contacts.size();++i)for(std::size_t j=i+1;j<fixed->contacts.size();++j){const auto &a=fixed->contacts[i],&b=fixed->contacts[j];require(a.finger!=b.finger||a.end_ms<=b.begin_ms||b.end_ms<=a.begin_ms,"Reconstructed episodes never overlap on one finger");}
+      json repeat_audit=json::array();auto repeat=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{0,40,120},schedule::ReplanReason::Motion,repeat_audit);
+      require(repeat&&repeat->plan==fixed->plan&&repeat_audit==audit,"Motion ECO is deterministic");
+      if(!mirrored){original_contacts=fixed->plan.at("contacts");original_peak=after.at("route").at("peakSpeed");}
+      else{
+        const auto &cs=fixed->plan.at("contacts");require(cs.size()==original_contacts.size(),"Mirror preserves reconstructed topology");
+        for(std::size_t i=0;i<cs.size();++i){require(cs[i].at("finger")!=original_contacts[i].at("finger"),"Mirror swaps reconstructed hand ownership");
+          const auto &a=original_contacts[i].at("path"),&b=cs[i].at("path");require(a.size()==b.size(),"Mirror preserves splice knot count");
+          for(std::size_t j=0;j<a.size();++j){double x=a[j].at("point")[0],y=b[j].at("point")[0];double expected=1-x;double ulp=std::abs(std::nextafter(expected,INFINITY)-expected);require(a[j].at("timeMs")==b[j].at("timeMs")&&std::abs(y-expected)<=8*ulp&&a[j].at("point")[1]==b[j].at("point")[1],"Motion ECO mirror coordinates agree within eight ULP");}
+        }
+        require(std::abs(after.at("route").at("peakSpeed").get<double>()-original_peak)<1e-12,"Mirror preserves motion measurements");
+      }
     }
   }
 }
