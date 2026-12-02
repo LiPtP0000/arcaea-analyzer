@@ -11,6 +11,20 @@ const qualityDetails={
  'explained':'代码状态 explained：物理手序已完全合法通过回放，且已完成完整逐段解释追踪。',
  'unreliable':'代码状态 unreliable：手序尚有未解约束，系统不采用未实测手序特征，改用训练集总体期望插补。'
 };
+export const executionNames={accepted:'完整通过','red-only':'红过黄未清','p13-fallback':'P13旧底本回退'};
+const executionDetails={
+ accepted:'发布执行底本已通过软件验收（红线）和触控稳定性检查（黄线）。',
+ 'red-only':'发布执行底本尚未同时通过软件验收（红线）和触控稳定性检查（黄线）；请结合手序证据查看未清项。',
+ 'p13-fallback':'发布执行底本回退到 P13 旧合法手序，未采用本轮新执行方案。'
+};
+function executionBadge(status){
+ if(!Object.keys(executionNames).includes(status))return null;
+ const badge=node('span',executionNames[status],'execution-badge');
+ badge.dataset.executionStatus=status;
+ badge.title=executionDetails[status];
+ badge.setAttribute('aria-label',executionNames[status]+'：'+executionDetails[status]);
+ return badge;
+}
 const ASPECT_META=[
  {key:'endurance',label:'耐力',color:'#edb677',hint:'历史负荷与当前操作的叠加'},
  {key:'burst',label:'爆发',color:'#ef917e',hint:'实际同指快速重复超额'},
@@ -138,7 +152,8 @@ export function previewPoint(payload,mode='normal'){
 }
 export function matchesChart(c,{query='',coverage='all',difficulty='',quality=''}={}){
  return `${c.title} ${c.id} ${c.key||''} ${c.difficulty} ${c.level}`.toLowerCase().includes(query.trim().toLowerCase())&&
-  (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&(!quality||c.qualityTier===quality);
+  (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&
+  (!quality||(quality.startsWith('execution:')?c.executionStatus===quality.slice('execution:'.length):c.qualityTier===quality));
 }
 export function debounce(callback,delay=150){let timer;return(...args)=>{clearTimeout(timer);timer=setTimeout(()=>callback(...args),delay);};}
 const GZIP_CL_ORDER=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
@@ -588,15 +603,23 @@ async function analysis(){
   if(point)renderProfile();
  });
 
- for(const [id,values] of [['difficulty-filter',[...new Set(charts.map(c=>String(c.difficulty)))]],['quality-filter',[...new Set(charts.map(c=>c.qualityTier).filter(Boolean))]]]){
-  for(const value of values.sort())$(id).append(new Option(qualityNames[value]||value,value));
+ for(const value of [...new Set(charts.map(c=>String(c.difficulty)))].sort())$('difficulty-filter').append(new Option(value,value));
+ const qualityGroup=node('optgroup');qualityGroup.label='手序质量';
+ for(const value of [...new Set(charts.map(c=>c.qualityTier).filter(Boolean))].sort())qualityGroup.append(new Option(qualityNames[value]||value,value));
+ $('quality-filter').append(qualityGroup);
+ const executionGroup=node('optgroup');executionGroup.label='执行底本';
+ for(const [status,label] of Object.entries(executionNames)){
+  if(charts.some(c=>c.executionStatus===status))executionGroup.append(new Option(label,'execution:'+status));
  }
+ if(executionGroup.children.length)$('quality-filter').append(executionGroup);
  const fragment=document.createDocumentFragment();
  for(const chart of charts){
   const button=node('button',undefined,`chart${chart.available?'':' unavailable'}`);
   button.type='button';button.dataset.id=chart.id;button.setAttribute('aria-current','false');
-  const tierText=chart.qualityTier?` · ${qualityNames[chart.qualityTier]||chart.qualityTier}`:'';
+  const badge=executionBadge(chart.executionStatus);
+  const tierText=!badge&&chart.qualityTier?` · ${qualityNames[chart.qualityTier]||chart.qualityTier}`:'';
   button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level} · ${chart.available?'模型 A':(pagesMode?'暂无分析结果':'原分析页')}${tierText}`));
+  if(badge)button.append(badge);
   button.addEventListener('click',()=>select(chart));
   buttons.set(chart.id,button);fragment.append(button);
  }
@@ -833,6 +856,9 @@ function renderTerms(){
   qEl.className=`quality-line${q.usable?'':' quality-unreliable'}`;
   qEl.title=qualityDetails[q.tier]||'';
   qEl.textContent=`手序状态：${qualityNames[q.tier]||q.tier} · 覆盖 ${f(100*q.coverage,1)}% · ${q.usable?'实测手序指标已生效':'部分指标暂用期望插补'}`;
+  const execution=executionBadge(result.executionStatus||previewEnvelope?.executionStatus||chart.executionStatus);
+  $('execution-status').replaceChildren(...(execution?[execution]:[]));
+  $('execution-status').hidden=!execution;
   const dens=result.groupedContributions?.density;
   $('density-kpi').textContent=dens!=null?`+${f(dens,3)} 定数`:'—';
   $('s-kpi').textContent=f(result.affIndependentDemandIndex,3);

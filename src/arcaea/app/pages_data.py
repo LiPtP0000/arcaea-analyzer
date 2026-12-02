@@ -5,9 +5,60 @@ import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from arcaea.common.paths import ROOT
 from arcaea.app.sharing import sanitize
+
+
+EXECUTION_STATUSES = ('accepted', 'red-only', 'p13-fallback')
+EXECUTION_FIELDS = ('executionStatus', 'executionProvenance')
+
+
+def execution_status(record):
+    if record.get('executionSource') == 'p13-legacy-legal-fallback':
+        return 'p13-fallback'
+    return 'accepted' if record.get('softwareAccepted') is True and record.get('yellowLineClear') is True else 'red-only'
+
+
+def load_execution_provenance(snapshot, provenance_path=None):
+    """Follow the active deployment, never guess a release/run by name.
+
+    Explicit paths and deployment provenance/provenancePath entries are relative
+    to ROOT, like the deployment's snapshot path. Otherwise look beside the
+    selected model, the snapshot, then its enclosing run. Missing files and
+    missing chart records leave legacy exports unchanged.
+    """
+    from arcaea.app.independent_frontend import read
+    active = read(ROOT / 'models/active.json')
+    selected = ROOT / 'models' / active['modelVersion']
+    deployment = read(selected / 'deployment.json')
+    candidates = []
+    if provenance_path is not None:
+        candidates.append(ROOT / Path(provenance_path))
+    else:
+        for metadata in (deployment, active, snapshot.model):
+            reference = metadata.get('provenancePath') or metadata.get('provenance')
+            if isinstance(reference, str):
+                candidates.append(ROOT / reference)
+        candidates.extend((selected / 'provenance.json', snapshot.directory / 'provenance.json',
+                           snapshot.directory.parent / 'provenance.json'))
+    for candidate in candidates:
+        if candidate.is_file():
+            by_chart = read(candidate).get('byChart', {})
+            if not isinstance(by_chart, dict):
+                raise ValueError('Provenance byChart must be an object: ' + str(candidate))
+            return by_chart
+    return {}
+
+
+def execution_fields(record):
+    if record is None:
+        return {}
+    status = execution_status(record)
+    return dict(executionStatus=status, executionProvenance=dict(
+        status=status, source=record.get('executionSource'),
+        softwareAccepted=record.get('softwareAccepted'), yellowLineClear=record.get('yellowLineClear')))
 
 
 def chart_file(chart_id):
@@ -33,11 +84,12 @@ def public_value(value):
     return value
 
 
-def export_data():
+def export_data(directory=ROOT / 'public/pages-data', provenance_path=None):
     from arcaea.app.chart_preview import build_preview, preview_row
     from arcaea.app.independent_frontend import selected_snapshot, read
     version = read(ROOT / 'models/active.json')['modelVersion']
     snapshot = selected_snapshot(index_aff=False)
+    provenance = load_execution_provenance(snapshot, provenance_path)
     command = read(ROOT / 'config/frontend-a.json')['legacyCommand']
     database = ROOT / command[command.index('--state') + 1] / 'analyzer.sqlite3'
     with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as db:
@@ -58,8 +110,10 @@ def export_data():
                   for c in getattr(snapshot, 'preview_catalog', []) if c['id'] not in existing)
     if {c['id'] for c in charts if c['available']} != snapshot.rows.keys():
         raise ValueError('Local chart catalog is missing snapshot charts')
-    output = ROOT / 'public/pages-data'
-    staging = ROOT / 'public/.pages-data-staging'
+    for chart in charts:
+        chart.update(execution_fields(provenance.get(chart['id'])))
+    output = Path(directory)
+    staging = output.parent / ('.' + output.name + '-staging')
     if staging.exists():
         raise ValueError('An unfinished export exists: ' + str(staging))
     staging.mkdir(parents=True)
@@ -87,7 +141,7 @@ def export_data():
     preview_modes = {}
     for i, chart_id in enumerate(sorted(snapshot.rows), 1):
         name = chart_file(chart_id)
-        write('predict/' + name, snapshot.point(chart_id))
+        write('predict/' + name, dict(snapshot.point(chart_id), **execution_fields(provenance.get(chart_id))))
         write('explain/' + name + '.gz', snapshot.explain(chart_id))
         snapshot.explain.cache_clear()
         modes = list(snapshot.preview_inputs.get(chart_id, {'normal': None}))

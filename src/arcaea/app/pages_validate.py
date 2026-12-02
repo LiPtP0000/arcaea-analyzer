@@ -5,7 +5,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from arcaea.app.independent_frontend import read, selected_snapshot
-from arcaea.app.pages_data import chart_file, preview_file, public_value
+from arcaea.app.pages_data import (chart_file, preview_file, public_value, EXECUTION_STATUSES,
+                                   EXECUTION_FIELDS, execution_status, execution_fields, load_execution_provenance)
 from arcaea.common.paths import ROOT
 
 SAMPLES = ('testify:beyond', 'designant:future', 'tempestissimo:beyond',
@@ -52,8 +53,25 @@ def scalar(features, model):
     return result
 
 
+def validate_execution(item):
+    """Optional additions: old published snapshots remain valid as-is."""
+    if 'executionStatus' in item:
+        assert item['executionStatus'] in EXECUTION_STATUSES, 'Unknown executionStatus'
+    if 'executionProvenance' in item:
+        provenance = item['executionProvenance']
+        assert isinstance(provenance, dict), 'Invalid executionProvenance'
+        assert set(provenance) == {'status', 'source', 'softwareAccepted', 'yellowLineClear'}
+        assert provenance['status'] == item.get('executionStatus')
+        assert provenance['source'] is None or isinstance(provenance['source'], str)
+        assert all(provenance[key] is None or type(provenance[key]) is bool
+                   for key in ('softwareAccepted', 'yellowLineClear'))
+        record = dict(provenance, executionSource=provenance['source'])
+        assert provenance['status'] == execution_status(record), 'Execution status contradicts provenance'
+
+
 def validate(directory=ROOT / 'public/pages-data', expected_count=None):
     snapshot = selected_snapshot(index_aff=False)
+    provenance = load_execution_provenance(snapshot)
     model = snapshot.model
     if expected_count is None: expected_count = len(snapshot.rows)
     assert read(directory / 'model.json') == public_value(model), 'Public model changed'
@@ -92,8 +110,15 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
         trace = read(directory / 'explain' / (chart_file(cid) + '.gz'))
         finite_tree(point)
         finite_tree(trace)
-        assert point == public_value(snapshot.point(cid)), cid
-        assert all(trace.get(key) == value for key, value in point.items() if key != 'previews'), cid
+        validate_execution(row)
+        validate_execution(point)
+        assert {key: row[key] for key in EXECUTION_FIELDS if key in row} == {
+            key: point[key] for key in EXECUTION_FIELDS if key in point}, cid
+        if 'executionProvenance' in point and cid in provenance:
+            assert {key: point[key] for key in EXECUTION_FIELDS} == execution_fields(provenance[cid]), cid
+        legacy_point = {key: value for key, value in point.items() if key not in EXECUTION_FIELDS}
+        assert legacy_point == public_value(snapshot.point(cid)), cid
+        assert all(trace.get(key) == value for key, value in legacy_point.items() if key != 'previews'), cid
         for mode, preview in point.get('previews', {}).items():
             witness = trace['previews'][mode]
             assert all(witness.get(key) == value for key, value in preview.items()), (cid, mode)
