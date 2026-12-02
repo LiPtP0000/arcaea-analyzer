@@ -1,4 +1,5 @@
 #include "arcaea/execution/joint_planner.hpp"
+#include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/source_windows.hpp"
@@ -1159,9 +1160,21 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     return Point{a.point[0]+f*(it->point[0]-a.point[0]),a.point[1]+f*(it->point[1]-a.point[1])};
   };
   double lo=window.region_start-std::clamp(window.buffer_ms,120.,250.),hi=window.region_end+std::clamp(window.buffer_ms,120.,250.);
-  // Discrete boundaries outside the causal region bound the buffer, never the
-  // duration of an intersecting continuous Source.
-  for(const auto &c:contacts)if(c.press_source){double t=c.begin_ms;if(t<window.region_start&&t>lo)lo=t;if(t>window.region_end&&t<hi)hi=t;}
+  // Motion keeps the full buffered calendar, including idle release tails.
+  // Dye repair retains its original discrete boundary pins.
+  for(const auto &c:contacts)if(reason!=ReplanReason::Motion&&c.press_source){double t=c.begin_ms;
+    if(t<window.region_start&&t>lo)lo=t;
+    if(t>window.region_end&&t<hi)hi=t;
+  }
+  // A receiving controller may span the outgoing seam without having any
+  // duty at the new down. Include its finite suffix so a real re-press can
+  // inherit that suffix; the entering prefix and outgoing path stay frozen.
+  for(const auto &c:contacts)if(reason==ReplanReason::Motion&&(c.finger=="L.index"||c.finger=="R.index")&&
+      c.begin_ms<window.region_end&&c.end_ms>window.region_start&&c.end_ms<=window.region_end+1000)
+    hi=std::max(hi,c.end_ms);
+  if(reason==ReplanReason::Motion)for(const auto &c:contacts)if((c.finger=="L.index"||c.finger=="R.index")&&c.press_source&&
+      c.begin_ms<window.region_start&&c.end_ms>window.region_end&&window.region_start-c.begin_ms<=1000)
+    lo=std::min(lo,c.begin_ms-judgment::definition("techniques").at("margin").at("phaseMs").get<double>());
   json record={{"reason",reason==ReplanReason::Motion?"Motion":"Dye"},{"windowMs",{lo,hi}},{"beamWidth",12},{"nativeReplays",0},{"nativeReplayMode","nominal-only"},{"accepted",false}};
   std::vector<ReplanBoundary> pins;
   for(std::size_t i=0;i<contacts.size();++i)for(double t:{lo,hi})if(contacts[i].begin_ms<t&&contacts[i].end_ms>t)
@@ -1197,23 +1210,42 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   if(tasks.empty()){record["beamExpansions"]=0;audit.push_back(std::move(record));return {};}
   struct State {
     std::map<std::size_t,ReplanContact> edits;std::vector<ReplanContact> added;std::vector<ReplanAssignment> assignments;
-    int missing=0,conflicts=0,fast=0;double excess=0,work=0;
-    auto rank()const{return std::tuple{missing+conflicts,fast,excess,work};}
+    int missing=0,conflicts=0,fast=0,rapid=0;double excess=0,work=0;
+    auto rank()const{return std::tuple{missing+conflicts,fast,excess,rapid,work};}
   };
   auto get=[&](const State &n,std::size_t i)->const ReplanContact&{auto it=n.edits.find(i);return it==n.edits.end()?contacts[i]:it->second;};
   const double trigger=route_peak_speed_trigger();
   auto evaluate=[&](State &n){
-    n.missing=0;n.conflicts=0;n.fast=0;n.excess=0;n.work=0;
+    n.missing=0;n.conflicts=0;n.fast=0;n.rapid=0;n.excess=0;n.work=0;
     std::vector<const ReplanContact*> order;order.reserve(contacts.size()+n.added.size());
     for(std::size_t i=0;i<contacts.size();++i)order.push_back(&get(n,i));
     for(const auto &c:n.added)order.push_back(&c);
     std::stable_sort(order.begin(),order.end(),[&](const auto *a,const auto *b){return std::tuple{a->begin_ms,int(a->finger=="R.index")^int(mirror),a->end_ms,frame(a->knots.front().point)}<std::tuple{b->begin_ms,int(b->finger=="R.index")^int(mirror),b->end_ms,frame(b->knots.front().point)};});
     std::map<std::string,const ReplanContact*> previous;
+    auto discrete=[&](const ReplanContact &c){
+      if(!c.press_source||!objects.count(*c.press_source))return false;
+      const auto &o=s.objects[objects.at(*c.press_source)];if(o.kind!="tap"&&o.kind!="sky")return false;
+      for(const auto &id:c.sources)if(objects.count(id)){const auto &d=s.objects[objects.at(id)];if(d.kind=="arc"||d.kind=="hold")return false;}
+      return true;
+    };
+    auto short_hold=[&](const ReplanContact &c){
+      if(c.press_source||c.end_ms-c.begin_ms>8||c.sources.empty())return false;
+      for(const auto &id:c.sources)if(!objects.count(id)||s.objects[objects.at(id)].kind!="hold")return false;
+      return true;
+    };
+    auto press=[&](const ReplanContact &c){if(!c.press_source||!objects.count(*c.press_source))return false;const auto &kind=s.objects[objects.at(*c.press_source)].kind;return kind=="tap"||kind=="sky";};
     auto segment=[&](Point a,Point b,double dt){a=frame(a);b=frame(b);double d=compat::hypot(b[0]-a[0],b[1]-a[1]);if(dt<=0){if(d>1e-7)++n.conflicts;return;}
       double v=d*1000/dt;if(v>trigger+1e-7){++n.fast;n.excess+=(v-trigger)*dt/1000;}n.work+=d*d*1000/dt;};
     for(const auto *c:order){if(c->finger!="L.index"&&c->finger!="R.index")continue;
       auto it=previous.find(c->finger);if(it!=previous.end()){const auto &p=*it->second;if(p.end_ms>c->begin_ms+1e-7)++n.conflicts;
-        segment(p.knots.back().point,c->knots.front().point,c->begin_ms-p.end_ms);}
+        segment(p.knots.back().point,c->knots.front().point,c->begin_ms-p.end_ms);
+        const bool hold_repress=short_hold(p)&&press(*c);
+        if(((discrete(p)&&discrete(*c))||hold_repress)&&c->begin_ms-p.begin_ms>0&&c->begin_ms-p.begin_ms<90){
+          const double end=hold_repress?std::min(c->end_ms,c->begin_ms+8):c->end_ms;
+          bool idle=true;for(const auto *other:order)if(other->finger!=c->finger&&(other->finger=="L.index"||other->finger=="R.index")&&other->begin_ms<end&&other->end_ms>p.begin_ms){idle=false;break;}
+          if(idle)++n.rapid;
+        }
+      }
       for(std::size_t j=1;j<c->knots.size();++j)segment(c->knots[j-1].point,c->knots[j].point,c->knots[j].time_ms-c->knots[j-1].time_ms);
       previous[c->finger]=c;
       for(const auto &id:c->sources)if(objects.count(id)&&!arc_hand_allowed(s.objects[objects.at(id)],c->finger))++n.conflicts;
@@ -1230,6 +1262,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     }
   };
   auto split=[&](const State &n,const Task &task,bool handoff=false)->std::optional<State>{
+    for(const auto &assignment:n.assignments)if(assignment.donor==task.donor)return {};
     State next=n;const auto &old=get(n,task.donor);std::string receiver=old.finger=="L.index"?"R.index":"L.index";
     auto moved=old;
     if(task.shared){
@@ -1309,6 +1342,93 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     }else{
       // Isolated discrete/Hold tasks retain their real path, press and release.
       moved.finger=receiver;next.edits[task.donor]=moved;
+      if(s.objects[task.object].kind=="hold"&&!moved.press_source){
+        const double shift=task.begin-moved.begin_ms;
+        moved.begin_ms+=shift;moved.end_ms+=shift;for(auto &k:moved.knots)k.time_ms+=shift;
+        next.edits[task.donor]=moved;
+      }
+    }
+    if(reason==ReplanReason::Motion&&(s.objects[task.object].kind=="tap"||s.objects[task.object].kind=="sky")){
+      bool continuation=false;
+      auto install=[&]{if(task.shared)next.added.back()=moved;else next.edits[task.donor]=moved;};
+      for(std::size_t ri=0;ri<contacts.size();++ri){if(ri==task.donor)continue;const auto receiving=get(next,ri);
+        if(receiving.finger!=receiver||receiving.begin_ms>=moved.end_ms||receiving.end_ms<=moved.begin_ms)continue;
+        bool arc_controller=false;for(const auto &id:receiving.sources)if(objects.count(id))arc_controller|=s.objects[objects.at(id)].kind=="arc";
+        if(!arc_controller)return {};
+        const double clearance=std::max(20.,phase)+4;
+        const double cut=moved.begin_ms-clearance;
+        if(cut<=std::max(lo,receiving.begin_ms+8)||receiving.end_ms>hi)return {};
+        if(receiving.press_source&&receiving.begin_ms+8+clearance>cut)return {};
+        // All earlier duties retain a complete release shoulder. Later ones
+        // belong to the re-pressed controller, including its outgoing pin.
+        double first=receiving.end_ms;bool future=false;
+        for(const auto &d:duties[receiving.id]){
+          if(d.time<moved.begin_ms){if(d.time+clearance>cut)return {};}
+          else{first=std::min(first,d.time);future=true;}
+        }
+        if(!future)return {};
+        auto prefix=receiving;prefix.end_ms=cut;prefix.knots.clear();
+        for(const auto &k:receiving.knots)if(k.time_ms<cut)prefix.knots.push_back(k);
+        prefix.knots.push_back({cut,position(receiving,cut)});
+        if(prefix.press_source&&objects.count(*prefix.press_source)){
+          const auto &press=s.objects[objects.at(*prefix.press_source)];
+          if((press.kind=="tap"||press.kind=="sky")&&!press.ticks.empty())for(auto w:s.windows(s.ticks[press.ticks.front()])){
+            const double a=std::max(lo,w[0]+phase),b=std::min(cut-8,w[1]-phase);if(a>b)continue;
+            const double down=std::clamp(press.time,a,b);
+            if(std::abs(prefix.begin_ms-down)<1e-7)break;
+            // A modified receiver will be stressed again as part of the final
+            // cumulative plan. Center its original real press now, rather than
+            // retaining a 20 ms early down that fails the later -20 ms probe.
+            const auto q=frame(frame(s.target(press,down)));
+            prefix.begin_ms=down;prefix.knots={{down,q},{down+8,q}};
+            for(const auto &k:receiving.knots)if(k.time_ms>down+8&&k.time_ms<cut)prefix.knots.push_back(k);
+            prefix.knots.push_back({cut,position(receiving,cut)});break;
+          }
+        }
+        next.edits[ri]=std::move(prefix);
+        auto q=frame(frame(s.target(s.objects[task.object],moved.begin_ms)));
+        // Center the detached down in its touch box. The continuation meets
+        // the original receiver before the first retained scoring shoulder.
+        const double join=std::max(moved.begin_ms+8,first-clearance);
+        if(join>=receiving.end_ms)return {};
+        moved.end_ms=receiving.end_ms;moved.knots={{moved.begin_ms,q},{moved.begin_ms+8,q}};
+        if(join>moved.begin_ms+8)moved.knots.push_back({join,position(receiving,join)});
+        for(const auto &k:receiving.knots)if(k.time_ms>join)moved.knots.push_back(k);
+        for(const auto &id:receiving.sources)if(std::find(moved.sources.begin(),moved.sources.end(),id)==moved.sources.end())moved.sources.push_back(id);
+        continuation=true;install();
+      }
+      if(!continuation){
+        const double clearance=std::max(20.,phase)+4;
+        const ReplanContact *before=nullptr,*after=nullptr;std::optional<std::size_t> before_index;
+        for(std::size_t i=0;i<contacts.size();++i){if(i==task.donor)continue;const auto &c=get(next,i);if(c.finger!=receiver)continue;
+          if(c.end_ms<=moved.begin_ms&&(!before||c.end_ms>before->end_ms)){before=&c;before_index=i;}
+          if(c.begin_ms>=moved.end_ms&&(!after||c.begin_ms<after->begin_ms))after=&c;
+        }
+        // An idle tail has no scoring obligation. Release it with a full
+        // phase shoulder instead of charging a new down for the entire tail.
+        if(before&&before_index&&!duties[before->id].empty()){
+          double last=before->begin_ms+8;for(const auto &d:duties[before->id])last=std::max(last,d.time+clearance);
+          if(last>=lo&&last+clearance<moved.begin_ms&&last<before->end_ms){
+            auto trimmed=*before;trimmed.end_ms=last;trimmed.knots.clear();
+            for(const auto &k:before->knots)if(k.time_ms<last)trimmed.knots.push_back(k);
+            trimmed.knots.push_back({last,position(*before,last)});next.edits[*before_index]=std::move(trimmed);before=&get(next,*before_index);
+          }
+        }
+        Point desired{};double weight=0;
+        if(before&&moved.begin_ms>before->end_ms){double w=1/(moved.begin_ms-before->end_ms);auto q=frame(before->knots.back().point);for(int d=0;d<2;++d)desired[d]+=w*q[d];weight+=w;}
+        if(after&&after->begin_ms>moved.end_ms){double w=1/(after->begin_ms-moved.end_ms);auto q=frame(after->knots.front().point);for(int d=0;d<2;++d)desired[d]+=w*q[d];weight+=w;}
+        const auto &o=s.objects[task.object];auto center=frame(s.target(o,moved.begin_ms));
+        if(weight)for(int d=0;d<2;++d)desired[d]/=weight;else desired=center;
+        if(task.shared)desired=center;
+        const double rx=1.9/8.5,ry=2.5/8.5;
+        const double inset=2*judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
+        Point low,high;
+        if(o.kind=="tap"){low={center[0]-.25+rx*inset,-1e30};high={center[0]+.25-rx*inset,(1+4.5*.4)/8.5-ry*inset};}
+        else{low={center[0]-rx*o.width+rx*inset,center[1]-ry+ry*inset};high={center[0]+rx*o.width-rx*inset,center[1]<=5.5/8.5?1e30:center[1]+ry-ry*inset};}
+        for(int d=0;d<2;++d)desired[d]=std::clamp(desired[d],low[d],high[d]);
+        const auto q=frame(desired);for(auto &k:moved.knots)k.point=q;
+        install();
+      }
     }
     if(handoff&&task.shared&&s.objects[task.object].kind=="hold"){
       for(std::size_t ri=0;ri<contacts.size();++ri){const auto &receiver_contact=get(next,ri);
@@ -1364,6 +1484,19 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   };
   auto press_clocks=[&](const State &n,const Task &task){
     std::vector<double> clocks{task.begin};const auto &o=s.objects[task.object];
+    if(reason==ReplanReason::Motion&&!task.shared&&o.kind=="hold"&&o.ticks.size()==1&&!get(n,task.donor).press_source&&task.end-task.begin<=2*phase){
+      const double dwell=task.end-task.begin,clearance=std::max(20.,phase)+4;
+      const auto &donor=get(n,task.donor);const std::string receiver=donor.finger=="L.index"?"R.index":"L.index";
+      for(auto w:s.windows(s.ticks[o.ticks.front()])){
+        double a=std::max(lo,w[0]+clearance),b=std::min(hi-dwell,w[1]-clearance-dwell);
+        for(std::size_t i=0;i<contacts.size();++i)if(i!=task.donor){const auto &c=get(n,i);if(c.finger!=receiver)continue;
+          if(c.begin_ms<=task.begin)a=std::max(a,c.end_ms+clearance);
+          else b=std::min(b,c.begin_ms-clearance-dwell);
+        }
+        if(a<=b){clocks.push_back((a+b)/2);clocks.push_back(b);clocks.push_back(a);}
+      }
+      return clocks;
+    }
     if(!task.shared||(o.kind!="tap"&&o.kind!="sky")||o.ticks.empty())return clocks;
     const auto &donor=get(n,task.donor);std::string receiver=donor.finger=="L.index"?"R.index":"L.index";
     std::vector<std::pair<double,double>> busy;
@@ -1399,7 +1532,9 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   };
   State baseline;evaluate(baseline);std::vector<State> beam{baseline};int expansions=0;
   for(const auto &task:tasks){repair_checkpoint();std::vector<State> next=beam;
-    for(const auto &n:beam)for(double clock:press_clocks(n,task)){auto trial=task;if(task.shared&&(s.objects[task.object].kind=="tap"||s.objects[task.object].kind=="sky")){trial.begin=clock;trial.end=clock+8;}
+    for(const auto &n:beam)for(double clock:press_clocks(n,task)){auto trial=task;
+      if(task.shared&&(s.objects[task.object].kind=="tap"||s.objects[task.object].kind=="sky")){trial.begin=clock;trial.end=clock+8;}
+      else if(s.objects[task.object].kind=="hold"){trial.begin=clock;trial.end=clock+task.end-task.begin;}
       ++expansions;if(auto changed=split(n,trial))if(changed->conflicts<=baseline.conflicts)next.push_back(std::move(*changed));
     }
     // Stable ties inherit the whole-Source ordered task/assignment expansion.
@@ -1502,6 +1637,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   }
   std::optional<ReplanResult> deferred;
   for(const auto &n:finalists){if(n.assignments.empty()||n.conflicts||replays>=2)continue;
+    if(window.rapid_burst&&n.rapid>=baseline.rapid)continue;
     const bool handoff=std::size_t(&n-finalists.data())>=beam.size();
     if(deferred&&!handoff)continue;
     std::vector<std::tuple<std::size_t,std::size_t,std::string,double,double>> signature;for(const auto &a:n.assignments)signature.emplace_back(a.object,a.donor,a.finger,a.begin_ms,a.end_ms);if(!seen.insert(signature).second)continue;
@@ -1513,6 +1649,8 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     for(std::size_t i=0;i<contacts.size();++i)append(get(n,i));
     for(const auto &c:n.added)append(c);
     auto review=review_route_motion(candidate);const auto &a=old_review.at("route"),&b=review.at("route");
+    if(record["geometryScreens"].is_null())record["geometryScreens"]=json::array();
+    if(record["geometryScreens"].size()<8)record["geometryScreens"].push_back({{"missing",n.missing},{"fast",n.fast},{"idleIndexBursts",n.rapid},{"motionBefore",a.at("motionDemand")},{"motionAfter",b.at("motionDemand")},{"peakAfter",b.at("peakSpeed")},{"yellowAfter",review.at("yellowRegionCount")}});
     bool progress=review.at("yellowRegionCount")<old_review.at("yellowRegionCount")||b.at("peakSpeed").get<double>()<a.at("peakSpeed").get<double>()-1e-7||b.at("motionDemand").get<double>()<a.at("motionDemand").get<double>()-1e-7;
     if(!progress)continue;
     if(reason==ReplanReason::Motion&&(review.at("yellowRegionCount")>old_review.at("yellowRegionCount")||b.at("peakSpeed").get<double>()>a.at("peakSpeed").get<double>()+1e-7||b.at("motionDemand").get<double>()>a.at("motionDemand").get<double>()+1e-7))continue;
