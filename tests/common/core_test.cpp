@@ -254,7 +254,8 @@ static void thumb_identity_regressions() {
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);(1000,"+std::string(side=="L"?"2":"3")+");(1000,4);");
     auto prepared=execution::prepare(parsed);json contacts=json::array();
     for(const auto &o:prepared.judgments->objects){
-      std::string name=o.point[0]<0?"L.index":o.point[0]>1?"R.index":side+".middle";
+      // Calibrated tablet hand standard places middle outside index on the same hand.
+      std::string name=side=="L"?(o.point[0]<0?"L.middle":o.point[0]>1?"R.index":"L.index"):(o.point[0]<0?"L.index":o.point[0]>1?"R.middle":"R.index");
       contacts.push_back({{"id",o.id},{"finger",name},{"startMs",o.time},{"endMs",o.time+8},{"pressSource",o.id},{"sources",{o.id}},
         {"path",{{{"timeMs",o.time},{"point",o.point}},{{"timeMs",o.time+8},{"point",o.point}}}}});
     }
