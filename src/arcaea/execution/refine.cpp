@@ -862,7 +862,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     const auto &route=routes.at(region.at("finger"));
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
-    for(const std::string family:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+    for(const std::string family:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
       if(family.find("zigzag-clock-relaxation")!=std::string::npos){
         std::set<std::string> acute_contacts;
         for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.value("kind",std::string{})=="acute-reversal"&&e.at("startMs").get<double>()<=hi&&e.at("endMs").get<double>()>=lo)for(const auto &id:e.at("contacts"))acute_contacts.insert(id);
@@ -1387,6 +1387,11 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
         for(const auto &r:local.at("yellowRegions"))yellow|=r.at("startMs").get<double>()<=hi&&r.at("endMs").get<double>()>=lo;
         if(yellow){c=before;continue;}
         if(touch_area_stability(s,o,at(c,center),center,radius)<threshold){c=before;continue;}
+        // A TA fit can move a continuous witness outside another scoring
+        // window. Try the remaining clocks/supports instead of returning the
+        // first geometric fit only to lose it at the complete admission gate.
+        const auto trial=budget.replay(s,candidate,true);
+        if(!includes(hits(trial),hits(report))||!refinement_nominal_clean(trial)){c=before;continue;}
         fitted=true;break;
       }
       if(fitted)break;
@@ -1440,11 +1445,15 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     return int(connected.size()-1);
   };
   std::vector<std::size_t> active_attempts;
+  // Historical failed proofs describe the old physical input. They remain
+  // in the audit, while each invocation searches its current checkpoint.
+  // Committed ECO overlap/round caps below remain cumulative and unchanged.
+  const auto attempt_begin=eco_attempts.size();json invocation_attempts=json::array();
   auto begin_attempt=[&](const json &region){
-    const int count=overlapping_count(region,eco_attempts);if(count>2)return false;
-    for(std::size_t i=0;i<eco_attempts.size();++i)if(!eco_attempts.at(i).value("attemptCompleted",true)&&overlapping(region,eco_attempts.at(i))){active_attempts.push_back(i);return true;}
+    const int count=overlapping_count(region,invocation_attempts);if(count>2)return false;
+    for(std::size_t i=attempt_begin;i<eco_attempts.size();++i)if(!eco_attempts.at(i).value("attemptCompleted",true)&&overlapping(region,eco_attempts.at(i))){active_attempts.push_back(i);return true;}
     if(count>=2)return false;
-    auto record=region;record["attemptCompleted"]=false;eco_attempts.push_back(record);active_attempts.push_back(eco_attempts.size()-1);return true;
+    auto record=region;record["attemptCompleted"]=false;eco_attempts.push_back(record);invocation_attempts.push_back(record);active_attempts.push_back(eco_attempts.size()-1);return true;
   };
   auto complete_attempts=[&](){for(auto i:active_attempts)eco_attempts.at(i)["attemptCompleted"]=true;active_attempts.clear();};
   const bool fallback_only=options.value("ecoRoundsUsed",0)>=2&&eco_moves.empty();
@@ -1600,7 +1609,10 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     std::set<std::size_t> exhausted_reconstructions;
     std::map<std::string,json> rejected_local_windows;
     std::set<std::size_t> composition_excluded_targets;
-    auto window_signature=[&](const Recipe &r,std::size_t target){json edits=json::array();const auto &w=local_scope.at(target-1);for(const auto &e:r.edits)if(e.a>=w.at("startMs").get<double>()-eps&&e.b<=w.at("endMs").get<double>()+eps)edits.push_back({e.id,e.family});return json({target,edits}).dump();};
+    // A replay witness rejects this geometry, not every fit using the same
+    // operator. Different selected clocks and sibling compositions must keep
+    // their independent complete replay opportunity.
+    auto window_signature=[&](const Recipe &r,std::size_t target){json edits=json::array();const auto &w=local_scope.at(target-1);for(const auto &e:r.edits)if(e.a>=w.at("startMs").get<double>()-eps&&e.b<=w.at("endMs").get<double>()+eps)edits.push_back({e.id,e.family,e.a,e.b,e.path});return json({target,edits}).dump();};
     auto remember_failure=[&](const Recipe &recipe,const json &failure){
       const json failures=failure.is_array()?failure:json::array({failure});
       for(const auto &item:failures){
@@ -1610,9 +1622,14 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
       }
       }
     };json replan_audit=json::array();search_started=true;
+    std::set<std::tuple<bool,bool,bool,std::size_t,int,int,std::size_t>> searched_states;
     stage_seconds["setup"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
     try {while(proposals<limits.at("maximumNominalProposals").get<int>()){
-      repair_checkpoint();std::optional<json> reconstruction_region;const int rounds_before=eco_rounds+window_rounds;auto proposal_report=canonical_mirror?mn:nominal;std::vector<Recipe> pool;
+      repair_checkpoint();
+      // A failed phase may advance to another phase or another region, but
+      // cannot spend the watchdog rebuilding an already exhausted state.
+      if(!searched_states.emplace(eco_phase,fallback_phase,tightened_phase,eco_attempted.size(),eco_rounds,window_rounds,tried.size()).second)break;
+      std::optional<json> reconstruction_region;const int rounds_before=eco_rounds+window_rounds;auto proposal_report=canonical_mirror?mn:nominal;std::vector<Recipe> pool;
       const auto live_review=review_route_motion(canonical);
       bool extreme=false;for(const auto &e:live_review.at("yellowEvents"))extreme|=e.at("ratio").get<double>()>10;
       if(live_review.at("yellowLineClear").get<bool>()&&!idle_index_burst_windows(proposal_source,canonical).empty())eco_phase=true;
@@ -1674,7 +1691,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
       }
       for(const auto &d:replan_audit){window_replans.push_back(d);construction.push_back({{"region",0},{"family","eco-task-replan"},{"detail",d}});}
       replan_audit=json::array();
-      bool progress=false,attempted=false;int primary_attempts=0;
+      bool progress=false,attempted=false;
       std::set<std::size_t> reconstruction_round;
       std::map<std::tuple<std::size_t,double,double,std::string,int,bool>,std::pair<std::optional<Recipe>,json>> joint_fit_cache;
       for(std::size_t pi=0;pi<pool.size();++pi){auto recipe=pool[pi];
@@ -1757,10 +1774,8 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         json eco_patch=json::array();if(eco)for(const auto &c:recipe.eco.at("contacts")){auto old=index.find(c.at("id"));if(old==index.end()||c!=canonical.at("contacts").at(old->second))eco_patch.push_back(c);}
         std::string signature=json({eco_patch,recipe.family,recipe.id,recipe.first,recipe.last,recipe.time,recipe.end_time,recipe.targets,local_paths}).dump();
         if(tried.count(signature))continue;
-        // Keep the deterministic primary proof prefix ahead of reconstruction.
-        // Original box families still precede all tightening fallbacks.
-        if(!eco_phase&&!fallback_phase&&primary_attempts>=2)break;
-        tried.insert(signature);if(!eco_phase&&!fallback_phase)++primary_attempts;
+        // Exhaust the original ordered families before entering fallback.
+        tried.insert(signature);
         if(proposals>=limits.at("maximumNominalProposals").get<int>()||budget.replays>=budget.limit)throw Exhausted{};
         if(eco||seam_reconstruction){
           if(eco_rounds>=8)continue;
@@ -2150,7 +2165,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         if((eco_rounds<8||(eco_moves.empty()&&window_rounds<2))&&(attempted||eco_rounds+window_rounds>rounds_before))continue;
         break;
       }
-      eco_phase=false;fallback_phase=false;tightened_phase=false;
+      searched_states.clear();eco_phase=false;fallback_phase=false;tightened_phase=false;
     }
     }catch(const Exhausted &){
       if(!red_complete||!yellow_complete)throw;

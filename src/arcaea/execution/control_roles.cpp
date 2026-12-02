@@ -124,7 +124,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   // repair first closes composite input/margin obligations, then separates
   // the remaining physical acquisition packets.
   auto best=input;
-  if(input.contains("repairOptions")){
+  RepairBudget deadline(2.);
+  if(input.contains("repairOptions")&&std::any_of(input.at("report").at("issues").begin(),input.at("report").at("issues").end(),[](const json &e){return e.at("rule")!="E007";})){
     const auto &pending=input.at("report").at("issues");
     bool composite=pending.size()>8&&std::any_of(pending.begin(),pending.end(),[](const json &e){return e.at("rule")=="E001"||e.at("rule")=="T003";});
     if(composite){json history=json::array(),prelude=json::array();stage2_transactions_pass(s,best,history,prelude,repair_deadline);if(!prelude.empty())best["acquisitionPreludeAudit"]=prelude;}
@@ -143,11 +144,13 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  RepairBudget deadline(2.);int proposals=0;
+  int proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   try{
     best["report"]=check(s,best);
-    auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)return best;
+    auto boundary=freeze_extra_boundary(s,best);
+    audit.push_back({{"method","arc-hand-boundary"},{"hasExtras",boundary.hasExtras},{"supported",boundary.supported}});
+    if(!boundary.supported){best["arcHandRepairAudit"]=audit;return best;}
     const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
     for(int round=0;round<12;++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
@@ -162,10 +165,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       bool progress=false;
       auto admit=[&](json candidate,const char *method){
         repair_checkpoint();if(proposals>=24)return false;++proposals;
-        if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return false;
-        auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7)return false;
-        if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return false;
-        auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return false;
+        auto reject=[&](const char *why){auto &n=rejected[std::string(method)+":"+why];n=n.is_number()?n.get<int>()+1:1;return false;};
+        if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("transition-motion");
+        auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7)return reject("route-motion");
+        if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
+        auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return reject("replay-ledgers");
         candidate["report"]=r;auto policy=finger_policy(s,candidate,necessity);
         if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||!contains(stable_rule_keys(best.at("report"),{"E001","E002","E003","E004","E005","E006"}),stable_rule_keys(r,{"E001","E002","E003","E004","E005","E006"})))return false;
         candidate["fingerPolicy"]=std::move(policy);
@@ -192,6 +196,22 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
         if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // Keep the incidental route outside the actual competing hitbox.
+        // A shared head can require a brief no-hit ingress before the proper
+        // Source separates; replay, rather than a nominal color label, decides.
+        if(boundary.hasExtras){
+          const double direction=c.at("finger").get<std::string>()[0]=='L'?-1.:1.;
+          for(double sign:{direction,-direction}){
+            auto p=best;
+            p["contacts"][index]=stage2_util::overlay_fn(c,o.time,std::min(o.end,c.at("endMs").get<double>()),[&](double t){
+              auto q=stage2_util::path_at(c,t);auto target=s.target(o,t);
+              if(s.accepts(o,q,t))q[0]=target[0]+sign*(rx+.01*rx);
+              return q;
+            },5*phase);
+            if(admit(std::move(p),"incidental-owner-source-box-clearance"))break;
+          }
+          if(progress)break;
+        }
         // A planned proper controller may start after the first actual hit.
         // Bring that real controller into the preceding idle Source window;
         // changing declarations alone cannot repair a physically absent hand.
@@ -203,6 +223,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         int own_color=-1;
         for(auto ai:s.arc_objects){const auto &own=s.objects[ai];
           if(!own.auxiliary&&arc_hand_allowed(own,c.at("finger"))&&s.present(own,actual)){own_color=int(own.arc.color);break;}}
+        if(boundary.hasExtras&&own_color>=0){
+          auto p=best;
+          p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+          if(admit(std::move(p),"incidental-owner-exclusive-window"))break;
+        }
         if(boundary.hasExtras&&own_color>=0)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
           const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           if(carrier.at("startMs").get<double>()>actual||carrier.at("endMs").get<double>()<actual)continue;
@@ -268,6 +293,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       if(!progress)break;
     }
   }catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  audit.push_back({{"method","arc-hand-proposal-summary"},{"proposals",proposals},{"rejections",rejected}});
   best["arcHandRepairAudit"]=std::move(audit);return best;
 }
 double continuous_judgment_lateness(const judgment::Source &s,const json &report){

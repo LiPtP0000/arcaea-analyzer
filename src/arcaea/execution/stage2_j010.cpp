@@ -40,6 +40,92 @@ bool released_color(const judgment::Source &s, int color, double time) {
   return false;
 }
 
+// Keep the two neighboring real judgments fixed and use their idle interior
+// for an acquisition bypass. A phase-wide overlay can otherwise erase a hit
+// on a short moving branch before it ever reaches the competing box.
+bool bypass_between_hits(const judgment::Source &s, const Necessity &nec,
+                         json &best, json &history, json &audit, double phase) {
+  struct Bypass { std::size_t contact; double time, left, right, delta; };
+  const bool mirror = source_search_mirror(s);
+  for (int axis : {0, 1}) for (int direction : {1, -1}) {
+    std::vector<Bypass> bypasses;
+    for (const auto &event : best.at("report").at("timelineAudit").at("ambiguities")) {
+      if (event.at("kind") != "simultaneous-color-priority") continue;
+      const double time = event.at("timeMs");
+      auto indices = implicated_contacts(best.at("contacts"), event);
+      for (std::size_t i = 0; i < best.at("contacts").size(); ++i) {
+        const auto &c = best.at("contacts")[i];
+        if (!is_index(c.at("finger")) || c.at("startMs").get<double>() > time ||
+            c.at("endMs").get<double>() <= time || std::find(indices.begin(), indices.end(), i) != indices.end()) continue;
+        bool serves = false;
+        for (const auto &h : best.at("report").at("judgmentHits"))
+          if (h.at("contact") == c.at("id") &&
+              std::find(event.at("sources").begin(), event.at("sources").end(), h.at("source")) != event.at("sources").end()) serves = true;
+        if (serves) indices.push_back(i);
+      }
+      for (auto index : indices) {
+        const auto &c = best.at("contacts")[index];
+        double left = std::max(time - 4 * phase, c.at("startMs").get<double>() + (c.at("pressSource").is_null() ? 0. : 8.));
+        double right = std::min(time + 4 * phase, c.at("endMs").get<double>());
+        for (const auto &h : best.at("report").at("judgmentHits")) {
+          if (h.at("contact") != c.at("id")) continue;
+          const double t = h.at("timeMs");
+          if (t <= time) left = std::max(left, t);
+          if (t >= time) right = std::min(right, t);
+        }
+        if (left >= time - kEps || right <= time + kEps) continue;
+        const auto p = path_at(c, time);
+        for (const auto &id : event.at("sources")) for (auto oi : s.arc_objects) {
+          const auto &bad = s.objects[oi];
+          if (bad.id != id || arc_hand_allowed(bad, c.at("finger"))) continue;
+          const auto q = s.target(bad, time);
+          const double sign = direction * (axis == 0 && mirror ? -1. : 1.);
+          if (axis == 1 && sign > 0 && q[1] <= 5.5 / 8.5 &&
+              q[1] + 2.5 / 8.5 >= 5.5 / 8.5) continue;
+          bypasses.push_back({index, time, left, right,
+              q[axis] + sign * (axis == 0 ? 1.9 : 2.5) / 8.5 * 1.01 - p[axis]});
+        }
+      }
+    }
+    if (bypasses.empty()) continue;
+    for (double fraction : {1. / 3, 0.5, 0.75}) {
+      if (certify_and_apply(s, nec, best, history, audit, "J010HitBoundedBoxBypass",
+          [&](double arrival, double departure) -> std::optional<json> {
+            json candidate = best;
+            std::set<std::size_t> indices;
+            for (const auto &b : bypasses) indices.insert(b.contact);
+            for (auto index : indices) {
+              const auto &original = best.at("contacts")[index];
+              std::set<double> times;
+              for (const auto &k : original.at("path")) times.insert(k.at("timeMs").get<double>());
+              for (const auto &b : bypasses) if (b.contact == index) {
+                times.insert(b.left); times.insert(b.time); times.insert(b.right);
+                times.insert(std::clamp(b.time - fraction * (b.right - b.time) + arrival, b.left, b.time));
+                times.insert(std::clamp(b.time + fraction * (b.right - b.time) + departure, b.time, b.right));
+                for (double t = std::ceil(b.left); t < b.right; t += 1.) times.insert(t);
+              }
+              json path = json::array();
+              for (double t : times) {
+                repair_checkpoint();
+                auto p = path_at(original, t);
+                for (const auto &b : bypasses) if (b.contact == index && t > b.left && t < b.right) {
+                  const double lo = std::clamp(b.time - fraction * (b.right - b.time) + arrival, b.left, b.time);
+                  const double hi = std::clamp(b.time + fraction * (b.right - b.time) + departure, b.time, b.right);
+                  const double w = std::min({1., (t - b.left) / std::max(kEps, lo - b.left),
+                      (b.right - t) / std::max(kEps, b.right - hi)});
+                  p[axis] += w * b.delta;
+                }
+                push_knot(path, t, p);
+              }
+              candidate["contacts"][index]["path"] = std::move(path);
+            }
+            return candidate;
+          }, true)) return true;
+    }
+  }
+  return false;
+}
+
 // Preserve replay hit instants at a release boundary; four-millisecond route
 // sampling alone can interpolate across a short colorless scoring interval.
 json dense_overlay(const json &original, double lo, double hi,
@@ -421,6 +507,7 @@ void run_unified_j010_closure(const judgment::Source &s, const Necessity &nec,
     if (retreat_after_release(s, nec, best, history, audit, phase)) continue;
     if (spread_simultaneous_pair(s, nec, best, history, audit, phase)) continue;
     if (displace_acquisition_fine(s, nec, best, history, audit, phase)) continue;
+    if (bypass_between_hits(s, nec, best, history, audit, phase)) continue;
     return;
   }
 }

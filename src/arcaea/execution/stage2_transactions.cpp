@@ -1665,6 +1665,123 @@ static void wrong_hand_window_pass(const judgment::Source &s,const Necessity &ne
 
 // Residual repairs operate on actual replay events. Move a whole clearance
 // interval, including its idle ingress, rather than another four-ms point.
+static void paired_source_span_pass(const judgment::Source &s, const Necessity &nec,
+                                   json &best, json &history, json &audit) {
+  using namespace stage2_util;
+  const auto pending = best.at("report").at("issues");
+  const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
+  const bool mirror = source_search_mirror(s);
+  for (const auto &event : pending) {
+    if (event.at("rule") != "E007" || event.at("sources").size() != 2) continue;
+    const auto source = std::find_if(s.objects.begin(), s.objects.end(), [&](const auto &o) {
+      return o.id == event.at("sources")[0];
+    });
+    const auto contact = std::find_if(best.at("contacts").begin(), best.at("contacts").end(), [&](const json &c) {
+      return c.at("id") == event.at("sources")[1];
+    });
+    if (source == s.objects.end() || source->kind != "arc" || contact == best.at("contacts").end() ||
+        !is_index(contact->at("finger"))) continue;
+    const json original = *contact;
+    const auto index = std::size_t(contact - best.at("contacts").begin());
+    const double time = event.at("startMs");
+    for (const auto &ambiguity : best.at("report").at("timelineAudit").at("ambiguities")) {
+      if (ambiguity.at("kind") != "simultaneous-color-priority" ||
+          std::abs(ambiguity.at("timeMs").get<double>() - time) > kEps ||
+          ambiguity.at("sources").size() != 2) continue;
+      const judgment::Object *own = nullptr;
+      for (const auto &id : ambiguity.at("sources")) for (auto oi : s.arc_objects)
+        if (s.objects[oi].id == id && arc_hand_allowed(s.objects[oi], original.at("finger"))) own = &s.objects[oi];
+      if (!own) continue;
+      for (std::size_t j = 0; j < best.at("contacts").size(); ++j) {
+        const auto &peer = best.at("contacts")[j];
+        if (peer.at("finger") != opp_index(original.at("finger")) ||
+            peer.at("startMs").get<double>() > time || peer.at("endMs").get<double>() <= time) continue;
+        for (int axis : {0, 1}) for (int other_axis : {1, 0}) for (double clearance : {1.01, 1.1}) {
+          const auto p = path_at(original, time), q = path_at(peer, time);
+          const auto bad_target = s.target(*source, time), own_target = s.target(*own, time);
+          const double sign = axis == 0 ? (original.at("finger") == "L.index" ? -1. : 1.) : (p[axis] < bad_target[axis] ? -1. : 1.);
+          const double other_sign = other_axis == 0 ? -sign : (q[other_axis] < own_target[other_axis] ? -1. : 1.);
+          const double delta = bad_target[axis] + sign * (axis == 0 ? 1.9 : 2.5) / 8.5 * clearance - p[axis];
+          const double other_delta = own_target[other_axis] + other_sign * (other_axis == 0 ? 1.9 : 2.5) / 8.5 * clearance - q[other_axis];
+          if (certify_and_apply(s, nec, best, history, audit, "PairedSourceBoxCorridor",
+              [&](double arrival, double departure) -> std::optional<json> {
+                json candidate = best;
+                const double lo = std::min(source->time, own->time) + arrival;
+                candidate["contacts"][index] = overlay_fn(original, lo, time + departure, [&](double t) {
+                  auto point = path_at(original, t); point[axis] += delta; return point;
+                }, 6 * phase, true);
+                candidate["contacts"][j] = overlay_fn(peer, lo, time + departure, [&](double t) {
+                  auto point = path_at(peer, t); point[other_axis] += other_delta; return point;
+                }, 6 * phase, true);
+                return candidate;
+              }, true)) return;
+        }
+      }
+    }
+    // A late null-down controller and the outgoing wrong-hand carrier form
+    // one acquisition component. Close its later gray crossing in the same
+    // proposal, so an otherwise useful early entry cannot move the defect.
+    for (std::size_t j = 0; j < best.at("contacts").size(); ++j) {
+      const auto &peer = best.at("contacts")[j];
+      if (peer.at("finger") != opp_index(original.at("finger")) ||
+          !peer.at("pressSource").is_null() || peer.at("startMs").get<double>() <= time ||
+          peer.at("startMs").get<double>() > source->end ||
+          std::find(peer.at("sources").begin(), peer.at("sources").end(), json(source->id)) == peer.at("sources").end()) continue;
+      double free = source->time - 4 * phase;
+      for (const auto &previous : best.at("contacts"))
+        if (previous.at("finger") == peer.at("finger") && previous.at("id") != peer.at("id") &&
+            previous.at("endMs").get<double>() <= peer.at("startMs").get<double>())
+          free = std::max(free, previous.at("endMs").get<double>() + phase);
+      for (int axis : {0, 1}) for (int direction : {1, -1}) {
+        const double sign = direction * (axis == 0 ? (original.at("finger") == "L.index" ? -1. : 1.) : 1.);
+        const auto target = s.target(*source, time), point = path_at(original, time);
+        const double edge = target[axis] + sign * (axis == 0 ? 1.9 : 2.5) / 8.5 * 1.1;
+        const double delta = sign < 0 ? std::min(0., edge - point[axis]) : std::max(0., edge - point[axis]);
+        if (certify_and_apply(s, nec, best, history, audit, "RequiredControllerAcquisitionComponent",
+            [&](double arrival, double departure) -> std::optional<json> {
+              auto early = source_window_early_entry(s, peer, *source, time + arrival, free);
+              if (!early) return std::nullopt;
+              json candidate = best;
+              candidate["contacts"][j] = std::move(*early);
+              candidate["contacts"][index] = overlay_fn(original, time - phase / 2 + arrival,
+                  time + phase / 2 + departure, [&](double t) {
+                    auto p = path_at(original, t); p[axis] += delta; return p;
+                  }, phase, true);
+              candidate["report"] = check(s, candidate);
+              if (!candidate.at("report").at("timelineAudit").at("ambiguities").empty()) {
+                json local_history = json::array(), local_audit = json::array();
+                run_unified_j010_closure(s, nec, candidate, local_history, local_audit);
+              }
+              return candidate;
+            }, true)) return;
+      }
+    }
+    for (int axis : {0, 1}) for (int direction : {1, -1}) for (double scale : {2.7, 2.2}) {
+      const double preferred = axis == 0 ? (original.at("finger") == "L.index" ? -1. : 1.)
+                                         : (mirror ? -1. : 1.);
+      const double delta = direction * preferred *
+                           (axis == 0 ? 1.9 : 2.5) / 8.5 * scale;
+      for (bool paired : {true, false}) {
+        if (certify_and_apply(s, nec, best, history, audit, "PairedSourceSpanClearance",
+            [&](double arrival, double departure) -> std::optional<json> {
+              json candidate = best;
+              for (std::size_t i = 0; i < best.at("contacts").size(); ++i) {
+                const auto &c = best.at("contacts")[i];
+                if (i != index && (!paired || c.at("finger") != opp_index(original.at("finger")) ||
+                    c.at("startMs").get<double>() > time || c.at("endMs").get<double>() <= time)) continue;
+                const double shift = i == index ? delta : -delta;
+                candidate["contacts"][i] = overlay_fn(c, time - 6 * phase + arrival,
+                    time + departure, [&](double t) {
+                      auto p = path_at(c, t); p[axis] += shift; return p;
+                    }, 6 * phase, true);
+              }
+              return candidate;
+            }, true)) return;
+      }
+    }
+  }
+}
+
 static void residual_box_clearance_pass(const judgment::Source &s,const Necessity &nec,
                                        json &best,json &history,json &audit){
   using namespace stage2_util;
@@ -1846,6 +1963,7 @@ void stage2_transactions_pass(
     if(has_rule("E006"))run_slice(350,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},24);
     if(has_rule("T003"))run_slice(350,[&]{residual_shared_tail_pass(s,nec,best,history,audit);},12);
     if(has_rule("E007")||has_rule("T003")||has_rule("E006"))run_slice(750,[&]{residual_box_clearance_pass(s,nec,best,history,audit);},96);
+    if(has_rule("E007"))run_slice(750,[&]{paired_source_span_pass(s,nec,best,history,audit);},24);
   }
   if(has_rule("E007"))run_slice(750,[&]{wrong_hand_window_pass(s,nec,best,history,audit);},16);
   if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
@@ -1894,6 +2012,7 @@ void stage2_residual_transactions_pass(
   if(has_rule("E006"))run_slice(500,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},24);
   if(has_rule("T003"))run_slice(500,[&]{residual_shared_tail_pass(s,nec,best,history,audit);},12);
   if(has_rule("E007")||has_rule("T003")||has_rule("E006"))run_slice(1200,[&]{residual_box_clearance_pass(s,nec,best,history,audit);},128);
+  if(has_rule("E007"))run_slice(750,[&]{paired_source_span_pass(s,nec,best,history,audit);},24);
   if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);},48);
   if(has_rule("E007"))run_slice(750,[&]{completed_tail_transfer_pass(s,nec,best,history,audit);},24);
   if(has_rule("E007"))run_slice(750,[&]{paired_acquisition_window_pass(s,nec,best,history,audit);},16);
