@@ -8,6 +8,7 @@
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/source_windows.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -1252,8 +1253,8 @@ static void cooldown_seam_window_pass(const judgment::Source &s,const Necessity 
       double next=next_contact_start(best.at("contacts"),original.at("finger"),up);
       for(const auto &release:dye){
         if(release.value("kind","")!="colorless-group-end"||release.value("color",-1)!=int(oi->arc.color))continue;
-        double end=release.at("timeMs");if(end<=up||end>=next)continue;
-        for(double shift:{2*kEps,-phase,phase})for(bool exclude:{false,true}){
+        double end=release.at("timeMs");if(end<up-kEps||end>=next)continue;
+        for(double shift:{2*phase,3*phase,2*kEps,-phase,phase})for(bool exclude:{false,true}){
           double until=end+shift;if(until<=up+kEps||until>=next-phase)continue;
           double sign=original.at("finger")=="R.index"?1.:-1.;
           Point parking=path_at(original,up);double edge=sign*parking[0];
@@ -1662,6 +1663,156 @@ static void wrong_hand_window_pass(const judgment::Source &s,const Necessity &ne
   }
 }
 
+// Residual repairs operate on actual replay events. Move a whole clearance
+// interval, including its idle ingress, rather than another four-ms point.
+static void residual_box_clearance_pass(const judgment::Source &s,const Necessity &nec,
+                                       json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
+  const bool mirror=source_search_mirror(s);
+  auto pending=best.at("report").at("issues");
+  const auto dye=best.at("report").at("timelineAudit").at("dye");
+  const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  // A legal hand can still graze an old Arc while serving a Hold. Its later
+  // up starts a global cooldown: exclude that acquisition, not the missed tick.
+  const auto original_pending=pending;
+  for(const auto &missing:original_pending){
+    if(missing.at("rule")!="E006"||missing.at("sources").empty())continue;
+    auto source=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==missing.at("sources")[0];});
+    if(source==s.objects.end()||source->kind!="arc")continue;
+    const double at=missing.at("startMs");
+    for(const auto &up:dye){
+      if(up.value("kind","")!="cooldown-start"||up.value("color",-1)!=int(source->arc.color)||up.at("timeMs").get<double>()>=at||up.at("timeMs").get<double>()+cooldown<=at)continue;
+      const json *acquire=nullptr;
+      for(const auto &d:dye)if(d.value("kind","")=="acquire"&&d.value("contact","")==up.value("contact","")&&d.value("color",-1)==int(source->arc.color)&&d.at("timeMs").get<double>()<=up.at("timeMs").get<double>())acquire=&d;
+      if(acquire)pending.push_back({{"rule","E006"},{"subtype","cooldown-acquisition"},{"sources",{acquire->at("source"),up.at("contact")}},{"startMs",acquire->at("timeMs")}});
+    }
+  }
+  for(const auto &e:pending){
+    if((e.at("rule")!="E007"&&e.at("rule")!="T003"&&e.value("subtype","")!="cooldown-acquisition")||e.at("sources").size()!=2)continue;
+    auto oi=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("sources")[0];});
+    auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==e.at("sources")[1];});
+    if(oi==s.objects.end()||oi->kind!="arc"||ci==best.at("contacts").end()||!is_index(ci->at("finger")))continue;
+    const json original=*ci;const auto index=std::size_t(ci-best.at("contacts").begin());
+    const double time=e.at("startMs");
+    for(double width:{phase/2,phase,2*phase,4*phase,8*phase})for(int axis:{0,1})for(int direction:{-1,1}){
+      const double sign=axis==0&&mirror?-direction:direction;
+      const auto target=s.target(*oi,std::clamp(time,oi->time,oi->end));
+      if(axis==1&&sign>0&&target[1]<=5.5/8.5&&5.5/8.5-target[1]<=2.5/8.5)continue;
+      for(double ramp:{phase,2*phase,4*phase,8*phase}){
+        if(certify_and_apply(s,nec,best,history,audit,e.at("rule")=="E006"?"ResidualCooldownAcquisitionClearance":"ResidualSourceBoxClearance",[&](double a,double b)->std::optional<json>{
+          auto candidate=best;
+          const double lo=time-width+a;
+          const double hi=(e.at("rule")=="T003"||e.value("subtype","")=="wrong-hand-judgment"?time+width:std::max(time+width,oi->end))+b;
+          candidate["contacts"][index]=overlay_fn(original,lo,hi,[&](double t){
+            auto q=path_at(original,t),p=s.target(*oi,std::clamp(t,oi->time,oi->end));
+            double edge=p[axis]+sign*((axis==0?1.9:2.5)/8.5*(1+fraction)+kEps);
+            q[axis]=sign<0?std::min(q[axis],edge):std::max(q[axis],edge);return q;
+          },ramp);
+          // A later required-hand episode can enter from its real idle gap.
+          // Its original down, if any, is never moved by this transaction.
+          if(e.at("rule")=="E007")for(std::size_t j=0;j<best.at("contacts").size();++j){
+            const auto &peer=best.at("contacts")[j];
+            if(peer.at("finger")!=opp_index(original.at("finger"))||peer.at("startMs").get<double>()<=time||peer.at("startMs").get<double>()>oi->end)continue;
+            double free=oi->time-4*phase;
+            for(const auto &previous:best.at("contacts"))if(previous.at("finger")==peer.at("finger")&&previous.at("endMs").get<double>()<=peer.at("startMs").get<double>())free=std::max(free,previous.at("endMs").get<double>()+phase);
+            auto early=source_window_early_entry(s,peer,*oi,time+a,free);
+            if(early)candidate["contacts"][j]=std::move(*early);
+          }
+          if(e.at("rule")=="E007"){
+            const auto finger=opp_index(original.at("finger"));bool covered=false;
+            for(std::size_t j=0;j<best.at("contacts").size();++j){const auto &peer=best.at("contacts")[j];
+              if(peer.at("finger")!=finger||peer.at("startMs").get<double>()>time+phase||peer.at("endMs").get<double>()<time-phase)continue;
+              covered=true;
+              if(!peer.at("pressSource").is_null()&&peer.at("endMs").get<double>()-peer.at("startMs").get<double>()<=8+kEps){
+                const double finish=std::min(oi->end+2*phase+b,next_contact_start(best.at("contacts"),finger,peer.at("endMs"))-phase);
+                if(finish>peer.at("endMs").get<double>()){
+                  auto extended=peer;extended["endMs"]=finish;push_knot(extended["path"],finish,s.target(*oi,oi->end));
+                  candidate["contacts"][j]=overlay_fn(extended,peer.at("startMs").get<double>()+8+phase+a,finish,[&](double t){return s.target(*oi,std::clamp(t,oi->time,oi->end));},phase);
+                }
+              }
+            }
+            if(!covered&&arc_hand_allowed(*oi,finger)){
+              double lo=std::max(oi->time,time-2*phase)+a,hi=oi->end+phase+b;bool free=true;
+              for(const auto &peer:best.at("contacts"))if(peer.at("finger")==finger&&peer.at("startMs").get<double>()<hi+phase&&peer.at("endMs").get<double>()>lo-phase)free=false;
+              if(free&&hi>lo){json path=json::array();push_knot(path,lo,s.target(*oi,std::clamp(lo,oi->time,oi->end)));
+                for(double t=std::ceil((lo+kEps)/4.)*4.;t<hi;t+=4.)push_knot(path,t,s.target(*oi,std::clamp(t,oi->time,oi->end)));
+                push_knot(path,hi,s.target(*oi,oi->end));std::string id=original.at("id").get<std::string>()+"/required/"+oi->id;
+                while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";
+                candidate["contacts"].push_back({{"id",id},{"finger",finger},{"startMs",lo},{"endMs",hi},{"pressSource",nullptr},{"sources",{oi->id}},{"judgmentHits",json::array()},{"method","residual-required-hand-carrier"},{"path",path}});
+              }
+            }
+          }
+          // Reject impossible travel before spending the full replay budget.
+          if(red_repair_phase&&!continuous_red_repair_admitted(s,best,candidate))return std::nullopt;
+          return candidate;
+        },true))return;
+      }
+    }
+  }
+}
+
+static void residual_shared_tail_pass(const judgment::Source &s,const Necessity &nec,
+                                     json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const auto pending=best.at("report").at("issues");
+  for(const auto &event:pending){
+    if(event.at("rule")!="T003")continue;
+    const double time=event.at("startMs");
+    for(double lead:{0.,phase/2,phase}){
+      if(certify_and_apply(s,nec,best,history,audit,"ResidualSharedTailContinuationClosure",[&](double a,double b)->std::optional<json>{
+        auto candidate=best;bool changed=false;
+        for(const auto &e:pending){
+          if(e.at("rule")!="T003"||e.at("sources").size()!=2||std::abs(e.at("startMs").get<double>()-time)>phase)continue;
+          auto oi=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("sources")[0];});
+          auto ci=std::find_if(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==e.at("sources")[1];});
+          if(oi==s.objects.end()||oi->kind!="arc"||ci==candidate.at("contacts").end()||!is_index(ci->at("finger")))continue;
+          const auto original=*ci;const double end=original.at("endMs");if(end>time+3*phase)continue;
+          if(std::find(original.at("sources").begin(),original.at("sources").end(),json(oi->id))==original.at("sources").end())continue;
+          std::string next;double earliest=std::numeric_limits<double>::infinity();
+          for(const auto &c:candidate.at("contacts"))if(c.at("finger")==original.at("finger")&&c.at("startMs").get<double>()>=end&&c.at("startMs").get<double>()<earliest){earliest=c.at("startMs");if(c.at("pressSource").is_null())next=c.at("id");else next.clear();}
+          if(next.empty()||earliest>oi->end+2*phase)continue;
+          const auto index=fuse_by_ids(candidate,{original.at("id").get<std::string>(),next});
+          const auto joined=candidate.at("contacts")[index];
+          candidate["contacts"][index]=overlay_fn(joined,time-lead+a,oi->end+phase+b,[&](double t){return s.target(*oi,std::clamp(t,oi->time,oi->end));},phase);
+          changed=true;
+        }
+        if(!changed)return std::nullopt;return candidate;
+      },true))return;
+    }
+    for(double lead:{phase,2*phase,4*phase}){
+      if(certify_and_apply(s,nec,best,history,audit,"ResidualPairedSharedTailMargin",[&](double a,double b)->std::optional<json>{
+        auto candidate=best;bool changed=false;
+        for(const auto &e:pending){
+          if(e.at("rule")!="T003"||e.at("sources").size()!=2||std::abs(e.at("startMs").get<double>()-time)>phase)continue;
+          auto oi=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("sources")[0];});
+          if(oi==s.objects.end()||oi->kind!="arc")continue;
+          for(std::size_t i=0;i<best.at("contacts").size();++i){const auto &c=best.at("contacts")[i];
+            if(c.at("id")!=e.at("sources")[1]||!is_index(c.at("finger")))continue;
+            const double old_end=c.at("endMs");if(old_end>time+3*phase||old_end>=oi->end+2*phase)continue;
+            const double finish=std::min(oi->end+2*phase+b,next_contact_start(best.at("contacts"),c.at("finger"),old_end)-phase);
+            if(finish<=old_end||finish<=time+phase)continue;
+            if(std::find(c.at("sources").begin(),c.at("sources").end(),json(oi->id))==c.at("sources").end())continue;
+            const double splice=std::max(time-lead,old_end+a);
+            if(splice<=c.at("startMs").get<double>()||splice>=finish)return std::nullopt;
+            auto extended=clip_contact(c,c.at("startMs"),splice);
+            push_knot(extended["path"],splice,s.target(*oi,std::clamp(splice,oi->time,oi->end)));
+            for(double t=std::ceil((splice+kEps)/4.)*4.;t<finish;t+=4.)
+              push_knot(extended["path"],t,s.target(*oi,std::clamp(t,oi->time,oi->end)));
+            push_knot(extended["path"],finish,s.target(*oi,oi->end));extended["endMs"]=finish;
+            candidate["contacts"][i]=std::move(extended);
+            changed=true;
+          }
+        }
+        if(!changed)return std::nullopt;
+        return candidate;
+      },true))return;
+    }
+  }
+}
+
 void stage2_transactions_pass(
     const judgment::Source &s,
     json &best,
@@ -1689,6 +1840,13 @@ void stage2_transactions_pass(
     try { fn(); } catch(const stage2_util::ProposalLimitReached &) {} catch(const RepairDeadlineReached &) {}
   };
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
+  // Small residual ledgers must reach their causal repair before the legacy
+  // portfolio spends the caller's three-second reserve.
+  if(best.at("report").at("issues").size()<=8&&best.at("report").at("timelineAudit").at("ambiguities").size()<=2){
+    if(has_rule("E006"))run_slice(350,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},24);
+    if(has_rule("T003"))run_slice(350,[&]{residual_shared_tail_pass(s,nec,best,history,audit);},12);
+    if(has_rule("E007")||has_rule("T003")||has_rule("E006"))run_slice(750,[&]{residual_box_clearance_pass(s,nec,best,history,audit);},96);
+  }
   if(has_rule("E007"))run_slice(750,[&]{wrong_hand_window_pass(s,nec,best,history,audit);},16);
   if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
   if(has_rule("E006")||has_rule("E001"))run_slice(750,[&]{run_unified_historical_e006_e001_closure(s,nec,best,history,audit);});
@@ -1733,10 +1891,13 @@ void stage2_residual_transactions_pass(
     const auto contacts=best.at("contacts");
   if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(1000,[&]{run_unified_j010_closure(s,nec,best,history,audit);},32);
   if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
-  if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);},16);
+  if(has_rule("E006"))run_slice(500,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},24);
+  if(has_rule("T003"))run_slice(500,[&]{residual_shared_tail_pass(s,nec,best,history,audit);},12);
+  if(has_rule("E007")||has_rule("T003")||has_rule("E006"))run_slice(1200,[&]{residual_box_clearance_pass(s,nec,best,history,audit);},128);
+  if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);},48);
   if(has_rule("E007"))run_slice(750,[&]{completed_tail_transfer_pass(s,nec,best,history,audit);},24);
   if(has_rule("E007"))run_slice(750,[&]{paired_acquisition_window_pass(s,nec,best,history,audit);},16);
-  if(has_rule("E006"))run_slice(500,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},6);
+  if(has_rule("E006"))run_slice(750,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},24);
   if(has_rule("E001")||has_rule("E006"))run_slice(750,[&]{missing_continuous_window_pass(s,nec,best,history,audit);},12);
   if(has_rule("E007"))run_slice(1500,[&]{
     auto seed=best;bool joined=false;
