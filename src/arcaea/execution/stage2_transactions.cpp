@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -423,7 +424,10 @@ Point exclusive_target(const judgment::Source &s, int color, double t, Point fal
   }
   if (opp_pts.empty() || (std::abs(dx) < kEps && std::abs(dy) < kEps)) return base;
   constexpr double rx = 1.9 / 8.5, ry = 2.5 / 8.5, y_cap = 5.5 / 8.5;
-  double dxs[3] = {-dx, 0.0, dx};
+  // Equal-clearance alternatives use the color's physical hand as the frame;
+  // reflecting an AFF exchanges that hand and reverses this tie order.
+  const double direction=required_arc_hand(color)=="R"?-1.:1.;
+  double dxs[3] = {-direction*dx, 0.0, direction*dx};
   double dys[3] = {-dy, 0.0, dy};
   Point best_pt = base;
   double best_score = -1.0;
@@ -436,7 +440,7 @@ Point exclusive_target(const judgment::Source &s, int color, double t, Point fal
         double d = std::max(std::abs(cand[0] - op[0]) / rx, std::abs(cy - std::min(op[1], y_cap)) / ry);
         min_d = std::min(min_d, d);
       }
-      if (min_d > best_score + 1e-12) { best_score = min_d; best_pt = cand; }
+      if (std::nearbyint(min_d/kEps) > std::nearbyint(best_score/kEps)) { best_score = min_d; best_pt = cand; }
     }
   }
   return best_pt;
@@ -1136,6 +1140,140 @@ json repair_acquisition_packets(const judgment::Source &s,const json &input){
   return best;
 }
 
+// A missed discrete input may still fit an idle index within its actual
+// scoring window. No optional finger or manufactured hit is introduced.
+static void missing_down_window_pass(const judgment::Source &s,const Necessity &nec,
+                                    json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const auto issues=best.at("report").at("issues");
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const bool mirror=source_search_mirror(s);
+  for(const auto &e:issues){
+    if(e.at("rule")!="E001"||e.at("sources").empty())continue;
+    auto oi=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("sources")[0];});
+    if(oi==s.objects.end()||(oi->kind!="tap"&&oi->kind!="sky")||oi->ticks.empty())continue;
+    std::vector<double> times{oi->time};
+    for(const auto &window:s.windows(s.ticks[oi->ticks.front()])){
+      if(window[1]-window[0]>=2*phase)times.push_back((window[0]+window[1])/2);
+    }
+    for(double time:times)for(int side:{0,1}){
+      const std::string finger=(side^int(mirror))?"R.index":"L.index";
+      bool free=true;
+      for(const auto &c:best.at("contacts"))if(c.at("finger")==finger&&c.at("startMs").get<double>()<time+8+phase&&c.at("endMs").get<double>()>time-phase)free=false;
+      if(!free)continue;
+      if(certify_and_apply(s,nec,best,history,audit,"E001IdleIndexWindowDown",[&](double a,double)->std::optional<json>{
+        auto candidate=best;double start=time+a;std::string id="stage2-down-"+oi->id;
+        while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";
+        candidate["contacts"].push_back({{"id",id},{"finger",finger},{"startMs",start},{"endMs",start+8},{"pressSource",oi->id},
+          {"sources",{oi->id}},{"judgmentHits",json::array()},{"method","idle-index-window-down"},
+          {"path",{{{"timeMs",start},{"point",oi->point}},{{"timeMs",start+8},{"point",oi->point}}}}});
+        return candidate;
+      },false))return;
+    }
+  }
+}
+
+// Wrong-hand judgments need the same geometric exclusion as acquisitions.
+// Removing an incidental visit lets the correct controller consume the tick;
+// every proposal still preserves the complete actual hit/input ledger.
+static void wrong_hand_window_pass(const judgment::Source &s,const Necessity &nec,
+                                  json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const auto issues=best.at("report").at("issues");
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
+  const bool mirror=source_search_mirror(s);
+  for(const auto &e:issues){
+    if(e.at("rule")!="E007"||e.at("sources").size()!=2)continue;
+    const auto oi=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("sources")[0];});
+    const auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==e.at("sources")[1];});
+    if(oi==s.objects.end()||oi->kind!="arc"||ci==best.at("contacts").end()||!is_index(ci->at("finger")))continue;
+    const json original=*ci;const auto index=std::size_t(ci-best.at("contacts").begin());
+    const double time=e.at("startMs");
+    std::vector<std::size_t> short_peers;
+    const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+    const double peer_release=std::min(time,oi->time)-8*kEps;
+    for(std::size_t i=0;i<best.at("contacts").size();++i){const auto &c=best.at("contacts")[i];
+      if(is_index(c.at("finger"))&&c.at("finger")!=original.at("finger")&&!c.at("pressSource").is_null()&&
+         c.at("endMs").get<double>()-c.at("startMs").get<double>()<=dwell+kEps&&
+         c.at("startMs").get<double>()+kEps<peer_release&&c.at("endMs").get<double>()>time)short_peers.push_back(i);
+    }
+    struct Controller {std::size_t index;json contact;const judgment::Object *own;};
+    std::vector<Controller> controllers;double body_end=oi->end-phase;
+    for(std::size_t i=0;i<best.at("contacts").size();++i){
+      const auto &c=best.at("contacts")[i];
+      if(!is_index(c.at("finger"))||c.at("startMs").get<double>()>time||c.at("endMs").get<double>()<=time+phase)continue;
+      const judgment::Object *own=nullptr;double nearest=std::numeric_limits<double>::infinity();
+      for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];
+        if(arc.auxiliary||!arc_hand_allowed(arc,c.at("finger"))||arc.end<=time+phase||arc.time>time+8*phase||
+           std::find(c.at("sources").begin(),c.at("sources").end(),json(arc.id))==c.at("sources").end())continue;
+        double delta=std::max(0.,arc.time-time);
+        if(delta<nearest||(delta==nearest&&own&&source_search_key(arc,mirror)<source_search_key(*own,mirror))){own=&arc;nearest=delta;}
+      }
+      if(own){controllers.push_back({i,c,own});body_end=std::min(body_end,own->end-phase);}
+    }
+    if(controllers.size()==2&&body_end>time)for(double ramp:{3*phase,6*phase}){
+      if(certify_and_apply(s,nec,best,history,audit,"E007PairedRequiredHandCorridor",[&](double a,double b)->std::optional<json>{
+        auto candidate=best;
+        for(const auto &controller:controllers){const auto &own=*controller.own;
+          candidate["contacts"][controller.index]=overlay_fn(controller.contact,time+a,body_end+b,[&](double q){
+            double actual=std::clamp(q,own.time,own.end);
+            return exclusive_target(s,int(own.arc.color),actual,s.target(own,actual));
+          },ramp,true);
+        }
+        return candidate;
+      },true))return;
+    }
+    // A colorless crossing may judge the opposite Arc before this carrier's
+    // own next tick. Offer a real up/reentry as well as box displacement;
+    // replay must earn every outstanding tick again across the gap.
+    for(double width:{phase,2*phase}){
+      if(certify_and_apply(s,nec,best,history,audit,"E007ColorlessJudgmentReentry",[&](double a,double b)->std::optional<json>{
+        const double up=time-width+a,down=time+width+b;
+        if(up<=original.at("startMs").get<double>()+(original.at("pressSource").is_null()?0:8)||down>=original.at("endMs").get<double>()||down<=up)return std::nullopt;
+        auto candidate=best;
+        candidate["contacts"][index]=clip_contact(original,original.at("startMs"),up);
+        auto suffix=clip_contact(original,down,original.at("endMs"));
+        std::string id=original.at("id").get<std::string>()+"/hand-reentry";
+        while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";
+        suffix["id"]=id;suffix["pressSource"]=nullptr;
+        candidate["contacts"].push_back(std::move(suffix));return candidate;
+      },true))return;
+    }
+    for(double width:{2*phase,8*phase})for(int axis:{0,1})for(int direction:{-1,1}){
+      const double sign=axis==0&&mirror?-direction:direction;
+      if(axis==1&&sign>0){auto q=s.target(*oi,time);constexpr double sky=5.5/8.5;
+        if(q[1]<=sky&&sky-q[1]<=2.5/8.5)continue;
+      }
+      for(bool early_plateau:{true,false})for(bool release_peer:{false,true}){
+      if(release_peer&&short_peers.empty())continue;
+      if(certify_and_apply(s,nec,best,history,audit,release_peer?"E007DownReleaseAndBoxExclusion":"E007WrongHandBoxExclusion",[&](double arrival,double departure)->std::optional<json>{
+        auto candidate=best;
+        // A down is consumed at its real onset. Its short tail need not stay
+        // on an approaching opposite-color Arc: clip that tail jointly with
+        // the controller exclusion, keeping the down and every judgment.
+        if(release_peer)for(auto peer:short_peers){const auto &c=best.at("contacts")[peer];
+          candidate["contacts"][peer]=clip_contact(c,c.at("startMs"),peer_release+departure);
+        }
+        // Keep both ingress clocks. Onset-aligned clearance can preserve the
+        // preceding color until its gray crossing; early clearance can avoid
+        // a wrong judgment earned during the incoming transition itself.
+        const double lo=time-(early_plateau?width:0.)+arrival;
+        const double hi=e.value("subtype","")=="wrong-hand-judgment"?time+width+departure:std::max(time+width,oi->end)+departure;
+        candidate["contacts"][index]=overlay_fn(original,lo,hi,[&](double t){
+          auto q=path_at(original,t);auto target=s.target(*oi,std::clamp(t,oi->time,oi->end));
+          const double radius=(axis==0?1.9:2.5)/8.5;
+          const double edge=target[axis]+sign*(radius*(1+fraction)+kEps);
+          q[axis]=sign<0?std::min(q[axis],edge):std::max(q[axis],edge);
+          return q;
+        },width,true);
+        return candidate;
+      },true))return;
+      }
+    }
+  }
+}
+
 void stage2_transactions_pass(
     const judgment::Source &s,
     json &best,
@@ -1154,13 +1292,15 @@ void stage2_transactions_pass(
 
   const auto nec = finger_necessity(s);
   const auto safety_deadline=std::min(outer_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(3000));
-  auto run_slice = [&](int ms, auto fn) {
+  auto run_slice = [&](int ms, auto fn,int proposal_limit=8) {
     if (is_clean(best)) return;
-    stage2_util::ProposalBudget proposals(8);
+    stage2_util::ProposalBudget proposals(proposal_limit);
     repair_deadline=std::min(safety_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(ms));
     try { fn(); } catch(const stage2_util::ProposalLimitReached &) {} catch(const RepairDeadlineReached &) {}
   };
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
+  if(has_rule("E007"))run_slice(750,[&]{wrong_hand_window_pass(s,nec,best,history,audit);},16);
+  if(has_rule("E001"))run_slice(500,[&]{missing_down_window_pass(s,nec,best,history,audit);});
   if(has_rule("E006")||has_rule("E001"))run_slice(750,[&]{run_unified_historical_e006_e001_closure(s,nec,best,history,audit);});
   if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);});
   if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(750,[&]{run_unified_j010_closure(s,nec,best,history,audit);});
