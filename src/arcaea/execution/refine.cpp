@@ -1074,52 +1074,61 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     auto polish_clear=[&](){
       if(measure_touch_area_stability(s,best,nominal).at("belowThresholdCount")==0)return;
       Reflection reflection(s);bool flip=source_search_mirror(s);const auto &cs=flip?*reflection.source:s;
-      auto canonical=flip?reflection.plan(best):bare(best);json windows=json::array();
-      // Each TA-only audit support stays within the runner's 40 ms bound.
-      auto next=ta_nudge(cs,canonical,windows,budget,{},80.);
-      auto opposite=flip?reflection.plan(next,true):reflection.plan(next);json other_windows=json::array();
-      opposite=ta_nudge(flip?s:*reflection.source,std::move(opposite),other_windows,budget,{},80.);
-      next=flip?reflection.plan(opposite):reflection.plan(opposite,true);
-      for(auto w:other_windows){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;windows.push_back(std::move(w));}
-      audit.push_back({{"family","ta-polish"},{"status","rejected"},{"reason","construction"},{"windows",windows},{"failure",next.value("taNudgeFailure",json())}});
-      if(windows.empty())return;
-      auto a=flip?reflection.plan(next,true):next;
-      // Undo round-trip reflection noise at unchanged knots, especially on
-      // sub-microsecond baseline segments outside the authorized supports.
-      const auto original_index=contact_index(best);
-      for(auto &c:a["contacts"]){const auto &old=best.at("contacts").at(original_index.at(c.at("id")));
-        const auto &old_path=old.at("path");
-        for(auto &k:c["path"]){double t=k.at("timeMs");auto it=std::lower_bound(old_path.begin(),old_path.end(),t,[](const json &k,double time){return k.at("timeMs").get<double>()<time;});
-          if(it!=old_path.end()&&it->at("timeMs")==k.at("timeMs")&&distance(it->at("point"),k.at("point"))<=1e-12)k["point"]=it->at("point");
-        }
-      }
-      auto b=reflection.plan(a);
-      auto ar=budget.replay(s,a),br=budget.replay(*reflection.source,b);
-      audit.back()["reason"]="remaining-TA";audit.back()["ta"]=measure_touch_area_stability(s,a,ar);if(audit.back()["ta"].at("belowThresholdCount")!=0||measure_touch_area_stability(*reflection.source,b,br).at("belowThresholdCount")!=0)return;
-      auto motion=review_route_motion(a);
-      audit.back()["reason"]="motion";if(!motion.at("yellowLineClear").get<bool>()||motion.at("route").at("peakSpeed").get<double>()>route_peak_speed_trigger()+eps)return;
+      auto canonical=flip?reflection.plan(best):bare(best);
       auto n=finger_necessity(s),mn=finger_necessity(*reflection.source);
       auto r=reference(s,best,nominal,n);auto old_b=reflection.plan(best);auto old_br=budget.replay(*reflection.source,old_b);auto mr=reference(*reflection.source,old_b,old_br,mn);
-      audit.back()["reason"]="nominal-replay";json reason; if(!admission(s,a,ar,r,n,&reason)||!admission(*reflection.source,b,br,mr,mn,&reason)){audit.back()["witness"]=reason;return;}
-      auto scope=changed_motion_windows(best,a),mscope=changed_motion_windows(old_b,b);
-      for(auto d:coherent_offsets()){
-        if(flip)d[0]=-d[0];
-        auto md=d;md[0]=-md[0];
-        auto probe_ok=[&](const Source &src,const json &candidate,const json &baseline,const json &windows,PhysicalOffset offset,const Reference &ref,const Necessity &need){
-          auto x=coherent_local_perturb(candidate,windows,offset);auto xr=budget.replay(src,x,true);
-          if(admission(src,x,xr,ref,need,&reason)&&refinement_nominal_clean(xr))return true;
-          auto bx=coherent_local_perturb(baseline,windows,offset);auto bxr=budget.replay(src,bx,true);
-          return failed_probe_non_regression(xr,bxr,&reason);
-        };
-        audit.back()["reason"]="coherent-probe";
-        if(!probe_ok(s,a,best,scope,d,r,n)||!probe_ok(*reflection.source,b,old_b,mscope,md,mr,mn)){
-          audit.back()["witness"]=reason;audit.back()["offset"]=d;return;
+      const auto original_index=contact_index(best);
+      // Try compact 80 ms support first (keeps TA-only audit supports within
+      // the 40 ms half-width bound), then fall back to 160 ms if any witness
+      // still remains below threshold.
+      for(double support:{80.,160.}){
+        json windows=json::array();
+        auto next=ta_nudge(cs,canonical,windows,budget,{},support);
+        auto opposite=flip?reflection.plan(next,true):reflection.plan(next);json other_windows=json::array();
+        opposite=ta_nudge(flip?s:*reflection.source,std::move(opposite),other_windows,budget,{},support);
+        next=flip?reflection.plan(opposite):reflection.plan(opposite,true);
+        for(auto w:other_windows){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;windows.push_back(std::move(w));}
+        audit.push_back({{"family","ta-polish"},{"status","rejected"},{"reason","construction"},{"windows",windows},{"failure",next.value("taNudgeFailure",json())}});
+        if(windows.empty())continue;
+        auto a=flip?reflection.plan(next,true):next;
+        // Undo round-trip reflection noise at unchanged knots, especially on
+        // sub-microsecond baseline segments outside the authorized supports.
+        for(auto &c:a["contacts"]){const auto &old=best.at("contacts").at(original_index.at(c.at("id")));
+          const auto &old_path=old.at("path");
+          for(auto &k:c["path"]){double t=k.at("timeMs");auto it=std::lower_bound(old_path.begin(),old_path.end(),t,[](const json &k,double time){return k.at("timeMs").get<double>()<time;});
+            if(it!=old_path.end()&&it->at("timeMs")==k.at("timeMs")&&distance(it->at("point"),k.at("point"))<=1e-12)k["point"]=it->at("point");
+          }
         }
+        auto b=reflection.plan(a);
+        auto ar=budget.replay(s,a),br=budget.replay(*reflection.source,b);
+        audit.back()["reason"]="remaining-TA";audit.back()["ta"]=measure_touch_area_stability(s,a,ar);
+        if(audit.back()["ta"].at("belowThresholdCount")!=0||measure_touch_area_stability(*reflection.source,b,br).at("belowThresholdCount")!=0)continue;
+        auto motion=review_route_motion(a);
+        audit.back()["reason"]="motion";if(!motion.at("yellowLineClear").get<bool>()||motion.at("route").at("peakSpeed").get<double>()>route_peak_speed_trigger()+eps)continue;
+        audit.back()["reason"]="nominal-replay";json reason; if(!admission(s,a,ar,r,n,&reason)||!admission(*reflection.source,b,br,mr,mn,&reason)){audit.back()["witness"]=reason;continue;}
+        auto scope=changed_motion_windows(best,a),mscope=changed_motion_windows(old_b,b);
+        bool probes_ok=true;
+        for(auto d:coherent_offsets()){
+          if(flip)d[0]=-d[0];
+          auto md=d;md[0]=-md[0];
+          auto probe_ok=[&](const Source &src,const json &candidate,const json &baseline,const json &windows,PhysicalOffset offset,const Reference &ref,const Necessity &need){
+            auto x=coherent_local_perturb(candidate,windows,offset);auto xr=budget.replay(src,x,true);
+            if(admission(src,x,xr,ref,need,&reason)&&refinement_nominal_clean(xr))return true;
+            auto bx=coherent_local_perturb(baseline,windows,offset);auto bxr=budget.replay(src,bx,true);
+            return failed_probe_non_regression(xr,bxr,&reason);
+          };
+          audit.back()["reason"]="coherent-probe";
+          if(!probe_ok(s,a,best,scope,d,r,n)||!probe_ok(*reflection.source,b,old_b,mscope,md,mr,mn)){
+            audit.back()["witness"]=reason;audit.back()["offset"]=d;probes_ok=false;break;
+          }
+        }
+        if(!probes_ok)continue;
+        auto committed=best;committed["contacts"]=a.at("contacts");committed["report"]=ar;committed["measurements"]=demands(s,a);
+        committed["fingerPolicy"]=finger_policy(s,committed,n);final_metrics=summary(metrics(s,a));best=std::move(committed);
+        for(auto &w:windows)if(flip){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;}
+        best["taPolishWindows"]=windows;mirror_checked=true;++applied;audit.back()["status"]="accepted";audit.back().erase("reason");
+        return;
       }
-      auto committed=best;committed["contacts"]=a.at("contacts");committed["report"]=ar;committed["measurements"]=demands(s,a);
-      committed["fingerPolicy"]=finger_policy(s,committed,n);final_metrics=summary(metrics(s,a));best=std::move(committed);
-      for(auto &w:windows)if(flip){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;}
-      best["taPolishWindows"]=windows;mirror_checked=true;++applied;audit.back()["status"]="accepted";audit.back().erase("reason");
     };
     if(red_complete&&yellow_complete){search_started=true;polish_clear();return finish(applied?"refined":"early-accept");}
     std::unique_ptr<Reflection> reflected_source;
