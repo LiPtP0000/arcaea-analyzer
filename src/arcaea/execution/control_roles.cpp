@@ -7,6 +7,7 @@
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/policy.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -147,6 +148,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   try{
     best["report"]=check(s,best);
     auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)return best;
+    const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
     for(int round=0;round<12;++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
       auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
@@ -162,7 +164,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         repair_checkpoint();if(proposals>=24)return false;++proposals;
         if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return false;
         auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7)return false;
-        auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size()||!preserves_extra_boundary(s,boundary,candidate,r))return false;
+        if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return false;
+        auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return false;
+        candidate["report"]=r;auto policy=finger_policy(s,candidate,necessity);
+        if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||!contains(stable_rule_keys(best.at("report"),{"E001","E002","E003","E004","E005","E006"}),stable_rule_keys(r,{"E001","E002","E003","E004","E005","E006"})))return false;
+        candidate["fingerPolicy"]=std::move(policy);
         if(repair_outer_gate())for(double shift:{-phase,phase}){OuterNominalReplay outer_probe;auto old=shifted(best,shift),next=shifted(candidate,shift);auto before=check(s,old),after=check(s,next);old["report"]=before;auto shifted_boundary=freeze_extra_boundary(s,old);if(!preserves(next,after,old,before)||!preserves_extra_boundary(s,shifted_boundary,next,after))return false;}
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
@@ -171,7 +177,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(proposals>=24)break;
         if(!attempted.emplace(v.at("contact").get<std::string>(),v.at("source").dump()).second)continue;
         repair_checkpoint();auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(ci==best.at("contacts").end())continue;
-        std::size_t index=ci-best.at("contacts").begin();auto c=*ci;if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;
+        std::size_t index=ci-best.at("contacts").begin();auto c=*ci;
         // A carried down with no correctly handed continuous duty may lift
         // after its real down. The proper owner must recover every old tick.
         bool own_duty=false;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")){const auto &o=*objects.at(h.at("source"));if(o.kind=="hold"||(o.kind=="arc"&&arc_hand_allowed(o,c.at("finger"))))own_duty=true;}
@@ -190,8 +196,24 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         // Bring that real controller into the preceding idle Source window;
         // changing declarations alone cannot repair a physically absent hand.
         double actual=v.at("timeMs");
+        // Close simultaneous crossings atomically. Moving only the required
+        // owner can leave the incidental owner consuming the same first tick.
+        // Both routes remain inside their own color windows; replay verifies
+        // every prior hit and the Source-keyed wrong-hand event multiset.
+        int own_color=-1;
+        for(auto ai:s.arc_objects){const auto &own=s.objects[ai];
+          if(!own.auxiliary&&arc_hand_allowed(own,c.at("finger"))&&s.present(own,actual)){own_color=int(own.arc.color);break;}}
+        if(own_color>=0)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+          const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
+          if(carrier.at("startMs").get<double>()>actual||carrier.at("endMs").get<double>()<actual)continue;
+          auto p=best;
+          p["contacts"][other]=stage2_util::overlay_exclusive(s,carrier,actual-phase,std::min(carrier.at("endMs").get<double>(),o.end+phase),int(o.arc.color),.22,.28,2*phase);
+          p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+          if(admit(std::move(p),"paired-required-hand-exclusive-windows"))break;
+        }
+        if(progress)break;
         for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
-          const auto &carrier=best.at("contacts").at(other);if(carrier.at("finger").get<std::string>()!=required_arc_hand(int(o.arc.color))+".index")continue;
+          const auto &carrier=best.at("contacts").at(other);if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           // Only the already planned future controller can be advanced.
           // Filter before scanning its idle prefix; most contacts are unrelated.
           if(!carrier.at("pressSource").is_null()||carrier.at("startMs").get<double>()<=actual||std::find(carrier.at("sources").begin(),carrier.at("sources").end(),json(o.id))==carrier.at("sources").end())continue;
@@ -204,10 +226,41 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(admit(std::move(p),"required-hand-first-source-window-entry"))break;
         }
         if(progress)break;
+        // A controller ending at a shared head must keep the real contact
+        // through that Source window, including certified auxiliary owners.
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+          const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
+          double end=carrier.at("endMs");if(end<actual-phase||end>actual+phase)continue;
+          double finish=o.end+phase+4;
+          for(const auto &peer:best.at("contacts"))if(peer.at("finger")==carrier.at("finger")&&peer.at("id")!=carrier.at("id")&&peer.at("startMs").get<double>()>=end)finish=std::min(finish,peer.at("startMs").get<double>()-transfer_ms);
+          if(finish<=end)continue;
+          auto p=best;auto &next=p["contacts"][other];next["endMs"]=finish;
+          for(double t=end+4;t<finish;t+=4)next["path"].push_back({{"timeMs",t},{"point",s.target(o,t)}});
+          next["path"].push_back({{"timeMs",finish},{"point",s.target(o,finish)}});
+          if(std::find(next["sources"].begin(),next["sources"].end(),json(o.id))==next["sources"].end())next["sources"].push_back(o.id);
+          if(admit(p,"required-hand-continuation-window"))break;
+          if(own_color>=0){
+            p["contacts"][other]=stage2_util::overlay_exclusive(s,p.at("contacts")[other],actual-phase,std::min(finish,o.end+phase),int(o.arc.color),.22,.28,2*phase);
+            p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+            if(admit(std::move(p),"paired-required-hand-continuation"))break;
+          }
+        }
+        if(progress)break;
+        for(const std::string f:{required_arc_hand(int(o.arc.color))+".index"}){
+          double begin=o.time,finish=o.end+phase+4;
+          bool free=std::none_of(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &peer){return peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>begin;});
+          if(!free)continue;auto p=best;std::string id="required-owner-"+o.id;
+          while(std::any_of(p.at("contacts").begin(),p.at("contacts").end(),[&](const json &peer){return peer.at("id")==id;}))id+="-next";
+          json path=json::array();for(double t=begin;t<finish;t+=4)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});
+          path.push_back({{"timeMs",finish},{"point",s.target(o,finish)}});
+          p["contacts"].push_back({{"id",id},{"finger",f},{"startMs",begin},{"endMs",finish},{"pressSource",nullptr},{"sources",{o.id}},{"path",path},{"method","required-hand-idle-index-window"}});
+          if(admit(std::move(p),"required-hand-idle-index-window"))break;
+        }
+        if(progress)break;
         // On released colors the first geometric hit still belongs to the
         // required hand. Visit its actual Source window before an incidental
         // opposite-hand hit can consume it; no game clocks are reinterpreted.
-        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){const auto &carrier=best.at("contacts").at(other);if(carrier.at("finger").get<std::string>()!=required_arc_hand(int(o.arc.color))+".index")continue;
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){const auto &carrier=best.at("contacts").at(other);if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           for(double offset:{0.,-phase,phase}){double t=v.at("timeMs").get<double>()+offset;if(t<carrier.at("startMs").get<double>()+8+2*phase||t>carrier.at("endMs").get<double>()-2*phase)continue;auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});if(admit(std::move(p),"required-hand-source-window-visit"))break;}
         }
         if(progress)break;

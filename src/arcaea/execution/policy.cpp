@@ -7,6 +7,7 @@
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/stage2_transactions.hpp"
 #include <algorithm>
 #include <iostream>
 #include <cstdlib>
@@ -572,7 +573,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
   // continuous Sources individually, including proofs with >4 raw segments.
   std::set<std::string> pending;
   for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001")pending.insert(e.at("sources")[0]);
-  if(pending.empty()||std::none_of(necessity.certificates.begin(),necessity.certificates.end(),[](const json &p){return continuous_certificate(p);}))return best;
+  if(pending.empty())return best;
   int local_checks=0;
   try{
   std::vector<std::size_t> source_order(s.objects.size());std::iota(source_order.begin(),source_order.end(),0);
@@ -584,7 +585,6 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     const json *proof=nullptr;
     for(const auto &p:necessity.certificates)if(continuous_certificate(p)&&
         std::find(p.at("continuousSources").begin(),p.at("continuousSources").end(),json(o.id))!=p.at("continuousSources").end()){proof=&p;break;}
-    if(!proof)continue;
     auto point_at=[](const json &c,double t){const auto &path=c.at("path");
       auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
       if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
@@ -614,6 +614,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     for(auto ci:carrier_order){
       if(local_checks>=8||std::chrono::steady_clock::now()>=repair_deadline)break;
       const bool dedicated=ci>=old.at("contacts").size();
+      if(dedicated&&!proof)continue;
       if(!dedicated){const auto &c=old.at("contacts")[ci];
         if(c.at("endMs").get<double>()<=o.time+phase+4||c.at("startMs").get<double>()>=o.end-phase-4||
            (o.kind=="arc"&&!arc_hand_allowed(o,c.at("finger"))))continue;
@@ -638,6 +639,25 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
         for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>b)path.push_back(k);
         c["path"]=std::move(path);return p;
       };
+      // Missing continuous ticks outside a certificate still admit a visit
+      // by an existing index. Certificates authorize extras, not base repair.
+      if(!dedicated){
+        const auto &carrier=old.at("contacts")[ci];
+        if(carrier.at("finger")=="L.index"||carrier.at("finger")=="R.index"){
+          bool visited=false;
+          for(auto ti:o.ticks){if(oldhits.count(s.ticks[ti].id))continue;
+            for(auto window:s.windows(s.ticks[ti])){
+              double a=std::max(window[0],carrier.at("startMs").get<double>()+phase+4),b=std::min(window[1],carrier.at("endMs").get<double>()-phase-4);
+              if(a>b)continue;
+              for(double t:{a,(a+b)/2,b}){if(local_checks>=8)break;auto visit=old;
+                visit["contacts"][ci]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});
+                if(admissible(visit)){best=std::move(visit);visited=true;break;}
+              }if(visited)break;
+            }if(visited)break;
+          }
+          if(visited){completed=true;audit.push_back({{"method","existing-owner-missing-window-visit"},{"source",o.id},{"usedInPlan",true},{"certificateId",proof?proof->at("id"):json(nullptr)}});break;}
+        }
+      }
       auto p=make(0);if(p.is_null()||!admissible(p))continue;
       auto nominal=ledger(p.at("report"),"judgmentHits","judgment");
       bool robust=true;json phases=json::array({json{{"endpointShiftMs",0},{"passed",true}}});
@@ -645,7 +665,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
         bool pass=!v.is_null()&&admissible(v);if(pass){auto hits=ledger(v.at("report"),"judgmentHits","judgment");pass=std::includes(hits.begin(),hits.end(),nominal.begin(),nominal.end());}
         phases.push_back({{"endpointShiftMs",delta},{"passed",pass}});robust&=pass;
       }
-      audit.push_back({{"certificateId",proof->at("id")},{"method","certified-source-completion"},{"source",o.id},{"usedInPlan",robust},{"phaseVariants",phases}});
+      audit.push_back({{"certificateId",proof?proof->at("id"):json(nullptr)},{"method","certified-source-completion"},{"source",o.id},{"usedInPlan",robust},{"phaseVariants",phases}});
       if(robust){best=std::move(p);completed=true;break;}
     }
     if(completed)pending.erase(o.id);

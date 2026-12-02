@@ -3326,6 +3326,42 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       {"packetsCompleted",0},{"proposals",0},{"budgetExhausted",false},{"hitsBefore",hits},{"hitsAfter",hits},{"audit",audit}};
     return best;
   }
+  // An uncovered discrete miss is not an extra-finger certificate. Try the
+  // actual free index calendar and its Source window before certified packets.
+  // This path cannot run for a chart with no certified multi-finger core.
+  int base_window_checks=0; // Full replay count for uncovered index candidates.
+  std::set<std::string> uncovered;
+  for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001")uncovered.insert(e.at("sources")[0]);
+  const bool base_reflected=source_search_mirror(s);
+  for(std::size_t oi=0;oi<s.objects.size()&&base_window_checks<12;++oi){
+    const auto &o=s.objects[oi];if(!uncovered.count(o.id)||(o.kind!="tap"&&o.kind!="sky")||necessity.eligible_extra_sources.count(oi))continue;
+    bool done=false;
+    for(auto ti:o.ticks)for(auto window:s.windows(s.ticks[ti])){
+      for(double t:{o.time,window[0]+1,window[1]-1}){
+        if(done||std::chrono::steady_clock::now()>=repair_deadline)break;
+        if(t<window[0]||t>window[1])continue;
+        for(std::string f:{base_reflected?"R.index":"L.index",base_reflected?"L.index":"R.index"}){
+          const double end=t+8;
+          if(std::any_of(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("finger")==f&&c.at("startMs").get<double>()<end&&c.at("endMs").get<double>()>t;}))continue;
+          for(double dx:{0.,-.18,.18}){if(done||base_window_checks>=12)break;
+            auto point=o.point;point[0]+=base_reflected?-dx:dx;if(!s.accepts(o,point,t))continue;
+            auto candidate=best;std::string id="index-window-"+o.id;
+            while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="-next";
+            candidate["contacts"].push_back({{"id",id},{"finger",f},{"startMs",t},{"endMs",end},{"pressSource",o.id},{"sources",{o.id}},
+              {"method","uncovered-index-source-window"},{"path",{{{"timeMs",t},{"point",point}},{{"timeMs",end},{"point",point}}}}});
+            if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,best,candidate))continue;
+            ++base_window_checks;candidate["report"]=check(s,candidate);
+            auto now=hit_ids(candidate.at("report")),old=hit_ids(best.at("report"));
+            if(now.size()<=old.size()||!std::includes(now.begin(),now.end(),old.begin(),old.end())||!preserves_inputs_and_constraints(best.at("report"),candidate.at("report"))||candidate.at("report").at("physicalContactPeak").get<int>()>best.at("report").at("physicalContactPeak").get<int>())continue;
+            auto policy=finger_policy(s,candidate,necessity);if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+            candidate["fingerPolicy"]=std::move(policy);best=std::move(candidate);done=true;
+            audit.push_back({{"method","uncovered-index-source-window"},{"source",o.id},{"status","completed"}});
+          }
+          if(done)break;
+        }
+      }
+    }
+  }
   json nested=json::object();
   for(const char *key:{"diagnosticAlternative","twoIndexCandidate","certifiedSourceCandidate","packetCompletionCandidate"})if(best.contains(key)){nested[key]=std::move(best[key]);best.erase(key);}
   const auto initial_hits=hit_ids(best.at("report"));
@@ -3364,6 +3400,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
   const double transfer_speed=route_peak_speed_trigger();
   std::set<std::string> scheduled_sources;
+  std::set<std::vector<std::string>> screened_missing;
   const auto screening_started=std::chrono::steady_clock::now();
   // Scope and reserved Stage 2 setup must not consume the packet guarantee.
   repair_deadline=std::max(repair_deadline,screening_started+std::chrono::milliseconds(750));
@@ -3377,6 +3414,8 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     std::vector<std::string> missing;
     for(const auto &id:proof.at("downSources"))if(!initial_sources.count(id)&&!scheduled_sources.count(id))missing.push_back(id);
     if(missing.empty())continue;
+    auto missing_key=missing;std::sort(missing_key.begin(),missing_key.end());
+    if(!screened_missing.insert(missing_key).second)continue;
     screened.insert(packet_key(proof));++attempted;
     std::vector<std::vector<const json*>> overlaps(missing.size());
     std::vector<std::array<double,9>> color_penalty(missing.size());
@@ -3392,6 +3431,18 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){auto point=placement_point(o,placement);
         for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];if(!arc.auxiliary&&s.present(arc,o.time)&&s.accepts(arc,point,o.time))color_penalty[i][placement]+=100.;}
       }
+    }
+    // Neighbor calendars are invariant during this packet's assignment.
+    // Compute them once rather than scanning the full chart at every leaf.
+    using Neighbors=std::pair<const json*,const json*>;
+    std::vector<std::map<std::string,Neighbors>> neighbors(missing.size());
+    for(std::size_t i=0;i<missing.size();++i){double t=objects.at(missing[i])->time;
+      auto collect=[&](const json &c){auto &pair=neighbors[i][c.at("finger").get<std::string>()];
+        if(c.at("endMs").get<double>()<=t&&(!pair.first||c.at("endMs").get<double>()>pair.first->at("endMs").get<double>()))pair.first=&c;
+        if(c.at("startMs").get<double>()>=t+dwell&&(!pair.second||c.at("startMs").get<double>()<pair.second->at("startMs").get<double>()))pair.second=&c;
+      };
+      for(const auto &c:best.at("contacts"))collect(c);
+      for(const auto &p:local)for(const auto &c:p.contacts)collect(c);
     }
     json additions=json::array(),chosen;
     double best_cost=std::numeric_limits<double>::infinity();std::size_t explored=0;
@@ -3445,15 +3496,13 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
           // Rank the actual free interval on both sides of the inserted down.
           // A finger free at the down clock can still be on another lane a
           // few milliseconds later. Screen that transfer before full replay.
-          const json *previous=nullptr,*next=nullptr;
+          auto [previous,next]=neighbors[i][f];
           auto adjacent=[&](const json &c){if(c.at("finger")!=f)return;
             double a=c.at("startMs"),b=c.at("endMs");
             if(b<=o.time&&(!previous||b>previous->at("endMs").get<double>()))previous=&c;
             if(a>=o.time+dwell&&(!next||a<next->at("startMs").get<double>()))next=&c;
           };
-          for(const auto &c:best.at("contacts"))adjacent(c);
           for(const auto &c:additions)adjacent(c);
-          for(const auto &p:local)for(const auto &c:p.contacts)adjacent(c);
           double travel_cost=0.;
           for(const auto *c:{previous,next})if(c){bool before=c==previous;
             double gap=before?o.time-c->at("endMs").get<double>():c->at("startMs").get<double>()-o.time-dwell;
@@ -3541,14 +3590,20 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   // Reserve only a bounded tail for route-changing legacy alternatives after
   // all simple packets have had their batch replay opportunity.
   repair_deadline=std::min(repair_deadline,std::chrono::steady_clock::now()+std::chrono::seconds(1));
+  std::set<std::vector<std::string>> fallback_missing;
+  const auto calendar=std::hash<std::string>{}(best.at("contacts").dump());
+  auto stalled=previous_completion.value("stalledCalendar",std::size_t(0))==calendar?previous_completion.value("stalledPackets",json::object()):json::object();
   try {for(const auto &proof:packets){
-    if(std::chrono::duration<double>(repair_deadline-std::chrono::steady_clock::now()).count()<.1&&attempted>0){exhausted=true;break;}
-    if(std::chrono::steady_clock::now()>=repair_deadline){exhausted=true;break;}
     if(proof.at("downSources").empty()||proof.at("minimumDistinctFingers").get<int>()>maximum)continue;
     std::set<std::string> actual;for(const auto &h:best.at("report").at("judgmentHits"))actual.insert(h.at("source"));
     std::vector<std::string> missing;
     for(const auto &id:proof.at("downSources"))if(!actual.count(id))missing.push_back(id);
     if(missing.empty())continue;
+    auto missing_key=missing;std::sort(missing_key.begin(),missing_key.end());
+    if(!fallback_missing.insert(missing_key).second)continue;
+    auto stalled_key=json(missing_key).dump();auto hit_count=hit_ids(best.at("report")).size();
+    if(stalled.contains(stalled_key)&&stalled.at(stalled_key)==hit_count)continue;
+    if(std::chrono::steady_clock::now()>=repair_deadline){exhausted=true;break;}
     json entry={{"certificate",proof.at("id")},{"missingSources",missing},{"proposals",0},{"status","unresolved"}};
     if(missing.size()>proof.at("downSources").size()){
       entry["reason"]="Missing inputs exceed the source-proved extra quota";audit.push_back(std::move(entry));continue;
@@ -3659,6 +3714,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     // proposal before any role consumes the budget on placement variants.
     for(int placement=0;placement<(arc_collision?3:1);++placement)for(const auto &match:matches){
       if(improved&&finger_priority(match)>improved_priority)continue;
+      if(!improved&&entry.value("inputLedgerRejected",0)+entry.value("replayRejected",0)+entry.value("scopeRejected",0)+entry.value("phaseRejected",0)>=8){entry["prunedWithoutProgress"]=true;break;}
       const auto &assignment=match.fingers;const auto &missing=match.downs;
       repair_checkpoint();
       if(entry.at("proposals").get<int>()>=settings.at("maximumAssignments").get<int>())break;
@@ -3838,7 +3894,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     }
     if(improved){
       best=std::move(*improved);++accepted;entry["status"]="completed";entry["hitsAdded"]=hit_ids(best.at("report")).size()-old_hits.size();
-    }else entry["reason"]="No assignment preserved the full replay, margins and actual finger scope";
+    }else {entry["reason"]="No assignment preserved the full replay, margins and actual finger scope";stalled[stalled_key]=hit_count;}
     audit.push_back(std::move(entry));
   }
   }catch(const RepairDeadlineReached &){exhausted=true;}
@@ -3851,7 +3907,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   best["jointEntryExitScheduleSolved"]=best.at("report").at("status")=="valid";
   best["packetCompletion"]={{"method","source-certified-fresh-packet/1"},{"status",accepted?"improved":"unchanged"},
     {"packetsAttempted",attempted+previous_completion.value("packetsAttempted",0)},{"packetsCompleted",accepted+previous_completion.value("packetsCompleted",0)},{"proposals",proposals+previous_completion.value("proposals",0)},{"budgetExhausted",exhausted},
-    {"batchReplayChecks",batch_checks+previous_completion.value("batchReplayChecks",0)},{"batchBisections",bisections+previous_completion.value("batchBisections",0)},{"locallyValidPackets",local.size()+previous_completion.value("locallyValidPackets",std::size_t(0))},
+    {"stalledPackets",stalled},{"stalledCalendar",calendar},{"baseWindowReplayChecks",base_window_checks},{"batchReplayChecks",batch_checks+previous_completion.value("batchReplayChecks",0)},{"batchBisections",bisections+previous_completion.value("batchBisections",0)},{"locallyValidPackets",local.size()+previous_completion.value("locallyValidPackets",std::size_t(0))},
     {"hitsBefore",initial_hits.size()},{"hitsAfter",hit_ids(best.at("report")).size()},{"audit",audit}};
   for(auto it=nested.begin();it!=nested.end();++it)best[it.key()]=std::move(it.value());
   return best;
