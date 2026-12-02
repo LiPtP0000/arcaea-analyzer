@@ -5,6 +5,7 @@ import gzip
 import json
 from pathlib import Path
 import tempfile
+import time
 from unittest.mock import patch
 from tests.judgment.test_source import engine,chart
 
@@ -18,6 +19,46 @@ def replay(text,contacts):return engine('check',text,plan=dict(format='execution
 
 
 class ScheduleRulesTest(unittest.TestCase):
+    def test_dense_connected_arc_calendars_finish_with_clean_replay(self):
+        # Long, connected moving duties exercise repeated validity, margin
+        # and route probes on growing calendars, without a corpus dependency.
+        bpm=180
+        duration=60000/bpm/8
+        notes=[]
+        for i in range(480):
+            begin,end=round(i*duration),round((i+1)*duration)
+            for color in range(2):
+                x=.2 if color==0 else .8
+                delta=.04 if color==0 else -.04
+                a,b=(x,x+delta) if i%2==0 else (x+delta,x)
+                notes.append(f'arc({begin},{end},{a},{b},s,.5,.5,{color},none,false);')
+        text=chart(''.join(notes),bpm=bpm)
+        started=time.monotonic()
+        plan=engine('solve',text,settings=dict(maximumSeconds=8,beamWidth=4,prefixCheckpoints=0),timeout=10)
+        self.assertLess(time.monotonic()-started,6)
+        self.assertTrue(plan['search']['generationCompleted'])
+        self.assertFalse(plan['search']['generationBudget']['deadlineReached'])
+        self.assertEqual(plan['search']['generationBudget']['deterministicStops'],0)
+        self.assertValid(plan)
+        self.assertLessEqual(plan['report']['physicalContactPeak'],2)
+        self.assertTrue(plan['fingerPolicy']['accepted'])
+        self.assertValid(engine('check',text,plan=plan,timeout=8))
+
+    def test_expired_dense_generation_returns_replayable_checkpoint(self):
+        bpm=180
+        duration=60000/bpm/8
+        text=chart(''.join(
+            f'arc({round(i*duration)},{round((i+1)*duration)},.2,.2,s,.5,.5,0,none,false);'
+            for i in range(320)),bpm=bpm)
+        started=time.monotonic()
+        plan=engine('solve',text,settings=dict(maximumSeconds=.1),timeout=3)
+        self.assertLess(time.monotonic()-started,2)
+        self.assertFalse(plan['search']['generationCompleted'])
+        self.assertTrue(plan['search']['generationBudget']['deadlineReached'])
+        self.assertFalse(plan['fingerPolicy']['accepted'])
+        checked=engine('check',text,plan=plan,timeout=3)
+        self.assertEqual(plan['report'],checked['report'])
+
     def test_native_draft_is_observed_before_internal_repair(self):
         text=chart('(0,1);(180,4);arc(200,900,.8,.2,s,.5,.5,0,none,false);')
         raw=engine('solve',text,settings=dict(nativeDraftOnly=True,maximumSeconds=10))
