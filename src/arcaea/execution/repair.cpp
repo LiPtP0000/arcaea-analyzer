@@ -2559,6 +2559,23 @@ void replay(const judgment::Source &s,json &plan){
 bool replay_repair_progress(const json &old,const json &r,const std::set<std::string> &nominal,bool require_strict,bool actual_hand_events_guarded){
   return replay_constraint_preservation(old,r,nominal,actual_hand_events_guarded)&&(!require_strict||nominal_repair_progress(old,r));
 }
+void reserved_multifinger_stage_two(const judgment::Source &s,json &plan,const Necessity &necessity){
+  if(necessity.certificates.empty()||plan.at("report").at("issues").empty()||
+     plan.value("stageBudgetAudit",json::object()).value("stageTwoElapsedSeconds",0.)>0.)return;
+  const auto started=std::chrono::steady_clock::now();
+  const auto parent=std::min(repair_deadline,solve_deadline-std::chrono::seconds(2));
+  const double available=std::chrono::duration<double>(parent-started).count();
+  if(available<=0.)return;
+  // Completion owns this slice too: dispatch Stage 2 before scope checks or
+  // candidate snapshots, leaving at least two thirds for certified packets.
+  RepairBudget budget(std::min(1.,available/3.));
+  json history=json::array(),audit=json::array();
+  try{stage2_transactions_pass(s,plan,history,audit,repair_deadline);}catch(const RepairDeadlineReached &){}
+  auto &timing=plan["stageBudgetAudit"];if(timing.is_null())timing=json::object();
+  timing["stageTwoSeconds"]=std::chrono::duration<double>(repair_deadline-started).count();
+  timing["stageTwoElapsedSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+  plan["reservedStage2Transactions"]={{"history",history},{"audit",audit}};
+}
 json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_expensive_reentry){
   RepairBudget total_budget(judgment::definition("execution").at("search").at("replayRepair").value("maximumSeconds",18.));
   const auto outer_deadline=repair_deadline;
@@ -2578,21 +2595,33 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
   };
   auto is_clean_plan=[](const json &p){return p.at("report").at("status")=="valid"&&p.at("report").at("timelineAudit").at("ambiguities").empty();};
   json best=input;best.erase("multiFingerRepairBypass");
+  const auto repair_necessity=is_clean_plan(best)?Necessity{}:finger_necessity(s);
   json reserved_history=json::array(),reserved_continuity=json::array();
   double initial_stage_two_seconds=0.,initial_stage_two_elapsed=0.;
   // Short native parent slices cannot pay for boundary snapshots before
   // Stage 2. Dispatch its reserved transaction first in that case.
-  if(allow_expensive_reentry&&!is_clean_plan(best)&&entry_seconds<6.&&stage_two_reserve>0.){
+  if(allow_expensive_reentry&&!is_clean_plan(best)&&(entry_seconds<6.||!repair_necessity.certificates.empty())&&stage_two_reserve>0.){
     const auto phase_started=std::chrono::steady_clock::now();
     const auto phase_deadline=std::min(stage_one_deadline,phase_started+seconds_duration(stage_two_reserve));
     initial_stage_two_seconds=std::max(0.,std::chrono::duration<double>(phase_deadline-phase_started).count());
     repair_deadline=phase_deadline;
     try{stage2_transactions_pass(s,best,reserved_history,reserved_continuity,phase_deadline);}catch(const RepairDeadlineReached &){}
     initial_stage_two_elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-phase_started).count();
+    best["stageBudgetAudit"]={{"stageTwoSeconds",initial_stage_two_seconds},{"stageTwoElapsedSeconds",initial_stage_two_elapsed}};
     record_legacy("stage2_transactions_reserved",!reserved_history.empty(),initial_stage_two_elapsed);
     repair_deadline=stage_one_deadline;
   }
-  const auto repair_necessity=is_clean_plan(best)?Necessity{}:finger_necessity(s);
+  // Pay both guaranteed services before boundary snapshots and acquisition
+  // search. This also covers finalists whose generic reentry is disabled.
+  if(!repair_necessity.certificates.empty()&&!is_clean_plan(best)){
+    try{RepairBudget first_packets(packet_reserve);
+      auto completed=complete_necessary_packets(s,best,repair_necessity);
+      if(completed.at("contacts")==best.at("contacts")||continuous_red_repair_admitted(s,best,completed))best=std::move(completed);
+    }catch(const RepairDeadlineReached &){}
+    const auto timing=best.value("stageBudgetAudit",json::object());
+    initial_stage_two_seconds=std::max(initial_stage_two_seconds,timing.value("stageTwoSeconds",0.));
+    initial_stage_two_elapsed=std::max(initial_stage_two_elapsed,timing.value("stageTwoElapsedSeconds",0.));
+  }
   auto initial_started=std::chrono::steady_clock::now();
   try{auto candidate=repair_arc_hand_controls(s,best);
   if(candidate.at("contacts")!=best.at("contacts")&&(!red_repair_phase||continuous_red_repair_admitted(s,best,candidate)))best=std::move(candidate);}catch(const RepairDeadlineReached &){}
@@ -3122,6 +3151,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
   best["stageBudgetAudit"]={{"legacySeconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()},
     {"stageTwoSeconds",std::max(initial_stage_two_seconds,std::chrono::duration<double>(stage_two_deadline-std::chrono::steady_clock::now()).count())},
     {"initialStageTwoSeconds",initial_stage_two_seconds},{"initialStageTwoElapsedSeconds",initial_stage_two_elapsed},
+    {"stageTwoElapsedSeconds",initial_stage_two_elapsed},
     {"reservedStageTwoSeconds",stage_two_reserve},{"reservedPacketSeconds",packet_reserve}};
   // Proven Stage-2 closures get one deterministic slice before the remaining
   // speculative legacy families can consume their parent allowance.
@@ -3129,7 +3159,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     repair_deadline=stage_two_deadline;
     const auto stage_two_started=std::chrono::steady_clock::now();
     try{auto telemetry=trace_legacy("stage2_transactions_pass",false,true);stage2_transactions_pass(s,best,history,continuity_audit,stage_two_deadline);}catch(const RepairDeadlineReached &){}
-    best["stageBudgetAudit"]["stageTwoElapsedSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-stage_two_started).count();
+    best["stageBudgetAudit"]["stageTwoElapsedSeconds"]=initial_stage_two_elapsed+std::chrono::duration<double>(std::chrono::steady_clock::now()-stage_two_started).count();
     repair_deadline=outer_deadline;
   }
   const auto saved_packet_deadline=packet_progress_deadline;
@@ -3274,6 +3304,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     ~FreshPackets(){repair_deadline=saved;}
   } fresh_packets;
   auto best=input;
+  reserved_multifinger_stage_two(s,best,necessity);
   const auto previous_completion=input.value("packetCompletion",json::object());
   json audit=previous_completion.value("audit",json::array());const auto settings=judgment::definition("execution").at("search").at("packetCompletion");
   if(!settings.at("enabled").get<bool>())return best;
@@ -3329,21 +3360,30 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
   const double transfer_speed=route_peak_speed_trigger();
   std::set<std::string> scheduled_sources;
+  const auto screening_started=std::chrono::steady_clock::now();
+  // A locally matched packet is not progress until its full replay commits.
+  // Leave half of this caller's slice for replay and recursive bisection,
+  // instead of exhausting a short slice while screening the entire chart.
+  const auto screening_deadline=screening_started+(repair_deadline-screening_started)/2;
   for(const auto &proof:packets){
-    if(std::chrono::steady_clock::now()>=repair_deadline){exhausted=true;break;}
+    if(std::chrono::steady_clock::now()>=screening_deadline){exhausted=true;break;}
     if(proof.at("minimumDistinctFingers").get<int>()>maximum)continue;
     std::vector<std::string> missing;
-    for(const auto &id:proof.at("downSources"))if(!initial_sources.count(id))missing.push_back(id);
+    for(const auto &id:proof.at("downSources"))if(!initial_sources.count(id)&&!scheduled_sources.count(id))missing.push_back(id);
     if(missing.empty())continue;
-    if(std::any_of(missing.begin(),missing.end(),[&](const auto &id){return scheduled_sources.count(id)>0;}))continue;
     screened.insert(packet_key(proof));++attempted;
     std::vector<std::vector<const json*>> overlaps(missing.size());
-    std::vector<std::array<double,3>> color_penalty(missing.size());
+    std::vector<std::array<double,9>> color_penalty(missing.size());
+    auto placement_point=[&](const judgment::Object &o,int placement){auto p=o.point;
+      int x=placement%3,y=placement/3;
+      if(x)p[0]+=(x==1?-1.:1.)*(reflected?-1.:1.)*(o.kind=="tap"?.18:.15);
+      if(y)p[1]+=y==1?-.08:.08;
+      return p;
+    };
     for(std::size_t i=0;i<missing.size();++i){const auto &o=*objects.at(missing[i]);
       for(const auto &c:best.at("contacts"))if(c.at("startMs").get<double>()<o.time+dwell&&c.at("endMs").get<double>()>o.time)overlaps[i].push_back(&c);
       for(const auto &p:local)for(const auto &c:p.contacts)if(c.at("startMs").get<double>()<o.time+dwell&&c.at("endMs").get<double>()>o.time)overlaps[i].push_back(&c);
-      for(int placement=0;placement<3;++placement){auto point=o.point;
-        if(placement)point[0]+=(placement==1?-1.:1.)*(reflected?-1.:1.)*(o.kind=="tap"?.18:.15);
+      for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){auto point=placement_point(o,placement);
         for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];if(!arc.auxiliary&&s.present(arc,o.time)&&s.accepts(arc,point,o.time))color_penalty[i][placement]+=100.;}
       }
     }
@@ -3351,6 +3391,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     double best_cost=std::numeric_limits<double>::infinity();std::size_t explored=0;
     std::function<void(std::size_t,double)> assign=[&](std::size_t i,double cost){
       if(++explored>2048||cost>=best_cost)return;
+      if(explored%128==0&&std::chrono::steady_clock::now()>=screening_deadline)return;
       if(i==missing.size()){chosen=additions;best_cost=cost;return;}
       const auto &o=*objects.at(missing[i]);auto oi=std::size_t(&o-s.objects.data());
       if(o.kind!="tap"&&o.kind!="sky")return;
@@ -3361,9 +3402,8 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
         bool extra=f.substr(2)!="index";
         if(extra&&(!necessity.eligible_extra_sources.count(oi)||
           (f.substr(2)!="thumb"&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))))continue;
-        for(int placement=0;placement<3;++placement){
-          auto point=o.point;
-          if(placement)point[0]+=(placement==1?-1.:1.)*(reflected?-1.:1.)*(o.kind=="tap"?.18:.15);
+        for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){
+          auto point=placement_point(o,placement);
           if(!s.accepts(o,point,o.time))continue;
           bool valid=true;std::set<std::string> active_extras;int active=1;
           auto compatible=[&](const json &c){
@@ -3445,7 +3485,9 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     if(pass){best=std::move(candidate);accepted+=int(b-a);
       for(auto i=a;i<b;++i)audit.push_back({{"certificate",local[i].proof.at("id")},{"missingSources",local[i].missing},{"status","completed"},{"method","non-overlapping-batch"},{"batchSize",b-a}});
     }else if(b-a>1){++bisections;auto mid=a+(b-a)/2;commit(a,mid);commit(mid,b);}
-    else audit.push_back({{"certificate",local[a].proof.at("id")},{"status","batch-rejected"},{"missingSources",local[a].missing}});
+    else audit.push_back({{"certificate",local[a].proof.at("id")},{"status","batch-rejected"},{"missingSources",local[a].missing},
+      {"preservesHits",subset(hits,oldhits)},{"preservesConstraints",preserves_inputs_and_constraints(old,r)},
+      {"preservesMargins",subset(fragile(old),fragile(r))},{"allMissingHit",std::all_of(local[a].missing.begin(),local[a].missing.end(),[&](const auto &id){return sources.count(id);})}});
   };
   try{
     for(std::size_t a=0;a<local.size();){
@@ -3661,6 +3703,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
           d.at("startMs").get<double>()<c.at("endMs").get<double>()-eps&&d.at("endMs").get<double>()>c.at("startMs").get<double>()+eps){constructed=false;break;}
         if(!constructed)break;
       }
+      if(constructed&&!same_hand_geometry_compliant(candidate))constructed=false;
       if(!constructed){entry["calendarRejected"]=entry.value("calendarRejected",0)+1;continue;}
       replay(s,candidate);const auto &report=candidate.at("report");auto now=hit_ids(report),risks=fragile(report),hard=structural(report);
       auto dyes=dye_failures(report),ambiguous=ambiguities(report);std::set<std::string> sources;
