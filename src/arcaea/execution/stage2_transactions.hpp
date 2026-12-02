@@ -81,4 +81,9 @@ void stage2_transactions_pass(
     json &audit,
     std::chrono::steady_clock::time_point outer_deadline);
 
+// Selected unresolved plans only; the primary repair portfolio remains intact.
+void stage2_residual_transactions_pass(
+    const judgment::Source &, json &best, json &history, json &audit,
+    std::chrono::steady_clock::time_point outer_deadline);
+
 } // namespace arcaea::schedule
