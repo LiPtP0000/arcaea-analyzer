@@ -250,6 +250,45 @@ class Closure {
     const std::string finger = c.at("finger"), opposite = opp_index(finger);
     const auto owned = actual_sources(cid);
 
+    // A short shared successor may have been released immediately after
+    // its first hit. Retain its authored tail before trying unrelated prefix
+    // rewrites; a partial two-millisecond visit has no phase margin.
+    if(end<o.end&&time+phase_>=end){
+      double next=std::numeric_limits<double>::infinity();
+      for(const auto &peer:contacts)if(peer.at("id")!=cid&&peer.at("finger")==finger&&
+          peer.at("startMs").get<double>()>=end-kEps)next=std::min(next,peer.at("startMs").get<double>());
+      const auto builder=[&](double a,double b)->std::optional<json>{
+        double finish=std::min(o.end+phase_+b,next-phase_);
+        if(finish<=end||finish<=time+phase_)return std::nullopt;
+        auto extended=c;extended["endMs"]=finish;
+        push_knot(extended["path"],finish,s_.target(o,std::min(finish,o.end)));
+        json candidate=best_;
+        candidate["contacts"][ci]=rewrite(extended,std::max(safe_start(c),time-phase_+a),finish,
+            [&](double q){return s_.target(o,std::clamp(q,o.time,o.end));});
+        return candidate;
+      };
+      if(admit("T003SharedSuccessorTailMargin",builder))return true;
+    }
+
+    // Erode actual shared acceptance boxes by precisely check()'s spatial
+    // perturbations. Mode 2 removes incidental grazing when another contact
+    // already supplies the target's real hit; the ledger must prove that fact.
+    for (double width : {2 * phase_, 4 * phase_, 8 * phase_, 16 * phase_, -1.0}) {
+      for (int mode : {0, 1, 2}) {
+        const double lo = width < 0 ? o.time - 3 * phase_ : time - width;
+        const double hi = width < 0 ? o.end + 3 * phase_ : time + width;
+        const auto builder = [&](double a, double b) -> std::optional<json> {
+          json candidate = best_;
+          candidate["contacts"][ci] = rewrite(c, std::max(safe_start(c), lo + a), hi + b,
+              [&](double q) { return shared_point(c, o, q, mode, owned); });
+          return candidate;
+        };
+        const char *method = mode == 0 ? "T003SharedIntersectionCenter" :
+                             mode == 1 ? "T003LocalSourceFollowing" : "T003IncidentalGrazingExclusion";
+        if (admit(method, builder)) return true;
+      }
+    }
+
     // A shared Arc->Hold excursion must give the Arc a real following prefix,
     // rather than touching it once at the same instant as its predecessor.
     for (double width : {3 * phase_ + 1, 4 * phase_ + 1, 5 * phase_ + 1,
@@ -325,25 +364,6 @@ class Closure {
           };
           if (admit("T003DelayedExclusiveBranchOffload", builder)) return true;
         }
-      }
-    }
-
-    // Erode actual shared acceptance boxes by precisely check()'s spatial
-    // perturbations. Mode 2 removes incidental grazing when another contact
-    // already supplies the target's real hit; the ledger must prove that fact.
-    for (int mode : {0, 1, 2}) {
-      for (double width : {2 * phase_, 4 * phase_, 8 * phase_, 16 * phase_, -1.0}) {
-        const double lo = width < 0 ? o.time - 3 * phase_ : time - width;
-        const double hi = width < 0 ? o.end + 3 * phase_ : time + width;
-        const auto builder = [&](double a, double b) -> std::optional<json> {
-          json candidate = best_;
-          candidate["contacts"][ci] = rewrite(c, std::max(safe_start(c), lo + a), hi + b,
-              [&](double q) { return shared_point(c, o, q, mode, owned); });
-          return candidate;
-        };
-        const char *method = mode == 0 ? "T003SharedIntersectionCenter" :
-                             mode == 1 ? "T003LocalSourceFollowing" : "T003IncidentalGrazingExclusion";
-        if (admit(method, builder)) return true;
       }
     }
 

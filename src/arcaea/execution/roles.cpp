@@ -269,11 +269,13 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
         auto last=candidate.last_color_hand.find(event->color);if(last!=candidate.last_color_hand.end()&&last->second!=owner)++candidate.color.handovers;
         candidate.last_color_hand[event->color]=owner;
       }
-      if(candidate.color.violations>0)continue;
+      // Keep both physical orientations in the proposal portfolio. A replay
+      // event on a shared box does not prove the other orientation impossible.
+      // Full replay below remains the admission gate for every finalist.
       candidate.crossed+=crossed[ci][int(flip)];
       candidate.changes+=flip;candidate.trace=std::make_shared<Choice>(Choice{int(ci),flip,state.trace});next.push_back(std::move(candidate));++searched;
     }
-    std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return std::tuple{proposal_rank_key(a.work),a.changes}<std::tuple{proposal_rank_key(b.work),b.changes};});
+    std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return std::tuple{proposal_rank_key(a.work+10000.*a.color.violations),a.changes}<std::tuple{proposal_rank_key(b.work+10000.*b.color.violations),b.changes};});
     std::map<std::array<int,2>,int> counts;beam.clear();
     if(!orientation){for(auto &state:next)if(int(beam.size())<width&&counts[state.last]++<per_pair)beam.push_back(std::move(state));}
     else {
