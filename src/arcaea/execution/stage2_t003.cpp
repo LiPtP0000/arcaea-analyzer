@@ -39,11 +39,12 @@ json rewrite(const json &original, double lo, double hi,
   hi = std::min(end, hi);
   if (lo >= hi - kEps) return original;
   json c = original, path = json::array();
+  const double ramp = judgment::definition("techniques").at("margin").at("phaseMs");
   for (const auto &k : original.at("path")) {
-    if (k.at("timeMs").get<double>() < lo - 1.0 - kEps)
+    if (k.at("timeMs").get<double>() < lo - ramp - kEps)
       push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
   }
-  if (lo - 1.0 >= start) push_knot(path, lo - 1.0, path_at(original, lo - 1.0));
+  if (lo - ramp >= start) push_knot(path, lo - ramp, path_at(original, lo - ramp));
   push_knot(path, lo, position(lo));
   for (double q = std::ceil((lo + 1e-6) / sample_ms) * sample_ms;
        q < hi - kEps; q += sample_ms) {
@@ -51,9 +52,9 @@ json rewrite(const json &original, double lo, double hi,
     push_knot(path, q, position(q));
   }
   push_knot(path, hi, position(hi));
-  if (hi + 1.0 <= end) push_knot(path, hi + 1.0, path_at(original, hi + 1.0));
+  if (hi + ramp <= end) push_knot(path, hi + ramp, path_at(original, hi + ramp));
   for (const auto &k : original.at("path")) {
-    if (k.at("timeMs").get<double>() > hi + 1.0 + kEps)
+    if (k.at("timeMs").get<double>() > hi + ramp + kEps)
       push_knot(path, k.at("timeMs"), k.at("point").get<Point>());
   }
   c["path"] = std::move(path);

@@ -1,11 +1,14 @@
 #include "arcaea/execution/stage2_j010.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/control_roles.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
+#include <map>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -60,6 +63,122 @@ json dense_overlay(const json &original, double lo, double hi,
   for (double t : times) push_knot(path, t, t >= lo && t <= hi ? fn(t) : path_at(original, t));
   c["path"] = std::move(path);
   return c;
+}
+
+// Re-time the existing route around every color acquisition together. Unlike
+// a translated box visit this has no spatial step at either end, and keeps
+// each contact's real down, up and unaffected movement knots unchanged.
+bool stagger_color_batch(const judgment::Source &s, const Necessity &nec,
+                         json &best, json &history, json &audit, double phase) {
+  std::map<std::size_t, std::vector<double>> clocks;
+  for (const auto &event : best.at("report").at("timelineAudit").at("ambiguities")) {
+    if (event.at("kind") != "simultaneous-color-priority") continue;
+    for (auto i : implicated_contacts(best.at("contacts"), event))
+      clocks[i].push_back(event.at("timeMs").get<double>());
+  }
+  if (clocks.empty()) return false;
+  for (double lead : {phase, phase / 2, -phase / 2, -phase}) {
+    const auto builder = [&](double arrival, double departure) -> std::optional<json> {
+      json candidate = best;
+      for (const auto &[index, times] : clocks) {
+        const auto &original = best.at("contacts")[index];
+        const double start = original.at("startMs"), end = original.at("endMs");
+        std::set<double> knots;
+        for (const auto &k : original.at("path")) knots.insert(k.at("timeMs").get<double>());
+        for (double time : times) {
+          const double lo = std::max(start + 8., time - 4 * phase + arrival);
+          const double hi = std::min(end, time + 4 * phase + departure);
+          if (lo >= hi) continue;
+          knots.insert(lo); knots.insert(hi);
+          for (double t = lo; t < hi; t += 4.) knots.insert(t);
+        }
+        json path = json::array();
+        for (double t : knots) {
+          repair_checkpoint();
+          double weight = 0.;
+          for (double time : times) {
+            const double lo = std::max(start + 8., time - 4 * phase + arrival);
+            const double hi = std::min(end, time + 4 * phase + departure);
+            if (t <= lo || t >= hi || time <= lo || time >= hi) continue;
+            weight = std::max(weight, t <= time ? (t - lo) / (time - lo) : (hi - t) / (hi - time));
+          }
+          push_knot(path, t, path_at(original, std::clamp(t + lead * weight, start, end)));
+        }
+        candidate["contacts"][index]["path"] = std::move(path);
+      }
+      return candidate;
+    };
+    if (certify_and_apply(s, nec, best, history, audit, "J010BatchAcquisitionClockStagger", builder, true))
+      return true;
+  }
+  return false;
+}
+
+// Stationary branches cannot be separated by route phase. Derive the small
+// exclusion from the competing Source box instead of a fixed screen offset.
+bool exclude_color_batch(const judgment::Source &s, const Necessity &nec,
+                         json &best, json &history, json &audit, double phase) {
+  struct Exclusion { std::size_t contact; double time; Point delta; };
+  for (int axis : {-1, 0, 1}) {
+    std::vector<Exclusion> exclusions;
+    for (const auto &event : best.at("report").at("timelineAudit").at("ambiguities")) {
+      if (event.at("kind") != "simultaneous-color-priority") continue;
+      const double time = event.at("timeMs");
+      for (auto i : implicated_contacts(best.at("contacts"), event)) {
+        const auto &contact = best.at("contacts")[i];
+        const Point point = path_at(contact, time);
+        Point chosen{}; double distance = std::numeric_limits<double>::infinity();
+        for (const auto &id : event.at("sources")) for (auto oi : s.arc_objects) {
+          const auto &other = s.objects[oi];
+          if (other.id != id || arc_hand_allowed(other, contact.at("finger"))) continue;
+          const auto target = s.target(other, time);
+          for (int a : {0, 1}) {
+            if (axis >= 0 && axis != a) continue;
+            const double direction = point[a] == target[a] && a == 0
+                ? (contact.at("finger").get<std::string>().front() == 'L' ? -1. : 1.)
+                : (point[a] < target[a] ? -1. : 1.);
+            if (a == 1 && direction > 0 && target[1] <= 5.5 / 8.5 && target[1] + 2.5 / 8.5 >= 5.5 / 8.5) continue;
+            const double delta = target[a] + direction * (a == 0 ? 1.9 : 2.5) / 8.5 * 1.01 - point[a];
+            if (std::abs(delta) < distance) { distance = std::abs(delta); chosen = {}; chosen[a] = delta; }
+          }
+        }
+        if (std::isfinite(distance)) exclusions.push_back({i, time, chosen});
+      }
+    }
+    if (exclusions.empty()) continue;
+    const auto builder = [&](double arrival, double departure) -> std::optional<json> {
+      json candidate = best;
+      std::set<std::size_t> indices;
+      for (const auto &e : exclusions) indices.insert(e.contact);
+      for (auto index : indices) {
+        const auto &original = best.at("contacts")[index];
+        const double start = original.at("startMs"), end = original.at("endMs");
+        std::set<double> times;
+        for (const auto &k : original.at("path")) times.insert(k.at("timeMs").get<double>());
+        for (const auto &e : exclusions) if (e.contact == index) {
+          const double lo = std::max(start + 8., e.time - 4 * phase + arrival), hi = std::min(end, e.time + 4 * phase + departure);
+          times.insert(lo); times.insert(hi); times.insert(e.time);
+          for (double t = lo; t < hi; t += 4.) times.insert(t);
+        }
+        json path = json::array();
+        for (double t : times) {
+          repair_checkpoint();
+          Point p = path_at(original, t);
+          for (const auto &e : exclusions) if (e.contact == index) {
+            const double lo = std::max(start + 8., e.time - 4 * phase + arrival), hi = std::min(end, e.time + 4 * phase + departure);
+            if (t <= lo || t >= hi || e.time <= lo || e.time >= hi) continue;
+            const double w = t <= e.time ? (t - lo) / (e.time - lo) : (hi - t) / (hi - e.time);
+            p[0] += w * e.delta[0]; p[1] += w * e.delta[1];
+          }
+          push_knot(path, t, p);
+        }
+        candidate["contacts"][index]["path"] = std::move(path);
+      }
+      return candidate;
+    };
+    if (certify_and_apply(s, nec, best, history, audit, "J010BatchSourceBoxExclusion", builder, true)) return true;
+  }
+  return false;
 }
 
 bool stagger_starts(const judgment::Source &s, const Necessity &nec,
@@ -291,9 +410,11 @@ void run_unified_j010_closure(const judgment::Source &s, const Necessity &nec,
   const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
   // Every committed transaction strictly reduces issues + ambiguities. Re-read
   // the report after each commit; contact ownership can change downstream.
-  for (int round=0;round<3;++round) {
+  while (true) {
     repair_checkpoint();
     if (best.at("report").at("timelineAudit").at("ambiguities").empty()) return;
+    if (stagger_color_batch(s, nec, best, history, audit, phase)) continue;
+    if (exclude_color_batch(s, nec, best, history, audit, phase)) continue;
     if (stagger_starts(s, nec, best, history, audit, phase)) continue;
     if (displace_acquisition_coarse(s, nec, best, history, audit, phase)) continue;
     if (route_exclusively(s, nec, best, history, audit, phase)) continue;
