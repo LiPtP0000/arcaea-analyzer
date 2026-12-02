@@ -36,6 +36,12 @@ static json measure_demands(const Source &,const json &,bool);
 namespace {
 constexpr double eps=1e-7,rx=1.9/8.5,ry=2.5/8.5;
 constexpr double wrong_hand_proposal_penalty=10000.,idle_repeat_proposal_penalty=100.;
+thread_local double schedule_solve_reserve=2.;
+struct ScheduleSolveReserve {
+  double previous=schedule_solve_reserve;
+  explicit ScheduleSolveReserve(double seconds){schedule_solve_reserve=seconds;}
+  ~ScheduleSolveReserve(){schedule_solve_reserve=previous;}
+};
 struct ScheduleProbeLimit {bool deadline;};
 struct ScheduleProbeBudget;
 thread_local ScheduleProbeBudget *schedule_probe_budget=nullptr;
@@ -52,7 +58,7 @@ void schedule_checkpoint(){
   if(!schedule_probe_budget)return;
   auto &n=schedule_probe_budget->probes;
   if(++n>ScheduleProbeBudget::maximum_probes)throw ScheduleProbeLimit{false};
-  if((n&255)==1&&solve_expired(2))throw ScheduleProbeLimit{true};
+  if((n&255)==1&&solve_expired(schedule_solve_reserve))throw ScheduleProbeLimit{true};
 }
 class DiagnosticTimings {
   using Clock=std::chrono::steady_clock;
@@ -275,6 +281,21 @@ Point unshifted_at(const Source &s,const Contact &c,double t,bool entry=true) {
   return c.point;
 }
 Point at(const Source &s,const Contact &c,double t,bool entry=true){auto p=unshifted_at(s,c,t,entry);return {p[0]+c.offset[0],p[1]+c.offset[1]};}
+std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
+  bool has_arc=false;for(auto oi:c.objects)if(s.objects[oi].kind=="arc"){has_arc=true;break;}
+  if(has_arc&&!c.press)return 0;
+  std::size_t count=0;
+  const double end_check=has_arc?std::min(c.end,c.start+8):c.end;
+  for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
+    if(arc.auxiliary||schedule_hand_allowed(arc,owners[c.owner])||arc.end<c.start||arc.time>end_check)continue;
+    const double lo=std::max(c.start,arc.time),hi=std::min(end_check,arc.end);
+    auto touches=[&](double t){return t>=lo&&t<=hi&&s.present(arc,t)&&s.accepts(arc,at(s,c,t),t);};
+    bool touched=false;
+    for(double t:{lo,hi,c.start,std::min(hi,c.start+8),arc.time,arc.end})if(touches(t)){touched=true;break;}
+    if(!touched&&!has_arc)for(double t=lo+15;t<hi;t+=15)if(touches(t)){touched=true;break;}
+    if(touched)++count;
+  }return count;
+}
 // Geometry-only proposal penalty, including incidental Arc visits. A geometric
 // crossing is never itself a rejection or a substitute for actual dye replay.
 long long proposal_coordinate(double x){return static_cast<long long>(std::nearbyint(x*1e9));}
@@ -285,7 +306,7 @@ bool proposal_arc_touch(const Source &s,const Object &arc,Point point,double tim
   return std::abs(proposal_coordinate(point[0])-proposal_coordinate(target[0]))<=proposal_coordinate(rx+eps)&&
     std::abs(proposal_coordinate(y)-proposal_coordinate(target[1]))<=proposal_coordinate(ry+eps);
 }
-std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
+std::size_t alternative_wrong_hand_touches(const Source &s,const Contact &c){
   // Integer geometry is for proposal ranking only. It gives the two AFF
   // reflections identical boundary comparisons without changing replay.
   auto coordinate=proposal_coordinate;
@@ -482,7 +503,7 @@ struct WorkCache {
   std::map<WorkKey,std::size_t> hand_touches;
   std::map<std::pair<std::size_t,WorkKey>,std::size_t> causal_states;
   std::size_t next_causal_id=1;
-  bool state_aware=false,joint=false;
+  bool state_aware=false,joint=false,hand_safety_fallback=false;
   std::vector<std::vector<std::size_t>> coupled_peers;
   bool mirror;
   std::vector<int> fingers;
@@ -501,7 +522,7 @@ WorkMetric cached_work(const Source &s,WorkCache &cache,const Contact &c,const s
 std::size_t cached_hand_touches(const Source &s,WorkCache &cache,const Contact &c){
   WorkKey key{c.owner,c.start,c.end,c.stationary,c.point,c.offset,c.objects,c.ticks,c.press,c.entry_return,false,0,0,Point{}};
   auto it=cache.hand_touches.find(key);if(it!=cache.hand_touches.end())return it->second;
-  auto count=incidental_wrong_hand_touches(s,c);if(cache.hand_touches.size()>=16384)cache.hand_touches.clear();
+  auto count=cache.hand_safety_fallback?alternative_wrong_hand_touches(s,c):incidental_wrong_hand_touches(s,c);if(cache.hand_touches.size()>=16384)cache.hand_touches.clear();
   cache.hand_touches.emplace(std::move(key),count);return count;
 }
 std::size_t idle_index_repeat(const Source &s,const State &state,const Contact &c){
@@ -523,7 +544,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
   state.idle_repeats=state.closed_idle_repeats;
   state.physical_work=state.closed_work;state.speed_excess=state.closed_speed_excess;double prior=0;
   for(int f:cache.fingers)if(state.active[f]){
-    const auto &c=*state.active[f];state.idle_repeats+=idle_index_repeat(s,state,c);state.wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;auto work=cached_work(s,cache,c,state.finalized[f]);state.physical_work+=work.work;state.speed_excess+=work.speed_excess;
+    const auto &c=*state.active[f];if(cache.hand_safety_fallback)state.idle_repeats+=idle_index_repeat(s,state,c);state.wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;auto work=cached_work(s,cache,c,state.finalized[f]);state.physical_work+=work.work;state.speed_excess+=work.speed_excess;
     if(!state.finalized[f])prior+=proposal_parameter("initialSideWeight")*std::abs(at(s,c,c.start)[0]-(f%2));
     // Mirror-invariant proposal prior: long mixed-color carries are more
     // likely to retain a stale global owner. Only full replay admits a plan.
@@ -548,8 +569,8 @@ void rank(const Source &s,WorkCache &cache,State &state) {
 void append(const Source &s,WorkCache &cache,State &state,Contact c) {
   state.closed_wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;
   auto work=cached_work(s,cache,c,state.finalized[c.owner]);state.closed_work+=work.work;state.closed_speed_excess+=work.speed_excess;
-  state.closed_idle_repeats+=idle_index_repeat(s,state,c);
-  if(c.owner<2&&c.press){auto &previous=state.closed_discrete_sources[c.owner];
+  if(cache.hand_safety_fallback)state.closed_idle_repeats+=idle_index_repeat(s,state,c);
+  if(cache.hand_safety_fallback&&c.owner<2&&c.press){auto &previous=state.closed_discrete_sources[c.owner];
     if(!previous||s.objects[*c.press].time>s.objects[*previous].time)previous=c.press;
   }
   state.finalized[c.owner]=Finalized{c.start,c.end,at(s,c,c.end)};
@@ -845,10 +866,13 @@ json check(const Source &s,const json &plan) {
   report["arcHandActualEvents"]=actual_arc_hand_events(s,plan,report);
   return report;
 }
-json search(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft=nullptr,double *repair_seconds=nullptr) {
+static json search_with_proposals(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft,double *repair_seconds,bool hand_safety_fallback) {
   const auto search_started=std::chrono::steady_clock::now();
   DiagnosticTimings timings(settings,"search",mode);
+  ScheduleSolveReserve optional_reserve(hand_safety_fallback?1.:2.);
   WorkCache work_cache(s);
+  hand_safety_fallback=hand_safety_fallback&&mode==0;
+  work_cache.hand_safety_fallback=hand_safety_fallback;
   const auto planning=judgment::definition("execution").at("search").value("upstreamPlanning",json::object());
   const bool state_aware=planning.value("stateAwareRetention",false);
   const bool reserve_future=planning.value("futureReservation",false);
@@ -1037,7 +1061,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   std::vector<std::array<std::vector<Point>,finger_count>> placements(s.objects.size());
   std::size_t placement_limit_stops=0,maximum_placement_probes=0;
   bool placement_deadline=false;
-  for(auto oi:order){if(solve_expired(2)){placement_deadline=true;break;}
+  for(auto oi:order){if(solve_expired(hand_safety_fallback?1.:2.)){placement_deadline=true;break;}
     ScheduleProbeBudget probes;
     try {
     const auto &o=s.objects[oi];
@@ -1083,19 +1107,27 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     for(const auto &state:states)if(state.active[f]){++count;minimum_cost=std::min(minimum_cost,state.cost);}
     rows.push_back({{"finger",owners[f]},{"activeStates",count},{"minimumCost",std::isfinite(minimum_cost)?json(minimum_cost):json(nullptr)}});
   }return rows;};
-  auto prefer=[](const State &a,const State &b){
+  auto prefer=[&](const State &a,const State &b){
     if(a.unresolved!=b.unresolved)return a.unresolved<b.unresolved;
     if(a.prefix_hand_events!=b.prefix_hand_events)return a.prefix_hand_events<b.prefix_hand_events;
+    if(hand_safety_fallback){
+      const bool a_fast=proposal_scalar_key(a.speed_excess)>0,b_fast=proposal_scalar_key(b.speed_excess)>0;
+      if(a_fast!=b_fast)return !a_fast;
 
+      // Quantize only this proposal-ranking scalar at the existing numerical
+      // guard. The emitted path and full continuous meter remain unchanged.
+      auto score=[](const State &v){return std::tuple{
+        proposal_scalar_key(v.speed_excess+wrong_hand_proposal_penalty*(v.wrong_hand_touches+v.acquisition_risk)+idle_repeat_proposal_penalty*v.idle_repeats),
+        proposal_scalar_key(v.cost+v.future_risk/1000)};};
+      return score(a)<score(b);
+    }
+    if(a.acquisition_risk!=b.acquisition_risk)return a.acquisition_risk<b.acquisition_risk;
     const bool a_fast=proposal_scalar_key(a.speed_excess)>0,b_fast=proposal_scalar_key(b.speed_excess)>0;
     if(a_fast!=b_fast)return !a_fast;
-
+    if(a.wrong_hand_touches!=b.wrong_hand_touches)return a.wrong_hand_touches<b.wrong_hand_touches;
     // Quantize only this proposal-ranking scalar at the existing numerical
     // guard. The emitted path and full continuous meter remain unchanged.
-    auto score=[](const State &v){return std::tuple{
-      proposal_scalar_key(v.speed_excess+wrong_hand_proposal_penalty*(v.wrong_hand_touches+v.acquisition_risk)+idle_repeat_proposal_penalty*v.idle_repeats),
-      proposal_scalar_key(v.cost+v.future_risk/1000)};};
-    return score(a)<score(b);
+    return std::tuple{proposal_scalar_key(a.speed_excess),proposal_scalar_key(a.cost+a.future_risk/1000)}<std::tuple{proposal_scalar_key(b.speed_excess),proposal_scalar_key(b.cost+b.future_risk/1000)};
   };
   auto signature=[&](const State &state,bool include_state=true){
     std::string key;
@@ -1199,7 +1231,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   std::size_t visited_objects=0,probe_limit_stops=0,maximum_source_probes=0,hand_swap_states=0;
   bool generation_deadline=placement_deadline;
   for(std::size_t step=0;step<order.size();++step) {
-    if(solve_expired(2)){generation_deadline=true;break;}
+    if(solve_expired(hand_safety_fallback?1.:2.)){generation_deadline=true;break;}
     auto oi=order[step];
     const auto &o=s.objects[oi];std::vector<State> next;
     {
@@ -1256,7 +1288,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       };
       for(const auto &state:beam)for(auto offset:conflict_offsets[oi])for(double start:arrivals){
         auto &budget=window_budgets[window_roots[oi]];
-        if(solve_expired(2)||budget.states>=budget.limit||budget.seconds>=budget.maximum||joint_seconds>=chart_joint_max||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
+        if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.seconds>=budget.maximum||joint_seconds>=chart_joint_max||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
         offer(state,offset,start,std::nullopt);
         for(int g:work_cache.fingers)if(g<2&&state.active[g]){const auto &peer=*state.active[g];
           if(peer.press||peer.objects.size()!=1||std::abs(peer.start-o.time)>2*margin_ms())continue;
@@ -1271,8 +1303,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
         }
       }
     }
-    std::vector<State> ownership=beam;
-    if(o.kind=="arc")for(const auto &state:beam){
+    std::vector<State> ownership;
+    if(hand_safety_fallback)ownership=beam;
+    if(hand_safety_fallback&&o.kind=="arc")for(const auto &state:beam){
       bool relevant=false,allowed=true,changed=false;
       auto swapped=state;
       for(int f:{0,1})if(state.active[f]){
@@ -1290,7 +1323,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       for(int f:{0,1})if(swapped.active[f])swapped.active[f]->owner=f;
       rank(s,work_cache,swapped);ownership.push_back(std::move(swapped));++hand_swap_states;
     }
-    for(const auto &state:ownership) {
+    for(const auto &state:hand_safety_fallback?ownership:beam) {
       if(discrete(o)&&state.covered_press.count(oi)){next.push_back(state);continue;}
       std::vector<double> starts{o.time};double required=o.time,last_end=o.end;
       if(!discrete(o)) {
@@ -1500,7 +1533,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     // Preserve different ownership/route choices before spending beam slots
     // on phase variants of the same choice. No source/hand recipe is stored.
     bool group_end=step+1==order.size()||s.objects[order[step+1]].time!=o.time;
-    if(!s.arc_objects.empty()&&prefix_limit>0&&!solve_expired(6)&&group_end&&step+1-last_checkpoint>=prefix_stride&&checkpoints<std::size_t(prefix_limit)){
+    if(!s.arc_objects.empty()&&prefix_limit>0&&!solve_expired(hand_safety_fallback?1.:6.)&&group_end&&step+1-last_checkpoint>=prefix_stride&&checkpoints<std::size_t(prefix_limit)){
       next=prune(std::move(next),width*prefix_rules.at("candidateMultiplier").get<std::size_t>());
       const double horizon=o.time-judgment_parameter("earlyLostMs")-margin_ms();
       // Commit a checkpoint atomically: comparing different replay horizons
@@ -1508,7 +1541,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       std::vector<std::tuple<std::size_t,std::size_t,std::shared_ptr<const std::string>>> previous;
       for(const auto &v:next)previous.emplace_back(v.prefix_errors,v.prefix_hand_events,v.actual_state_key);
       auto prefix_started=std::chrono::steady_clock::now();bool complete=true;
-      try{RepairBudget budget(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-6.));
+      try{RepairBudget budget(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-(hand_safety_fallback?1.:6.)));
       for(auto &state:next){
         repair_checkpoint();
         json records=json::array();for(const auto &c:contacts(state,work_cache.mirror))records.push_back(encoded(s,c,records.size(),false));
@@ -1560,13 +1593,13 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   auto physical_key=[](const Candidate &c){return std::tuple{!c.yellow_clear,proposal_scalar_key(c.speed_excess)};};
   std::vector<Candidate> finalists;
   for(auto &state:beam) {
-    if(!finalists.empty()&&solve_expired(2))break;
+    if(!finalists.empty()&&solve_expired(hand_safety_fallback?1.:2.))break;
     json cs=json::array();auto list=contacts(state,work_cache.mirror);for(auto &c:list)cs.push_back(encoded(s,c,cs.size()));
     json plan={{"format","execution-plan/2"},{"semantics",version},{"judgmentSemantics",judgment::version},
       {"contacts",cs},{"search",{{"beamWidth",width},{"upstreamPlanning",{{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},{"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},{"causalInterningLimit",16384},{"jointConflictWindows",joint},{"windowBudgetScope","shared-coupled-acquisition-component"},{"jointProposals",joint_proposals},{"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"jointBudgetStops",joint_timeouts},{"maximumObservedWindowStates",max_window_states},{"maximumObservedWindowSeconds",max_window_seconds},{"windows",planning_windows_audit},{"maximumWindowStates",64},{"maximumWindowSeconds",.50},{"maximumChartJointSeconds",chart_joint_max}}},{"candidates",searched},{"proposalCost",state.cost},{"proposalSpeedExcess",state.speed_excess},{"proposalSpeedTrigger",route_peak_speed_trigger()},{"proposalFrame",{{"method","whole-aff-source-reflection-order/1"},{"mirrored",work_cache.mirror},{"sourceIdsUsed",false},{"fingerTiesAndActiveSumsUseFrame",true}}},{"physicalWorkBeforeReduction",state.physical_work},{"unresolvedObjects",state.missing.size()},
         {"sourceObjectsVisited",visited_objects},{"sourceObjectsExpected",order.size()},{"generationCompleted",visited_objects==order.size()},
         {"prefixReplay",{{"checkpoints",checkpoints},{"calls",prefix_calls},{"seconds",prefix_seconds},{"lastErrors",state.prefix_errors},{"actualWrongHandEvents",state.prefix_hand_events},{"method","bounded-chronological-actual-hand-and-physical-ranking"},{"proofOfIrreversibility",false}}}}}};
-    plan["search"]["handSafetyProposals"]={{"wrongHandSoftPenalty",wrong_hand_proposal_penalty},
+    if(hand_safety_fallback)plan["search"]["handSafetyProposals"]={{"wrongHandSoftPenalty",wrong_hand_proposal_penalty},
       {"idleIndexRepeatSoftPenalty",idle_repeat_proposal_penalty},{"wrongHandTouchContacts",state.wrong_hand_touches},
       {"idleIndexRepeats",state.idle_repeats},{"handSwapAddedStates",hand_swap_states},{"geometryHardPruning",false}};
     plan["search"]["generationBudget"]={{"probeLimitPerSource",ScheduleProbeBudget::maximum_probes},
@@ -1617,8 +1650,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   }
   timings.mark("finalist-replay-and-reduction");
   std::vector<std::size_t> repair_order(finalists.size());std::iota(repair_order.begin(),repair_order.end(),0);
+  auto burden_key=[&](double value){return hand_safety_fallback?proposal_scalar_key(value):value;};
   auto coarse_rank=[&](std::size_t i){const auto &c=finalists[i];const auto &r=c.plan.at("report");
-    return std::tuple{s.ticks.size()-r.at("judgmentHits").size(),arc_hand_violations(s,c.plan,r).size(),c.hand_events,c.errors,physical_key(c),proposal_scalar_key(c.burden)};};
+    return std::tuple{s.ticks.size()-r.at("judgmentHits").size(),arc_hand_violations(s,c.plan,r).size(),c.hand_events,c.errors,physical_key(c),burden_key(c.burden)};};
   std::stable_sort(repair_order.begin(),repair_order.end(),[&](auto a,auto b){return coarse_rank(a)<coarse_rank(b);});
   // Coarse exit registers actual conflicts; Detailed Placement owns repairs.
   if(!repair_order.empty()){
@@ -1658,6 +1692,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     (*native_draft)["shapeWitnesses"]=json::array();for(const auto &contact:raw.at("contacts"))if(contact.contains("upstreamShapeWitness"))(*native_draft)["shapeWitnesses"].push_back(contact);
     if(settings.value("nativeDraftOnly",false)){auto result=raw;result["fingerPolicy"]=policy;result["nativeInitialDraft"]=*native_draft;return result;}
   }
+  json fallback_candidate,fallback_audit;
   int repair_limit=judgment::definition("execution").at("search").at("replayRepair").at("maximumFinalists");
   const bool fresh_packet_deadline=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[](const json &proof){
     return !proof.at("downSources").empty()&&proof.at("minimumDistinctFingers").get<int>()<=contact_limit();
@@ -1674,8 +1709,9 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   if(mode==1&&necessity.certificates.size()>24)repair_until=std::min(repair_until,clock_seconds()+2.);
   int repair_attempts=0;
   if(mode==2)repair_limit=1;
+  if(hand_safety_fallback)repair_limit=0;
   for(std::size_t i=0;i<repair_order.size()&&int(i)<repair_limit;++i){
-    const auto &original=finalists[repair_order[i]];if(original.errors==0||solve_expired(2)||repair_until-clock_seconds()<=.25)break;
+    const auto &original=finalists[repair_order[i]];if(original.errors==0||solve_expired(hand_safety_fallback?1.:2.)||repair_until-clock_seconds()<=.25)break;
     ++repair_attempts;
     auto repair_started=std::chrono::steady_clock::now();
     auto fixed=[&]{
@@ -1757,7 +1793,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       best_tail=c.tail;best_burden=c.burden;best_preference=preference;best_expensive=c.expensive;best=std::move(c.plan);
     }
   }
-  if(!best.is_null()&&constraint_errors(best.at("report"))>0&&!best_expensive&&!solve_expired(2)&&repair_until-clock_seconds()>.25){
+  if(!hand_safety_fallback&&!best.is_null()&&constraint_errors(best.at("report"))>0&&!best_expensive&&!solve_expired(hand_safety_fallback?1.:2.)&&repair_until-clock_seconds()>.25){
     auto repair_started=std::chrono::steady_clock::now();
     auto fixed=[&]{
       double seconds=std::max(0.,std::min(mode==2?1.:4.,repair_until-clock_seconds()));
@@ -1769,7 +1805,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     if(repair_seconds)*repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-repair_started).count();auto n=constraint_errors(fixed.at("report"));
     auto events=actual_arc_hand_event_count(s,fixed,fixed.at("report"));double burden=fixed.at("measurements").at("cost").at("total");bool adopted=false;
     double excess=measure_route_speed_excess(fixed);bool clear=n==0&&review_route_motion(fixed).at("yellowLineClear").get<bool>();auto physical=std::tuple{!clear,proposal_scalar_key(excess)};
-    if(fixed.at("contacts")!=best.at("contacts")&&std::tuple{n,events,physical,proposal_scalar_key(burden)}<std::tuple{errors,minimum_hand_events,minimum_physical,proposal_scalar_key(best_burden)}){
+    if(fixed.at("contacts")!=best.at("contacts")&&std::tuple{n,events,physical,burden_key(burden)}<std::tuple{errors,minimum_hand_events,minimum_physical,burden_key(best_burden)}){
       auto peak_contract=review_repair_admission(s,best,fixed);
       if(peak_contract.at("admitted").get<bool>()){
         fixed["search"]["repairAdmission"]="actual-contact-change-and-fresh-final-report";fixed["search"]["legacyRepairHistoryEmpty"]=fixed.at("replayRepairs").empty();
@@ -1790,7 +1826,7 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
   best["dataPolicy"]={{"humanAnnotations",false},{"officialConstants",false},{"difficultyHeads",false}};
   best["learnedParameters"]=0;best["jointEntryExitScheduleSolved"]=best.contains("report")&&best.at("report").at("status")=="valid";
   best["measurements"]=demands(s,best);
-  if(!solve_expired(2)){
+  if(!solve_expired(hand_safety_fallback?1.:2.)){
     auto polished=optimize_index_roles(s,best);
     if(polished.at("contacts")!=best.at("contacts")){
       std::set<std::string> moving;for(const auto &o:s.objects)if(o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1))moving.insert(o.id);
@@ -1808,9 +1844,78 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
       best["search"]["rolePhysicalAdmission"]={{"admitted",admitted},{"movingSourceShapePreserved",shape_preserved},{"reason",admitted?"legality-and-motion-not-worse":!shape_preserved?"would-edit-protected-moving-source-path":"would-undo-legality-or-time-sensitive-motion-ranking"}};
     }else best=std::move(polished);
   }
+  if(hand_safety_fallback&&constraint_errors(best.at("report"))&&!solve_expired(1.)){
+    // This complete secondary beam owns its six-second slice. Spend its
+    // remaining optional time directly on bounded transactions, retaining
+    // the parent's separate final Stage-2 reserve and finalization allowance.
+    const double now=clock_seconds();
+    RepairBudget budget(std::max(0.,std::min(settings.value("_repairDeadlineSeconds",now),
+      std::chrono::duration<double>(solve_deadline.time_since_epoch()).count()-1.)-now));
+    RedRepairPhase red(best.at("report"));json history=json::array(),audit=json::array();
+    if(!arc_hand_violations(s,best,best.at("report")).empty()){
+      auto seed=best;seed["repairOptions"]={{"maximumSeconds",std::max(0.,std::chrono::duration<double>(repair_deadline-std::chrono::steady_clock::now()).count())}};
+      auto corrected=repair_arc_hand_controls(s,seed);corrected.erase("repairOptions");
+      if(corrected.at("contacts")!=best.at("contacts"))best=std::move(corrected);
+    }
+    for(int round=0;round<3&&!solve_expired(1.)&&constraint_errors(best.at("report"));++round){
+      const auto before=best.at("contacts");
+      stage2_residual_transactions_pass(s,best,history,audit,repair_deadline);
+      stage2_transactions_pass(s,best,history,audit,repair_deadline);
+      if(best.at("contacts")==before)break;
+    }
+    best["search"]["secondaryStage2Transactions"]={{"history",history},{"audit",audit}};
+    best["measurements"]=demands(s,best);
+  }
+  // Compare only after the complete default winner has finished repair.
+  // A bounded secondary keeps the parent finalization reserve intact.
+  // Necessary extra-finger misses cannot be repaired by another two-index beam.
+  if(mode==0&&!hand_safety_fallback&&native_draft&&!repair_order.empty()&&
+     constraint_errors(best.at("report"))>0&&
+     necessity.necessary_extra_sources.empty()&&
+     std::none_of(necessity.certificates.begin(),necessity.certificates.end(),[](const json &p){return p.at("minimumDistinctFingers").get<int>()>=3&&p.value("basis","necessary")!="ergonomic";})&&
+     !solve_expired(8.)){
+    const auto &primary=best;
+    const bool residual=std::any_of(primary.at("report").at("issues").begin(),primary.at("report").at("issues").end(),[](const json &e){
+      const auto rule=e.at("rule").get<std::string>();return rule=="E001"||rule=="E006"||rule=="E007"||rule=="T003";
+    });
+    if(residual){
+      auto started=std::chrono::steady_clock::now();
+      double seconds=std::min(6.,std::chrono::duration<double>(solve_deadline-started).count()-5.);
+      auto fallback_settings=settings;
+      fallback_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(started.time_since_epoch()).count()+std::max(0.,seconds-1.);
+      fallback_candidate=[&]{SolveBudget fallback_budget(seconds);return search_with_proposals(s,fallback_settings,0,necessity,nullptr,repair_seconds,true);}();
+      fallback_audit={{"trigger","residual-two-index-errors-without-necessary-extra-fingers"},{"maximumSeconds",seconds},
+        {"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()},
+        {"reservedFinalSeconds",5.},{"primaryBeamErrors",constraint_errors(primary.at("report"))}};
+      const auto before=constraint_errors(primary.at("report")),after=constraint_errors(fallback_candidate.at("report"));
+      auto policy=finger_policy(s,fallback_candidate,necessity);
+      auto motion=review_route_motion(fallback_candidate);
+      // Complete independent beams use the primary portfolio's replay-first
+      // selection. Yellow and touch-area signoff still use their unchanged
+      // absolute gates; local repair transactions retain their motion contract.
+      const bool admitted=after<before&&fallback_candidate.at("search").value("generationCompleted",false)&&
+        policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>()&&
+        motion.at("invalidRouteConditions").get<int>()==0&&motion.at("route").at("untimedDisplacements").get<int>()==0;
+      fallback_audit["candidateMotion"]={{"yellowLineClear",motion.at("yellowLineClear")},{"peakSpeed",motion.at("route").at("peakSpeed")},
+        {"invalidRouteConditions",motion.at("invalidRouteConditions")},{"untimedDisplacements",motion.at("route").at("untimedDisplacements")}};
+      fallback_audit["errorsBefore"]=before;fallback_audit["errorsAfter"]=after;fallback_audit["candidateEligible"]=admitted;
+      if(admitted)fallback_candidate["fingerPolicy"]=std::move(policy);
+    }
+  }
+  if(!fallback_audit.is_null()){
+    const auto before=constraint_errors(best.at("report")),after=constraint_errors(fallback_candidate.at("report"));
+    const bool adopted=fallback_audit.at("candidateEligible").get<bool>()&&before>0&&after<before;
+    fallback_audit["errorsBefore"]=before;fallback_audit["errorsAfter"]=after;fallback_audit["adopted"]=adopted;
+    if(adopted)best=std::move(fallback_candidate);
+    fallback_audit["selectedErrors"]=constraint_errors(best.at("report"));
+    best["twoIndexFailOnlyFallback"]=std::move(fallback_audit);
+  }
   if(best.contains("report"))best["search"]["selectedActualWrongHandEvents"]=actual_arc_hand_event_count(s,best,best.at("report"));
   if(best.contains("report"))best["search"]["selectedSpeedExcess"]=measure_route_speed_excess(best);
   timings.mark("selection-placement-and-roles");return best;
+}
+json search(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft=nullptr,double *repair_seconds=nullptr) {
+  return search_with_proposals(s,settings,mode,necessity,native_draft,repair_seconds,false);
 }
 json solve(const Source &s,const json &settings) {
   WholePlanningBudget planning_budget;
@@ -1872,6 +1977,8 @@ json solve(const Source &s,const json &settings) {
     for(const auto &row:plan.at("report").at("timelineAudit").at("physicalInputConsumptions"))consumed.insert(row.at("source"));
     for(const auto &c:plan.at("contacts"))ids.insert(c.at("id"));
     auto candidate=plan;json retained=json::array();
+    auto transfer_deadline=std::min(solve_deadline-std::chrono::seconds(2),std::chrono::steady_clock::now()+std::chrono::milliseconds(500));
+    int transfer_probes=0;
     for(const auto &c:donor.at("contacts")){
       if(c.at("pressSource").is_null()||!required.count(c.at("pressSource"))||consumed.count(c.at("pressSource")))continue;
       if(c.value("method","")!="necessary-packet-batch"&&c.value("method","")!="necessary-packet-completion")continue;
@@ -1880,11 +1987,14 @@ json solve(const Source &s,const json &settings) {
           other.at("startMs").get<double>()<c.at("endMs").get<double>()&&other.at("endMs").get<double>()>c.at("startMs").get<double>())busy=true;
       if(busy)continue;
       auto added=c;auto id=c.at("id").get<std::string>();while(ids.count(id))id+="/retained";
-      ids.insert(id);added["id"]=id;candidate["contacts"].push_back(std::move(added));retained.push_back(c.at("pressSource"));
-    }
-    if(!retained.empty()){
-      candidate["report"]=check(s,candidate);
-      if(!nominal_repair_progress(plan.at("report"),candidate.at("report")))return plan;
+      if(std::chrono::steady_clock::now()>=transfer_deadline||transfer_probes++>=8)break;
+      auto next=candidate;added["id"]=id;next["contacts"].push_back(std::move(added));
+      next["report"]=check(s,next);
+      if(!nominal_repair_progress(candidate.at("report"),next.at("report"))||
+         !continuous_red_repair_admitted(s,candidate,next))continue;
+      auto policy=finger_policy(s,next,necessity);
+      if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+      ids.insert(id);consumed.insert(c.at("pressSource"));retained.push_back(c.at("pressSource"));candidate=std::move(next);
     }
     auto policy=finger_policy(s,candidate,necessity);
     if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())return plan;
@@ -1921,6 +2031,7 @@ json solve(const Source &s,const json &settings) {
       RepairBudget final_budget(std::max(0.,std::chrono::duration<double>(solve_deadline-started).count()-2.));
       RedRepairPhase red(plan.at("report"));json history=json::array(),audit=json::array();
       stage2_transactions_pass(s,plan,history,audit,repair_deadline);
+      stage2_residual_transactions_pass(s,plan,history,audit,repair_deadline);
       plan["selectedStage2Transactions"]={{"history",history},{"audit",audit}};
       plan["measurements"]=demands(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);
       internal_repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
@@ -2081,12 +2192,12 @@ json solve(const Source &s,const json &settings) {
     }
     auto errors=constraint_errors(candidate->at("report")),best_errors=constraint_errors(chosen->at("report"));
     auto lost=lost_completed_inputs(*candidate),best_lost=lost_completed_inputs(*chosen);
-    if(!chosen_scoped||lost<best_lost||(lost==best_lost&&(errors<best_errors||(errors==best_errors&&candidate->at("measurements").at("cost").at("total").get<double>()<chosen->at("measurements").at("cost").at("total").get<double>())))){
+    if(!chosen_scoped||std::tuple{errors,lost,candidate->at("measurements").at("cost").at("total").get<double>()}<std::tuple{best_errors,best_lost,chosen->at("measurements").at("cost").at("total").get<double>()}){
       chosen=candidate;chosen_scoped=true;
     }
   }
   json result=retain_completed_inputs(*chosen,completed);result["twoIndexSearch"]=attempt;
-  result["unresolvedSelection"]={{"method","supported-finger-scope-and-completed-inputs-before-replay-error-and-work"},{"completedInputs",completed_inputs.size()},{"completedInputsLost",lost_completed_inputs(result)},{"attempts",attempts},{"bAccepted",false}};
+  result["unresolvedSelection"]={{"method","supported-finger-scope-and-replay-errors-before-completed-inputs-and-work"},{"completedInputs",completed_inputs.size()},{"completedInputsLost",lost_completed_inputs(result)},{"attempts",attempts},{"bAccepted",false}};
   if(chosen!=&base)result["twoIndexCandidate"]=base;
   if(!completed.is_null()&&chosen!=&completed)result["packetCompletionCandidate"]=completed;
   if(!permitted.is_null()&&chosen!=&permitted)result["certifiedSourceCandidate"]=permitted;
