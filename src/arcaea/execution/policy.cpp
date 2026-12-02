@@ -573,7 +573,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
   // continuous Sources individually, including proofs with >4 raw segments.
   std::set<std::string> pending;
   for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001")pending.insert(e.at("sources")[0]);
-  if(pending.empty())return best;
+  if(pending.empty()||necessity.certificates.empty())return best;
   int local_checks=0;
   try{
   std::vector<std::size_t> source_order(s.objects.size());std::iota(source_order.begin(),source_order.end(),0);

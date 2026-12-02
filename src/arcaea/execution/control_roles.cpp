@@ -203,7 +203,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         int own_color=-1;
         for(auto ai:s.arc_objects){const auto &own=s.objects[ai];
           if(!own.auxiliary&&arc_hand_allowed(own,c.at("finger"))&&s.present(own,actual)){own_color=int(own.arc.color);break;}}
-        if(own_color>=0)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+        if(boundary.hasExtras&&own_color>=0)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
           const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           if(carrier.at("startMs").get<double>()>actual||carrier.at("endMs").get<double>()<actual)continue;
           auto p=best;
@@ -228,7 +228,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(progress)break;
         // A controller ending at a shared head must keep the real contact
         // through that Source window, including certified auxiliary owners.
-        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+        if(boundary.hasExtras)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
           const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           double end=carrier.at("endMs");if(end<actual-phase||end>actual+phase)continue;
           double finish=o.end+phase+4;
@@ -246,7 +246,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           }
         }
         if(progress)break;
-        for(const std::string f:{required_arc_hand(int(o.arc.color))+".index"}){
+        if(boundary.hasExtras)for(const std::string f:{required_arc_hand(int(o.arc.color))+".index"}){
           double begin=o.time,finish=o.end+phase+4;
           bool free=std::none_of(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &peer){return peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>begin;});
           if(!free)continue;auto p=best;std::string id="required-owner-"+o.id;

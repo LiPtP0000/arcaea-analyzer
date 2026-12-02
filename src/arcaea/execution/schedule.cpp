@@ -2220,17 +2220,20 @@ json solve(const Source &s,const json &settings) {
   }
   const bool observe_mode0=native_draft.is_null();
   auto mode0_started=std::chrono::steady_clock::now();
+  const bool reserve_for_mode1=(has_necessary_extra||necessity.certificates.size()>2)&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
   auto base=[&]{
     std::optional<SolveBudget> slice;
-    if(!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false))
-      slice.emplace(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-13.));
+    const double remaining=std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count();
+    if(reserve_for_mode1&&remaining>18.)
+      slice.emplace(std::max(6.,remaining-std::min(11.,0.40*remaining)));
     return search(s,mode0_settings,0,necessity,native_draft.is_null()?&native_draft:nullptr,&internal_repair_seconds);
   }();
   if(settings.value("nativeDraftOnly",false))return base;
   if(observe_mode0&&!native_draft.is_null())native_draft["nativePostDraftSeconds"]=std::max(0.,std::chrono::duration<double>(std::chrono::steady_clock::now()-mode0_started).count()-native_draft.at("seconds").get<double>());
   if(!has_necessary_extra&&!solve_expired(2)){
-    if(!necessity.eligible_extra_sources.empty()&&base.at("report").at("status")!="valid"){
-      const double seconds=std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-13.);
+    const double remaining=std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count();
+    if(reserve_for_mode1&&remaining>14.&&base.at("report").at("status")!="valid"){
+      const double seconds=std::max(0.,remaining-std::min(11.,0.40*remaining));
       SolveBudget slice(seconds);RepairBudget repair_slice(seconds);
       if(seconds>.05)try{base=apply_ergonomic_candidates(s,base,necessity);}catch(const RepairDeadlineReached &){}
     }else base=apply_ergonomic_candidates(s,base,necessity);
