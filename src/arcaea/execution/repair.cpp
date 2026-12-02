@@ -3331,7 +3331,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   int attempted=0,accepted=0,proposals=0,fallback_attempted=0;bool exhausted=false;
   json packets=json::array();
   for(const auto &proof:necessity.certificates){
-    if(proof.at("kind")!="protection-budget-excursion-bound"){packets.push_back(proof);continue;}
+    if(proof.at("kind")!="protection-budget-excursion-bound"&&proof.at("kind")!="stored-protection-swap"){packets.push_back(proof);continue;}
     json current=proof;current["downSources"]=json::array();double start=-1e30;
     for(const auto &id:proof.at("downSources")){
       double t=objects.at(id)->time;
@@ -3469,6 +3469,28 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   }
   std::stable_sort(local.begin(),local.end(),[](const auto &a,const auto &b){return a.lo<b.lo;});
   int batch_checks=0,bisections=0;
+  std::function<void(const LocalPacket &,std::size_t,std::size_t)> split_packet;
+  split_packet=[&](const LocalPacket &packet,std::size_t a,std::size_t b){
+    repair_checkpoint();auto candidate=best;std::set<std::string> requested;
+    for(auto i=a;i<b;++i){candidate["contacts"].push_back(packet.contacts[i]);requested.insert(packet.contacts[i].at("pressSource"));}
+    ++batch_checks;candidate["report"]=check(s,candidate);
+    const auto &r=candidate.at("report"),&old=best.at("report");auto hits=hit_ids(r),oldhits=hit_ids(old);
+    auto includes=[](const auto &whole,const auto &part){return std::includes(whole.begin(),whole.end(),part.begin(),part.end());};
+    std::set<std::string> sources;for(const auto &h:r.at("judgmentHits"))sources.insert(h.at("source"));
+    bool pass=hits.size()>oldhits.size()&&includes(hits,oldhits)&&includes(sources,requested)&&
+      preserves_inputs_and_constraints(old,r)&&includes(fragile(old),fragile(r))&&includes(structural(old),structural(r))&&
+      includes(dye_failures(old),dye_failures(r))&&includes(ambiguities(old),ambiguities(r))&&r.at("physicalContactPeak").get<int>()<=maximum;
+    if(pass){candidate["fingerPolicy"]=finger_policy(s,candidate,necessity);
+      pass=candidate.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&candidate.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&
+        continuous_red_repair_admitted(s,best,candidate);}
+    if(pass){best=std::move(candidate);++accepted;
+      audit.push_back({{"certificate",packet.proof.at("id")},{"missingSources",requested},{"status","completed"},{"method","bisected-packet"},{"batchSize",b-a}});
+    }else if(b-a>1){++bisections;auto mid=a+(b-a)/2;split_packet(packet,a,mid);split_packet(packet,mid,b);}
+    else audit.push_back({{"certificate",packet.proof.at("id")},{"missingSources",requested},{"status","batch-rejected"},
+      {"batchSize",1},{"method","bisected-packet"},{"preservesHits",includes(hits,oldhits)},
+      {"preservesConstraints",preserves_inputs_and_constraints(old,r)},{"preservesMargins",includes(fragile(old),fragile(r))},
+      {"allMissingHit",includes(sources,requested)}});
+  };
   std::function<void(std::size_t,std::size_t)> commit=[&](std::size_t a,std::size_t b){
     repair_checkpoint();
     auto candidate=best;
@@ -3481,11 +3503,13 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       subset(fragile(old),fragile(r))&&subset(structural(old),structural(r))&&subset(dye_failures(old),dye_failures(r))&&
       subset(ambiguities(old),ambiguities(r))&&r.at("physicalContactPeak").get<int>()<=maximum;
     for(auto i=a;i<b;++i)for(const auto &id:local[i].missing)pass=pass&&sources.count(id);
-    if(pass){candidate["fingerPolicy"]=finger_policy(s,candidate,necessity);pass=candidate.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&candidate.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>();}
+    if(pass){candidate["fingerPolicy"]=finger_policy(s,candidate,necessity);pass=candidate.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&candidate.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&continuous_red_repair_admitted(s,best,candidate);}
     if(pass){best=std::move(candidate);accepted+=int(b-a);
       for(auto i=a;i<b;++i)audit.push_back({{"certificate",local[i].proof.at("id")},{"missingSources",local[i].missing},{"status","completed"},{"method","non-overlapping-batch"},{"batchSize",b-a}});
     }else if(b-a>1){++bisections;auto mid=a+(b-a)/2;commit(a,mid);commit(mid,b);}
-    else audit.push_back({{"certificate",local[a].proof.at("id")},{"status","batch-rejected"},{"missingSources",local[a].missing},
+    else if(local[a].contacts.size()>1){++bisections;auto mid=local[a].contacts.size()/2;
+      split_packet(local[a],0,mid);split_packet(local[a],mid,local[a].contacts.size());}
+    else audit.push_back({{"certificate",local[a].proof.at("id")},{"status","batch-rejected"},{"batchSize",1},{"missingSources",local[a].missing},
       {"preservesHits",subset(hits,oldhits)},{"preservesConstraints",preserves_inputs_and_constraints(old,r)},
       {"preservesMargins",subset(fragile(old),fragile(r))},{"allMissingHit",std::all_of(local[a].missing.begin(),local[a].missing.end(),[&](const auto &id){return sources.count(id);})}});
   };
@@ -3785,7 +3809,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       auto errors=report.at("issues").size()+report.at("timelineAudit").at("ambiguities").size();
       candidate["measurements"]=demands(s,candidate);double work=candidate.at("measurements").at("cost").at("total");
       if(!improved||errors<best_errors||(errors==best_errors&&work<best_work)){improved=std::move(candidate);best_errors=errors;best_work=work;}
-      if(improved&&proof.at("kind")=="protection-budget-excursion-bound"&&missing.size()==1)break;
+      if(improved&&(proof.at("kind")=="protection-budget-excursion-bound"||proof.at("kind")=="stored-protection-swap")&&missing.size()==1)break;
     }
     if(improved){
       best=std::move(*improved);++accepted;entry["status"]="completed";entry["hitsAdded"]=hit_ids(best.at("report")).size()-old_hits.size();
