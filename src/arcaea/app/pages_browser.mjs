@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {gunzipSync} from 'node:zlib';
-import {multiEvidence,matchesChart,buildLoadTimeline} from '../../../web/independent-a/app.mjs';
+import {multiEvidence,matchesChart,buildLoadTimeline,qualityNames,executionNames} from '../../../web/independent-a/app.mjs';
 import {CHART_PREVIEW_COLUMN_MS} from '../../../web/independent-a/chart-preview.mjs';
 import {verifyAnomaly} from './anomaly_browser.mjs';
 const root=process.cwd();
@@ -22,6 +22,94 @@ assert.equal(charts.length,manifest.chartIds.length);
 assert.deepEqual(charts.map(c=>c.id).sort(),[...manifest.chartIds].sort());
 for(const chart of charts)assert(matchesChart(chart,{query:chart.id,coverage:'covered'}),'Unsearchable chart: '+chart.id);
 const samples=['acheron:future','testify:beyond','designant:future','tempestissimo:beyond','extradimensional:eternal','sayonarahatsukoi:future','seclusion:future','blacklotus:future','lamentrain:future','lamentrain:beyond'];
+async function checkExecutionBadges(browser,serve){
+ // Route fixtures leave both the tracked public data and packaged data intact.
+ const statuses=Object.keys(executionNames);
+ const fixtures=new Map(statuses.map((status,i)=>[charts[i].id,status]));
+ fixtures.set('designant:future','red-only');
+ const withoutExecution=value=>{
+  const {executionStatus,executionProvenance,...legacy}=value;
+  if(legacy.previews)legacy.previews=Object.fromEntries(Object.entries(legacy.previews).map(([mode,p])=>[mode,withoutExecution(p)]));
+  return legacy;
+ };
+ const fixtureContext=await browser.newContext();
+ const errors=[];
+ try{
+  await fixtureContext.route('**/*',serve);
+  let inject=false;
+  await fixtureContext.route('**/pages-data/charts.json',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({
+   ...library,charts:library.charts.map(chart=>({...withoutExecution(chart),...(inject&&fixtures.has(chart.id)?{executionStatus:fixtures.get(chart.id)}:{})}))
+  })}));
+  await fixtureContext.route('**/pages-data/predict/*.json',async route=>{
+   const file=path.basename(new URL(route.request().url()).pathname);
+   const point=withoutExecution(JSON.parse(await fs.readFile(path.join(root,'dist/pages/pages-data/predict',file))));
+   if(inject&&fixtures.has(point.chartId))point.executionStatus=fixtures.get(point.chartId);
+   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(point)});
+  });
+  const page=await fixtureContext.newPage();
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:1000});
+   inject=false;
+   await page.goto(base+'?chart='+encodeURIComponent(charts[0].id));
+   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
+   assert.equal(await page.locator('.execution-badge').count(),0,'Legacy data invented execution provenance');
+   assert(await page.locator('#execution-status').isHidden());
+   assert((await page.locator('.chart').first().textContent()).includes(qualityNames[charts[0].qualityTier]||charts[0].qualityTier));
+   assert((await page.locator('#quality').textContent()).includes('手序状态：'));
+   assert.equal(await page.locator('#quality-filter option[value^="execution:"]').count(),0);
+   await page.locator('#quality-filter').selectOption(charts[0].qualityTier);
+   assert.equal(await page.locator('.chart:not([hidden])').count(),charts.filter(c=>c.qualityTier===charts[0].qualityTier).length);
+   inject=true;
+   await page.reload();
+   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
+   assert.equal(await page.locator('#quality-filter option[value^="execution:"]').count(),3);
+   assert.equal(await page.locator('#library .execution-badge').count(),fixtures.size);
+   for(const theme of ['light','dark']){
+    if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#theme-toggle').click();
+    const colors=[];
+    for(const [id,status] of [...fixtures].slice(0,3)){
+     await page.locator('#quality-filter').selectOption('execution:'+status);
+     const expected=charts.filter(c=>fixtures.get(c.id)===status);
+     assert.deepEqual(await page.locator('.chart:not([hidden])').evaluateAll(es=>es.map(e=>e.dataset.id)),expected.map(c=>c.id));
+     assert.equal(matchesChart({...charts[0],executionStatus:status},{quality:'execution:'+status}),true);
+     const row=page.locator('.chart[data-id="'+id+'"]');
+     const badge=row.locator('.execution-badge');
+     assert.equal(await badge.textContent(),executionNames[status]);
+     assert.equal(await badge.getAttribute('data-execution-status'),status);
+     assert((await badge.getAttribute('title')).length>20,'Missing explanatory hover tooltip');
+     await badge.hover();
+     await row.click();
+     await page.waitForFunction(id=>!document.getElementById('result').hidden&&document.getElementById('chart-meta').textContent===id&&document.getElementById('trace-status').textContent.includes('峰值位置'),id);
+     const headerBadge=page.locator('#execution-status .execution-badge');
+     assert(await headerBadge.isVisible());
+     assert.equal(await headerBadge.textContent(),executionNames[status]);
+     assert.equal(await headerBadge.getAttribute('title'),await badge.getAttribute('title'));
+     colors.push(await headerBadge.evaluate(e=>getComputedStyle(e).color));
+     for(const element of [row,headerBadge,page.locator('.filters')]){
+      assert(await element.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'Badge or filter text clipped');
+     }
+     assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Execution badge causes page overflow');
+    }
+    assert.equal(new Set(colors).size,3,'Execution statuses need distinct colors');
+   }
+   // Provenance lives on the chart envelope, even when mode payloads omit it.
+   await page.locator('#quality-filter').selectOption('');
+   await page.locator('.chart[data-id="designant:future"]').click();
+   await page.waitForFunction(()=>document.getElementById('chart-meta').textContent==='designant:future'&&document.getElementById('trace-status').textContent.includes('峰值位置'));
+   await page.locator('#designant-anomaly').click();
+   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly');
+   assert.equal(await page.locator('#execution-status .execution-badge').textContent(),executionNames['red-only']);
+   if(process.env.ARCAEA_SCREENSHOT_DIR){
+    await fs.mkdir(process.env.ARCAEA_SCREENSHOT_DIR,{recursive:true});
+    await page.locator('.result-heading').screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,`execution-badge-${width}.png`)});
+   }
+   console.log(`PASS: execution badges at ${width}px; three statuses, tooltips, light/dark colors, filtering, mode switching, legacy quality fallback; zero errors.`);
+  }
+  assert.deepEqual(errors,[],'Execution badge fixtures must have zero console errors');
+ }finally{await fixtureContext.close();}
+}
 async function checkTimeline(page,id,viewport){
  if(await page.locator('html').getAttribute('data-theme')!=='light')await page.locator('#theme-toggle').click();
  const raw=JSON.parse(gunzipSync(await fs.readFile('dist/pages/pages-data/explain/'+id.replace(':','--')+'.json.gz')));
@@ -188,6 +276,7 @@ try{
   catch{await route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Snapshot unavailable'})});}
  };
  await context.route('**/*',serve);
+ await checkExecutionBadges(browser,serve);
  if(!process.env.ARCAEA_PROFILE_ONLY)await verifyAnomaly({browser,serve,base,output:process.env.ARCAEA_SCREENSHOT_DIR});
  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
  for(const chart of [charts[0],...(medalChart?[medalChart]:[]),...samples.map(id=>{const chart=charts.find(c=>c.id===id);assert(chart,id);return chart;}),charts.at(-1)]){
