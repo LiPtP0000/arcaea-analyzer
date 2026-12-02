@@ -319,7 +319,11 @@ bool certify_and_apply(
                    {"issuesBefore", base.issues}, {"issuesAfter", nom.issues},
                    {"phaseVariants", variants}});
   if (!pass) return false;
-  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) return false;
+  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) {
+    audit.back()["status"] = "physical-rejected";
+    audit.back()["physicalAdmission"] = review_repair_admission(s, best, nom_plan);
+    return false;
+  }
   history.push_back({{"method", method},
                      {"errorsBefore", base.issues}, {"errorsAfter", nom.issues},
                      {"ambiguitiesBefore", base.ambiguities}, {"ambiguitiesAfter", nom.ambiguities},
@@ -375,7 +379,11 @@ bool certify_and_apply_down_phase(
                    {"issuesBefore", base.issues}, {"issuesAfter", nom.issues},
                    {"phaseVariants", variants}});
   if (!pass) return false;
-  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) return false;
+  if (red_repair_phase && !continuous_red_repair_admitted(s, best, nom_plan)) {
+    audit.back()["status"] = "physical-rejected";
+    audit.back()["physicalAdmission"] = review_repair_admission(s, best, nom_plan);
+    return false;
+  }
   history.push_back({{"method", method},
                      {"errorsBefore", base.issues}, {"errorsAfter", nom.issues},
                      {"ambiguitiesBefore", base.ambiguities}, {"ambiguitiesAfter", nom.ambiguities},
@@ -1161,6 +1169,13 @@ static void missing_down_window_pass(const judgment::Source &s,const Necessity &
     for(const auto &window:s.windows(s.ticks[oi->ticks.front()])){
       if(window[1]-window[0]>=2*phase)times.push_back((window[0]+window[1])/2);
     }
+    // The scoring window also permits a genuine down after an earlier
+    // simultaneous consumption. Its eight-millisecond dwell is independent
+    // of the surrounding carried controller.
+    for(const auto &window:s.windows(s.ticks[oi->ticks.front()])){
+      if(oi->time+phase<window[1])times.push_back(oi->time+phase);
+      if(oi->time-phase>window[0])times.push_back(oi->time-phase);
+    }
     for(double time:times)for(int side:{0,1}){
       const std::string finger=(side^int(mirror))?"R.index":"L.index";
       bool free=true;
@@ -1174,6 +1189,39 @@ static void missing_down_window_pass(const judgment::Source &s,const Necessity &
           {"path",{{{"timeMs",start},{"point",oi->point}},{{"timeMs",start+8},{"point",oi->point}}}}});
         return candidate;
       },false))return;
+    }
+    // Try both halves of the real scoring window before widening the lift.
+    // Repeating its midpoint spends the proposal budget without a new down.
+    std::vector<double> repress_times{oi->time+phase,oi->time-phase/2,oi->time,oi->time+phase/2,oi->time-phase};
+    for(double time:times)if(std::find(repress_times.begin(),repress_times.end(),time)==repress_times.end())repress_times.push_back(time);
+    for(double time:repress_times)for(double gap:{phase/2,phase,2*phase})for(int side:{0,1}){
+      const std::string finger=(side^int(mirror))?"R.index":"L.index";
+      for(std::size_t ci=0;ci<best.at("contacts").size();++ci){
+        const auto original=best.at("contacts")[ci];
+        if(original.at("finger")!=finger||original.at("startMs").get<double>()+8>=time-gap||
+           original.at("endMs").get<double>()<=time+8+phase)continue;
+        if(certify_and_apply(s,nec,best,history,audit,"E001CarriedIndexWindowRepress",[&](double a,double b)->std::optional<json>{
+          const double down=time+a,up=down-gap,join=down+8+phase+b;
+          if(up<=original.at("startMs").get<double>()+8||join>=original.at("endMs").get<double>())return std::nullopt;
+          auto q=path_at(original,down);
+          const double rx=(oi->kind=="tap"?.25:(1.9/8.5)*oi->width)*.9;
+          q[0]=std::clamp(q[0],oi->point[0]-rx,oi->point[0]+rx);
+          if(oi->kind=="tap")q[1]=std::min(q[1],0.);
+          else q[1]=std::clamp(q[1],oi->point[1]-(2.5/8.5)*.9,oi->point[1]+(2.5/8.5)*.9);
+          auto suffix=clip_contact(original,down,original.at("endMs"));
+          std::string id=original.at("id").get<std::string>()+"/window-down/"+oi->id;
+          while(std::any_of(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";
+          suffix["id"]=id;suffix["pressSource"]=oi->id;
+          json path=json::array();push_knot(path,down,q);push_knot(path,down+8,q);
+          push_knot(path,join,path_at(original,join));
+          for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>join+kEps)
+            push_knot(path,k.at("timeMs"),k.at("point").get<Point>());
+          suffix["path"]=std::move(path);
+          auto candidate=best;
+          candidate["contacts"][ci]=clip_contact(original,original.at("startMs"),up);
+          candidate["contacts"].push_back(std::move(suffix));return candidate;
+        },true))return;
+      }
     }
   }
 }
@@ -1507,6 +1555,29 @@ static void wrong_hand_window_pass(const judgment::Source &s,const Necessity &ne
     if(oi==s.objects.end()||oi->kind!="arc"||ci==best.at("contacts").end()||!is_index(ci->at("finger")))continue;
     const json original=*ci;const auto index=std::size_t(ci-best.at("contacts").begin());
     const double time=e.at("startMs");
+    // A required discrete down can also be the Arc's real controller. Move
+    // the entire episode to its required index, then retain a following tail;
+    // relabeling only the incidental hit would not change actual execution.
+    if(!original.at("pressSource").is_null()&&original.at("endMs").get<double>()-original.at("startMs").get<double>()<=8+kEps){
+      const auto finger=opp_index(original.at("finger"));
+      if(arc_hand_allowed(*oi,finger))for(bool follow:{true,false}){
+        const double start=original.at("startMs"),end=follow?std::max(oi->end,original.at("endMs").get<double>()):original.at("endMs").get<double>();
+        bool free=true;
+        for(const auto &c:best.at("contacts"))if(c.at("id")!=original.at("id")&&c.at("finger")==finger&&
+            c.at("startMs").get<double>()<end&&c.at("endMs").get<double>()>start)free=false;
+        if(!free)continue;
+        if(certify_and_apply(s,nec,best,history,audit,"E007RequiredHandDiscreteCarrier",[&](double a,double b)->std::optional<json>{
+          auto candidate=best;auto contact=original;contact["finger"]=finger;
+          if(follow){
+            const double finish=end+b;if(finish<=start+8)return std::nullopt;
+            contact["endMs"]=finish;
+            for(double t=start+8+4+a;t<finish;t+=4)push_knot(contact["path"],t,s.target(*oi,std::clamp(t,oi->time,oi->end)));
+            push_knot(contact["path"],finish,s.target(*oi,std::clamp(finish,oi->time,oi->end)));
+          }
+          candidate["contacts"][index]=std::move(contact);return candidate;
+        },true))return;
+      }
+    }
     std::vector<std::size_t> short_peers;
     const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
     const double peer_release=std::min(time,oi->time)-8*kEps;
@@ -1529,13 +1600,13 @@ static void wrong_hand_window_pass(const judgment::Source &s,const Necessity &ne
       }
       if(own){controllers.push_back({i,c,own});body_end=std::min(body_end,own->end-phase);}
     }
-    if(controllers.size()==2&&body_end>time)for(double ramp:{3*phase,6*phase}){
+    if(controllers.size()==2&&body_end>time)for(bool exclusive:{false,true})for(double ramp:{8*phase,4*phase,3*phase,6*phase}){
       if(certify_and_apply(s,nec,best,history,audit,"E007PairedRequiredHandCorridor",[&](double a,double b)->std::optional<json>{
         auto candidate=best;
         for(const auto &controller:controllers){const auto &own=*controller.own;
           candidate["contacts"][controller.index]=overlay_fn(controller.contact,time+a,body_end+b,[&](double q){
             double actual=std::clamp(q,own.time,own.end);
-            return exclusive_target(s,int(own.arc.color),actual,s.target(own,actual));
+            return exclusive?exclusive_target(s,int(own.arc.color),actual,s.target(own,actual)):s.target(own,actual);
           },ramp,true);
         }
         return candidate;
@@ -1602,7 +1673,7 @@ void stage2_transactions_pass(
     return;
   }
   auto is_clean = [](const json &p) {
-    return p.at("report").at("status") == "valid" &&
+    return p.at("report").at("issues").empty() &&
            p.at("report").at("timelineAudit").at("ambiguities").empty();
   };
   if (is_clean(best)) return;
@@ -1619,10 +1690,10 @@ void stage2_transactions_pass(
   };
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
   if(has_rule("E007"))run_slice(750,[&]{wrong_hand_window_pass(s,nec,best,history,audit);},16);
-  if(has_rule("E001"))run_slice(500,[&]{missing_down_window_pass(s,nec,best,history,audit);});
+  if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
   if(has_rule("E006")||has_rule("E001"))run_slice(750,[&]{run_unified_historical_e006_e001_closure(s,nec,best,history,audit);});
   if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);});
-  if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(750,[&]{run_unified_j010_closure(s,nec,best,history,audit);});
+  if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(1000,[&]{run_unified_j010_closure(s,nec,best,history,audit);},32);
   if(best.at("report").at("issues").empty()||best.at("report").at("timelineAudit").at("ambiguities").size()<3)
     run_slice(750,[&]{run_joint_fused_visit_calendar(s,nec,best,history,audit);});
   repair_deadline = outer_deadline;
@@ -1644,7 +1715,7 @@ void stage2_residual_transactions_pass(
     return;
   }
   auto is_clean = [](const json &p) {
-    return p.at("report").at("status") == "valid" &&
+    return p.at("report").at("issues").empty() &&
            p.at("report").at("timelineAudit").at("ambiguities").empty();
   };
   if (is_clean(best)||std::chrono::steady_clock::now()>=outer_deadline) return;
@@ -1660,6 +1731,9 @@ void stage2_residual_transactions_pass(
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
   for(int round=0;round<3&&!is_clean(best)&&std::chrono::steady_clock::now()<safety_deadline;++round){
     const auto contacts=best.at("contacts");
+  if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(1000,[&]{run_unified_j010_closure(s,nec,best,history,audit);},32);
+  if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
+  if(has_rule("T003"))run_slice(750,[&]{run_unified_t003_closure(s,nec,best,history,audit);},16);
   if(has_rule("E007"))run_slice(750,[&]{completed_tail_transfer_pass(s,nec,best,history,audit);},24);
   if(has_rule("E007"))run_slice(750,[&]{paired_acquisition_window_pass(s,nec,best,history,audit);},16);
   if(has_rule("E006"))run_slice(500,[&]{cooldown_seam_window_pass(s,nec,best,history,audit);},6);
