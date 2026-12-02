@@ -27,6 +27,60 @@ static void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // Tight handoff and coincident diverging heads must replay in either frame.
+  for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
+    auto aff=parse_aff(shape==0?
+      "AudioOffset:0\n-\ntiming(0,150,4);arc(0,199,.5,.5,s,1,1,1,none,false);arc(200,700,.5,.5,s,1,1,0,none,false);timinggroup(noinput){arc(200,350,.5,.5,s,1,1,1,none,false);};":
+      "AudioOffset:0\n-\ntiming(0,150,4);arc(200,1000,.5,0,si,1,1,0,none,false);arc(200,1000,.5,1,si,1,1,1,none,false);");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();
+    }
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    json cs=json::array();
+    for(const auto &o:source.objects)if(o.kind=="arc"&&!o.auxiliary){
+      const bool earlier=shape==0&&o.time==0;
+      double start=earlier?0:shape==0?420:(o.arc.color==(reflected?1:0)?100:140);
+      double finish=shape==0?700:1040;
+      auto c=contact(o.arc.color==0?"blue":"red",o.arc.color==0?"L.index":"R.index",start,finish,source.target(o,o.time),source.target(o,o.end));
+      c["sources"]={o.id};c["path"]=json::array();
+      auto entry=[&](double at){auto q=source.target(o,std::clamp(at,o.time,o.end));
+        if(shape==1&&o.arc.color==(reflected?0:1))q[0]+=(reflected?-1.:1.)*.4*std::clamp((500-at)/200.,0.,1.);
+        return q;};
+      c["path"].push_back({{"timeMs",start},{"point",entry(start)}});
+      for(double at=std::max(start+4,o.time);at<finish;at+=4)c["path"].push_back({{"timeMs",at},{"point",entry(at)}});
+      c["path"].push_back({{"timeMs",finish},{"point",source.target(o,o.end)}});cs.push_back(c);
+    }
+    auto input=plan(cs);input["report"]=schedule::check(source,input);
+    require(!input.at("report").at("issues").empty(),"Tight/overlapping fixture reproduces a conflict");
+    schedule::RedRepairPhase phase(input.at("report"));json audit;
+    auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
+    if(!fixed)std::cerr<<"shape "<<shape<<" "<<input.at("report").at("issues").dump()<<" "<<audit.dump()<<"\n";
+    require(fixed&&schedule::actual_arc_hand_event_count(source,*fixed,schedule::check(source,*fixed))==0,"Tight/overlapping repair clears actual E007 in both orientations");
+    auto replay=schedule::check(source,*fixed);
+    require(replay.at("issues").empty()&&replay.at("physicalContactPeak").get<int>()<=2,"Tight/overlapping repair preserves coverage and two-index peak");
+    const auto policy=schedule::finger_policy(source,*fixed,schedule::finger_necessity(source));
+    require(policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),"Tight/overlapping repair preserves physical finger policy");
+  }
+  // The steal occurs upstream of a missing tick: lifting the wrong owner
+  // later starts cooldown, so repairing only the E006 clock cannot help.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,150,.8,.8,s,1,1,1,none,false);arc(200,600,.3,.3,s,1,1,0,none,false);timinggroup(noinput){arc(100,180,.8,.8,s,1,1,0,none,false);};");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();
+    }
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x){return knot(t,reflected?1-x:x);};
+    auto wrong=fixture_contact("upstream",reflected?"L.index":"R.index",0,240,{k(0,.8),k(150,.8),k(200,.3),k(240,.3)});
+    auto legal=fixture_contact("downstream",reflected?"R.index":"L.index",260,600,{k(260,.3),k(600,.3)});
+    for(const auto &o:source.objects)if(o.kind=="arc"&&!o.auxiliary)(schedule::arc_hand_allowed(o,wrong.at("finger"))?wrong:legal)["sources"].push_back(o.id);
+    auto input=plan({wrong,legal});input["report"]=schedule::check(source,input);
+    bool dyed=false;for(const auto &e:input.at("report").at("issues"))dyed|=e.at("rule")=="E006";
+    require(dyed,"Upstream excursion produces downstream E006 cooldown");
+    schedule::RedRepairPhase phase(input.at("report"));json audit;auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
+    if(!fixed)std::cerr<<input.at("report").at("issues").dump()<<" "<<audit.dump()<<"\n";
+    require(fixed&&schedule::check(source,*fixed).at("issues").empty(),"Causal repair removes upstream steal and downstream E006");
+    require(fixed->at("report").at("physicalContactPeak").get<int>()<=2,"Causal cooldown repair retains the two-index limit");
+  }
   for(int n=0;n<3;++n){
     std::string text="AudioOffset:0\n-\ntiming(0,150,4);";json cs;
     if(n==0){text+="timinggroup(noinput){arc(0,200,.5,.5,s,1,1,0,none,false);arc(0,200,.5,.5,s,1,1,1,none,false);};arc(180,1000,.3654,.3654,s,1,1,0,none,false);arc(180,1000,.6346,.6346,s,1,1,1,none,false);";
