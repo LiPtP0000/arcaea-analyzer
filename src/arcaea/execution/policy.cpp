@@ -154,12 +154,31 @@ void dual_arc_certificates(const judgment::Source &s,Necessity &result){
   for(auto &proof:special)result.certificates.push_back(std::move(proof));
 }
 json ergonomic_contact(const judgment::Source &s,std::size_t oi,const std::string &finger){
-  const auto &o=s.objects[oi];double end=discrete(o)?o.time+8:o.end;
-  json path=json::array({json{{"timeMs",o.time},{"point",s.target(o,o.time)}}});
+  const auto &o=s.objects[oi];
+  const double slack=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
+  double begin=discrete(o)?o.time:o.time-slack,end=discrete(o)?o.time+8:o.end+slack;
+  json path=json::array({json{{"timeMs",begin},{"point",s.target(o,begin)}}});
+  if(!discrete(o))path.push_back({{"timeMs",o.time},{"point",s.target(o,o.time)}});
   if(!discrete(o))for(double t:o.target_times)if(t>o.time&&t<end)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});
   path.push_back({{"timeMs",end},{"point",s.target(o,end)}});
-  return {{"id","ergonomic-contact-"+o.id},{"finger",finger},{"startMs",o.time},{"endMs",end},
+  if(!discrete(o))path.push_back({{"timeMs",o.end},{"point",s.target(o,o.end)}});
+  std::stable_sort(path.begin(),path.end(),[](const json &a,const json &b){return a.at("timeMs").get<double>()<b.at("timeMs").get<double>();});
+  path.erase(std::unique(path.begin(),path.end(),[](const json &a,const json &b){return a.at("timeMs")==b.at("timeMs");}),path.end());
+  return {{"id","ergonomic-contact-"+o.id},{"finger",finger},{"startMs",begin},{"endMs",end},
     {"pressSource",discrete(o)?json(o.id):json(nullptr)},{"sources",{o.id}},{"method","source-ergonomic-candidate"},{"path",path}};
+}
+// Clip at the new endpoint clocks, retaining every interior motion knot.
+// Merely changing the first/last knot can reverse path time on dense carriers.
+bool ergonomic_endpoints(json &c,double delta){
+  const auto path=c.at("path");double a=c.at("startMs").get<double>()+delta,b=c.at("endMs").get<double>()-delta;
+  if(a>=b||path.empty())return false;
+  auto point=[&](double t){auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
+    if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
+    auto p=std::prev(it);double u=(t-p->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-p->at("timeMs").get<double>());
+    auto x=p->at("point").get<judgment::Point>(),y=it->at("point").get<judgment::Point>();return judgment::Point{x[0]+u*(y[0]-x[0]),x[1]+u*(y[1]-x[1])};};
+  c["path"]=json::array({json{{"timeMs",a},{"point",point(a)}}});
+  for(const auto &k:path)if(k.at("timeMs").get<double>()>a&&k.at("timeMs").get<double>()<b)c["path"].push_back(k);
+  c["path"].push_back({{"timeMs",b},{"point",point(b)}});c["startMs"]=a;c["endMs"]=b;return true;
 }
 void ergonomic_certificates(const judgment::Source &s,Necessity &result){
   std::size_t idx=0;
@@ -171,6 +190,10 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
       if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!discrete(s.objects[oi]))continue;
       result.eligible_extra_sources.insert(oi);result.thumb_only_extra_sources.insert(oi);
       result.extra_limit[oi]=std::max(result.extra_limit[oi],proof["extraBeyondTwo"].get<std::size_t>());
+    }
+    if(proof.contains("continuousSources")&&!proof.at("continuousSources").empty()){
+      bool holds=true;for(const auto &id:proof.at("continuousSources"))for(const auto &o:s.objects)if(o.id==id&&o.kind!="hold")holds=false;
+      if(holds)proof["family"]="hold-only-locks";
     }
     result.certificates.push_back(std::move(proof));
   };
@@ -390,7 +413,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     if(proof.at("kind")!="ergonomic-sustained-overlap")continue;
     std::vector<std::vector<std::size_t>> chains;std::set<std::string> covered;bool missing=false;
     for(const auto &id:proof.at("continuousSources")){
-      auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});if(it==s.objects.end()||it->kind!="arc")continue;
+      auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});if(it==s.objects.end()||it->kind!="arc"||covered.count(it->id))continue;
       for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001"&&e.at("sources")[0]==id)missing=true;
       std::vector<std::size_t> chain{std::size_t(it-s.objects.begin())};
       for(std::size_t k=0;k<chain.size()&&chain.size()<128;++k)for(auto n:s.objects[chain[k]].successors){const auto &o=s.objects[n];
@@ -399,7 +422,12 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       std::sort(chain.begin(),chain.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
       for(auto n:chain)covered.insert(s.objects[n].id);chains.push_back(std::move(chain));
     }
-    if(!missing||chains.empty()||chains.size()>2||chains.size()>proof.at("extraBeyondTwo").get<std::size_t>())continue;
+    if(!missing||chains.empty())continue;
+    const auto all_chains=chains;std::vector<std::vector<std::vector<std::size_t>>> portfolios;
+    for(const auto &chain:all_chains)portfolios.push_back({chain});
+    if(all_chains.size()==2&&proof.at("extraBeyondTwo").get<int>()>=2)portfolios.push_back(all_chains);
+    for(const auto &portfolio:portfolios){
+    chains=portfolio;covered.clear();for(const auto &chain:chains)for(auto n:chain)covered.insert(s.objects[n].id);
     auto make=[&](double shift){auto candidate=best;json retained=json::array();
       for(const auto &c:best.at("contacts")){
         std::set<std::string> actual;double last_other=-1e99;
@@ -437,10 +465,13 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       for(const auto &e:r.at("issues"))if(e.at("rule")!="E001"&&!old_constraints.count(json{e.at("rule"),e.at("sources"),e.at("reason")}.dump()))return false;
       return r.at("issues").size()<old.at("issues").size()&&r.at("timelineAudit").at("ambiguities").size()<=old.at("timelineAudit").at("ambiguities").size()&&
         std::includes(hits.begin(),hits.end(),oldhits.begin(),oldhits.end())&&std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end())&&std::includes(oldrisks.begin(),oldrisks.end(),risk.begin(),risk.end())&&p.at("fingerPolicy").at("fingerScopeSupported").get<bool>();};
-    auto candidate=make(0);bool accepted=admit(candidate);json phases=json::array();
-    if(accepted)for(double shift:endpoint_shifts(phase)){OuterNominalReplay outer_probe(shift!=0);auto variant=make(shift);bool pass=admit(variant);phases.push_back({{"endpointShiftMs",shift},{"passed",pass}});accepted&=pass;}
+    auto candidate=make(0);bool accepted=admit(candidate);json phases=json::array({json{{"endpointShiftMs",0},{"passed",accepted}}});
+    if(accepted)for(double shift:endpoint_shifts(phase,false)){OuterNominalReplay outer_probe(shift!=0);auto variant=candidate;
+      bool constructed=true;for(auto &c:variant["contacts"])if(c.value("method","")=="certified-same-color-carrier"&&covered.count(c.at("sources").front()))constructed&=ergonomic_endpoints(c,shift);
+      bool pass=constructed&&admit(variant);phases.push_back({{"endpointShiftMs",shift},{"passed",pass}});accepted&=pass;}
     audit.push_back({{"certificateId",proof.at("id")},{"method","certified-same-color-carrier"},{"usedInPlan",accepted},{"phaseVariants",phases}});
-    if(accepted)best=std::move(candidate);
+    if(accepted){best=std::move(candidate);break;}
+    }
   }
   best["ergonomicCandidateAudit"]=audit;return best;
 }
@@ -505,11 +536,43 @@ json BuildCertifiedContinuousPortfolio(const judgment::Source &s,const json &inp
 Necessity finger_necessity(const judgment::Source &s){
   Necessity result;if(!s.issues.empty())return result;
   double packet=judgment::definition("techniques").at("taxonomy").at("packetMs");
-  auto unprotected=[&](int color,double end,const std::vector<std::size_t> &members){
-    for(const auto &g:s.color_groups)if(g.color==color&&g.end<end+eps){
+  const double color_cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  std::map<int,std::vector<const judgment::ColorGroup*>> protection_ends;
+  for(const auto &g:s.color_groups)if(!s.color_released(s.objects[g.last],g.end))protection_ends[g.color].push_back(&g);
+  for(auto &[color,groups]:protection_ends)std::stable_sort(groups.begin(),groups.end(),[](auto a,auto b){return a->end<b->end;});
+  std::map<std::size_t,double> protection_spent_at;
+  // Protection is a stored next-up token, not a timer. An arbitrarily old
+  // end remains relevant unless Source proves it could not mint a token or
+  // that every two-index execution has since spent it.
+  auto unprotected=[&](int color,double begin,double end,const std::vector<std::size_t> &members){
+    double previous_spent=-std::numeric_limits<double>::infinity();
+    const auto &ends=protection_ends[color];
+    for(std::size_t gi=0;gi<ends.size()&&ends[gi]->end<end+eps;++gi){const auto &g=*ends[gi];
+      bool spent=false;auto cached=protection_spent_at.find(g.last);
+      if(cached!=protection_spent_at.end()){previous_spent=cached->second;spent=std::isfinite(previous_spent);}
+      else {
+      for(std::size_t k=1;k<s.discrete_order.size()&&!spent;++k){
+        const auto &x=s.objects[s.discrete_order[k-1]],&y=s.objects[s.discrete_order[k]];
+        if(y.time-x.time>packet+eps)continue;
+        double lo=1e100,hi=-1e100;bool known=true;
+        for(const auto *o:{&x,&y})for(auto ti:o->ticks){const auto &ws=s.windows(s.ticks[ti]);
+          if(ws.empty()){known=false;break;}lo=std::min(lo,ws.front()[0]);hi=std::max(hi,ws.back()[1]);}
+        if(!known||lo<=g.end+eps)continue;
+        if(gi+1<ends.size()&&ends[gi+1]->end<=hi+eps)break;
+        // A mandatory acquisition less than one cooldown before the end
+        // rules out an unowned stored token at that end. Without a geometric
+        // release, two fresh downs subsequently force the owner to lift.
+        for(auto oi:g.members)for(auto ti:s.objects[oi].ticks){const auto &ws=s.windows(s.ticks[ti]);
+          if(ws.empty()||ws.front()[0]<=std::max(previous_spent,g.end-color_cooldown)+eps||ws.back()[1]>g.end+eps)continue;
+          if(no_release_bound(s,color,ws.front()[0],hi)){spent=true;previous_spent=hi;break;}
+        }
+      }
+      protection_spent_at[g.last]=spent?previous_spent:std::numeric_limits<double>::infinity();
+      }
+      if(spent&&previous_spent<begin-eps)continue;
       json ids=json::array();for(auto oi:members)ids.push_back(s.objects[oi].id);
-      json rejected={{"sources",ids},{"color",color},{"requiredUntilMs",end},{"priorGroupEndMs",g.end},
-        {"priorGroupLastSource",s.objects[g.last].id},{"reason","An earlier same-color whole-group end may leave next-up protection"}};
+      json rejected={{"sources",ids},{"color",color},{"requiredFromMs",begin},{"requiredUntilMs",end},{"priorGroupEndMs",g.end},
+        {"priorGroupLastSource",s.objects[g.last].id},{"reason","Same-color next-up protection cannot be excluded by Source release witnesses"}};
       if(std::find(result.rejected_control_locks.begin(),result.rejected_control_locks.end(),rejected)==result.rejected_control_locks.end())result.rejected_control_locks.push_back(std::move(rejected));
       return false;
     }
@@ -523,7 +586,7 @@ Necessity finger_necessity(const judgment::Source &s){
       if(windows.front()[0]>b){b=windows.front()[0];last=ti;}
     }
     if(!(a+eps<b))continue;
-    int color=group.color;if(!unprotected(color,b,members))continue;
+    int color=group.color;if(!unprotected(color,earliest,b,members))continue;
     auto geometry=no_release_bound(s,color,earliest,b);
     if(geometry)anchors.push_back({color,a,b,earliest,first,last,members,std::move(*geometry)});
   }
@@ -556,7 +619,7 @@ Necessity finger_necessity(const judgment::Source &s){
       }
       if(!first||!last)continue;
       int color=int(s.objects[members.front()].arc.color);double earliest=s.windows(s.ticks[*first]).front()[0];
-      if(!unprotected(color,next,members))continue;
+      if(!unprotected(color,earliest,next,members))continue;
       auto geometry=no_release_bound(s,color,earliest,next);if(!geometry)continue;
       Anchor local{color,prior,next,earliest,*first,*last,members,std::move(*geometry),false};
       export_lock(local);candidates.push_back(std::move(local));
@@ -634,16 +697,14 @@ Necessity finger_necessity(const judgment::Source &s){
       for(const auto *g:locked){double covered=g->anchor.first_possible;
         for(auto [w0,w1]:g->windows){
           if(covered>packets.back().b+eps)break;
-          bool clears=false;for(const auto &end:s.color_groups)if(end.color==g->anchor.color&&end.end>support+eps&&end.end<w1-eps)clears=true;
-          if(clears)continue;double lo=w1-cooldown;
+          double lo=w1-cooldown;
           if(lo>=covered-eps)break;
           if(w0>covered){covered=w0;support_end=std::max(support_end,w1);}
         }if(covered<packets.back().b+eps)sound=false;
       }
-      // H includes every complete mandatory window used by the cooldown
-      // cover. A clear after the last down but before H still invalidates it.
-      for(const auto *g:locked)for(const auto &end:s.color_groups)
-        if(end.color==g->anchor.color&&end.end>support+eps&&end.end<support_end-eps)sound=false;
+      // Whole-group ends are finite release credits, not a reason to discard
+      // every later excursion. One end can either clear one cooldown or mint
+      // one next-up token; count both possibilities with the same upper bound.
       if(sound)break;packets.pop_back();
     }
     if(packets.empty())continue;
@@ -671,7 +732,11 @@ Necessity finger_necessity(const judgment::Source &s){
         witness.push_back({{"color",g->anchor.color},{"windowMs",{w0,w1}}});break;
       }if(witness.size()!=locked.size())continue;separators.push_back(witness);}
       ++count;required_lifts+=lifts(packet);multiplicities.push_back(packet.multiplicity);prev=packet;selected=true;
-    }if(required_lifts<=tokens)continue;
+    }
+    int replenishments=0;
+    for(const auto *g:locked)for(const auto &end:s.color_groups)
+      if(end.color==g->anchor.color&&end.end>support+eps&&end.end<=support_end+eps)++replenishments;
+    if(required_lifts<=tokens+replenishments)continue;
     json controls=json::array(),all=downs;
     for(const auto *g:locked){const auto &anchor=g->anchor;json ids=json::array();
       for(auto oi:anchor.sources){ids.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);}
@@ -687,7 +752,7 @@ Necessity finger_necessity(const judgment::Source &s){
       {"minimumDistinctFingers",3},{"extraBeyondTwo",1},{"startMs",a},{"endMs",packets.back().b},
       {"supportSpanMs",{support,support_end}},{"simulatorCooldownMs",cooldown},
       {"downSources",downs},{"sources",all},{"controls",controls},
-      {"separatedPacketCount",count},{"packetMultiplicities",multiplicities},{"requiredColoredLifts",required_lifts},{"lockedColorCount",locked.size()},{"tokenUpperBound",tokens},{"separatorWindows",separators}});
+      {"separatedPacketCount",count},{"packetMultiplicities",multiplicities},{"requiredColoredLifts",required_lifts},{"lockedColorCount",locked.size()},{"tokenUpperBound",tokens+replenishments},{"interveningGroupEndBudget",replenishments},{"separatorWindows",separators}});
     for(auto oi:s.discrete_order)if(std::find(downs.begin(),downs.end(),json(s.objects[oi].id))!=downs.end()){
       result.eligible_extra_sources.insert(oi);result.extra_limit[oi]=std::max(result.extra_limit[oi],std::size_t(1));
     }
@@ -754,7 +819,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
           bool clean=admissible(candidate);
           double before=demands(s,best).at("cost").at("total"),after=clean?demands(s,candidate).at("cost").at("total").get<double>():before;
           bool accepted=clean&&(candidate.at("report").at("issues").size()<best.at("report").at("issues").size()||after+proof.value("sameHandSpanCoordinationCost",0.)<before);
-          json phases=json::array();
+          json phases=json::array({json{{"endpointShiftMs",0},{"passed",clean}}});
           if(accepted)for(double delta:endpoint_shifts(robustness_settings().at("phaseMs").get<double>(),false)){
             OuterNominalReplay probe(delta!=0);auto v=candidate;auto &c=v["contacts"].back();
             c["startMs"]=c.at("startMs").get<double>()+delta/4;c["endMs"]=c.at("endMs").get<double>()+delta/4;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta/4;
@@ -869,7 +934,8 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
           if(h.time+24<proof_a_t){
             double start_t=proof_a_t;
             tc["startMs"]=start_t;
-            tc["path"]=json::array({json{{"timeMs",start_t},{"point",s.target(h,start_t)}},json{{"timeMs",h.end},{"point",s.target(h,h.end)}}});
+            double end_t=tc.at("endMs");
+            tc["path"]=json::array({json{{"timeMs",start_t},{"point",s.target(h,start_t)}},json{{"timeMs",end_t},{"point",s.target(h,end_t)}}});
           }
           thumb_additions.push_back(std::move(tc));
           offload_ids.insert(h.id);
@@ -996,13 +1062,13 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
     }
     double overhead=proof.value("sameHandSpanCoordinationCost",0.);
     bool accepted=(after+overhead<before||reduces_sustained_sweep||candidate.at("report").at("issues").size()<best.at("report").at("issues").size())&&admissible(candidate);
-    json phases=json::array();
+    bool nominal=admissible(candidate);
+    json phases=json::array({json{{"endpointShiftMs",0},{"passed",nominal}}});
     if(accepted)for(double delta:endpoint_shifts(robustness_settings().at("phaseMs").get<double>(),false)){OuterNominalReplay outer_probe(delta!=0);
       auto v=candidate;for(auto &c:v["contacts"])if(c.value("method","")=="source-ergonomic-candidate"){
         // Preserve plateau and motion clocks; move only continuous endpoints.
         if(c.at("pressSource").is_null()){
-          double a=c.at("startMs").get<double>()+delta,b=c.at("endMs").get<double>()-delta;
-          c["startMs"]=a;c["endMs"]=b;c["path"].front()["timeMs"]=a;c["path"].back()["timeMs"]=b;
+          if(!ergonomic_endpoints(c,delta)){accepted=false;break;}
         }else{double shift=delta/4; c["startMs"]=c.at("startMs").get<double>()+shift;c["endMs"]=c.at("endMs").get<double>()+shift;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+shift;}
       }
       v["report"]=check(s,v);bool pass=admissible(v);phases.push_back({{"endpointShiftMs",delta},{"passed",pass}});accepted&=pass;

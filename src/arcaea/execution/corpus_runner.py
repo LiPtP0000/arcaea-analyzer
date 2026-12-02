@@ -701,16 +701,26 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
         requested_repair_seconds=repair_seconds
         for step in range(repair_rounds):
             if is_clean(checked):break
-            if step == 0 and plan.get('multiFingerRepairBypass', {}).get('bypassed'):
+            policy = plan.get('fingerPolicy', {})
+            applied = set(policy.get('appliedCertificates', []))
+            pending_certificates = any(c.get('id') not in applied
+                                       for c in policy.get('certificates', []))
+            needs_reserved_repair = (plan.get('packetCompletion', {}).get('budgetExhausted', False)
+                                     or pending_certificates
+                                     or plan.get('stageBudgetAudit', {}).get('stageTwoSeconds', math.inf) <= 0)
+            if (step == 0 and plan.get('multiFingerRepairBypass', {}).get('bypassed')
+                    and not needs_reserved_repair):
                 repair_audit.append(dict(round=1, applied=False, skipped='multi-finger-certified-bypass'))
                 break
             if (step == 0 and not plan.get('repairBudgetExhausted', False)
                     and plan.get('generationCompleted', plan.get('search', {}).get('generationCompleted', True))
+                    and not needs_reserved_repair
                     and checked['contacts'] == plan['contacts'] and native_seconds < maximum_seconds - 2):
                 repair_seconds = min(requested_repair_seconds, 6)
             if step >= repair_rounds:break
             if step > 0:repair_seconds=requested_repair_seconds
             try:
+                stage='externalRepair'
                 proposal=native('repair',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],
                     repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
                 verified=native('check',aff,plan=dict(format=proposal['format'],contacts=proposal['contacts']),timeout=timeout,work=work)
@@ -727,6 +737,8 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
                 motionBefore=motion_snapshot('before-external-repair',checked),motionAfter=motion_snapshot('after-external-repair',verified),
                 methods=proposal.get('replayRepairs',[]),arcHandRepairs=proposal.get('arcHandRepairAudit',[]),
                 finalAdmission=proposal.get('repairFinalAdmission'),continuityCandidateAudit=proposal.get('continuityRepairAudit',[]),
+                stageBudgetAudit=proposal.get('stageBudgetAudit'),packetCompletion=proposal.get('packetCompletion'),
+                requestedSeconds=repair_seconds,
                 acceptedWindowReplans=[x for x in proposal.get('localWindowReplanAudit',[]) if x.get('accepted')]))
             if not improves:break
             checked=verified
