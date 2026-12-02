@@ -12,12 +12,31 @@ static void trajectory_refinement_regressions(){
   auto reflect=[](json parsed){for(auto &e:parsed["events"]){if(e["kind"]=="tap"||e["kind"]=="hold")e["lane"]=5-e["lane"].template get<double>();if(e["kind"]=="arc"){for(const char *k:{"x0","x1"})e[k]=1-e[k].template get<double>();if(e["color"]==0||e["color"]==1)e["color"]=1-e["color"].template get<double>();}}return parsed;};
   auto reflected=[](json p){for(auto &c:p["contacts"]){auto f=c["finger"].template get<std::string>();f[0]=f[0]=='L'?'R':'L';c["finger"]=f;for(auto &k:c["path"])k["point"][0]=1-k["point"][0].template get<double>();}return p;};
   auto split=[](json p){for(auto &c:p["contacts"]){json result=json::array();const auto path=c["path"];for(std::size_t i=1;i<path.size();++i){double a=path[i-1]["timeMs"],b=path[i]["timeMs"];auto x=path[i-1]["point"].template get<Point>(),y=path[i]["point"].template get<Point>();for(int j=0;j<7;++j){double r=j/7.;result.push_back({{"timeMs",a+r*(b-a)},{"point",Point{x[0]+r*(y[0]-x[0]),x[1]+r*(y[1]-x[1])}}});}}result.push_back(path.back());c["path"]=result;}return p;};
+  // Rounded scope boundaries may differ from a real knot by sub-epsilon
+  // milliseconds. Ignore only that sliver, retaining real exterior motion.
+  for(bool mirrored_case:{false,true}){
+    const double edge=1000./3,sliver=1e-9;
+    auto before=plan(contact("boundary","L.index",{{0,{.2,0}},{edge,{.2,0}},{edge+sliver,{.2,0}},{edge+100,{.2,0}}}));
+    auto after=before;after["contacts"][0]["path"][2]["point"][0]=.2+1e-11;
+    after["contacts"][0]["path"][3]["point"][0]=.2+1e-11;
+    if(mirrored_case){before=reflected(before);after=reflected(after);}
+    const auto finger=before["contacts"][0]["finger"].get<std::string>();json evidence;
+    json scope=json::array({{{"finger",finger},{"startMs",0},{"endMs",edge}}});
+    require(schedule::outside_physics_contract(before["contacts"][0],after["contacts"][0],finger,scope,evidence),"Boundary rounding micro-slivers cannot create an exterior speed rejection in either frame");
+    after["contacts"][0]["path"][3]["point"][0]=before["contacts"][0]["path"][3]["point"][0].get<double>()+(mirrored_case?-.3:.3);
+    require(!schedule::outside_physics_contract(before["contacts"][0],after["contacts"][0],finger,scope,evidence),"Real exterior motion remains protected after ignoring micro-slivers");
+  }
   auto fast=plan(contact("fast","L.index",{{0,{0,0}},{20,{1,0}}}));
   auto fm=schedule::review_route_motion(fast),fs=schedule::review_route_motion(split(fast));
   require(!fm["yellowLineClear"].template get<bool>(),"Exactly20ms wide motion is a yellow trigger");
   require(fs["yellowLineClear"]==fm["yellowLineClear"]&&fs["yellowRegionCount"]==fm["yellowRegionCount"],"Redundant segmentation cannot clear or multiply yellow regions");
   require(std::abs(fs["route"]["peakSpeed"].template get<double>()-50)<1e-8,"True peak speed survives arbitrary straight-line subdivision");
   require(std::abs(fs["windowMeasurements"][0]["maximumDisplacement"].template get<double>()-1)<1e-8,"Continuous-window displacement spans many adjacent nodes");
+  auto idle_tail=fast;idle_tail["contacts"][0]["endMs"]=40;idle_tail["contacts"][0]["path"].push_back({{"timeMs",40},{"point",Point{1,0}}});
+  auto shorter_tail=idle_tail;shorter_tail["contacts"][0]["endMs"]=30;shorter_tail["contacts"][0]["path"].back()["timeMs"]=30;
+  require(!schedule::refinement_yellow_progress(schedule::review_route_motion(idle_tail),schedule::review_route_motion(shorter_tail)),"Trimming idle ECO time cannot spend a round without local yellow progress");
+  auto slower=fast;slower["contacts"][0]["endMs"]=40;slower["contacts"][0]["path"].back()["timeMs"]=40;
+  require(schedule::refinement_yellow_progress(fm,schedule::review_route_motion(slower)),"Measured local yellow reduction remains eligible for ECO admission");
   auto tiny=plan(contact("tiny","L.index",{{0,{0,0}},{4,{.2,0}},{100,{.2,0}}}));
   require(!schedule::review_route_motion(tiny)["yellowLineClear"].template get<bool>(),"Short high-speed moves below the old distance radius still trigger peak review");
   auto fold=plan(contact("fold","L.index",{{0,{0,0}},{50,{.3,0}},{100,{0,0}}}));
@@ -101,6 +120,55 @@ static void trajectory_refinement_regressions(){
     require(report["status"]=="valid"&&schedule::review_route_motion(polished)["yellowLineClear"]==true,"TA polish keeps the complete red and yellow gates clear");
     require(ta["minimumStability"].get<double>()>=.995&&ta["belowThresholdCount"]==0,"A yellow-clear edge grazer is polished above the strict TA floor in both frames");
     require(!polished["trajectoryRefinement"]["taPolishWindows"].empty(),"TA-only geometry edits expose bounded hit supports to the runner audit");
+  }
+  // A ground tap is scored at its nominal clock; fitting a shifted support
+  // must not leave the actual hit at the old edge of its quarter-width box.
+  auto tap_source=parse_aff("AudioOffset:0\n-\ntiming(0,120,4);(500,2);\n");
+  auto tap_plan=plan(contact("ground-edge","L.index",{{500,{.25+.24,0}},{550,{.25+.24,0}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(tap_source):tap_source,false);
+    auto initial=mirrored_case?reflected(tap_plan):tap_plan;
+    const auto &tap=prepared.judgments->objects.front();initial["contacts"][0]["pressSource"]=tap.id;initial["contacts"][0]["sources"]={tap.id};
+    auto initial_report=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(initial_report),"A discrete edge grazer starts nominally legal");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,initial_report)["belowThresholdCount"].get<int>()>0,"Discrete ground fixture needs TA recovery");
+    auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    require(schedule::measure_touch_area_stability(*prepared.judgments,polished,polished["report"])["belowThresholdCount"]==0,"Yellow-clean ground tap polish repairs the actual hit in both orientations");
+    auto missing=initial;missing["contacts"][0]["path"][0]["point"][0]=10;missing["contacts"][0]["path"][1]["point"][0]=10;
+    auto rejected=schedule::refine_trajectory(*prepared.judgments,missing,{{"strength","deep"}});
+    require(rejected["trajectoryRefinement"]["status"]=="requires-unambiguous-legal-input"&&rejected["trajectoryRefinement"]["replayChecks"]==1&&rejected["trajectoryRefinement"]["audit"].empty(),"A nominal-invalid discrete fixture stops after one replay without TA construction or summaries");
+    auto invalid=initial_report;invalid["status"]="invalid";
+    require(!schedule::refinement_nominal_clean(invalid),"Invalid nominal replay is ineligible for expensive TA work");
+    invalid=initial_report;invalid["issues"].push_back({{"rule","synthetic"}});
+    require(!schedule::refinement_nominal_clean(invalid),"Replay issues bypass TA nudge even if a status is stale");
+    invalid=initial_report;invalid["timelineAudit"]["ambiguities"].push_back({{"kind","synthetic"}});
+    require(!schedule::refinement_nominal_clean(invalid),"Ambiguous nominal replay bypasses TA work");
+    invalid=initial_report;invalid["warnings"].push_back({{"rule","T002"}});
+    require(schedule::refinement_nominal_clean(invalid),"Precision warnings alone keep TA recovery available");
+    require(!schedule::failed_probe_non_regression(initial_report,initial_report),"A valid baseline never activates relative probe admission");
+    auto failed_probe=initial_report;failed_probe["status"]="invalid";failed_probe["issues"].push_back({{"rule","synthetic-old"}});
+    require(schedule::failed_probe_non_regression(failed_probe,failed_probe),"The same already-failing coherent baseline is admissible without regression");
+    auto more_issues=failed_probe;more_issues["issues"].push_back({{"rule","synthetic-new"}});
+    require(!schedule::failed_probe_non_regression(more_issues,failed_probe),"Relative probe admission rejects increased issue counts");
+    auto lost_hit=failed_probe;lost_hit["judgmentHits"]=json::array();
+    require(!schedule::failed_probe_non_regression(lost_hit,failed_probe),"Relative coherent probes retain every baseline judgment identity");
+  }
+  // A diagonal arc needs a speed budget for both axes at its phase sample.
+  auto diagonal_source=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,170,.25,1,s,0,1,0,none,false);\n");
+  auto diagonal_plan=plan(contact("diagonal-phase","L.index",{{-100,{0,1./8.5}},{0,{.43,1./8.5}},{20,{.58,.19}},{40,{.74,.29}},{170,{1.3,5.5/8.5}},{200,{1.3,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(diagonal_source):diagonal_source,false);
+    auto initial=mirrored_case?reflected(diagonal_plan):diagonal_plan;
+    auto report=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(report)&&schedule::review_route_motion(initial)["yellowLineClear"]==true,"Diagonal phase fixture starts red and yellow clear");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,report)["belowThresholdCount"].get<int>()>0,"Diagonal phase fixture exposes sustained TA failure");
+    auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    require(schedule::refinement_nominal_clean(polished["report"])&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,polished["report"])["belowThresholdCount"]==0,"Euclidean phase fitting recovers TA without adding red or yellow in either frame");
+    for(const auto &w:polished["trajectoryRefinement"]["taPolishWindows"]){
+      double anchor=w["hitTimeMs"],lo=w["startMs"],hi=w["endMs"];bool supported=false;
+      for(const auto &h:report["judgmentHits"])supported|=h["contact"]==w["contact"]&&std::abs(h["timeMs"].get<double>()-anchor)<=40.;
+      require(lo<=anchor&&anchor<=hi&&lo>=anchor-40.&&hi<=anchor+40.&&supported,"Every widened TA fit retains runner-authorized bounded hit supports");
+    }
   }
   auto approach=plan(contact("approach","L.index",{{100,{.2+1.9/8.5,y}},{120,{.2,y}},{1000,{.2,y}}}));
   auto approach_report=schedule::check(*chart.judgments,approach);
@@ -226,6 +294,8 @@ static void trajectory_refinement_regressions(){
 
     for(const auto &entry:result["trajectoryRefinement"]["audit"]){
 
+      if(entry.value("reason",std::string{})=="nominal-full-replay-or-fixed-physical-gate"&&entry.contains("nominalGate")&&entry["nominalGate"].value("touchAreaChecks",std::string{})=="not-run")
+        require(!entry.contains("taNudge")&&!entry.contains("touchAreaSummary")&&!entry.contains("touchAreaMirrorSummary"),"Nominal-invalid proposals reject before TA nudge and full-chart summaries");
       if(!entry.contains("failedProbe"))continue;
       const auto &probe=entry["failedProbe"];
       if(probe.value("issues",json::array()).size()<2||!probe.contains("sourceWitness"))continue;

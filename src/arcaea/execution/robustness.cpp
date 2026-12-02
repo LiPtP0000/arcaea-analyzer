@@ -31,33 +31,77 @@ const json &ta_settings(){return judgment::definition("execution").at("motionRev
 // A continuous hit records first entry into the outer hitbox, rather than
 // the best control available during its judgment window. Keep that ledger
 // clock intact and select a separate TA witness from the permitted interval.
-std::pair<double,double> best_hit_touch_area_stability(const judgment::Source &s,const judgment::Object &o,const judgment::Tick &tick,const json &contact,double hit_time,double radius){
+std::pair<double,double> best_hit_touch_area_stability(const judgment::Source &s,const judgment::Object &o,const judgment::Tick &tick,const json &contact,double hit_time,double radius,double sufficient=1.){
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const bool moving=o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1);
+  const double contact_start=contact.at("startMs"),contact_end=contact.at("endMs");
+  const bool sustained=moving&&std::min(o.end,contact_end)-std::max(o.time,contact_start)>=phase;
   auto stability=[&](double t){double value=touch_area_stability(s,o,interpolate(contact,t),t,radius);
-    if(moving&&std::min(o.end,contact.at("endMs").get<double>())-std::max(o.time,contact.at("startMs").get<double>())>=phase)
-      for(double sample:{t-phase,t+phase})if(s.present(o,sample)&&sample>=contact.at("startMs").get<double>()&&sample<=contact.at("endMs").get<double>())value=std::min(value,touch_area_stability(s,o,interpolate(contact,sample),sample,radius));
+    if(sustained)
+      for(double sample:{t-phase,t+phase})if(s.present(o,sample)&&sample>=contact_start&&sample<=contact_end)value=std::min(value,touch_area_stability(s,o,interpolate(contact,sample),sample,radius));
     return value;
   };
   std::pair<double,double> best{stability(hit_time),hit_time};
-  if(o.kind=="tap"||o.kind=="sky"||best.first>=1.)return best;
+  if(o.kind=="tap"||o.kind=="sky"||best.first>=sufficient)return best;
   auto evaluate=[&](double t){
     double value=stability(t);
     if(value>best.first)best={value,t};
   };
   const auto &path=contact.at("path");
   for(auto window:s.windows(tick)){
-    double lo=std::max(window[0],contact.at("startMs").get<double>()),hi=std::min(window[1],contact.at("endMs").get<double>());
+    double lo=std::max(window[0],contact_start),hi=std::min(window[1],contact_end);
     if(lo>hi)continue;
-    evaluate(lo);if(best.first>=1.)return best;
-    evaluate(hi);if(best.first>=1.)return best;
+    evaluate(lo);if(best.first>=sufficient)return best;
+    evaluate(hi);if(best.first>=sufficient)return best;
     auto knot=std::lower_bound(path.begin(),path.end(),lo,[](const json &k,double t){return k.at("timeMs").get<double>()<t;});
-    for(;knot!=path.end()&&knot->at("timeMs").get<double>()<=hi;++knot){evaluate(knot->at("timeMs"));if(best.first>=1.)return best;}
-    for(double t=lo+4;t<hi;t+=4){evaluate(t);if(best.first>=1.)return best;}
+    for(;knot!=path.end()&&knot->at("timeMs").get<double>()<=hi;++knot){evaluate(knot->at("timeMs"));if(best.first>=sufficient)return best;}
+    for(double t=lo+4;t<hi;t+=4){evaluate(t);if(best.first>=sufficient)return best;}
   }
   return best;
 }
 }
+bool failed_probe_non_regression(const json &candidate,const json &baseline,json *reason){
+  auto fail=[&](const char *why){if(reason)*reason=why;return false;};
+  if(refinement_nominal_clean(baseline))return fail("baseline-probe-valid");
+  if(candidate.at("sourceIssues")!=baseline.at("sourceIssues"))return fail("changed-source-issues");
+  if(candidate.at("physicalContactPeak").get<int>()>baseline.at("physicalContactPeak").get<int>())return fail("increased-contact-peak");
+  std::set<std::string> old_hits,new_hits;
+  for(const auto &h:baseline.at("judgmentHits"))old_hits.insert(h.at("judgment"));
+  for(const auto &h:candidate.at("judgmentHits"))new_hits.insert(h.at("judgment"));
+  if(!std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end()))return fail("lost-probe-judgments");
+  if(candidate.at("issues").size()>baseline.at("issues").size())return fail("more-probe-issues");
+  if(candidate.at("timelineAudit").at("ambiguities").size()>baseline.at("timelineAudit").at("ambiguities").size())return fail("more-probe-ambiguities");
+  if(reason)*reason=nullptr;
+  return true;
+}
+bool outside_physics_contract(const json &old,const json &next,const std::string &finger,const json &scope,json &evidence){
+  constexpr double eps=1e-7;
+  auto distance=[](Point a,Point b){return compat::hypot(a[0]-b[0],a[1]-b[1]);};
+  if(old.is_null()||next.is_null()||old.at("path").empty()||next.at("path").empty())return false;
+  struct Segment{double a,b,speed;};
+  std::vector<double> cuts;std::array<std::vector<Segment>,2> routes;
+  int view=0;for(const auto *route:{&old,&next}){
+    bool first=true;double previous_time=0;Point previous{};
+    for(const auto &k:route->at("path")){double t=k.at("timeMs");auto point=k.at("point").get<Point>();cuts.push_back(t);
+      if(!first&&t>previous_time)routes[view].push_back({previous_time,t,distance(previous,point)*1000/(t-previous_time)});
+      previous_time=t;previous=point;first=false;
+    }++view;
+  }
+  std::vector<std::pair<double,double>> intervals;for(const auto &r:scope)if(r.at("finger")==finger){intervals.push_back({r.at("startMs"),r.at("endMs")});cuts.push_back(r.at("startMs"));cuts.push_back(r.at("endMs"));}
+  std::sort(intervals.begin(),intervals.end());std::vector<std::pair<double,double>> merged;
+  for(auto span:intervals){if(!merged.empty()&&span.first<=merged.back().second)merged.back().second=std::max(merged.back().second,span.second);else merged.push_back(span);}
+  std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());double before=0,after=0,worst=0;json worst_span=nullptr;
+  std::array<std::size_t,2> cursor{};std::size_t region=0;
+  for(std::size_t i=1;i<cuts.size();++i){double a=cuts[i-1],b=cuts[i],mid=(a+b)/2;if(b-a<=eps)continue;
+    while(region<merged.size()&&merged[region].second<mid)++region;
+    if(region<merged.size()&&merged[region].first<=mid)continue;
+    std::array<double,2> speed{};
+    for(int v=0;v<2;++v){auto &j=cursor[v];const auto &segments=routes[v];while(j<segments.size()&&segments[j].b<=a)++j;if(j<segments.size()&&segments[j].a<=a)speed[v]=segments[j].speed;}
+    if(speed[1]-speed[0]>worst){worst=speed[1]-speed[0];worst_span={{"startMs",a},{"endMs",b},{"oldSpeed",speed[0]},{"newSpeed",speed[1]},{"oldStart",interpolate(old,a)},{"oldEnd",interpolate(old,b)},{"newStart",interpolate(next,a)},{"newEnd",interpolate(next,b)}};}before+=speed[0]*speed[0]*(b-a)/1000;after+=speed[1]*speed[1]*(b-a)/1000;
+  }
+  evidence={{"finger",finger},{"maximumOutsideSpeedIncrease",worst},{"outsideMotionBefore",before},{"outsideMotionAfter",after},{"speedWitness",worst_span}};return worst<=eps&&after<=before+eps;
+}
+
 double disk_box_area_ratio(Point center,double radius,Point low,Point high){
   if(!(radius>0)||!std::isfinite(radius)||!std::isfinite(center[0])||!std::isfinite(center[1]))throw std::invalid_argument("Invalid touch-area disk");
   std::array<long double,2> a{},b{};
@@ -109,7 +153,7 @@ std::vector<json> failing_touch_area_witnesses(const judgment::Source &s,const j
   for(const auto &h:report.at("judgmentHits")){
     auto ci=contacts.find(h.at("contact"));if(ci==contacts.end())continue;
     const auto &o=*objects.at(h.at("source"));const auto &c=*ci->second;
-    auto [stability,time]=best_hit_touch_area_stability(s,o,*ticks.at(h.at("judgment")),c,h.at("timeMs"),radius);
+    auto [stability,time]=best_hit_touch_area_stability(s,o,*ticks.at(h.at("judgment")),c,h.at("timeMs"),radius,threshold);
     if(stability<threshold){auto w=h;w["witnessTimeMs"]=time;w["point"]=interpolate(c,time);w["target"]=s.target(o,time);w["stability"]=stability;out.push_back(std::move(w));}
   }
   return out;
