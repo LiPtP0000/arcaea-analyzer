@@ -61,6 +61,50 @@ std::optional<json> stitch(const judgment::Source &s,const json &a,const json &b
 }
 struct State{json contacts=json::array();std::map<std::string,json> originals;double end[2]={-1e30,-1e30};double cost=0;};
 }
+json idle_index_burst_windows(const judgment::Source &s,const json &plan){
+  std::map<std::string,const judgment::Object*> objects;
+  for(const auto &o:s.objects)objects.emplace(o.id,&o);
+  const bool mirror=source_search_mirror(s);
+  json windows=json::array();
+  for(const std::string finger:{"L.index","R.index"}){
+    const std::string opposite=finger=="L.index"?"R.index":"L.index";
+    std::vector<const json*> ordered;
+    for(const auto &c:plan.at("contacts"))if(c.at("finger")==finger)ordered.push_back(&c);
+    std::stable_sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs")<b->at("startMs");});
+    auto discrete=[&](const json &c){
+      if(c.at("pressSource").is_null()||!objects.count(c.at("pressSource")))return false;
+      const auto &o=*objects.at(c.at("pressSource"));if(o.kind!="tap"&&o.kind!="sky")return false;
+      for(const auto &id:c.at("sources"))if(objects.count(id)){
+        const auto &d=*objects.at(id);if(d.kind=="arc"||d.kind=="hold")return false;
+      }
+      return true;
+    };
+    auto short_hold=[&](const json &c){
+      if(!c.at("pressSource").is_null()||c.at("endMs").get<double>()-c.at("startMs").get<double>()>8||c.at("sources").empty())return false;
+      for(const auto &id:c.at("sources"))if(!objects.count(id)||objects.at(id)->kind!="hold")return false;
+      return true;
+    };
+    auto discrete_press=[&](const json &c){
+      if(c.at("pressSource").is_null()||!objects.count(c.at("pressSource")))return false;
+      const auto &kind=objects.at(c.at("pressSource"))->kind;return kind=="tap"||kind=="sky";
+    };
+    for(std::size_t i=1;i<ordered.size();++i){const auto &a=*ordered[i-1],&b=*ordered[i];
+      const bool hold_repress=short_hold(a)&&discrete_press(b);
+      const double begin=a.at("startMs"),end=hold_repress?std::min(b.at("endMs").get<double>(),b.at("startMs").get<double>()+8):b.at("endMs").get<double>(),dt=b.at("startMs").get<double>()-begin;
+      if(dt<=0||dt>=90||(!(discrete(a)&&discrete(b))&&!hold_repress))continue;
+      bool idle=true;for(const auto &c:plan.at("contacts"))if(c.at("finger")==opposite&&c.at("startMs").get<double>()<end&&c.at("endMs").get<double>()>begin){idle=false;break;}
+      if(!idle)continue;
+      if(!windows.empty()&&windows.back().at("finger")==finger&&windows.back().at("contacts").back()==a.at("id")){
+        windows.back()["endMs"]=end;windows.back()["contacts"].push_back(b.at("id"));
+      }else windows.push_back({{"finger",finger},{"startMs",begin},{"endMs",end},{"contacts",{a.at("id"),b.at("id")}},{"trigger","idle-opposite-index-rapid-burst"}});
+    }
+  }
+  std::stable_sort(windows.begin(),windows.end(),[&](const json &a,const json &b){
+    auto hand=[&](const json &w){return int(w.at("finger")=="R.index")^int(mirror);};
+    return std::tuple{a.at("startMs").get<double>(),hand(a)}<std::tuple{b.at("startMs").get<double>(),hand(b)};
+  });
+  return windows;
+}
 std::optional<json> replan_unresolved_windows(const judgment::Source &s,const json &input,json &audit,double seconds){
   RedRepairPhase repair_phase(input.at("report"));
   json plan=input;
@@ -483,6 +527,14 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
             }
           }
           n.cost+=std::abs(s.target(o,job.a)[0]-(hand?1.:0.));if(strategy%2)n.cost+=hand==0?-.3:.3;
+          if(o.kind=="tap"||o.kind=="sky"){
+            const json *previous=nullptr;for(const auto &c:working.contacts)if(c.at("finger")==finger&&(!previous||c.at("startMs")>previous->at("startMs")))previous=&c;
+            if(previous&&!previous->at("pressSource").is_null()&&begin>previous->at("startMs").get<double>()&&begin-previous->at("startMs").get<double>()<90){
+              bool idle=true;for(const auto &c:outer)if(c.at("finger")!=(finger)&&base(c)&&c.at("startMs").get<double>()<job.b&&c.at("endMs").get<double>()>previous->at("startMs").get<double>())idle=false;
+              for(const auto &c:working.contacts)if(c.at("finger")!=finger&&base(c)&&c.at("startMs").get<double>()<job.b&&c.at("endMs").get<double>()>previous->at("startMs").get<double>())idle=false;
+              if(idle)n.cost+=2;
+            }
+          }
           if(o.kind=="arc"&&owner.count(int(o.arc.color)))for(const auto &c:plan.at("contacts"))if(c.at("id")==owner[int(o.arc.color)]&&c.at("finger")!=finger)n.cost+=2;
           // Entering ownership is a preference only; full replay enforces it.
           for(const auto &h:old.at("judgmentHits"))if(h.at("source")==o.id&&h.at("timeMs").get<double>()<lo)for(const auto &c:plan.at("contacts"))if(c.at("id")==h.at("contact")&&c.at("finger")!=finger)n.cost+=2;

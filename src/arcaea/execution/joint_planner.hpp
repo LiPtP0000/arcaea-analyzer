@@ -15,7 +15,7 @@ struct ReplanContact {
   std::vector<ReplanKnot> knots;
   std::optional<std::size_t> original_index;
 };
-struct ReplanWindow { double region_start=0,region_end=0,buffer_ms=120; };
+struct ReplanWindow { double region_start=0,region_end=0,buffer_ms=120; bool rapid_burst=false; };
 struct ReplanBoundary {
   std::size_t contact=0;
   double time_ms=0;
