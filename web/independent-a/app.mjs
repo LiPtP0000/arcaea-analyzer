@@ -141,6 +141,93 @@ export function matchesChart(c,{query='',coverage='all',difficulty='',quality=''
   (coverage==='all'||(coverage==='covered'?c.available:!c.available))&&(!difficulty||String(c.difficulty)===difficulty)&&(!quality||c.qualityTier===quality);
 }
 export function debounce(callback,delay=150){let timer;return(...args)=>{clearTimeout(timer);timer=setTimeout(()=>callback(...args),delay);};}
+const GZIP_CL_ORDER=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+const GZIP_LEN_BASE=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+const GZIP_LEN_EXT=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+const GZIP_DIST_BASE=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+const GZIP_DIST_EXT=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+function buildHuff(lengths){
+ const counts=new Int32Array(16),offs=new Int32Array(16);let maxBits=0;
+ for(let i=0;i<lengths.length;i++){const l=lengths[i];if(l){counts[l]++;if(l>maxBits)maxBits=l;}}
+ let total=0;for(let b=1;b<=15;b++){offs[b]=total;total+=counts[b];}
+ const syms=new Int32Array(total);
+ for(let i=0;i<lengths.length;i++){const l=lengths[i];if(l)syms[offs[l]++]=i;}
+ return {counts,syms,maxBits};
+}
+const FIXED_LIT_HUFF=(()=>{const l=new Uint8Array(288);l.fill(8,0,144);l.fill(9,144,256);l.fill(7,256,280);l.fill(8,280,288);return buildHuff(l);})();
+const FIXED_DIST_HUFF=buildHuff(new Uint8Array(32).fill(5));
+export function gunzipBytes(bytes){
+ if(bytes.length<18||bytes[0]!==0x1f||bytes[1]!==0x8b||bytes[2]!==8)throw Error('Invalid gzip header');
+ const flg=bytes[3];let pos=10;
+ if(flg&4){const xlen=bytes[pos]|(bytes[pos+1]<<8);pos+=2+xlen;}
+ if(flg&8)while(pos<bytes.length&&bytes[pos++]!==0);
+ if(flg&16)while(pos<bytes.length&&bytes[pos++]!==0);
+ if(flg&2)pos+=2;
+ let bitBuf=0,bitLen=0;
+ const bits=n=>{while(bitLen<n){if(pos>=bytes.length)throw Error('Truncated gzip stream');bitBuf|=bytes[pos++]<<bitLen;bitLen+=8;}const v=bitBuf&((1<<n)-1);bitBuf>>>=n;bitLen-=n;return v;};
+ const decode=h=>{
+  let code=0,first=0,index=0;
+  for(let b=1;b<=h.maxBits;b++){
+   code=(code<<1)|bits(1);
+   const c=h.counts[b];
+   if(code-c<first)return h.syms[index+(code-first)];
+   index+=c;first=(first+c)<<1;
+  }
+  throw Error('Invalid Huffman code');
+ };
+ let out=new Uint8Array(Math.max(4096,bytes.length*4)),o=0;
+ const grow=need=>{if(o+need<=out.length)return;let cap=out.length;while(cap<o+need)cap*=2;const next=new Uint8Array(cap);next.set(out.subarray(0,o));out=next;};
+ let bfinal=0;
+ while(!bfinal){
+  bfinal=bits(1);const btype=bits(2);
+  if(btype===0){
+   pos-=bitLen>>3;bitBuf=0;bitLen=0;
+   const len=bytes[pos]|(bytes[pos+1]<<8),nlen=bytes[pos+2]|(bytes[pos+3]<<8);pos+=4;
+   if((len^0xffff)!==nlen)throw Error('Invalid stored gzip block');
+   grow(len);out.set(bytes.subarray(pos,pos+len),o);pos+=len;o+=len;
+  }else if(btype===1||btype===2){
+   let litH=FIXED_LIT_HUFF,distH=FIXED_DIST_HUFF;
+   if(btype===2){
+    const hlit=bits(5)+257,hdist=bits(5)+1,hclen=bits(4)+4;
+    const cl=new Uint8Array(19);
+    for(let i=0;i<hclen;i++)cl[GZIP_CL_ORDER[i]]=bits(3);
+    const clH=buildHuff(cl),all=new Uint8Array(hlit+hdist);
+    for(let i=0;i<all.length;){
+     const s=decode(clH);
+     if(s<16)all[i++]=s;
+     else{
+      const rep=s===16?bits(2)+3:s===17?bits(3)+3:bits(7)+11;
+      const val=s===16?all[i-1]:0;
+      all.fill(val,i,i+rep);i+=rep;
+     }
+    }
+    litH=buildHuff(all.subarray(0,hlit));distH=buildHuff(all.subarray(hlit));
+   }
+   for(;;){
+    const sym=decode(litH);
+    if(sym<256){grow(1);out[o++]=sym;}
+    else if(sym===256)break;
+    else{
+     const li=sym-257,len=GZIP_LEN_BASE[li]+(GZIP_LEN_EXT[li]?bits(GZIP_LEN_EXT[li]):0);
+     const di=decode(distH),dist=GZIP_DIST_BASE[di]+(GZIP_DIST_EXT[di]?bits(GZIP_DIST_EXT[di]):0);
+     grow(len);
+     for(let i=0;i<len;i++){out[o]=out[o-dist];o++;}
+    }
+   }
+  }else throw Error('Invalid deflate block type');
+ }
+ return out.subarray(0,o);
+}
+async function decodeGzipJson(bytes){
+ if(bytes[0]===0x1f&&bytes[1]===0x8b){
+  if(typeof DecompressionStream==='function'){
+   try{return await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();}
+   catch{}
+  }
+  return JSON.parse(new TextDecoder().decode(gunzipBytes(bytes)));
+ }
+ return JSON.parse(new TextDecoder().decode(bytes));
+}
 async function api(url,options){
  const target=apiUrl(url);
  const response=await fetch(target,{...options,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
@@ -153,9 +240,7 @@ async function api(url,options){
  if(target.endsWith('.json.gz')){
   const bytes=new Uint8Array(await response.arrayBuffer());
   // Hosts may serve the gzip file verbatim or decode it through Content-Encoding.
-  data=bytes[0]===0x1f&&bytes[1]===0x8b
-   ?await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
-   :JSON.parse(new TextDecoder().decode(bytes));
+  data=await decodeGzipJson(bytes);
  }else data=await response.json();
  return data;
 }

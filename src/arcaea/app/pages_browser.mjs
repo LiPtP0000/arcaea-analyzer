@@ -330,6 +330,21 @@ try{
   await checkTimeline(page,id,390);
   assert.equal(await page.locator('.peak-highlights').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),1);
  }
+ // Verify older mobile browsers without DecompressionStream still decode .json.gz traces & chart previews.
+ const fallbackContext=await browser.newContext({viewport:{width:390,height:844}});
+ await fallbackContext.route('**/*',serve);
+ await fallbackContext.addInitScript(()=>{try{delete window.DecompressionStream;}catch{window.DecompressionStream=undefined;}});
+ const fallbackPage=await fallbackContext.newPage();
+ const fallbackErrors=[];
+ fallbackPage.on('pageerror',e=>fallbackErrors.push(e.message));
+ fallbackPage.on('console',m=>{if(m.type()==='error')fallbackErrors.push(m.text());});
+ await fallbackPage.goto(base+'?chart='+encodeURIComponent('worldender:beyond'));
+ await fallbackPage.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
+ await fallbackPage.locator('#chart-preview').scrollIntoViewIfNeeded();
+ await fallbackPage.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='normal');
+ assert.equal(await fallbackPage.evaluate(()=>typeof window.DecompressionStream),'undefined');
+ assert.deepEqual(fallbackErrors,[],'Mobile fallback without DecompressionStream must have zero errors');
+ await fallbackContext.close();
  await context.route('**/pages-data/explain/sayonarahatsukoi--future.json.gz',route=>route.fulfill({status:200,contentType:'application/json',body:'{}'}));
  await Promise.all([page.waitForResponse(response=>response.url().endsWith('sayonarahatsukoi--future.json.gz')),page.goto(base+'?chart=sayonarahatsukoi%3Afuture')]);
  assert(!await page.locator('#timeline-panel').isVisible(),'Missing evidence must omit the timeline');
