@@ -15,8 +15,8 @@
 
 namespace arcaea::schedule {
 namespace {
-constexpr int maxTotalReplays = 128;
-constexpr int maxRounds=3,maxClustersPerRound=12,beamWidth=12;
+constexpr int maxTotalReplays = 256;
+constexpr int maxRounds=3,maxClustersPerRound=16,beamWidth=12;
 constexpr int maxBeamExpansions=1024,maxSurgicalReplays=12,maxBeamReplays=4;
 using Point=judgment::Point;
 using Keys=std::set<std::string>;
