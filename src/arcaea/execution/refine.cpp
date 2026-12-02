@@ -1690,14 +1690,22 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         audit.push_back(std::move(witness));if(progress){auto review=review_route_motion(best);yellow_complete=review.at("yellowLineClear");if(yellow_complete&&idle_index_burst_windows(s,best).empty()){completed=true;polish_clear();return finish("refined");}break;}
       }
       if(!progress){
+        bool has_extreme=false;
+        for(const auto &e:review_route_motion(best).at("yellowEvents"))if(e.at("ratio").get<double>()>10){has_extreme=true;break;}
+        if(has_extreme){
+          if(!eco_phase){eco_phase=true;continue;}
+          if((eco_rounds<8||(eco_moves.empty()&&window_rounds<2))&&(attempted||eco_rounds+window_rounds>rounds_before))continue;
+          if(!fallback_phase){fallback_phase=true;eco_phase=false;continue;}
+          break;
+        }
+        if(!eco_phase&&!fallback_phase){fallback_phase=true;continue;}
         if(!eco_phase){eco_phase=true;continue;}
         if((eco_rounds<8||(eco_moves.empty()&&window_rounds<2))&&(attempted||eco_rounds+window_rounds>rounds_before))continue;
-        if(!fallback_phase){fallback_phase=true;eco_phase=false;continue;}
         break;
       }
       eco_phase=false;fallback_phase=false;
     }
-    if(red_complete&&yellow_complete){polish_clear();return finish(applied?"refined":"unchanged");}
+    if(red_complete&&yellow_complete){completed=true;polish_clear();return finish(applied?"refined":"unchanged");}
     return finish(applied?"partial-refinement":"no-clearing-local-candidate");
   }catch(const Exhausted &){return finish(applied?"refined-budget-exhausted":"budget-exhausted");}
   catch(const RepairDeadlineReached &){completed=false;return finish("watchdog-interrupted");}

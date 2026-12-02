@@ -1093,8 +1093,8 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
     // Quantize only this proposal-ranking scalar at the existing numerical
     // guard. The emitted path and full continuous meter remain unchanged.
     auto score=[](const State &v){return std::tuple{
-      proposal_scalar_key(v.speed_excess+wrong_hand_proposal_penalty*(v.wrong_hand_touches+v.acquisition_risk)+idle_repeat_proposal_penalty*v.idle_repeats),
-      proposal_scalar_key(v.cost+v.future_risk/1000)};};
+      proposal_scalar_key(v.speed_excess+wrong_hand_proposal_penalty*(v.wrong_hand_touches+v.acquisition_risk)),
+      proposal_scalar_key(v.cost+v.future_risk/1000+idle_repeat_proposal_penalty*v.idle_repeats)};};
     return score(a)<score(b);
   };
   auto signature=[&](const State &state,bool include_state=true){
