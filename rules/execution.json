@@ -424,7 +424,7 @@
     "protectionBudgetFamily": "Single or dual locked colors; full cooldown coverage, no refills/clears and no proximity release. Mandatory tick windows separate no-roll packets. Under two fingers each packet forces max(0,min(K,multiplicity-(2-K))) colored lifts. Sum exceeding entering token upper bound proves minimum 3, extra 1; no promotion to 4.",
     "trajectoryRelaxation": {
       "enabled": true,
-      "maximumSeconds": 16.0,
+      "maximumSeconds": 22.0,
       "maximumExtremumRetractionFraction": 0.05,
       "budgets": {
         "small": {
