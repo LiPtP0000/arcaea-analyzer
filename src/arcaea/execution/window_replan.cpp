@@ -109,7 +109,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
   RedRepairPhase repair_phase(input.at("report"));
   json plan=input;
   auto started=std::chrono::steady_clock::now();auto cluster_deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
-  auto expired=[&]{return std::chrono::steady_clock::now()>=cluster_deadline||std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=seconds;};
+  auto expired=[&]{return repair_work_exhausted();};
   if(seconds<=0){audit.push_back({{"accepted",false},{"proposals",0},{"skipReason","budget-exhausted"}});return {};}
   const auto settings=judgment::definition("execution").at("search").at("replayRepair").value("localWindowReplan",json::object());
   if(!settings.value("enabled",true)){audit.push_back({{"accepted",false},{"proposals",0},{"skipReason","disabled"}});return {};}
@@ -135,7 +135,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
   std::stable_sort(clusters.begin(),clusters.end(),[&](const auto &a,const auto &b){int x=missing_count(a),y=missing_count(b);return x!=y?x>y:a.first<b.first;});
   std::optional<json> best;std::size_t best_n=constraints(old),best_tier=3;double best_w=1e100;int count=0;
   try { for(std::size_t cluster=0;cluster<std::min<std::size_t>(16,clusters.size());++cluster){
-    double remaining=seconds-std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();if(remaining<=0){audit.push_back({{"accepted",false},{"proposals",0},{"cluster",cluster},{"skipReason","budget-exhausted"}});break;}
+    double remaining=seconds;if(remaining<=0){audit.push_back({{"accepted",false},{"proposals",0},{"cluster",cluster},{"skipReason","budget-exhausted"}});break;}
     cluster_deadline=std::chrono::steady_clock::now()+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(remaining,std::min(3.5,std::max(.8,remaining/(std::min<std::size_t>(16,clusters.size())-cluster))))));
     auto [cl,ch]=clusters[cluster];
     struct Window {double a,b;bool expanded,bounded;};
@@ -230,7 +230,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
       }return true;
     };
 
-    for(int pass=0;pass<84&&!expired();++pass){if(std::chrono::duration<double>(cluster_deadline-std::chrono::steady_clock::now()).count()<.6)break;int mode=pass<72?(pass%2?36+pass/2:pass/2):pass;repair_checkpoint();std::vector<Job> jobs;
+    for(int pass=0;pass<84&&!expired();++pass){if(64.<.6)break;int mode=pass<72?(pass%2?36+pass/2:pass/2):pass;repair_checkpoint();std::vector<Job> jobs;
       int strategy=mode%6;bool split_hold=mode>=18;
       std::vector<std::size_t> ordered;for(std::size_t i=0;i<s.objects.size();++i)if(targets.count(s.objects[i].id))ordered.push_back(i);
       std::stable_sort(ordered.begin(),ordered.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});

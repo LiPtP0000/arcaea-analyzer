@@ -143,7 +143,11 @@ def test_truncation_and_contention():
     row = runner.runtime_diagnostics(plan, 30, 10)
     assert row['wallToCpuRatio'] == 3
     assert row['schedulerContention'] and row['wallClockTruncated']
-    assert len(row['wallClockTruncationReasons']) == 5
+    assert row['wallClockTruncationReasons'] == ['trajectoryRefinement.watchdog-interrupted']
+    assert row['workBudgetExhausted']
+    plan['trajectoryRefinement'] = dict(status='work-budget-exhausted')
+    count_limited = runner.runtime_diagnostics(plan, 300, 100)
+    assert count_limited['workBudgetExhausted'] and not count_limited['wallClockTruncated']
     assert row['minTouchAreaStability'] is None
     assert runner.runtime_diagnostics({}, 1, 0)['wallToCpuRatio'] is None
     assert not runner.runtime_diagnostics({}, 20, 1)['schedulerContention']

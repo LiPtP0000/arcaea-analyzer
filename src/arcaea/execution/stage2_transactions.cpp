@@ -2091,7 +2091,7 @@ void stage2_residual_transactions_pass(
     return p.at("report").at("issues").empty() &&
            p.at("report").at("timelineAudit").at("ambiguities").empty();
   };
-  if (is_clean(best)||std::chrono::steady_clock::now()>=outer_deadline) return;
+  if (is_clean(best)||repair_work_exhausted()) return;
 
   const auto nec = finger_necessity(s);
   // Leave a bounded tail inside the caller's existing reserve, so a slow
@@ -2105,7 +2105,7 @@ void stage2_residual_transactions_pass(
     try { fn(); } catch(const stage2_util::ProposalLimitReached &) {} catch(const RepairDeadlineReached &) {}
   };
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
-  for(int round=0;round<3&&!is_clean(best)&&std::chrono::steady_clock::now()<safety_deadline;++round){
+  for(int round=0;round<3&&!is_clean(best)&&!repair_work_exhausted();++round){
     const auto contacts=best.at("contacts");
   if(!best.at("report").at("timelineAudit").at("ambiguities").empty())run_slice(1000,[&]{run_unified_j010_closure(s,nec,best,history,audit);},32);
   if(has_rule("E001"))run_slice(750,[&]{missing_down_window_pass(s,nec,best,history,audit);},24);
@@ -2155,7 +2155,7 @@ void stage2_residual_transactions_pass(
   // independent bounded allowances. Passed charts never reach these slices.
   const auto residual_deadline=std::min(outer_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(2500));
   auto run_residual=[&](int ms,int count,auto fn){
-    if(is_clean(best)||std::chrono::steady_clock::now()>=residual_deadline)return;
+    if(is_clean(best)||repair_work_exhausted())return;
     ProposalBudget proposals(count);
     repair_deadline=std::min(residual_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(ms));
     try{fn();}catch(const ProposalLimitReached &){}catch(const RepairDeadlineReached &){}

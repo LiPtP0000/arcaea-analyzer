@@ -39,7 +39,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_G
   # Bound the workaround to this translation unit and compiler generation.
   set_property(SOURCE src/arcaea/execution/repair.cpp APPEND PROPERTY COMPILE_OPTIONS "-O1;-fno-thread-jumps")
   # The bounded joint planner hits the same GCC13 try_forward_edges defect.
-  set_property(SOURCE src/arcaea/execution/joint_planner.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
+  set_property(SOURCE src/arcaea/execution/joint_planner.cpp APPEND PROPERTY COMPILE_OPTIONS "-O1;-fno-thread-jumps")
   set_property(SOURCE src/arcaea/execution/policy.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
 endif()
 if(ARCAEA_ENABLE_TCMALLOC)
@@ -50,7 +50,7 @@ if(ARCAEA_ENABLE_TCMALLOC)
 endif()
 add_executable(analyzer-engine src/arcaea/app/worker.cpp)
 add_executable(analyzer-server src/arcaea/app/server.cpp)
-add_executable(analyzer-core-test tests/common/core_test.cpp tests/common/prefix_replay_test.cpp)
+add_executable(analyzer-core-test tests/common/core_test.cpp tests/common/prefix_replay_test.cpp tests/common/sprint3_packet_test.cpp)
 foreach(TARGET IN ITEMS analyzer-engine analyzer-server analyzer-core-test)
   target_link_libraries(${TARGET} PRIVATE analyzer-core)
   target_compile_options(${TARGET} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)

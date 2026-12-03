@@ -1,7 +1,8 @@
 {
   "native": [
     "tests/common/core_test.cpp",
-    "tests/common/prefix_replay_test.cpp"
+    "tests/common/prefix_replay_test.cpp",
+    "tests/common/sprint3_packet_test.cpp"
   ],
   "product": [
     "tests/app/test_independent_frontend.py",

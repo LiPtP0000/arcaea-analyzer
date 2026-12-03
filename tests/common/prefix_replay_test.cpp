@@ -15,7 +15,27 @@ json search(const judgment::Source &,const json &,int,const Necessity &,json *,d
 
 void prefix_replay_regressions(){
   using namespace arcaea;
+  schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  {
+    schedule::WorkLimits limits;limits.replayChecks=2;limits.stageReplayChecks=1;
+    schedule::WorkOperation operation(limits);
+    {
+      schedule::RepairBudget budget(0.);
+      const auto saved=schedule::repair_deadline;
+      schedule::repair_deadline=std::chrono::steady_clock::time_point::min();
+      schedule::repair_checkpoint();
+      ++schedule::work_usage.replayChecks;
+      bool stopped=false;try{schedule::repair_checkpoint();}catch(const schedule::RepairDeadlineReached &){stopped=true;}
+      require(stopped,"One replay exhausts a one-replay stage independent of elapsed time");
+      schedule::repair_deadline=std::chrono::steady_clock::time_point::max();
+      schedule::repair_checkpoint();
+      schedule::repair_deadline=saved;
+    }
+    require(!schedule::optional_work_exhausted(),"A stage cap does not exhaust the whole operation");
+    ++schedule::work_usage.replayChecks;
+    require(schedule::solve_expired(),"Whole solve stops optional work at its replay quota");
+  }
   {
     json report={{"issues",{{{"rule","E001"},{"endMs",100.}},{{"rule","E006"},{"endMs",300.}},{{"rule","J007"},{"endMs",50.}}}},
       {"ambiguities",{{{"timeMs",150.}},{{"timeMs",350.}}}}};

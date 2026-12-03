@@ -238,23 +238,16 @@ def cpu_seconds():
 def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, native_repair_seconds=None):
     stages = plan.get('generation', {}).get('stageSeconds', {}) or {}
     reasons = []
-    if (stages.get('nativeSolve') or 0) >= maximum_seconds - .5:
-        reasons.append('nativeSolve')
-    if (stages.get('nativeInternalRepair') or 0) >= (native_repair_seconds if native_repair_seconds is not None else repair_seconds) - .5:
-        reasons.append('nativeInternalRepair')
-    if plan.get('generation', {}).get('freshRepairAudit') and not is_clean(plan) and (stages.get('externalRepair') or 0) >= repair_seconds - .5:
-        reasons.append('externalRepair')
     if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
            for entry in plan.get('generation', {}).get('freshRepairAudit', [])) and 'externalRepair' not in reasons:
         reasons.append('externalRepair')
     if plan.get('trajectoryRefinement', {}).get('status') == 'watchdog-interrupted':
         reasons.append('trajectoryRefinement.watchdog-interrupted')
-    if plan.get('search', {}).get('generationCompleted') is False:
-        reasons.append('search.generationCompleted')
     ratio = round(wall / cpu, 3) if cpu > .001 else None
     ta = (plan.get('executionQualityMeasurements') or {}).get('touchAreaStability') or {}
     return dict(seconds=round(wall, 3), cpuSeconds=round(cpu, 3), wallToCpuRatio=ratio,
                 wallClockTruncated=bool(reasons), wallClockTruncationReasons=reasons,
+                workBudgetExhausted=bool(plan.get("workBudget",{}).get("optionalWorkExhausted") or plan.get("search",{}).get("generationCompleted") is False or plan.get("trajectoryRefinement",{}).get("status")=="work-budget-exhausted"),
                 schedulerContention=bool(reasons and ratio is not None and ratio >= 2),
                 minTouchAreaStability=ta.get('minimumStability', ta.get('minTouchAreaStability')),
                 taBelowThresholdCount=ta.get('belowThresholdCount', ta.get('taBelowThresholdCount')))
@@ -348,7 +341,7 @@ def _stop_chart(process, work):
 
 
 def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
-               chart_timeout_seconds=120.0, function=None, **options):
+               chart_timeout_seconds=0.0, function=None, **options):
     """Bound dispatch with a parent-side wall-clock watchdog per isolated chart."""
     if not math.isfinite(chart_timeout_seconds) or chart_timeout_seconds < 0:
         raise ValueError('chart_timeout_seconds must be finite and nonnegative')
@@ -676,7 +669,7 @@ def legacy_operator_telemetry(rows):
             for name,total in sorted(totals.items())}
 
 
-def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1):
+def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1):
     """Only AFF and rules are inputs; verification uses this invocation's contacts."""
     clamp_threads(threads_per_job)
     start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
@@ -686,7 +679,7 @@ def process_chart(item,out,*,beam_width=12,timeout=60,maximum_seconds=28,repair_
         source=native('judgment',aff,timeout=timeout,work=work)
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
         native_started=time.monotonic();stage='nativeSolve'
-        plan=native('solve',aff,settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,deferTrajectoryRefinement=True),timeout=timeout,work=work)
+        plan=native('solve',aff,settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True),timeout=timeout,work=work)
         native_seconds=time.monotonic()-native_started
         if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
@@ -827,16 +820,17 @@ def main():
     add_parallel_arguments(p);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--chart-id',action='append',default=[]);p.add_argument('--limit',type=int,default=0)
     p.add_argument('--beam-width',type=int,choices=range(1,65),default=12)
-    p.add_argument('--timeout',type=float,default=60);p.add_argument('--maximum-seconds',type=float,default=28)
+    p.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
+    p.add_argument('--timeout',type=float,default=0);p.add_argument('--maximum-seconds',type=float,default=28)
     p.add_argument('--repair-seconds',type=float,default=12);p.add_argument('--repair-rounds',type=int,choices=range(0,4),default=2)
     p.add_argument('--refine-rounds',type=int,choices=range(0,9),default=3)
-    p.add_argument('--chart-timeout-seconds', type=float, default=120.0, help='Hard per-chart wall time; 0 disables')
+    p.add_argument('--chart-timeout-seconds', type=float, default=0.0, help='Optional external watchdog; disabled by default')
     p.add_argument('--retry-errors', action='store_true', help='Retry checkpoint errors and interrupted charts')
     p.add_argument('--force',action='store_true',help='Regenerate this run from AFF again')
     p.add_argument('--fail-fast',action='store_true',help='Stop at the first runtime error or software acceptance failure')
     a=p.parse_args()
     if a.num_shards<1 or not 0<=a.shard<a.num_shards:p.error('Invalid shard')
-    if a.limit<0 or a.timeout<=0 or not 0<a.maximum_seconds<=28 or not 0<a.repair_seconds<=24:p.error('Invalid limit or time budget')
+    if a.limit<0 or a.timeout<0 or not 0<a.maximum_seconds<=28 or not 0<a.repair_seconds<=24:p.error('Invalid limit or time budget')
     if not math.isfinite(a.chart_timeout_seconds) or a.chart_timeout_seconds < 0:p.error('Invalid chart timeout')
     items=json.loads(a.manifest.read_text())
     if a.chart_id:
@@ -848,8 +842,8 @@ def main():
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
     for name in ('plans','judgment','processes'):(out/name).mkdir(exist_ok=True)
     protocol=dict(format='fresh-aff-execution-validation/1',inputs=items,rules=rule_definitions(),
-        configuration=configuration(),beamWidth=a.beam_width,maximumSeconds=a.maximum_seconds,
-        timeout=a.timeout,jobs=a.jobs,threadsPerJob=a.threads_per_job,historicalContacts=False,frozenOutputFallback=False,
+        configuration=configuration(),beamWidth=a.beam_width,maximumSeconds=a.maximum_seconds,budgetMode="operation-count",workScale=a.work_scale,
+        timeout=a.timeout,chartTimeoutSeconds=a.chart_timeout_seconds,jobs=a.jobs,threadsPerJob=a.threads_per_job,historicalContacts=False,frozenOutputFallback=False,
         repairSeconds=a.repair_seconds,repairRounds=a.repair_rounds,
         refineRounds=a.refine_rounds,
         failFast=a.fail_fast,
@@ -899,7 +893,7 @@ def main():
             indexed={i:previous[item['id']] for i,item in enumerate(items) if item['id'] in previous}
             remaining=[item for item in items if item['id'] not in previous]
             indices={item['id']:i for i,item in enumerate(items)}
-            options=dict(beam_width=a.beam_width,timeout=a.timeout,maximum_seconds=a.maximum_seconds,
+            options=dict(beam_width=a.beam_width,timeout=a.timeout,maximum_seconds=a.maximum_seconds,work_scale=a.work_scale,
                          repair_seconds=a.repair_seconds,repair_rounds=a.repair_rounds,refine_rounds=a.refine_rounds)
             for _,row in run_charts(remaining,out,jobs=a.jobs,threads_per_job=a.threads_per_job,
                                     fail_fast=a.fail_fast,chart_timeout_seconds=a.chart_timeout_seconds,**options):

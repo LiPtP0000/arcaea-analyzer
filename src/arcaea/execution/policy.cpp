@@ -581,7 +581,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
   const bool reflected=source_search_mirror(s);
   std::stable_sort(source_order.begin(),source_order.end(),[&](auto a,auto b){return source_search_key(s.objects[a],reflected)<source_search_key(s.objects[b],reflected);});
   for(auto oi:source_order){const auto &o=s.objects[oi];
-    if(local_checks>=8||std::chrono::steady_clock::now()>=repair_deadline||solve_expired(2))break;
+    if(local_checks>=8||repair_work_exhausted()||solve_expired(2))break;
     if(!pending.count(o.id)||(o.kind!="hold"&&o.kind!="arc"))continue;
     const json *proof=nullptr;
     for(const auto &p:necessity.certificates)if(continuous_certificate(p)&&
@@ -670,7 +670,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     auto carrier_rank=[&](std::size_t ci){return ci<old.at("contacts").size()?rank(old.at("contacts")[ci].at("finger")):int(ci-old.at("contacts").size()+1);};
     std::stable_sort(carrier_order.begin(),carrier_order.end(),[&](auto a,auto b){return carrier_rank(a)<carrier_rank(b);});
     for(auto ci:carrier_order){
-      if(local_checks>=8||std::chrono::steady_clock::now()>=repair_deadline)break;
+      if(local_checks>=8||repair_work_exhausted())break;
       const bool dedicated=ci>=old.at("contacts").size();
       if(dedicated&&!proof)continue;
       if(!dedicated){const auto &c=old.at("contacts")[ci];
@@ -757,7 +757,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     auto priority=[](const std::vector<std::string> &v){return std::pair{std::count(v.begin(),v.end(),".ring"),std::count(v.begin(),v.end(),".middle")};};
     std::stable_sort(suffix_choices.begin(),suffix_choices.end(),[&](const auto &a,const auto &b){return priority(a)<priority(b);});
     for(const auto &suffixes:suffix_choices){
-    if(std::chrono::steady_clock::now()>=repair_deadline)break;
+    if(repair_work_exhausted())break;
     chains=portfolio;covered.clear();for(const auto &chain:chains)for(auto n:chain)covered.insert(s.objects[n].id);
     auto make=[&](double shift){auto candidate=best;json retained=json::array();
       for(const auto &c:best.at("contacts")){
@@ -1184,7 +1184,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
   auto proofs=necessity.certificates;
   std::stable_sort(proofs.begin(),proofs.end(),[&](const json &a,const json &b){return missing_down(a)>missing_down(b);});
   try{for(const auto &proof:proofs){if(proof.value("basis","")!="ergonomic")continue;
-    if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!missing_down(proof)&&std::chrono::duration<double>(std::chrono::steady_clock::now()-ergonomic_started).count()>4.)continue;
+    if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!missing_down(proof)&&repair_work_exhausted())continue;
     if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!proof.contains("candidateContacts")){
       for(const auto &id:proof.at("downSources")){
         auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});

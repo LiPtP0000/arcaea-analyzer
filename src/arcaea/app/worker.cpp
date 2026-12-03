@@ -41,6 +41,7 @@ int main(int argc,char **argv) {
     }
     if(command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);json plan;
+      schedule::WorkOperation work_operation;
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
         plan=read_json(argv[3]);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
@@ -85,6 +86,7 @@ int main(int argc,char **argv) {
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
       plan["inputProfile"]=judgment::definition("execution").at("profile");
+      if(command!="solve")plan["workBudget"]={{"mode","operation-count"},{"wallClockStops",false},{"replayChecks",schedule::work_usage.replayChecks},{"checkpoints",schedule::work_usage.checkpoints},{"optionalWorkExhausted",schedule::optional_work_exhausted()}};
       if(command=="boundary-state"){
         if(!plan.contains("boundaryTimeMs"))throw std::invalid_argument("Boundary observation requires boundaryTimeMs in normalized plan milliseconds");
         plan["boundaryObservation"]=schedule::observe_execution_boundary(*chart.judgments,plan,plan.at("boundaryTimeMs"));

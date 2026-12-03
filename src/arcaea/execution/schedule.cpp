@@ -40,6 +40,7 @@ bool same_hand_pair_geometry_compliant(const std::string &,const Point &,const s
 namespace {
 constexpr double eps=1e-7,rx=1.9/8.5,ry=2.5/8.5;
 constexpr double wrong_hand_proposal_penalty=10000.,idle_repeat_proposal_penalty=100.;
+thread_local bool work_progress=false;
 thread_local double schedule_solve_reserve=2.;
 struct ScheduleSolveReserve {
   double previous=schedule_solve_reserve;
@@ -61,7 +62,7 @@ struct ScheduleProbeBudget {
 void schedule_checkpoint(){
   if(!schedule_probe_budget)return;
   auto &n=schedule_probe_budget->probes;
-  if(++n>ScheduleProbeBudget::maximum_probes)throw ScheduleProbeLimit{false};
+  if((++work_usage.probeChecks,++n)>ScheduleProbeBudget::maximum_probes)throw ScheduleProbeLimit{false};
   if((n&255)==1&&solve_expired(schedule_solve_reserve))throw ScheduleProbeLimit{true};
 }
 class DiagnosticTimings {
@@ -748,7 +749,8 @@ Point path_at(const json &c,double t,bool indexed=false) {
 std::vector<std::string> generation_fingers(){std::vector<std::string> result;for(int f:generation_order())result.push_back(owners[f]);return result;}
 int physical_finger_id(const std::string &name){return finger(name);}
 json check(const Source &s,const json &plan) {
-  repair_checkpoint();
+  repair_checkpoint();++work_usage.replayChecks;
+  if(work_progress&&work_usage.replayChecks%128==0)std::cerr<<json{{"stage","work-progress"},{"replayChecks",work_usage.replayChecks},{"probeChecks",work_usage.probeChecks}}.dump()<<'\n';
   json issues=json::array(),hits=json::array(),warnings=json::array();
   const auto indexing=judgment::definition("execution").at("search").value("replayIndexes",json::object());
   const bool index_contacts=indexing.value("contacts",false),index_paths=indexing.value("paths",false);
@@ -1066,7 +1068,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       planning_checkpoint();
       std::map<std::size_t,int> active;std::size_t next_change=0;
       for(const auto &query:queries){
-        if(joint_seconds>=chart_joint_max)break;
+        if(optional_work_exhausted())break;
         planning_checkpoint();auto oi=query.object;const auto &own=s.objects[oi];
           while(next_change<changes.size()&&changes[next_change].time<=query.time){planning_checkpoint();const auto &change=changes[next_change++];
             auto &count=active[change.object];count+=change.delta;if(count==0)active.erase(change.object);
@@ -1156,7 +1158,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       planning_checkpoint();
     }catch(const PlanningBudgetExpired &){++joint_timeouts;for(auto &v:conflict_offsets)v.clear();for(auto &v:work_cache.coupled_peers)v.clear();std::iota(window_roots.begin(),window_roots.end(),0);std::fill(window_members.begin(),window_members.end(),1);}
     for(std::size_t i=0;i<window_roots.size();++i)if(!work_cache.coupled_peers[i].empty()||window_members[window_roots[i]]>1){
-      auto &budget=window_budgets[window_roots[i]];budget.members.insert(i);budget.limit=64;budget.maximum=.50;
+      auto &budget=window_budgets[window_roots[i]];budget.members.insert(i);budget.limit=256;budget.maximum=.50;
     }
   }
   std::vector<json> source_keys;source_keys.reserve(s.objects.size());
@@ -1476,7 +1478,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       };
       for(const auto &state:beam)for(auto offset:conflict_offsets[oi])for(double start:arrivals){
         auto &budget=window_budgets[window_roots[oi]];
-        if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.seconds>=budget.maximum||joint_seconds>=chart_joint_max||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
+        if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
         offer(state,offset,start,std::nullopt);
         for(int g:work_cache.fingers)if(g<2&&state.active[g]){const auto &peer=*state.active[g];
           if(peer.press||peer.objects.size()!=1||std::abs(peer.start-o.time)>2*margin_ms())continue;
@@ -1485,7 +1487,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           auto pi=peer.objects.front();
           if(std::find(work_cache.coupled_peers[oi].begin(),work_cache.coupled_peers[oi].end(),pi)==work_cache.coupled_peers[oi].end())continue;
           for(auto shift:conflict_offsets[pi]){
-            if(budget.states>=budget.limit||budget.seconds>=budget.maximum||joint_seconds>=chart_joint_max)break;
+            if(budget.states>=budget.limit)break;
             offer(state,offset,start,std::make_pair(g,shift));
           }
         }
@@ -1743,14 +1745,14 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       // would favor states that happened to escape the shared deadline.
       auto prefix_started=std::chrono::steady_clock::now();bool complete=true;
       std::size_t calls_before=prefix_calls,steps_before=prefix_steps,reused_before=prefix_reused_steps;
-      const double remaining=std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-schedule_solve_reserve);
+      const double remaining=std::max(0.,64.-schedule_solve_reserve);
       const double slice=mode==1?std::min(remaining,std::max(.75,remaining/std::max(1,prefix_limit-int(checkpoints)))):remaining;
       try{RepairBudget budget(slice);
       replay_prefix_cohort(next,horizon,[&](State &state,double horizon){
         repair_checkpoint();
         json records=json::array();for(const auto &c:contacts(state,work_cache.mirror))records.push_back(encoded(s,c,records.size(),false));
         std::vector<const json*> actual;for(const auto &c:records)actual.push_back(&c);
-        ++prefix_calls;auto result=replay_timeline_incremental(s,actual,horizon,state.replay_checkpoint);
+        ++prefix_calls;++work_usage.replayChecks;auto result=replay_timeline_incremental(s,actual,horizon,state.replay_checkpoint);
         auto &replay=result.report;state.replay_checkpoint=std::move(result.checkpoint);
         prefix_steps+=result.steps;prefix_reused_steps+=result.reusedSteps;
         state.prefix_errors=replay.at("ambiguities").size();
@@ -1810,7 +1812,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     if(!finalists.empty()&&solve_expired(hand_safety_fallback?1.:2.))break;
     json cs=json::array();auto list=contacts(state,work_cache.mirror);for(auto &c:list)cs.push_back(encoded(s,c,cs.size()));
     json plan={{"format","execution-plan/2"},{"semantics",version},{"judgmentSemantics",judgment::version},
-      {"contacts",cs},{"search",{{"beamWidth",width},{"upstreamPlanning",{{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},{"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},{"causalInterningLimit",16384},{"jointConflictWindows",joint},{"windowBudgetScope","shared-coupled-acquisition-component"},{"jointProposals",joint_proposals},{"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"jointBudgetStops",joint_timeouts},{"maximumObservedWindowStates",max_window_states},{"maximumObservedWindowSeconds",max_window_seconds},{"windows",planning_windows_audit},{"maximumWindowStates",64},{"maximumWindowSeconds",.50},{"maximumChartJointSeconds",chart_joint_max}}},{"candidates",searched},{"proposalCost",state.cost},{"proposalSpeedExcess",state.speed_excess},{"proposalSpeedTrigger",route_peak_speed_trigger()},{"proposalFrame",{{"method","whole-aff-source-reflection-order/1"},{"mirrored",work_cache.mirror},{"sourceIdsUsed",false},{"fingerTiesAndActiveSumsUseFrame",true}}},{"physicalWorkBeforeReduction",state.physical_work},{"unresolvedObjects",state.missing.size()},
+      {"contacts",cs},{"search",{{"beamWidth",width},{"upstreamPlanning",{{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},{"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},{"causalInterningLimit",16384},{"jointConflictWindows",joint},{"windowBudgetScope","shared-coupled-acquisition-component"},{"jointProposals",joint_proposals},{"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"jointBudgetStops",joint_timeouts},{"maximumObservedWindowStates",max_window_states},{"maximumObservedWindowSeconds",max_window_seconds},{"windows",planning_windows_audit},{"maximumWindowStates",256},{"maximumWindowSeconds",.50},{"maximumChartJointSeconds",chart_joint_max}}},{"candidates",searched},{"proposalCost",state.cost},{"proposalSpeedExcess",state.speed_excess},{"proposalSpeedTrigger",route_peak_speed_trigger()},{"proposalFrame",{{"method","whole-aff-source-reflection-order/1"},{"mirrored",work_cache.mirror},{"sourceIdsUsed",false},{"fingerTiesAndActiveSumsUseFrame",true}}},{"physicalWorkBeforeReduction",state.physical_work},{"unresolvedObjects",state.missing.size()},
         {"sourceObjectsVisited",visited_objects},{"sourceObjectsExpected",order.size()},{"generationCompleted",visited_objects==order.size()},
         {"prefixReplay",{{"checkpoints",checkpoints},{"calls",prefix_calls},{"seconds",prefix_seconds},{"lastErrors",state.prefix_errors},{"actualWrongHandEvents",state.prefix_hand_events},
           {"fixedErrors",state.fixed_prefix_errors},{"steps",prefix_steps},{"reusedSteps",prefix_reused_steps},{"abortedCheckpoints",aborted_checkpoints},{"audit",prefix_audit},
@@ -1822,7 +1824,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     plan["search"]["generationBudget"]={{"probeLimitPerSource",ScheduleProbeBudget::maximum_probes},
       {"maximumSourceProbes",maximum_source_probes},{"deterministicStops",probe_limit_stops},
       {"maximumPlacementProbes",maximum_placement_probes},{"placementDeterministicStops",placement_limit_stops},
-      {"deadlineReached",generation_deadline}};
+      {"workBudgetReached",generation_deadline}};
     auto report=check(s,plan);
     // Contact labels are proposals. Simultaneous downs can exchange which
     // discrete object they consume. Bind the proposal to the independently
@@ -1899,28 +1901,17 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   const bool fresh_packet_deadline=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[](const json &proof){
     return !proof.at("downSources").empty()&&proof.at("minimumDistinctFingers").get<int>()<=contact_limit();
   });
-  // Share one repair allowance across finalists and winner polishing. Keep
-  // a fixed fifth for completion/finalization: a faster beam must not donate
-  // all its saved time to a longer speculative repair of the same seed.
-  auto clock_seconds=[](){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();};
-  const double repair_max_seconds=judgment::definition("execution").at("search").at("replayRepair").value("maximumSeconds",18.);
-  double repair_until=std::min(clock_seconds()+(mode==2?2.:.8*repair_max_seconds),settings.value("_repairDeadlineSeconds",std::numeric_limits<double>::infinity()));
-  if(mode==0&&!necessity.eligible_extra_sources.empty()){
-    const bool necessary=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[](const json &p){return p.value("basis","necessary")!="ergonomic";});
-    repair_until=std::min(repair_until,clock_seconds()+(necessary?.5:7.));
-  }
-  // Dense certified families need the remaining slice for packet completion,
-  // rather than replaying a large repair portfolio for each beam finalist.
-  if(mode==1&&necessity.certificates.size()>24)repair_until=std::min(repair_until,clock_seconds()+6.);
+  // Optional repair is bounded by replay work, independent of generation time.
+  const double repair_max_seconds=0.; // Ignored duration argument; WorkLimits owns admission.
   int repair_attempts=0;
   if(mode==2)repair_limit=1;
   if(hand_safety_fallback)repair_limit=0;
   for(std::size_t i=0;i<repair_order.size()&&int(i)<repair_limit;++i){
-    const auto &original=finalists[repair_order[i]];if(original.errors==0||solve_expired(hand_safety_fallback?1.:2.)||repair_until-clock_seconds()<=.25)break;
+    const auto &original=finalists[repair_order[i]];if(original.errors==0||solve_expired(hand_safety_fallback?1.:2.)||optional_work_exhausted())break;
     ++repair_attempts;
     auto repair_started=std::chrono::steady_clock::now();
     auto fixed=[&]{
-      double seconds=std::max(0.,std::min(mode==2?2.:i==0?repair_max_seconds:4.,repair_until-clock_seconds()));
+      double seconds=std::max(0.,std::min(mode==2?2.:i==0?repair_max_seconds:4.,1.));
       // Packet completion opens a fresh repair deadline from solve_deadline.
       // Carry this caller's allowance through that reset as well, reserving
       // the same two seconds for mandatory final replay and measurements.
@@ -1998,10 +1989,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       best_tail=c.tail;best_burden=c.burden;best_preference=preference;best_expensive=c.expensive;best=std::move(c.plan);
     }
   }
-  if(!hand_safety_fallback&&!best.is_null()&&constraint_errors(best.at("report"))>0&&!best_expensive&&!solve_expired(hand_safety_fallback?1.:2.)&&repair_until-clock_seconds()>.25){
+  if(!hand_safety_fallback&&!best.is_null()&&constraint_errors(best.at("report"))>0&&!best_expensive&&!solve_expired(hand_safety_fallback?1.:2.)&&!optional_work_exhausted()){
     auto repair_started=std::chrono::steady_clock::now();
     auto fixed=[&]{
-      double seconds=std::max(0.,std::min(mode==2?1.:4.,repair_until-clock_seconds()));
+      double seconds=std::max(0.,std::min(mode==2?1.:4.,1.));
       std::optional<SolveBudget> winner_slice;
       if(fresh_packet_deadline)winner_slice.emplace(seconds+2.);
       RepairBudget winner_budget(seconds);
@@ -2053,12 +2044,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     // This complete secondary beam owns its six-second slice. Spend its
     // remaining optional time directly on bounded transactions, retaining
     // the parent's separate final Stage-2 reserve and finalization allowance.
-    const double now=clock_seconds();
+    const double now=0.;
     RepairBudget budget(std::max(0.,std::min(settings.value("_repairDeadlineSeconds",now),
       std::chrono::duration<double>(solve_deadline.time_since_epoch()).count()-1.)-now));
     RedRepairPhase red(best.at("report"));json history=json::array(),audit=json::array();
     if(!arc_hand_violations(s,best,best.at("report")).empty()){
-      auto seed=best;seed["repairOptions"]={{"maximumSeconds",std::max(0.,std::chrono::duration<double>(repair_deadline-std::chrono::steady_clock::now()).count())}};
+      auto seed=best;seed["repairOptions"]={{"maximumSeconds",std::max(0.,64.)}};
       auto corrected=repair_arc_hand_controls(s,seed);corrected.erase("repairOptions");
       if(corrected.at("contacts")!=best.at("contacts"))best=std::move(corrected);
     }
@@ -2085,7 +2076,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     });
     if(residual){
       auto started=std::chrono::steady_clock::now();
-      double seconds=std::min(6.,std::chrono::duration<double>(solve_deadline-started).count()-5.);
+      double seconds=std::min(6.,64.-5.);
       auto fallback_settings=settings;
       fallback_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(started.time_since_epoch()).count()+std::max(0.,seconds-1.);
       fallback_candidate=[&]{SolveBudget fallback_budget(seconds);return search_with_proposals(s,fallback_settings,0,necessity,nullptr,repair_seconds,true);}();
@@ -2122,14 +2113,14 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
 json search(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft=nullptr,double *repair_seconds=nullptr) {
   return search_with_proposals(s,settings,mode,necessity,native_draft,repair_seconds,false);
 }
-json solve(const Source &s,const json &settings) {
+static json solve_impl(const Source &s,const json &settings) {
   WholePlanningBudget planning_budget;
-  SolveBudget whole_budget(std::clamp(settings.value("maximumSeconds",28.),.1,28.));
+  SolveBudget whole_budget(64.);
   DiagnosticTimings timings(settings,"solve");
   auto necessity=finger_necessity(s);timings.mark("source-necessity");
   // Certified and diagnostic searches share the remaining wall-clock repair
   // allowance; their beam construction still produces complete diagnostics.
-  auto bounded_settings=settings;bounded_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()+std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-5.);
+  auto bounded_settings=settings;bounded_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()+std::max(0.,64.-5.);
   json native_draft;double internal_repair_seconds=0;
   auto complete_certified=[&](json plan,double slice_seconds=6.){
     struct FreshCompletion {
@@ -2198,7 +2189,7 @@ json solve(const Source &s,const json &settings) {
           other.at("startMs").get<double>()<c.at("endMs").get<double>()&&other.at("endMs").get<double>()>c.at("startMs").get<double>())busy=true;
       if(busy)continue;
       auto added=c;auto id=c.at("id").get<std::string>();while(ids.count(id))id+="/retained";
-      if(std::chrono::steady_clock::now()>=transfer_deadline||transfer_probes++>=8)break;
+      if(repair_work_exhausted()||transfer_probes++>=8)break;
       auto next=candidate;added["id"]=id;next["contacts"].push_back(std::move(added));
       next["report"]=check(s,next);
       if(!nominal_repair_progress(candidate.at("report"),next.at("report"))||
@@ -2244,7 +2235,7 @@ json solve(const Source &s,const json &settings) {
       // selected physical plan the reserved bounded Stage-2 pass, rather than
       // invoking that pass only after its parent's deadline has expired.
       auto started=std::chrono::steady_clock::now();
-      RepairBudget final_budget(std::max(0.,std::chrono::duration<double>(solve_deadline-started).count()-2.));
+      RepairBudget final_budget(std::max(0.,64.-2.));
       RedRepairPhase red(plan.at("report"));json history=json::array(),audit=json::array();
       if(necessity.certificates.empty()){
         // A chart can have dozens of independent missing downs. The generic
@@ -2277,7 +2268,7 @@ json solve(const Source &s,const json &settings) {
        !arc_hand_violations(s,plan,plan.at("report")).empty()){
       // Compare complete mode winners before spending the remaining hand-DRC
       // slice; an early narrow-beam repair must not decide the final E007 count.
-      RepairBudget hand_budget(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-2.));
+      RepairBudget hand_budget(std::max(0.,64.-2.));
       auto candidate=repair_arc_hand_controls(s,plan);
       auto policy=finger_policy(s,candidate,necessity);
       if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>())plan=std::move(candidate);
@@ -2337,7 +2328,7 @@ json solve(const Source &s,const json &settings) {
   const bool reserve_for_mode1=(has_necessary_extra||necessity.certificates.size()>2)&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
   auto base=[&]{
     std::optional<SolveBudget> slice;
-    const double remaining=std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count();
+    const double remaining=64.;
     if(reserve_for_mode1&&remaining>18.)
       slice.emplace(std::max(6.,remaining-std::min(11.,0.40*remaining)));
     return search(s,mode0_settings,0,necessity,native_draft.is_null()?&native_draft:nullptr,&internal_repair_seconds);
@@ -2345,7 +2336,7 @@ json solve(const Source &s,const json &settings) {
   if(settings.value("nativeDraftOnly",false))return base;
   if(observe_mode0&&!native_draft.is_null())native_draft["nativePostDraftSeconds"]=std::max(0.,std::chrono::duration<double>(std::chrono::steady_clock::now()-mode0_started).count()-native_draft.at("seconds").get<double>());
   if(!has_necessary_extra&&!solve_expired(2)){
-    const double remaining=std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count();
+    const double remaining=64.;
     if(reserve_for_mode1&&remaining>14.&&base.at("report").at("status")!="valid"){
       const double seconds=std::max(0.,remaining-std::min(11.,0.40*remaining));
       SolveBudget slice(seconds);RepairBudget repair_slice(seconds);
@@ -2376,7 +2367,7 @@ json solve(const Source &s,const json &settings) {
     auto mode1_settings=bounded_settings;
     double reserve=has_necessary_extra?6.:5.;
     mode1_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(solve_deadline.time_since_epoch()).count()-reserve;
-    auto searched=[&]{SolveBudget slice(std::max(0.,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count()-reserve));return search(s,mode1_settings,1,necessity,nullptr,&internal_repair_seconds);}();
+    auto searched=[&]{SolveBudget slice(std::max(0.,64.-reserve));return search(s,mode1_settings,1,necessity,nullptr,&internal_repair_seconds);}();
     // Transfer only real non-overlapping downs, then replay the entire winner.
     // A completion on the discarded two-index seed is never a certificate for
     // a different multi-finger contact set.
@@ -2512,4 +2503,27 @@ json refinement_gate_measurements(const Source &s,const json &plan){
   out["ergonomics"]={{"baseIndexSideExposureCoordinateSquaredSeconds",base_index_side_exposure(plan)}};
   return out;
 }
+json solve(const Source &s,const json &settings) {
+  auto config=judgment::definition("execution").at("search").at("workBudget");
+  if(settings.contains("workBudget"))config.update(settings.at("workBudget"));
+  WorkLimits limits;
+  const auto scale=settings.value("workScale",1u);
+  if(scale<1||scale>16)throw std::invalid_argument("workScale must be in [1,16]");
+  limits.replayChecks=config.at("maximumReplayChecks").get<std::size_t>()*scale;
+  limits.stageReplayChecks=config.at("maximumStageReplayChecks").get<std::size_t>()*scale;
+  limits.probeChecks=config.at("maximumProbeChecks").get<std::size_t>()*scale;
+  limits.checkpoints=config.at("maximumCheckpoints").get<std::size_t>()*scale;
+  if(!limits.replayChecks||!limits.stageReplayChecks||!limits.probeChecks||!limits.checkpoints)throw std::invalid_argument("Work quotas must be positive");
+  WorkOperation operation(limits);
+  struct Progress{bool previous=work_progress;~Progress(){work_progress=previous;}} progress;
+  work_progress=settings.value("diagnosticTimings",false);
+  auto result=solve_impl(s,settings);
+  result["workBudget"]={{"mode","operation-count"},{"workScale",scale},{"wallClockStops",false},
+    {"replayChecks",work_usage.replayChecks},{"maximumReplayChecks",limits.replayChecks},
+    {"probeChecks",work_usage.probeChecks},{"maximumProbeChecks",limits.probeChecks},
+    {"checkpoints",work_usage.checkpoints},{"maximumCheckpoints",limits.checkpoints},
+    {"optionalWorkExhausted",optional_work_exhausted()}};
+  return result;
+}
+
 }

@@ -259,7 +259,7 @@ static void trajectory_refinement_regressions(){
   auto forged=input;for(auto &k:forged["contacts"][0]["path"])k["point"]={5.,5.};forged["report"]=schedule::check(*chart.judgments,input);
   auto rejected=schedule::refine_trajectory(*chart.judgments,forged);
   require(rejected["contacts"]==forged["contacts"]&&rejected["report"]["status"]!="valid","Supplied reports never override a fresh red replay");
-  auto interrupted=schedule::refine_trajectory(*chart.judgments,input,{{"maximumSeconds",0.}});
+  auto interrupted=schedule::refine_trajectory(*chart.judgments,input,{{"maximumReplayChecks",0}});
   require(interrupted["contacts"]==input["contacts"]&&!interrupted["trajectoryRefinement"]["completed"].template get<bool>(),"An interrupted local transaction returns the unmodified checkpoint");
   auto uniform=plan(contact("local-uniform","L.index",{{0,{0.,0.}},{100,{.1,0.}}}));
   auto changed=uniform;changed["contacts"][0]["path"][1]["point"][0]=.2;

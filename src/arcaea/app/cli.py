@@ -100,18 +100,19 @@ def parser():
             if stage=='execution' and action=='boundary-state':
                 q.add_argument('--time-ms',type=float,required=True,help='Observe an existing full-clock event in normalized ExecutionPlan milliseconds.')
             q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
-            q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=180)
+            q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=0)
             q.add_argument('--beam-width', type=int, default=12)
             if stage=='execution' and action=='hand-standard':
                 q.add_argument('--standard-profile',type=Path,default=ROOT/'config/hand-standard.json',
                                help='Explicit elicited hand standard; native legality checks remain mandatory.')
             if stage=='execution' and action=='solve':
+                q.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
     source = q.add_mutually_exclusive_group()
     source.add_argument('--file', type=Path, action='append'); source.add_argument('--corpus', type=Path); source.add_argument('--manifest', type=Path)
     q.add_argument('--output', type=Path); q.add_argument('--resume', type=Path); q.add_argument('--data', type=Path)
-    q.add_argument('--limit', type=int, default=0); q.add_argument('--beam-width', type=int); q.add_argument('--timeout', type=int, default=180)
+    q.add_argument('--limit', type=int, default=0); q.add_argument('--beam-width', type=int); q.add_argument('--timeout', type=int, default=0)
     q.add_argument('--stages', nargs='+', choices=('judgment','execution','demands'))
     q.add_argument('--fresh', action='store_true')
     q.add_argument('--workers', type=int, choices=(1,2,3), default=1, help='Bounded native chart workers (default: 1).')
@@ -144,7 +145,7 @@ def main():
     if args.config: os.environ["ANALYZER_CONFIG"]=str(args.config.resolve())
     try:
         if getattr(args,'beam_width',None) is not None and args.beam_width not in range(1,65): p.error('--beam-width must be between 1 and 64.')
-        if getattr(args,'timeout',1) <= 0 or getattr(args,'limit',0) < 0: p.error('Timeout must be positive; limit must be nonnegative.')
+        if getattr(args,'timeout',1) < 0 or getattr(args,'limit',0) < 0: p.error('Timeout and limit must be nonnegative; zero timeout waits for completion.')
         if args.command=='rules': return rules(args)
         if args.command=='a-study':
             from arcaea.model.independent import main as independent_main
@@ -188,7 +189,7 @@ def main():
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
                 value = native(args.action if args.action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
                                plan=prepared_plan,
-                               settings=dict(beamWidth=args.beam_width,diagnosticTimings=args.diagnostic_timings) if args.action=='solve' else None, timeout=args.timeout)
+                               settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings) if args.action=='solve' else None, timeout=args.timeout)
             else:
                 plan = load(args.plan) if args.plan else native('solve', args.file, settings=dict(beamWidth=args.beam_width), timeout=args.timeout)
                 if plan['report']['status']!='valid': return result_output(plan,args)

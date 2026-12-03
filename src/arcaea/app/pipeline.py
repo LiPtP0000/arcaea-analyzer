@@ -30,7 +30,7 @@ def rule_definitions():
     return {p.name: json.loads(p.read_bytes()) for p in sorted(folder.glob('*.json'))}
 
 
-def native(command, path, plan=None, settings=None, timeout=180, work=None):
+def native(command, path, plan=None, settings=None, timeout=0, work=None):
     """One owned process group with bounded files; no annotation/model dependency."""
     guard_resources()
     config = configuration()
@@ -53,7 +53,7 @@ def native(command, path, plan=None, settings=None, timeout=180, work=None):
             atomic_json(work/'process.json', dict(pid=process.pid, pgid=process.pid, command=args,
                         startedAt=datetime.now(timezone.utc).isoformat()))
             try:
-                code = process.wait(timeout=timeout)
+                code = process.wait(timeout=None if timeout == 0 else timeout)
             except BaseException as error:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)

@@ -37,24 +37,23 @@ class ScheduleRulesTest(unittest.TestCase):
         plan=engine('solve',text,settings=dict(maximumSeconds=8,beamWidth=4,prefixCheckpoints=0),timeout=10)
         self.assertLess(time.monotonic()-started,6)
         self.assertTrue(plan['search']['generationCompleted'])
-        self.assertFalse(plan['search']['generationBudget']['deadlineReached'])
+        self.assertFalse(plan['search']['generationBudget']['workBudgetReached'])
         self.assertEqual(plan['search']['generationBudget']['deterministicStops'],0)
         self.assertValid(plan)
         self.assertLessEqual(plan['report']['physicalContactPeak'],2)
         self.assertTrue(plan['fingerPolicy']['accepted'])
         self.assertValid(engine('check',text,plan=plan,timeout=8))
 
-    def test_expired_dense_generation_returns_replayable_checkpoint(self):
+    def test_work_exhausted_dense_generation_returns_replayable_checkpoint(self):
         bpm=180
         duration=60000/bpm/8
         text=chart(''.join(
             f'arc({round(i*duration)},{round((i+1)*duration)},.2,.2,s,.5,.5,0,none,false);'
             for i in range(320)),bpm=bpm)
         started=time.monotonic()
-        plan=engine('solve',text,settings=dict(maximumSeconds=.1),timeout=3)
-        self.assertLess(time.monotonic()-started,2)
+        plan=engine('solve',text,settings=dict(maximumSeconds=.1,workBudget=dict(maximumProbeChecks=1)),timeout=10)
         self.assertFalse(plan['search']['generationCompleted'])
-        self.assertTrue(plan['search']['generationBudget']['deadlineReached'])
+        self.assertTrue(plan['search']['generationBudget']['workBudgetReached'])
         self.assertFalse(plan['fingerPolicy']['accepted'])
         checked=engine('check',text,plan=plan,timeout=3)
         self.assertEqual(plan['report'],checked['report'])
@@ -375,12 +374,12 @@ class ScheduleRulesTest(unittest.TestCase):
             self.assertEqual(run.call_args.args[0]['id'],'a')
             s=json.loads((root/'run'/'summary.json').read_text())
             self.assertEqual((s['visited'],s['pending'],s['softwareAccepted']),(1,1,0))
-    def test_refinement_watchdog_rechecks_untrusted_input_within_budget(self):
+    def test_refinement_work_budget_rechecks_untrusted_input(self):
         text=chart('(0,1);')
         for point,expected in (([-.25,0],'valid'),([5,5],'unresolved')):
             c=contact(0,'L.index',0,8,point,'object-0');c['sources']=['object-0']
             seed=dict(format='execution-plan/2',contacts=[c],report=dict(status='valid',coverage=999),
-                      refinementOptions=dict(maximumSeconds=0),measurements=dict(cost=dict(total=-1e9)))
+                      refinementOptions=dict(maximumReplayChecks=0),measurements=dict(cost=dict(total=-1e9)))
             checked=engine('refine',text,plan=seed)
             self.assertEqual(checked['report']['status'],expected)
             self.assertFalse(checked['trajectoryRefinement']['completed'])

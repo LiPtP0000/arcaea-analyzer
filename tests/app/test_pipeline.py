@@ -61,3 +61,12 @@ class PipelineTest(unittest.TestCase):
                 stat=(entry/'stat').read_text().split(') ',1)[1].split()
                 self.assertFalse(int(stat[2])==process['pgid'] and stat[0]!='Z')
             except (FileNotFoundError,ProcessLookupError):pass
+
+    def test_zero_timeout_waits_for_completion(self):
+        script=self.folder/'finite-worker'
+        script.write_text("#!/bin/sh\nsleep 0.05\nprintf '{\"ok\":true}\\n'\n")
+        script.chmod(0o755)
+        config=configuration();config['engine']=str(script)
+        with patch('arcaea.app.pipeline.configuration',return_value=config):
+            result=native('judgment',self.aff,timeout=0,work=self.folder/'finite')
+        self.assertEqual(result,dict(ok=True))

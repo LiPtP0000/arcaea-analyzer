@@ -2447,7 +2447,7 @@ std::optional<json> exclusive_acquisition(const judgment::Source &s,const json &
   double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
   const auto call_started=std::chrono::steady_clock::now();
   int call_proposals=0;
-  auto expired=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-call_started).count()>1.5;};
+  auto expired=[&]{return repair_work_exhausted();};
   constexpr double rx=1.9/8.5,ry=2.5/8.5;
   for(double half_width:{4*phase,2*phase,phase})for(int detour:{0,1,2,3,4,5})for(const auto &raw:old.at("timelineAudit").at("ambiguities")){
    if(expired()||call_proposals>=6)return {};
@@ -2568,7 +2568,7 @@ void reserved_multifinger_stage_two(const judgment::Source &s,json &plan,const N
      plan.value("stageBudgetAudit",json::object()).value("stageTwoElapsedSeconds",0.)>0.)return;
   const auto started=std::chrono::steady_clock::now();
   const auto parent=std::min(repair_deadline,solve_deadline-std::chrono::seconds(2));
-  const double available=std::chrono::duration<double>(parent-started).count();
+  const double available=double(work_limits.stageReplayChecks);
   if(available<=0.)return;
   // Completion owns this slice too: dispatch Stage 2 before scope checks or
   // candidate snapshots, leaving at least two thirds for certified packets.
@@ -2583,7 +2583,7 @@ void reserved_multifinger_stage_two(const judgment::Source &s,json &plan,const N
 json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_expensive_reentry){
   RepairBudget total_budget(judgment::definition("execution").at("search").at("replayRepair").value("maximumSeconds",18.));
   const auto outer_deadline=repair_deadline;
-  const double entry_seconds=std::max(0.,std::chrono::duration<double>(outer_deadline-std::chrono::steady_clock::now()).count());
+  const double entry_seconds=std::max(0.,64.);
   const double stage_two_reserve=std::min(3.,entry_seconds*.30);
   const double packet_reserve=std::min(2.,entry_seconds*.20);
   auto seconds_duration=[](double seconds){return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));};
@@ -2696,7 +2696,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     }}catch(const RepairDeadlineReached &){}
   }
   const auto legacy_started=std::chrono::steady_clock::now();
-  const double effective=std::max(0.,std::chrono::duration<double>(stage_one_deadline-legacy_started).count());
+  const double effective=double(work_limits.stageReplayChecks);
   // A clean joint result bypasses every legacy family and Stage-2 transaction.
   if(!multi_finger_bypass&&!is_clean_plan(best)){
   struct LegacyScope {std::function<void()> finish;~LegacyScope(){finish();}};
@@ -2763,7 +2763,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     LegacyScope round_telemetry{[&]{record_legacy("legacy_round_inline",false,
       std::max(0.,std::chrono::duration<double>(std::chrono::steady_clock::now()-round_started).count()-nested_seconds));}};
     repair_checkpoint();
-    if(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>settings.value("maximumSeconds",30.))break;
+    if(repair_work_exhausted())break;
     // Budgets bound each progressing round, so independent later events remain reachable.
     exclusive_proposals=0;ordered_proposals=0;
     idle_proposals=0;following_proposals=0;idle_applied=0;following_applied=0;
@@ -2825,7 +2825,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
       double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
       const auto call_started=std::chrono::steady_clock::now();
   int call_proposals=0;
-  auto expired=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-call_started).count()>1.5;};
+  auto expired=[&]{return repair_work_exhausted();};
   constexpr double rx=1.9/8.5,ry=2.5/8.5;
       std::array<const judgment::Object*,2> targets{};std::array<std::size_t,2> indices{};std::array<Point,2> points{};bool ready=true;std::string reason="controller-not-available";
       for(int side=0;side<2&&ready;++side){
@@ -3168,7 +3168,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
   }
   const auto saved_packet_deadline=packet_progress_deadline;
   packet_progress_deadline=outer_deadline;
-  if(allow_expensive_reentry&&std::chrono::duration<double>(outer_deadline-std::chrono::steady_clock::now()).count()>.5&&
+  if(allow_expensive_reentry&&!repair_work_exhausted()&&
      std::any_of(best.at("report").at("issues").begin(),best.at("report").at("issues").end(),[](const json &e){return e.at("rule")=="E001";})){
     try {auto telemetry=trace_legacy("complete_necessary_packets",false,false);auto completed=complete_necessary_packets(s,best,repair_necessity);
       if(completed.at("report").at("judgmentHits").size()>best.at("report").at("judgmentHits").size()&&(!red_repair_phase||continuous_red_repair_admitted(s,best,completed))){
@@ -3188,7 +3188,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     try{auto telemetry=trace_legacy("AdaptiveExclusiveWindowTransaction",false,false);if(auto fixed=AdaptiveExclusiveWindowTransaction(s,best,continuity_audit))if(!red_repair_phase||continuous_red_repair_admitted(s,best,*fixed)){best=std::move(*fixed);history.push_back({{"method","AdaptiveExclusiveWindowTransaction"}});}}catch(const RepairDeadlineReached &){}
   }
   repair_deadline=outer_deadline;
-  if(allow_expensive_reentry&&std::chrono::duration<double>(outer_deadline-std::chrono::steady_clock::now()).count()>.1){
+  if(allow_expensive_reentry&&!repair_work_exhausted()){
     try {auto telemetry=trace_legacy("complete_necessary_packets_followup",false,false);auto completed=complete_necessary_packets(s,best,repair_necessity);
       if(completed.at("report").at("judgmentHits").size()>best.at("report").at("judgmentHits").size()&&(!red_repair_phase||continuous_red_repair_admitted(s,best,completed))){
         history.push_back({{"method","necessary-packet-follow-up"}});best=std::move(completed);
@@ -3196,7 +3196,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     }catch(const RepairDeadlineReached &){}
   }
   } // legacy fallback
-  timed_out=std::chrono::steady_clock::now()>=outer_deadline;
+  timed_out=repair_work_exhausted();
   }
   best["localWindowReplanAudit"]=lns_audit;
   // Budget only proposal construction. Final replay/reporting remains total.
@@ -3339,7 +3339,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     bool done=false;
     for(auto ti:o.ticks)for(auto window:s.windows(s.ticks[ti])){
       for(double t:{o.time,window[0]+1,window[1]-1}){
-        if(done||std::chrono::steady_clock::now()>=repair_deadline)break;
+        if(done||repair_work_exhausted())break;
         if(t<window[0]||t>window[1])continue;
         for(std::string f:{base_reflected?"R.index":"L.index",base_reflected?"L.index":"R.index"}){
           const double end=t+8;
@@ -3410,7 +3410,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   // instead of exhausting a short slice while screening the entire chart.
   const auto screening_deadline=screening_started+(repair_deadline-screening_started)/2;
   for(const auto &proof:packets){
-    if(std::chrono::steady_clock::now()>=screening_deadline){exhausted=true;break;}
+    if(repair_work_exhausted()){exhausted=true;break;}
     if(proof.at("minimumDistinctFingers").get<int>()>maximum)continue;
     std::vector<std::string> missing;
     for(const auto &id:proof.at("downSources"))if(!initial_sources.count(id)&&!scheduled_sources.count(id))missing.push_back(id);
@@ -3452,7 +3452,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       if(++explored>2048)return;
       std::array<int,3> partial_priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++partial_priority[0];else if(f=="middle")++partial_priority[1];else if(f=="thumb")++partial_priority[2];}
       if(partial_priority>best_priority)return;
-      if(explored%128==0&&std::chrono::steady_clock::now()>=screening_deadline)return;
+      if(explored%128==0&&repair_work_exhausted())return;
       if(i==missing.size()){
         json contacts=additions;std::set<const json*> included;
         for(const auto &row:overlaps)for(const auto *c:row)if(included.insert(c).second)contacts.push_back(*c);
@@ -3603,7 +3603,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     if(!fallback_missing.insert(missing_key).second)continue;
     auto stalled_key=json(missing_key).dump();auto hit_count=hit_ids(best.at("report")).size();
     if(stalled.contains(stalled_key)&&stalled.at(stalled_key)==hit_count)continue;
-    if(std::chrono::steady_clock::now()>=repair_deadline){exhausted=true;break;}
+    if(repair_work_exhausted()){exhausted=true;break;}
     json entry={{"certificate",proof.at("id")},{"missingSources",missing},{"proposals",0},{"status","unresolved"}};
     if(missing.size()>proof.at("downSources").size()){
       entry["reason"]="Missing inputs exceed the source-proved extra quota";audit.push_back(std::move(entry));continue;

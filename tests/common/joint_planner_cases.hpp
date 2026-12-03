@@ -295,10 +295,11 @@ static void joint_planner_regressions(){
       const auto previous=schedule::repair_deadline;
       {
         schedule::RepairBudget parent(0.);
+        schedule::repair_work_end=schedule::work_usage.replayChecks;
         const auto expired=schedule::repair_deadline;
         exhausted=schedule::repair_dye_tracks(s,*seed,expensive);
         require(schedule::repair_deadline==expired,"Repair restores the expired caller deadline after boundary/final replay");
-        require(exhausted.at("repairBudgetExhausted").get<bool>(),"Expired parent budget is reported");
+        require(exhausted.at("repairBudgetExhausted").get<bool>(),"Exhausted parent work budget is reported");
         require(exhausted.contains("replayRepairAudit")&&exhausted.contains("measurements"),"Expired repair retains final diagnostics and measurements");
       }
       require(schedule::repair_deadline==previous,"Parent budget restores the enclosing deadline");

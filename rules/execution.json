@@ -472,6 +472,13 @@
       "maximumWindowStates": 64,
       "maximumWindowSeconds": 0.02,
       "maximumChartJointSeconds": 0.25
+    },
+    "workBudget": {
+      "maximumReplayChecks": 8192,
+      "maximumStageReplayChecks": 1024,
+      "maximumProbeChecks": 268435456,
+      "maximumCheckpoints": 67108864,
+      "stopping": "Finite state/proposal limits and shared operation counts; elapsed seconds are telemetry only. workScale multiplies quotas in [1,16]."
     }
   },
   "cost": {
@@ -655,9 +662,15 @@
       20,
       100
     ],
-    "reversalWindowMs": [20, 40],
-    "reversalSpeedRatio": 0.90,
-    "touchAreaStability": {"radiusFraction": 0.10, "minimumStability": 0.995},
+    "reversalWindowMs": [
+      20,
+      40
+    ],
+    "reversalSpeedRatio": 0.9,
+    "touchAreaStability": {
+      "radiusFraction": 0.1,
+      "minimumStability": 0.995
+    },
     "peakSpeedBasis": "distanceRadius / registered phase seconds",
     "redLine": "Coverage, actual judgments/dye/E007 and physical temporal consistency remain independent hard replay constraints",
     "yellowLine": "Exact piecewise-linear peak speed and fixed real-time window displacement/excess travel; canonical velocity runs remove redundant segmentation; no adjacent-node count in acceptance",
