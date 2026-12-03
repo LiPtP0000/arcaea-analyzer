@@ -1,0 +1,14 @@
+{
+  "name": "synthetic-mechanics-only",
+  "provenance": "Analytic synthetic fixture; offsets, radii, orientations and weights are not measured human parameters. Use only to exercise the model and interface.",
+  "coordinateUnit": "analyzer coordinate",
+  "tolerance": 1e-10,
+  "fingers": {
+    "index": {"restOffset": [0, 0], "reachRadius": 0.25},
+    "thumb": {"restOffset": [-0.25, 0], "reachRadius": 0.25},
+    "middle": {"restOffset": [0.125, 0], "reachRadius": 0.125},
+    "ring": {"restOffset": [0.25, 0], "reachRadius": 0.125}
+  },
+  "anglesRadians": [-0.5, 0, 0.5],
+  "weights": {"handTranslation": 1, "fingerArticulation": 1, "handRotation": 1}
+}

@@ -1,0 +1,37 @@
+{
+  "format": "execution-hand-standard/1",
+  "name": "elicited-tablet-standard",
+  "evidence": "research/hand-pose/calibration.json",
+  "device": {"diagonalInches": 11, "orientation": "landscape", "posture": "flat"},
+  "fingerPriority": ["index", "thumb", "middle", "ring"],
+  "prioritySemantics": "Strict among independently checked stable candidates; do not trade a lower-priority finger for reduced work alone.",
+  "coordinates": {
+    "floorLaneSpacing": 0.5,
+    "floorY": 0,
+    "skyAffHeight": 1,
+    "basis": "Native game-plane coordinates: floor x = 0.5*lane - 0.75; sky height uses the selected judgment geometry conversion. This is a display-distance proxy, not measured palm anatomy.",
+    "tolerance": 1e-7
+  },
+  "pairs": {
+    "index-thumb": {"horizontalLaneIntervals": 2, "verticalFloorSkyDistances": 2, "horizontalOrder": "either", "fullDiagonal": "high-cost", "evidenceQuestions": [1, 3, 8, 10]},
+    "index-middle": {"horizontalLaneIntervals": 1, "verticalFloorSkyDistances": 1, "horizontalOrder": "middle-outside-index", "fullDiagonal": "routine", "continuousOrderReversal": "excluded", "evidenceQuestions": [2, 6, 7, 9, 11]}
+  },
+  "techniques": {
+    "twoArcControllersPlusMiddleGround": "excluded",
+    "lowerThumbArcPlusIndexMiddleGroundChord": "excluded",
+    "lowerThumbArcPlusUpperIndexMiddleSkyChord": "routine",
+    "thumbVerticalRole": "prefer-lower-not-a-universal-hard-gate",
+    "threeGroundChordWithIndexMiddleRing": "outside-confirmed-scope",
+    "evidenceQuestions": [12, 13, 23, 24]
+  },
+  "anchoredGroundAlternation": {
+    "controller": "thumb", "movingFinger": "index", "groundLaneIntervals": 1,
+    "durationSeconds": 2, "routinePressesPerSecond": 2, "unstablePressesPerSecond": 4,
+    "scope": "Only actual one-lane alternating ground presses while the same-hand thumb controls a stationary Arc; not a global finger-rate limit.",
+    "evidenceQuestions": [17, 18]
+  },
+  "uncalibrated": ["ring reach", "independent thumb-middle reach", "numeric twist penalty", "pixel projection and aspect ratio"],
+  "uncalibratedPairPolicy": "Retain an already native-geometry-compliant candidate as an explicitly uncalibrated fallback; never invent a numeric reach. Strict finger priority still applies.",
+  "limits": {"maximumPairChecks": 200000, "maximumPointChecks": 500000, "maximumCandidates": 8},
+  "activation": "Explicit hand-standard command and prototype only; does not replace native game checks or official difficulty formulas."
+}

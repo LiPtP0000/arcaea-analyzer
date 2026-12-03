@@ -1,0 +1,308 @@
+{
+  "status": "implemented-elicited-constraints-and-ordinal-preferences",
+  "target": "User-defined common standard for skilled players, not personal calibration",
+  "evidenceType": "User multiple-choice judgments; not measured human performance",
+  "reference": {
+    "devicePosture": "Tablet in landscape, laid flat",
+    "physicalDeviceSize": "11 inch diagonal, landscape tablet laid flat",
+    "distanceUnit": "Distance between the centers of adjacent floor lanes",
+    "staticTask": "Short simultaneous hold near the floor judgment line, routine stable reach rather than maximum extension",
+    "displayAspectRatio": null
+  },
+  "responses": [
+    {
+      "question": 1,
+      "choice": "B",
+      "subject": "Same-hand index and thumb routine horizontal span",
+      "spanInFloorLaneIntervals": 2
+    },
+    {
+      "question": 2,
+      "choice": "A",
+      "subject": "Same-hand index and middle routine horizontal span",
+      "spanInFloorLaneIntervals": 1
+    },
+    {
+      "question": 3,
+      "choice": "B",
+      "subject": "Same-hand index/thumb horizontal ordering",
+      "bothOrdersRoutine": true,
+      "rightHandMirrorsLeft": true
+    },
+    {
+      "question": 4,
+      "choice": "A/B, conditional on motion magnitude",
+      "subject": "Continuous same-hand index/thumb Arc control while horizontal order changes",
+      "reference": {
+        "chartId": "pragmatism:beyond",
+        "section": "Middle one-hand dual-Arc passage, as described by user",
+        "exactTimeConfirmed": false
+      },
+      "interpretation": "Reference-sized motion is routine and allowed; greater motion is harder. This does not establish a hard impossibility limit or a numeric rotation/velocity threshold.",
+      "largerMotionDefinition": "Greater crossing/twisting excursion, not greater fingertip separation, per question 5"
+    },
+    {
+      "question": 5,
+      "choice": "B",
+      "subject": "Meaning of larger motion beyond the PRAGMATISM BYD reference at comparable speed",
+      "difficultyAxis": "crossing and twisting excursion",
+      "notEstablished": "No numeric angle, rate or added weight has been measured"
+    },
+    {
+      "question": 6,
+      "choice": "C",
+      "subject": "Same-hand index/middle continuous Arc control with horizontal ordering reversal and no finger lift",
+      "includeAsCommonTechnique": false,
+      "constraintLayer": "User-defined common hand-model candidate policy, not a game-law or anatomical impossibility claim",
+      "scope": "Order reversal while both fingers continuously control their Arcs; does not exclude reordering with a lift or handoff"
+    },
+    {
+      "question": 7,
+      "choice": "A",
+      "subject": "Routine static horizontal order of same-hand index/middle",
+      "leftHandOrder": [
+        "middle",
+        "index"
+      ],
+      "rightHandMirrorsLeft": true,
+      "scope": "Static short simultaneous contact; does not authorize continuous order reversal"
+    },
+    {
+      "question": 8,
+      "choice": "C with an upper bound of 2",
+      "subject": "Routine vertical span of same-hand index/thumb",
+      "distanceUnit": "Rendered distance from the floor judgment line to the sky judgment line",
+      "maximumSpan": 2,
+      "physicalDisplayMappingConfirmed": false
+    },
+    {
+      "question": 9,
+      "choice": "B",
+      "subject": "Routine vertical span of same-hand index/middle",
+      "distanceUnit": "Rendered distance from the floor judgment line to the sky judgment line",
+      "maximumSpan": 1,
+      "physicalDisplayMappingConfirmed": false
+    },
+    {
+      "question": 10,
+      "choice": "B",
+      "subject": "Index/thumb simultaneous horizontal and vertical axis limits",
+      "horizontalFloorLaneIntervals": 2,
+      "verticalFloorToSkyDistances": 2,
+      "classification": "allowed-high-cost-alternative",
+      "scope": "Short static posture; independent-axis routine bounds do not make the diagonal corner routine"
+    },
+    {
+      "question": 11,
+      "choice": "A",
+      "subject": "Index/middle simultaneous horizontal and vertical axis limits",
+      "horizontalFloorLaneIntervals": 1,
+      "verticalFloorToSkyDistances": 1,
+      "classification": "routine"
+    },
+    {
+      "question": 12,
+      "choice": "C",
+      "subject": "Index and thumb each sustain a separate slowly moving Arc while the same-hand middle finger performs one ground tap",
+      "includeAsCommonTechnique": false,
+      "constraintLayer": "User-defined common hand-model candidate policy",
+      "scope": "This exact simultaneous dual-Arc-plus-middle-tap pattern; does not yet establish a global two-contact-per-hand limit"
+    },
+    {
+      "question": 13,
+      "choice": "C",
+      "subject": "Same-hand index/middle/ring simultaneous strike of three adjacent ground keys",
+      "includeInCurrentCorpusScope": false,
+      "userReason": "User states that this chart pattern does not occur",
+      "interpretation": "Scope exclusion only, not an anatomical impossibility claim or a universal per-hand contact limit"
+    },
+    {
+      "question": 14,
+      "choice": "Use thumb + index instead",
+      "subject": "Middle sustains a slowly moving Arc while index taps ground at 2 Hz within routine span",
+      "preferredAlternative": {
+        "fingers": [
+          "thumb",
+          "index"
+        ],
+        "controllerAssignment": "Not explicitly specified by user at question 14; do not infer thumb-Arc/index-ground as a general preference"
+      },
+      "generationPreference": [
+        "index",
+        "thumb",
+        "middle"
+      ],
+      "strictOrSoftPreference": "Strict when higher-priority fingers can form a stable solution, per question 15",
+      "ringPreference": "Last resort after middle, per question 16",
+      "interpretation": "Default finger allocation preference; this answer alone does not establish that middle/index control is physically impossible"
+    },
+    {
+      "question": 15,
+      "choice": "A",
+      "subject": "Finger preference when both alternatives are legal and stable",
+      "preferenceType": "strict-ordinal",
+      "order": [
+        "index",
+        "thumb",
+        "middle"
+      ],
+      "meaning": "Do not substitute a lower-priority finger merely for reduced travel if higher-priority fingers can perform the task stably"
+    },
+    {
+      "question": 16,
+      "choice": "A",
+      "subject": "Ring-finger eligibility and priority",
+      "order": [
+        "index",
+        "thumb",
+        "middle",
+        "ring"
+      ],
+      "ringIsLastResort": true,
+      "condition": "Consider ring only if the higher-priority fingers cannot form a stable solution"
+    },
+    {
+      "question": 17,
+      "choice": "A",
+      "subject": "Index alternates between adjacent ground lanes for two seconds while the same-hand thumb holds a stationary Arc",
+      "routineMaximumPressesPerSecond": 2,
+      "durationSeconds": 2,
+      "indexMovementFloorLaneIntervals": 1,
+      "thumbMotion": "stationary",
+      "crossing": false,
+      "scope": "This compound anchored-thumb/moving-index task only; not a universal index repetition limit",
+      "aboveRoutineHandling": "4 Hz is not stable for this moving-index task, per question 18"
+    },
+    {
+      "question": 18,
+      "choice": "B",
+      "subject": "Index alternates between adjacent ground lanes at 4 Hz for two seconds while same-hand thumb holds a stationary Arc",
+      "classification": "not-a-stable-standard-solution",
+      "preferredHandling": "Change fingers or replan the execution",
+      "scope": "The specific anchored-thumb, horizontally moving index task"
+    },
+    {
+      "question": 19,
+      "choice": "Use a chart anchor instead of an abstract rate",
+      "subject": "Stationary-index repetition speed while thumb controls an Arc",
+      "reference": {
+        "chartId": "cataclysmcry:inscribed",
+        "section": "Opening dual-Arc plus alternating arctap passage",
+        "userJudgment": "The speed of this passage must be realizable",
+        "exactTimeConfirmed": false,
+        "fingerAssignmentConfirmed": true,
+        "continuousControllers": [
+          "L.thumb",
+          "R.thumb"
+        ],
+        "arctapControllers": [
+          "L.index",
+          "R.index"
+        ]
+      },
+      "interpretation": "Whole-pattern positive anchor; does not yet determine a single-finger stationary press-rate limit",
+      "localSourceObservation": {
+        "candidateAffIntervalMs": [
+          11666,
+          12666
+        ],
+        "interleavedArctapSpacingMs": [
+          83,
+          84
+        ],
+        "singleFingerRateInferred": false
+      }
+    },
+    {
+      "question": 20,
+      "choice": "A",
+      "subject": "Standard finger assignment for Cataclysm Cry INS opening dual-Arc plus alternating arctaps",
+      "continuousControllers": [
+        "L.thumb",
+        "R.thumb"
+      ],
+      "alternatingArctapControllers": [
+        "L.index",
+        "R.index"
+      ],
+      "referenceChartId": "cataclysmcry:inscribed"
+    },
+    {
+      "question": 21,
+      "choice": "A",
+      "subject": "Extend the same dual-Arc plus alternating-arctap speed and similar movement amplitude to four seconds",
+      "classification": "routine-stable",
+      "durationSeconds": 4,
+      "referenceChartId": "cataclysmcry:inscribed",
+      "scope": "Comparable movement envelope and density, not arbitrary stationary repetition or larger jumps"
+    },
+    {
+      "question": 22,
+      "choice": "C",
+      "subject": "One-floor-lane horizontal index displacement at equal speed, within routine reach: common index/thumb translation versus stationary-thumb index articulation",
+      "comparison": "No obvious cost difference in this specified case",
+      "scope": "Ordinal local comparison only; not equality of all hand-translation and finger-articulation coefficients"
+    },
+    {
+      "question": 23,
+      "choice": "Replace ground keys with arctaps",
+      "subject": "Thumb sustains one Arc while same-hand index/middle strike one adjacent pair, other hand occupied",
+      "originalGroundVariant": "Rejected as an unreasonable allocation in this scenario",
+      "acceptedVariant": "Thumb controls the lower Arc; index and middle strike the upper arctaps",
+      "classification": "Reasonable; routine versus elevated coordination cost pending question 24",
+      "verticalRolePreference": "Thumb generally controls lower targets; not a universal game-law or absolute restriction on every thumb trajectory"
+    },
+    {
+      "question": 24,
+      "choice": "A",
+      "subject": "Thumb sustains lower Arc while same-hand index/middle strike two adjacent upper arctaps, other hand occupied, slow speed and compliant span",
+      "classification": "routine-stable",
+      "scope": "Accepted specific three-finger coordination; ordinary actuation and movement accounting still apply"
+    },
+    {
+      "question": 25,
+      "choice": "11 inch",
+      "subject": "Reference device scale for common-standard judgments",
+      "diagonalInches": 11,
+      "orientation": "landscape",
+      "posture": "laid flat",
+      "physicalDeviceSizeSpecified": true,
+      "displayAspectRatioConfirmed": false
+    },
+    {
+      "question": 26,
+      "choice": "A, but question rejected as unrepresentative",
+      "subject": "Artificially double the Cataclysm Cry INS opening pattern speed for four seconds",
+      "rawUserJudgment": "Executable, but ordinary charts would not use this operation; question is unreasonable",
+      "includeInCalibration": false,
+      "reasonExcluded": "Assistant-generated speed scaling is not a representative actual-chart technique",
+      "numericSpeedLimitInferred": false
+    }
+  ],
+  "interpretation": {
+    "staticOrderingDoesNotEstablishContinuousSwap": true,
+    "verticalReachKnown": "User-defined axis limits collected; screen-to-analyzer mapping and diagonal envelope pending",
+    "dynamicReachKnown": false,
+    "motionCostsCalibrated": false,
+    "nativeThresholdsChanged": false,
+    "officialScoreChanged": false,
+    "syntheticProfileReplaced": false
+  },
+  "questionPolicy": {
+    "useActualChartPassages": true,
+    "askAboutAdoptedStandardTechniques": true,
+    "artificialSpeedScalingRejected": true,
+    "deriveTimingFromAFFRatherThanUserRateGuess": true,
+    "retainRawAnswersButExcludeWithdrawnQuestions": true
+  },
+  "runtimeProfile": "config/hand-standard.json",
+  "implementation": "src/arcaea/execution/hand_standard.py",
+  "entrypoint": "./analyzer execution hand-standard --file CHART.aff [--plan PLAN.json] --output RESULT.json",
+  "implementationScope": {
+    "geometry": "Elicited axis bounds and ordering; native game-plane display-distance proxy",
+    "selection": "Fresh native legal/motion/TA checks followed by strict finger priority and ordinal preferences",
+    "unknownParameters": "No numeric ring reach or twist coefficient invented; uncalibrated pairs retain visibly marked native-geometry fallback",
+    "withdrawnQuestionsUsed": false,
+    "officialDifficultyModelChanged": false
+  }
+}

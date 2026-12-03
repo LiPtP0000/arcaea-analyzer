@@ -57,7 +57,7 @@ def parser():
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
-    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
+    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
         sub = commands.add_parser(stage, help=f'Run the {stage} stage.').add_subparsers(dest='action', required=True)
         for action in actions:
             q = sub.add_parser(action)
@@ -102,6 +102,9 @@ def parser():
             q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
             q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=180)
             q.add_argument('--beam-width', type=int, default=12)
+            if stage=='execution' and action=='hand-standard':
+                q.add_argument('--standard-profile',type=Path,default=ROOT/'config/hand-standard.json',
+                               help='Explicit elicited hand standard; native legality checks remain mandatory.')
             if stage=='execution' and action=='solve':
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
@@ -167,6 +170,13 @@ def main():
                 from arcaea.execution.reference import main as reference
                 return reference(args)
             if args.command=='judgment': value = native('judgment', args.file, timeout=args.timeout)
+            elif args.command=='execution' and args.action=='hand-standard':
+                import tempfile
+                from arcaea.execution.hand_standard import evaluate_aff, load_standard
+                with tempfile.TemporaryDirectory(prefix='arcaea-hand-standard-') as folder:
+                    value=evaluate_aff(args.file,plan=load(args.plan) if args.plan else None,
+                                       standard=load_standard(args.standard_profile),beam_width=args.beam_width,
+                                       timeout=args.timeout,work=Path(folder))
             elif args.command=='execution' and args.action=='explain':
                 from arcaea.execution.explain import explain
                 source=native('judgment',args.file,timeout=args.timeout)

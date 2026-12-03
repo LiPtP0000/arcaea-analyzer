@@ -1,0 +1,70 @@
+{
+  "status": "elicited-standard-and-pose-prototype-implemented",
+  "implementation": "src/arcaea/execution/hand_pose.py",
+  "coordinateFrame": "Native normalized plan milliseconds and analyzer coordinates; right hands reflected into the same canonical hand frame.",
+  "parameters": {
+    "source": "Explicit caller-supplied PoseProfile with name and provenance.",
+    "required": [
+      "rest offset and reach radius per finger",
+      "finite orientation lattice",
+      "hand translation, finger articulation and rotation weights",
+      "numerical tolerance"
+    ],
+    "bundledProfile": "synthetic-profile.json is an analytic fixture, not measured anatomy or a calibrated score.",
+    "humanEvidenceStillNeeded": [
+      "device scale",
+      "per-finger combination reach and relative motion",
+      "hand orientation changes",
+      "two-index to multi-finger posture changes",
+      "independent held-out action anchors"
+    ]
+  },
+  "API": {
+    "pose_candidates": "Fit one common hand reference and orientation to all observed fingertips; retain multiple poses.",
+    "optimize_hand": "Run fixed-work finite-lattice search for one hand; return multiple exits, decomposed motion features and resumable idle-finger history.",
+    "entering_states": "Pass predecessor exits unchanged, including profile, hand, relative finger history, accumulated cost and path. No fresh start at each segment.",
+    "observation_frames": "Read contact path knots and requested endpoints without changing contacts. Release endpoints are observed positions, not active presses.",
+    "boundary_bundle": "Pair pose exits with an unmodified canonical native replay snapshot. Verify active contact observations at the boundary time.",
+    "boundary_differences": "Compare native carry state, physical poses, idle history and accumulated cost; ignore search telemetry."
+  },
+  "integrationWithCodex1": {
+    "ownership": "Codex 1 owns native segmentation, scheduling and Stage-2. This module owns only the independent hand-pose prototype and audit.",
+    "candidateSelection": "Use multiple pose exits at segment boundaries; select with successor entry cost rather than a single greedy segment winner.",
+    "twoIndexSegments": "Observe base indices; preserve every auxiliary finger's last known state rather than resetting it.",
+    "multiFingerSegments": "Use one shared hand reference with combination-specific finger offsets and ranges. Game color laws and finger certificates remain unchanged.",
+    "limits": "State limits, orientation samples and transition counts are explicit. Partial work never returns a completed exit.",
+    "nativeChangesRequiredLater": [
+      "review and port the interface to native state",
+      "retain game state and official cost history at boundaries",
+      "continuous inter-frame hand-pose validation",
+      "full native replay of composed plans"
+    ],
+    "activation": "No native solver or official difficulty scoring is switched to this prototype."
+  },
+  "knownLimits": [
+    "A hand reference is an inferred model variable, not a measured wrist or palm location.",
+    "Pose constraints are checked only at supplied observation times.",
+    "Finite-lattice failure does not prove human or game impossibility.",
+    "The native snapshot currently declares planningBoundaryComplete=false; adding pose state does not certify composition.",
+    "No bimanual collision, anatomical linkage, fatigue or finger-specific activation model has been calibrated."
+  ],
+  "elicitedStandard": {
+    "profile": "config/hand-standard.json",
+    "implementation": "src/arcaea/execution/hand_standard.py",
+    "evidence": "research/hand-pose/calibration.json",
+    "command": "./analyzer execution hand-standard --file CHART.aff [--plan PLAN.json] --output RESULT.json",
+    "interfaces": [
+      "HandStandard.pair",
+      "HandStandard.points",
+      "assess_plan",
+      "select_candidate",
+      "evaluate_aff"
+    ],
+    "sourceOfTechniqueRoles": "Actual native dye ownership, judgment hits and physical input consumption; declared sources are not trusted",
+    "fingerSelection": "Strict index, thumb, middle, ring preference among stable native-accepted candidates",
+    "kinematicUnits": "Floor-lane and floor-to-sky ratios converted through selected native judgment geometry; 11-inch reference, pixel aspect not measured",
+    "nativeIntegration": "Explicit AFF selection command; native beam expansion and official model are not replaced",
+    "prototypeIntegration": "optimize_hand(..., standard=load_standard()); resume states must preserve the same standard",
+    "numericCosts": "Twist/exposure are observable ordinal signals; no fitted difficulty coefficient is claimed"
+  }
+}
