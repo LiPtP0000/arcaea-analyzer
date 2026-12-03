@@ -29,6 +29,30 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // Both separated columns contain both colors. The same two indices must
+  // visit both columns rather than each consume a fixed column's two colors.
+  for(bool reflected:{false,true})for(int stagger:{0,1}){
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(1000,3800,.25,-.25,s,0,0,1,none,false);arc(1000,3800,.75,1.25,s,0,0,0,none,false);";
+    text+="arc(1000,"+std::to_string(3800+stagger)+",.25,-.25,s,0,0,0,none,false);arc(1000,"+std::to_string(3800+stagger)+",.75,1.25,s,0,0,1,none,false);";
+    auto aff=parse_aff(text);if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x){return json{{"timeMs",t},{"point",{reflected?1-x:x,1./8.5}}};};
+    auto left=fixture_contact("fixed-right-column",reflected?"R.index":"L.index",0,3800,{k(0,.75),k(1000,.75),k(3800,1.25)});
+    auto right=fixture_contact("fixed-left-column",reflected?"L.index":"R.index",0,3800,{k(0,.25),k(1000,.25),k(3800,-.25)});
+    auto transfer=fixture_contact("existing-wide-transfer",reflected?"L.index":"R.index",5000,5100,{k(5000,0),k(5100,1)});
+    for(const auto &o:source.objects)if(o.kind=="arc"){
+      if(schedule::arc_hand_allowed(o,left.at("finger"))&&o.arc.x0==(reflected?.25:.75))left["sources"].push_back(o.id);
+      if(schedule::arc_hand_allowed(o,right.at("finger"))&&o.arc.x0==(reflected?.75:.25))right["sources"].push_back(o.id);
+    }
+    auto input=plan(json::array({left,right,transfer}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Coincident opposite-color columns reproduce actual wrong judgments");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Paired Source-window weaving judges both columns with the proper physical hands");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Source-window weaving preserves the existing physical peak");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="paired-coincident-color-source-window-weave";
+    require(used,"Coincident-column fixture exercises the actual paired weave in both frames and endpoint calendars");
+  }
   // A short alternating chain releases and reacquires color repeatedly. A
   // controller which drifts into the common box must be separated together
   // with its peer, not move the steal to the next authored unit.

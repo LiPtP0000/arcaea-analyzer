@@ -215,7 +215,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -231,7 +231,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
     audit.push_back({{"method","arc-hand-boundary"},{"hasExtras",boundary.hasExtras},{"supported",boundary.supported}});
     if(!boundary.supported){best["arcHandRepairAudit"]=audit;return best;}
     const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
-    const int proposal_limit=(boundary.hasExtras?48:24)+31;
+    int proposal_limit=(boundary.hasExtras?48:24)+31;
     for(int round=0;round<(boundary.hasExtras?24:12);++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
       auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
@@ -258,6 +258,41 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
+      // Two separated columns can each contain coincident opposite colors.
+      // A fixed one-column-per-hand route then consumes the other color's
+      // ticks. Visit both real Source windows with both existing indices,
+      // assigning each hand its own color on both columns. Replay still
+      // decides the actual tick winners, margins and global dye state.
+      for(const auto &v:bad){
+        if(progress||weave_proposals>=4||proposals>=proposal_limit)break;
+        if(v.at("source").is_null())continue;auto at=objects.find(v.at("source").get<std::string>());if(at==objects.end()||at->second->kind!="arc")continue;
+        const auto &anchor=*at->second;std::vector<const judgment::Object*> units,columns,opposite;
+        double finish=anchor.end;
+        for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.time!=anchor.time||std::abs(unit.end-anchor.end)>phase)continue;
+          units.push_back(&unit);finish=std::min(finish,unit.end);if(unit.arc.color==0)columns.push_back(&unit);else if(unit.arc.color==1)opposite.push_back(&unit);
+        }
+        if(units.size()!=4||columns.size()!=2||opposite.size()!=2||columns[0]->ticks.size()<2)continue;
+        auto same_geometry=[](const auto &a,const auto &b){return a.arc.curve==b.arc.curve&&a.arc.x0==b.arc.x0&&a.arc.x1==b.arc.x1&&a.arc.y0==b.arc.y0&&a.arc.y1==b.arc.y1;};
+        if(!((same_geometry(*columns[0],*opposite[0])&&same_geometry(*columns[1],*opposite[1]))||(same_geometry(*columns[0],*opposite[1])&&same_geometry(*columns[1],*opposite[0]))))continue;
+        auto a=s.target(*columns[0],finish),b=s.target(*columns[1],finish);if(std::abs(a[0]-b[0])<=2*rx&&std::abs(a[1]-b[1])<=2*ry)continue;
+        double first=s.ticks[columns[0]->ticks[0]].time,period=s.ticks[columns[0]->ticks[1]].time-first;
+        if(period<4*phase||first<=anchor.time||finish<=first)continue;
+        for(int initial:{0,1})for(double ramp:{2*phase,4*phase}){
+          if(progress||weave_proposals>=4||proposals>=proposal_limit)break;auto candidate=best;bool ready=true;
+          auto route=[&](double t){auto x=s.target(*columns[0],t),y=s.target(*columns[1],t);double side=.5;
+            if(t>anchor.time&&t<first)side=.5+((initial?1.:0.)-.5)*(t-anchor.time)/(first-anchor.time);
+            if(t>=first){double n=(t-first)/period;auto step=static_cast<long long>(std::floor(n));double fraction=n-step;side=(initial+int(step))%2?1-fraction:fraction;}
+            return judgment::Point{x[0]+side*(y[0]-x[0]),x[1]+side*(y[1]-x[1])};};
+          for(const std::string finger:{"L.index","R.index"}){
+            auto it=std::find_if(candidate["contacts"].begin(),candidate["contacts"].end(),[&](const json &c){return c.at("finger")==finger&&c.at("startMs").get<double>()<anchor.time-ramp&&c.at("endMs").get<double>()>=finish;});
+            if(it==candidate["contacts"].end()){ready=false;break;}*it=stage2_util::overlay_fn(*it,anchor.time,finish,route,ramp);it->erase("sourceWindowExclusive");
+            for(const auto *unit:units){auto &ids=(*it)["sources"];ids.erase(std::remove(ids.begin(),ids.end(),json(unit->id)),ids.end());if(arc_hand_allowed(*unit,finger))ids.push_back(unit->id);}
+          }
+          if(!ready)continue;++weave_proposals;++proposal_limit;
+          if(admit(std::move(candidate),"paired-coincident-color-source-window-weave",true,true))break;
+        }
+      }
+      if(progress)continue;
       // Adjacent short blue/red units can repeatedly reacquire both existing
       // controllers. Separate the pair in one transaction: clearing only the
       // first offending hand can move the same steal to its peer or next unit.
