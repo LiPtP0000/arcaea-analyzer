@@ -482,6 +482,7 @@ def test_worker_crash_and_exception_are_structured(tmp_path):
                                              function=crashing_chart,jobs=2)]
     assert {r['error'] for r in rows} == {'chart-worker-exited','worker exception'}
     assert all(not r['softwareAccepted'] for r in rows)
+    assert next(r for r in rows if r['error']=='chart-worker-exited')['workerExitCode']==3
 
 
 @pytest.mark.parametrize('value', ['-1', 'nan', 'inf'])

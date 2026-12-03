@@ -675,6 +675,12 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
   // Base-index visits need no extra-finger evidence. Dedicated auxiliary
   // carriers below still require their own Source certificate.
   if(pending.empty())return best;
+  // Without a certified control family, leave the ordinary complete closure
+  // its original proposal order and budget. This visitor closes one final
+  // continuous judgment after other legality errors are resolved, rather than
+  // replacing an early many-Source or many-judgment itinerary.
+  if(necessity.certificates.empty()&&(pending.size()!=1||best.at("report").at("issues").size()!=1||
+      !best.at("report").at("timelineAudit").at("ambiguities").empty()))return best;
   int local_checks=0;
   try{
   std::vector<std::size_t> source_order(s.objects.size());std::iota(source_order.begin(),source_order.end(),0);
@@ -1362,7 +1368,7 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
   }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   best["certifiedHoldCompletionAudit"]=audit;return best;
 }
-static json ergonomic_candidates_impl(const judgment::Source &s,const json &input,const Necessity &necessity){
+json apply_ergonomic_candidates(const judgment::Source &s,const json &input,const Necessity &necessity){
   auto best=input;
   {WorkSlice work_slice(.12);RepairBudget budget(2.);
     best=recover_hold_activations(s,best,necessity);
@@ -1721,46 +1727,6 @@ static json ergonomic_candidates_impl(const judgment::Source &s,const json &inpu
     best=input;audit.push_back({{"certificateId",nullptr},{"method","preserve-clean-motion"},{"usedInPlan",false},{"rejection","yellow-motion-regression"}});
   }
   best["ergonomicCandidateAudit"]=audit;best["fingerPolicy"]=finger_policy(s,best,necessity);return best;
-}
-json apply_ergonomic_candidates(const judgment::Source &s,const json &input,const Necessity &necessity){
-  bool shared_calendar=false;
-  for(const auto &e:input.at("report").at("issues"))if(e.at("rule")=="E001")
-    for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];
-      if(arc.id!=e.at("sources")[0]||!necessity.eligible_extra_sources.count(ai))continue;
-      for(auto hi:s.hold_objects){const auto &hold=s.objects[hi];
-        if(hold.time<arc.end&&hold.end>arc.time)shared_calendar=true;}
-    }
-  if(!shared_calendar)return ergonomic_candidates_impl(s,input,necessity);
-  // Flexible Hold offloads and fixed-hand Arc continuations compete for the
-  // same thumb calendar. Preserve both proposal orders from the same fresh
-  // physical input, then compare their complete independently replayed plans.
-  json ordinary;
-  {WorkSlice share(.5);ordinary=ergonomic_candidates_impl(s,input,necessity);}
-  json alternate=input;
-  try{RepairBudget budget(2.);alternate=certified_arc_carriers(s,input,necessity);}
-  catch(const RepairDeadlineReached &){}
-  if(alternate.at("contacts")==input.at("contacts"))return ordinary;
-  alternate=ergonomic_candidates_impl(s,alternate,necessity);
-  auto ledger=[](const json &r,const char *key){std::set<std::string> ids;
-    if(std::string(key)=="judgment")for(const auto &h:r.at("judgmentHits"))ids.insert(h.at(key));
-    else for(const auto &h:r.at("timelineAudit").at("physicalInputConsumptions"))ids.insert(h.at(key));return ids;};
-  const auto old_hits=ledger(input.at("report"),"judgment"),old_inputs=ledger(input.at("report"),"source");
-  auto admissible=[&](const json &p){const auto h=ledger(p.at("report"),"judgment"),in=ledger(p.at("report"),"source");
-    return std::includes(h.begin(),h.end(),old_hits.begin(),old_hits.end())&&std::includes(in.begin(),in.end(),old_inputs.begin(),old_inputs.end())&&
-      p.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&p.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>();};
-  auto score=[&](const json &p){const auto &r=p.at("report");return std::tuple{r.at("issues").size()+r.at("timelineAudit").at("ambiguities").size(),
-      s.ticks.size()-r.at("judgmentHits").size(),demands(s,p).at("cost").at("total").get<double>()};};
-  const bool used=admissible(alternate)&&(!admissible(ordinary)||score(alternate)<score(ordinary));
-  json attempts=json::array();
-  for(const auto &entry:std::vector<std::pair<const char *,const json *>>{{"hold-first",&ordinary},{"continuous-carrier-first",&alternate}}){const auto &r=entry.second->at("report");
-    attempts.push_back({{"order",entry.first},{"coverage",r.at("coverage")},{"constraintErrors",r.at("issues").size()+r.at("timelineAudit").at("ambiguities").size()},{"admitted",admissible(*entry.second)}});}
-  auto best=used?std::move(alternate):std::move(ordinary);
-  const auto final_hits=ledger(best.at("report"),"judgment"),final_inputs=ledger(best.at("report"),"source");
-  best["ergonomicCompletionPortfolio"]={{"method","same-input-hold-first-and-continuous-carrier-first"},{"selected",used?"continuous-carrier-first":"hold-first"},
-    {"attempts",attempts},{"independentFullReplay",true},
-    {"retainedOriginalJudgments",std::includes(final_hits.begin(),final_hits.end(),old_hits.begin(),old_hits.end())},
-    {"retainedOriginalPhysicalInputs",std::includes(final_inputs.begin(),final_inputs.end(),old_inputs.begin(),old_inputs.end())}};
-  return best;
 }
 json finger_policy(const judgment::Source &s,const json &plan,const Necessity &source_necessity){
   const auto invoked=invocation_certificates(s,plan);

@@ -28,7 +28,8 @@ json heuristic_repair_windows(const json &plan,const json &regions,const json &s
     std::size_t contacts=0,knots=0;
     for(const auto &c:plan.at("contacts"))if(c.at("startMs").get<double>()<natural_b&&c.at("endMs").get<double>()>natural_a){
       ++contacts;for(const auto &k:c.at("path")){double t=k.at("timeMs");knots+=t>=natural_a&&t<=natural_b;}}
-    const bool full=contacts<=max_contacts&&knots<=max_knots&&natural_b-natural_a<=max_span;
+    const bool within_size=contacts<=max_contacts&&knots<=max_knots;
+    const bool full=within_size&&natural_b-natural_a<=max_span;
     if(full){a=natural_a;b=natural_b;}
     else{
       // A long continuous block uses the seed with exact incoming/outgoing
@@ -38,6 +39,10 @@ json heuristic_repair_windows(const json &plan,const json &regions,const json &s
       std::sort(ordered.begin(),ordered.end(),[](auto x,auto y){return x->at("startMs")<y->at("startMs");});
       for(std::size_t i=1;i<ordered.size();++i){double lo=ordered[i-1]->at("endMs"),hi=ordered[i]->at("startMs");
         if(hi>lo&&lo<=b+eps&&hi>=a-eps){a=std::min(a,lo);b=std::max(b,hi);}}
+      // The bounded solve is a subset of the independent natural closure.
+      // A same-finger air endpoint can lie beyond the next global idle block;
+      // extending to it would authorize a healthy transfer outside that scope.
+      if(within_size){a=std::max(a,natural_a);b=std::min(b,natural_b);}
     }
     region["seedWindowMs"]={seed_a,seed_b};region["startMs"]=a;region["endMs"]=b;
     region["selection"]=full?"idle-boundary-dependency-closure":"bounded-seed-transfer-closure";

@@ -3,6 +3,7 @@
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/repair_windows.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <limits>
@@ -28,6 +29,18 @@ void trajectory_refinement_regressions(){
     require(schedule::outside_physics_contract(before["contacts"][0],after["contacts"][0],finger,scope,evidence),"Boundary rounding micro-slivers cannot create an exterior speed rejection in either frame");
     after["contacts"][0]["path"][3]["point"][0]=before["contacts"][0]["path"][3]["point"][0].get<double>()+(mirrored_case?-.3:.3);
     require(!schedule::outside_physics_contract(before["contacts"][0],after["contacts"][0],finger,scope,evidence),"Real exterior motion remains protected after ignoring micro-slivers");
+  }
+  // A long busy block forces a bounded solve. The next global idle boundary
+  // can precede the next endpoint of the edited finger; keep authorization
+  // inside both closures so that the real exterior transfer remains frozen.
+  for(bool mirrored_case:{false,true}){
+    auto p=plan(contact("long-control","R.index",{{0,{0,0}},{2600,{0,0}}}));
+    p["contacts"].push_back(contact("other-hand-idle","L.index",{{3000,{1,0}},{3008,{1,0}}}));
+    p["contacts"].push_back(contact("next-input","R.index",{{3100,{0,0}},{3108,{0,0}}}));
+    if(mirrored_case)p=reflected(p);
+    const auto finger=p["contacts"][0]["finger"];
+    const auto windows=schedule::heuristic_repair_windows(p,json::array({{{"finger",finger},{"startMs",2400},{"endMs",2460},{"contacts",{"long-control"}}}}),{{"minimumSpanMs",1000},{"minimumIdleMs",40},{"maximumSpanMs",2000},{"maximumContacts",128},{"maximumPathKnots",4096}});
+    require(windows.size()==1&&windows[0]["startMs"]==1930&&windows[0]["endMs"]==3000,"A bounded finger closure never extends past the independent natural idle boundary in either frame");
   }
   auto fast=plan(contact("fast","L.index",{{0,{0,0}},{20,{1,0}}}));
   auto fm=schedule::review_route_motion(fast),fs=schedule::review_route_motion(split(fast));

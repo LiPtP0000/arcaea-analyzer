@@ -167,7 +167,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -183,7 +183,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
     audit.push_back({{"method","arc-hand-boundary"},{"hasExtras",boundary.hasExtras},{"supported",boundary.supported}});
     if(!boundary.supported){best["arcHandRepairAudit"]=audit;return best;}
     const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
-    const int proposal_limit=(boundary.hasExtras?48:24)+21;
+    const int proposal_limit=(boundary.hasExtras?48:24)+25;
     for(int round=0;round<(boundary.hasExtras?24:12);++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
       auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
@@ -277,6 +277,29 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         // after its real down. The proper owner must recover every old tick.
         bool own_duty=false;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")){const auto &o=*objects.at(h.at("source"));if(o.kind=="hold"||(o.kind=="arc"&&arc_hand_allowed(o,c.at("finger"))))own_duty=true;}
         double start=c.at("startMs");
+        // A stolen or missed tick does not erase the correct controller's
+        // usable future route. Protect only declared duties with an actual
+        // geometric witness inside an unresolved judgment's current windows;
+        // declarations alone are not a scoring or geometry certificate.
+        if(!own_duty&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()>start+8){
+          const auto scored=hits(best.at("report"));std::set<std::string> wrong_ticks;
+          for(const auto &event:before_observations)if(event.contains("judgment"))wrong_ticks.insert(event.at("judgment"));
+          for(const auto &id:c.at("sources")){auto at=objects.find(id.get<std::string>());if(at==objects.end())continue;const auto &duty=*at->second;
+            if(duty.kind!="hold"&&(duty.kind!="arc"||!arc_hand_allowed(duty,c.at("finger"))))continue;
+            for(auto ti:duty.ticks){const auto &tick=s.ticks[ti];if(scored.count(tick.id)&&!wrong_ticks.count(tick.id))continue;
+              for(auto window:s.windows(tick)){double lo=std::max(window[0],start+8+1e-6),hi=std::min(window[1],c.at("endMs").get<double>()-1e-6);
+                if(lo>hi)continue;repair_checkpoint();
+                for(double t=lo;t<=hi+1e-7;t=std::min(hi,t+1.)){
+                  if(s.accepts(duty,stage2_util::path_at(c,t),t)){own_duty=true;audit.push_back({{"method","retain-reachable-correct-control-duty"},{"contact",c.at("id")},{"source",duty.id},{"judgment",tick.id},{"geometricWitnessMs",t}});break;}
+                  if(t>=hi)break;
+                }
+                if(own_duty)break;
+              }
+              if(own_duty)break;
+            }
+            if(own_duty)break;
+          }
+        }
         if(!own_duty&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()>start+8){auto p=best;auto &down=p["contacts"][index];auto point=c.at("path").front().at("point");down["endMs"]=start+8;down["path"]={{{"timeMs",start},{"point",point}},{{"timeMs",start+8},{"point",point}}};if(admit(std::move(p),"release-discrete-carrier-before-wrong-color"))break;}
         // A true stationary down can choose an interior position which still
         // consumes the same physical input without acquiring the other color.
@@ -287,6 +310,22 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
         if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // End clocks are exclusive. Keep an already valid terminal position
+        // through the next head and its real margin, rather than transfer that
+        // head to the other hand at the exact lift clock. The next actual down
+        // is retained, and unchanged replay/motion gates decide the free gap.
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&terminal_proposals<4;++other){
+          const auto &carrier=best.at("contacts")[other];auto f=carrier.at("finger").get<std::string>();double actual=v.at("timeMs"),end=carrier.at("endMs");
+          if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||end>actual+1e-6||end<actual-phase)continue;
+          auto point=stage2_util::path_at(carrier,end);if(!s.accepts(o,point,actual))continue;
+          double finish=actual+phase+4;bool free=true;
+          for(std::size_t j=0;j<best.at("contacts").size();++j)if(j!=other){const auto &peer=best.at("contacts")[j];if(peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>end)free=false;}
+          if(!free)continue;
+          auto p=best;auto &next=p["contacts"][other];next["endMs"]=finish;next["path"].push_back({{"timeMs",finish},{"point",point}});next.erase("sourceWindowExclusive");
+          if(std::find(next["sources"].begin(),next["sources"].end(),json(o.id))==next["sources"].end())next["sources"].push_back(o.id);
+          ++terminal_proposals;if(admit(std::move(p),"required-hand-terminal-margin-hold",true,true))break;
+        }
+        if(progress)break;
         // A free ingress can cross the tail of the other color after its
         // previous owner lifted. Move the complete corridor smoothly: pointwise
         // clipping at the hitbox boundary can create a new transfer spike.

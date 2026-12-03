@@ -254,9 +254,22 @@ void source_window_regressions(){
     auto seed=plan(down);seed["report"]=schedule::check(s,seed);auto fixed=schedule::certified_arc_carriers(s,seed,schedule::finger_necessity(s));
     for(const auto &h:fixed.at("report").at("judgmentHits"))require(h.at("source")!=s.objects.front().id,"A short isolated hit cannot reserve an up whose cooldown blocks an unresolved connected continuation in either orientation");
   }
+  for(bool flip:{false,true})for(bool one_long_source:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff(one_long_source?"AudioOffset:0\n-\ntiming(0,150,4);arc(100,1000,.2,.3,s,1,1,0,none,false);(1200,4);":
+      "AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(400,500,.7,.8,s,1,1,1,none,false);(800,4);");
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
+    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
+    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
+    auto seed=plan(down);seed["report"]=schedule::check(s,seed);const auto checks=schedule::work_usage.replayChecks;
+    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);
+    require(necessity.certificates.empty()&&fixed.at("contacts")==seed.at("contacts")&&schedule::work_usage.replayChecks==checks,"A many-Source or many-judgment uncertified itinerary retains its original full-closure contacts and replay budget in both orientations");
+  }
   for(bool flip:{false,true}){
     schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);hold(200,1700,3);arc(500,1400,1,1,s,1,1,1,none,false);hold(800,1500,1);");
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);hold(200,1700,3);arc(500,1400,1,1,s,1,1,1,none,false);");
     if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
       if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();}
     auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
@@ -266,8 +279,7 @@ void source_window_regressions(){
     auto ground=make({{220,hold.point},{1700,hold.point}});ground["id"]="existing-hold";ground["finger"]=flip?"L.index":"R.index";ground["sources"]={hold.id};
     auto seed=plan(arc);seed["contacts"].push_back(ground);seed["report"]=schedule::check(s,seed);
     auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
-    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("fingerPolicy").at("arcHandAssignment").at("accepted")==true,"Flexible Hold completion and fixed-hand missing Arcs share a complete independently replayed candidate portfolio in both orientations");
-    require(fixed.contains("ergonomicCompletionPortfolio")&&fixed.at("ergonomicCompletionPortfolio").at("attempts").size()==2,"Both completion orders remain reviewable physical attempts from the same input");
+    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("fingerPolicy").at("arcHandAssignment").at("accepted")==true,"Flexible Hold completion and fixed-hand missing Arcs retain complete independently replayed coverage in both orientations");
   }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.

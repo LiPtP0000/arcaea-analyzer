@@ -74,6 +74,36 @@ bool replay_constraint_preservation(const json &old,const json &r,const std::set
 bool strict_progress(const json &old,const json &r,const std::set<std::string> &nominal){
   return replay_constraint_preservation(old,r,nominal)&&nominal_repair_progress(old,r);
 }
+std::optional<json> reassign_rolled_standalone_down(const judgment::Source &s,const json &plan,json &audit){
+  const auto &old=plan.at("report");
+  if(std::none_of(old.at("issues").begin(),old.at("issues").end(),[](const json &e){return e.at("rule")=="T001";}))return {};
+  auto boundary=freeze_extra_boundary(s,plan);if(!boundary.supported)return {};
+  auto inputs=stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"));
+  auto old_peak=measure_route_motion(plan).at("peakSpeed");
+  int proposals=0;
+  for(const auto &issue:old.at("issues")){if(issue.at("rule")!="T001")continue;
+    for(const auto &id:issue.at("sources"))for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];
+      if(c.at("pressSource")!=id||c.at("sources").size()!=1||c.at("endMs").get<double>()-c.at("startMs").get<double>()>8+eps)continue;
+      auto f=c.at("finger").get<std::string>();if(f!="L.index"&&f!="R.index")continue;const std::string peer=f=="L.index"?"R.index":"L.index";
+      bool free=true;for(std::size_t j=0;j<plan.at("contacts").size();++j)if(j!=i){const auto &other=plan.at("contacts")[j];if(other.at("finger")==peer&&other.at("startMs").get<double>()<c.at("endMs").get<double>()&&other.at("endMs").get<double>()>c.at("startMs").get<double>())free=false;}
+      if(!free)continue;auto unit=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});
+      if(unit==s.objects.end()||(unit->kind!="tap"&&unit->kind!="sky"))continue;
+      for(bool centered:{true,false}){
+        repair_checkpoint();if(++proposals>32)return {};auto candidate=plan;auto &next=candidate["contacts"][i];next["finger"]=peer;
+        if(centered)for(auto &k:next["path"])k["point"]=unit->point;
+        if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,plan,candidate))continue;
+        auto peak=measure_route_motion(candidate).at("peakSpeed");if(peak.is_null()||(!old_peak.is_null()&&peak.get<double>()>old_peak.get<double>()+eps))continue;
+        auto r=check(s,candidate);
+        if(!nominal_repair_progress(old,r)||stable_event_rows(r.at("timelineAudit").at("physicalInputConsumptions"))!=inputs||!preserves_actual_arc_hand_events(s,plan,old,candidate,r)||!preserves_extra_boundary(s,boundary,candidate,r,false))continue;
+        auto policy=finger_policy(s,candidate,boundary.hasExtras?boundary.necessity:Necessity{});
+        if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+        candidate["report"]=std::move(r);candidate["fingerPolicy"]=std::move(policy);
+        audit.push_back({{"method","rolled-input-idle-peer"},{"source",id},{"contact",c.at("id")},{"fromFinger",f},{"toFinger",peer},{"centered",centered},{"actualDownMs",c.at("startMs")},{"newDowns",0},{"peakBefore",old_peak},{"peakAfter",peak}});return candidate;
+      }
+    }
+  }
+  return {};
+}
 // Window visits are proposals, never declarations of scoring ownership.
 std::optional<json> unified_window_visits(const judgment::Source &s,const json &plan,json &audit,bool short_arc_fallback=false){
   const auto &old=plan.at("report"),&cs=plan.at("contacts");
@@ -2625,6 +2655,12 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
     const auto timing=best.value("stageBudgetAudit",json::object());
     initial_stage_two_seconds=std::max(initial_stage_two_seconds,timing.value("stageTwoSeconds",0.));
     initial_stage_two_elapsed=std::max(initial_stage_two_elapsed,timing.value("stageTwoElapsedSeconds",0.));
+  }
+  if(std::any_of(best.at("report").at("issues").begin(),best.at("report").at("issues").end(),[](const json &e){return e.at("rule")=="T001";})){
+    const auto started=std::chrono::steady_clock::now();const auto before=best.at("contacts");json audit=json::array();
+    try{for(int round=0;round<16;++round){auto candidate=reassign_rolled_standalone_down(s,best,audit);if(!candidate)break;best=std::move(*candidate);}}catch(const RepairDeadlineReached &){}
+    if(!audit.empty())best["rolledInputRepairAudit"]=std::move(audit);
+    record_legacy("repair_rolled_input_roles",best.at("contacts")!=before,std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count());
   }
   auto initial_started=std::chrono::steady_clock::now();
   try{auto candidate=repair_arc_hand_controls(s,best);

@@ -1,5 +1,6 @@
 """Parallel AFF-only B validation. Historical contacts never enter generation."""
 import argparse
+import faulthandler
 from collections import Counter
 from datetime import datetime, timezone
 import gzip
@@ -297,6 +298,7 @@ def error_row(cid, error, seconds=0, **extra):
 def _run_task(connection, function, item, out, options):
     # Every chart owns a session, including jobs=1. Native calls own additional
     # sessions recorded in process.json; the signal handler reaps those children.
+    faulthandler.enable()
     os.setsid()
     work = out / 'processes' / item['id'].replace(':', '--')
     work.mkdir(parents=True, exist_ok=True)
@@ -391,7 +393,11 @@ def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
                     row = error_row(items[index]['id'], 'chart-worker-exited', elapsed)
                 else:
                     continue
+                if row.get('error') == 'chart-worker-exited':
+                    process.join(timeout=.05)
                 _stop_chart(process, work)
+                if row.get('error') == 'chart-worker-exited':
+                    row['workerExitCode'] = process.exitcode
                 receiver.close(); del active[index]
                 yield index, row
                 if fail_fast and failed(row):

@@ -1719,7 +1719,10 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     const auto &reflection=*reflected_source;auto mirrored=reflection.plan(original);const Source &ms=*reflection.source;
     auto mn=budget.replay(ms,mirrored);
     mirror_checked=true;
-    if(mn.at("status")!="valid"||!mn.at("timelineAudit").at("ambiguities").empty())return finish("requires-legal-reflected-input");
+    if(mn.at("status")!="valid"||!mn.at("timelineAudit").at("ambiguities").empty()){
+      audit.push_back({{"family","reflected-input"},{"status","rejected"},{"issues",mn.at("issues")},{"ambiguities",mn.at("timelineAudit").at("ambiguities")}});
+      return finish("requires-legal-reflected-input");
+    }
     auto necessity=finger_necessity(s),mirror_necessity=finger_necessity(ms);
     auto r0=reference(s,original,nominal,necessity),r1=reference(ms,mirrored,mn,mirror_necessity);
     if(!r0.policy.at("accepted").get<bool>()||!r1.policy.at("accepted").get<bool>())return finish("requires-supported-finger-policy");
@@ -2296,6 +2299,18 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
               }
               witness["failedProbe"]["extraContactDifferences"]=std::move(contact_differences);
             }
+            if(admission_reason0=="changed-extra-contribution"){
+              const auto &ref=references[0][local_probes?0:i];json differences=json::object();
+              for(const char *key:{"judgmentHits","dye","physicalInputConsumptions"}){
+                const auto &before=std::string(key)=="judgmentHits"?ref.report.at(key):ref.report.at("timelineAudit").at(key);
+                const auto &after=std::string(key)=="judgmentHits"?xr.at(key):xr.at("timelineAudit").at(key);
+                auto a=rows(selected_rows(before,ref.extra_ids)),b=rows(selected_rows(after,ref.extra_ids));
+                if(a==b)continue;
+                auto only=[](const auto &left,auto right){json out=json::array();for(const auto &v:left){auto found=right.find(v);if(found!=right.end())right.erase(found);else{out.push_back(json::parse(v));if(out.size()>=3)break;}}return out;};
+                differences[key]={{"beforeOnly",only(a,b)},{"afterOnly",only(b,a)}};
+              }
+              witness["failedProbe"]["extraContributionDifferences"]=std::move(differences);
+            }
             if(!eco){const bool failed_mirror=(!p0&&!p1)?canonical_mirror:!p1;
               const auto &failed=failed_mirror?yr:xr;const auto &ref=references[failed_mirror?1:0][local_probes?0:i].report;auto retained=hits(failed);json failure=json::array();
               for(const auto &h:ref.at("judgmentHits"))if(!retained.count(h.at("judgment"))){const auto &nominal_report=failed_mirror?br:ar;const json *actual=&h;for(const auto &nh:nominal_report.at("judgmentHits"))if(nh.at("judgment")==h.at("judgment")){actual=&nh;break;}failure.push_back({{"contact",actual->at("contact")},{"sampleTimeMs",actual->at("timeMs")}});}
@@ -2329,8 +2344,10 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           }
         }
         if(!pass&&!eco&&recipe.targets.size()==1&&witness.contains("failedProbe")&&
-           (witness.at("failedProbe").value("originalReason",std::string{})=="increased-extra-span-or-coordination"||witness.at("failedProbe").value("mirrorReason",std::string{})=="increased-extra-span-or-coordination")){
-          // A coherent up shift lengthens overlap with a frozen thumb. Spend
+           (witness.at("failedProbe").value("originalReason",std::string{})=="increased-extra-span-or-coordination"||witness.at("failedProbe").value("mirrorReason",std::string{})=="increased-extra-span-or-coordination"||
+            witness.at("failedProbe").value("originalReason",std::string{})=="changed-extra-contribution"||witness.at("failedProbe").value("mirrorReason",std::string{})=="changed-extra-contribution")){
+          // A coherent up shift can consume a later group-end token or
+          // lengthen overlap with a frozen thumb. Spend
           // genuine post-score tail time in a bounded ECO before attempting
           // the same path; all real hits, TA and extra ledgers replay again.
           auto released=canonical_mirror?reflection.plan(a):a;
@@ -2338,13 +2355,21 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           // every frozen record in this exact proposal frame before diffing.
           for(auto &c:released["contacts"])if((!base(c)||!moved.count(c.at("id")))&&index.count(c.at("id")))c=canonical.at("contacts").at(index.at(c.at("id")));
           const auto &credited=canonical_mirror?br:ar;
-          std::map<std::string,double> last;
-          for(const auto &h:credited.at("judgmentHits"))last[h.at("contact")]=std::max(last[h.at("contact")],h.at("timeMs").get<double>());
-          bool trimmed=false;
+          std::map<std::string,std::pair<double,std::string>> last;
+          for(const auto &h:credited.at("judgmentHits")){auto [it,fresh]=last.try_emplace(h.at("contact"),std::make_pair(h.at("timeMs").get<double>(),h.at("source").get<std::string>()));
+            if(!fresh&&h.at("timeMs").get<double>()>it->second.first)it->second={h.at("timeMs").get<double>(),h.at("source").get<std::string>()};}
+          bool trimmed=false;json group_clocks=json::array();
           for(auto &c:released["contacts"]){auto hit=last.find(c.at("id"));
             if(!base(c)||!moved.count(c.at("id"))||hit==last.end())continue;
-            double end=std::max(c.at("startMs").get<double>()+8,hit->second+phase+4);
-            if(end<recipe.time||end>=c.at("endMs").get<double>()-8||c.at("endMs").get<double>()>recipe.end_time)continue;
+            const double last_credit=hit->second.first,old_end=c.at("endMs");
+            double end=std::max(c.at("startMs").get<double>()+8,last_credit+phase+4);
+            for(const auto &group:proposal_source.color_groups){bool member=false;for(auto oi:group.members)member|=proposal_source.objects[oi].id==hit->second.second;
+              if(!member)continue;
+              const bool before=old_end<=group.end+eps;
+              if(before)end=std::min(end,group.end-phase-1);else end=std::max(end,group.end+phase+1);
+              group_clocks.push_back({{"contact",c.at("id")},{"lastCreditMs",last_credit},{"groupEndMs",group.end},{"upBeforeGroupEnd",before},{"candidateUpMs",end}});break;
+            }
+            if(end<last_credit+phase||end<recipe.time||end>=c.at("endMs").get<double>()-8||c.at("endMs").get<double>()>recipe.end_time)continue;
             auto point=at(c,end);json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<end)path.push_back(k);
             path.push_back({{"timeMs",end},{"point",point}});c["endMs"]=end;c["path"]=std::move(path);trimmed=true;
           }
@@ -2352,7 +2377,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             for(const auto &c:next.eco.at("contacts")){auto old=index.find(c.at("id"));if(old==index.end()||c==canonical.at("contacts").at(old->second))continue;
               next.edits.push_back({c.at("id"),"post-score-tail-headroom",recipe.time,recipe.end_time,json::array()});changed.push_back(c.at("id"));
             }
-            next.eco_window={{"startMs",recipe.time},{"endMs",recipe.end_time},{"finger",local_scope.at(recipe.first-1).at("finger")},{"region",local_scope.at(recipe.first-1)},{"contacts",changed},{"postScoreTailHeadroom",true}};
+            next.eco_window={{"startMs",recipe.time},{"endMs",recipe.end_time},{"finger",local_scope.at(recipe.first-1).at("finger")},{"region",local_scope.at(recipe.first-1)},{"contacts",changed},{"postScoreTailHeadroom",true},{"sourceGroupEndClocks",group_clocks}};
             pool.insert(pool.begin()+pi+1,std::move(next));
           }
         }

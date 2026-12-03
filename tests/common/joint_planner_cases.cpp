@@ -107,6 +107,70 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="incidental-owner-smooth-continuation-corridor";
     require(used,"Lifted handoff fixture exercises the atomic smooth continuation candidate");
   }
+  // An exclusive up at a new head transfers a real tick to the wrong hand.
+  // Keeping the same terminal point must include its full temporal margin.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(-100,600,.7,.7,s,1,1,1,none,false);arc(0,79,.5,.55,s,1,.9,0,none,false);arc(79,158,.55,.6,s,1,.9,0,none,false);arc(0,0,.5,.5,s,1,1,0,none,true)[arctap(0)];arc(119,119,.55,.55,s,.9,.9,0,none,true)[arctap(119)];");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;double yy=(1+4.5*.9)/8.5;
+    auto k=[&](double t,double x,double h){return json{{"timeMs",t},{"point",{reflected?1-x:x,h}}};};
+    auto red=fixture_contact("earlier-color",reflected?"L.index":"R.index",-100,600,{k(-100,.95,y),k(-60,.7,y),k(600,.7,y)});
+    auto blue=fixture_contact("exclusive-up",reflected?"R.index":"L.index",0,79,{k(0,.5,y),k(8,.5,y),k(79,.55,yy)});
+    auto next=fixture_contact("next-real-down",reflected?"R.index":"L.index",119,127,{k(119,.55,yy),k(127,.55,yy)});
+    for(const auto &o:source.objects){if(o.kind=="sky"){auto &c=o.time==0?blue:next;c["pressSource"]=o.id;c["sources"].push_back(o.id);}else if(o.kind=="arc"){
+      if(schedule::arc_hand_allowed(o,red.at("finger")))red["sources"].push_back(o.id);else if(o.time==0)blue["sources"].push_back(o.id);}}
+    auto input=plan(json::array({red,blue,next}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Terminal fixture exposes the actual wrong-hand tick");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Terminal hold closes both ownership and shared margin");
+    auto old_downs=input.at("report").at("timelineAudit").at("physicalInputConsumptions"),new_downs=replay.at("timelineAudit").at("physicalInputConsumptions");
+    for(auto &down:new_downs)for(const auto &old:old_downs)if(down.at("source")==old.at("source")&&down.at("contact")==old.at("contact")&&std::abs(down.at("timeMs").get<double>()-old.at("timeMs").get<double>())<1e-7)down["timeMs"]=old.at("timeMs");
+    require(new_downs==old_downs,"Terminal hold retains both original real downs");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="required-hand-terminal-margin-hold";
+    require(used,"Terminal regression exercises a physical margin hold in both frames");
+  }
+  // A proper future route may have no own hit yet because its tick was stolen.
+  // Releasing its real down must not discard that reachable recovery route.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,168,4);(0,3);arc(0,267,0,.75,sisi,1,0,0,none,false);arc(20,100,.5,.5,s,0,0,1,none,false);arc(178,267,.65,1,s,.14,1,1,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double h){return json{{"timeMs",t},{"point",{reflected?1-x:x,h}}};};
+    auto proper=fixture_contact("reachable-future",reflected?"R.index":"L.index",0,267,{k(0,.5447058823529412,0),k(8,.5447058823529412,0),k(178,.9,0),k(200,.61,.2),k(267,.75,1./8.5)});
+    auto peer=fixture_contact("stolen-owner",reflected?"L.index":"R.index",178,446,{k(178,.65,(1+4.5*.14)/8.5),k(267,1,y),k(446,1,y)});
+    const judgment::Object *duty=nullptr;
+    for(const auto &o:source.objects){if(o.kind=="tap"){proper["pressSource"]=o.id;proper["sources"].push_back(o.id);}else if(o.kind=="arc"){
+      if(schedule::arc_hand_allowed(o,proper.at("finger"))){proper["sources"].push_back(o.id);duty=&o;}else peer["sources"].push_back(o.id);}}
+    require(duty&&source.accepts(*duty,proper.at("path")[3].at("point").get<judgment::Point>(),200),"Future duty has a real geometric witness");
+    auto input=plan(json::array({proper,peer}));input["report"]=schedule::check(source,input);
+    bool own_hit=false;for(const auto &h:input.at("report").at("judgmentHits"))own_hit|=h.at("contact")==proper.at("id")&&h.at("source")==duty->id;
+    require(!own_hit&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"A stolen tick hides the proper carrier's actual duty");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);bool retained=false;
+    for(const auto &c:fixed.at("contacts"))if(c.at("id")==proper.at("id"))retained=c.at("endMs").get<double>()>8;
+    bool witnessed=false;for(const auto &e:fixed.at("arcHandRepairAudit"))witnessed|=e.value("method",std::string{})=="retain-reachable-correct-control-duty"&&e.at("source")==duty->id;
+    require(retained&&witnessed,"Recovery retains the physical correct-hand route even before its first own hit");
+  }
+  // Authored near-simultaneous inputs cannot roll through the same finger.
+  // The idle peer can take a standalone down at its unchanged actual clock.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,3);arc(1,1,.25,.25,s,1,1,0,none,true)[arctap(1)];(500,3);arc(501,501,.25,.25,s,1,1,0,none,true)[arctap(501)];");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();}else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;json cs=json::array();
+    for(const auto &o:source.objects)if(o.kind=="tap"||o.kind=="sky"){
+      double t=o.time+(o.kind=="sky"?20:0);auto point=o.point;if(o.kind=="tap")point={reflected?1-.5447058823529412:.5447058823529412,.27058823529411763};
+      auto c=contact(o.id.c_str(),reflected?"R.index":"L.index",t,t+8,point,point);c["pressSource"]=o.id;c["sources"].push_back(o.id);cs.push_back(c);}
+    auto input=plan(cs);input["report"]=schedule::check(source,input);int rolls=0;for(const auto &e:input.at("report").at("issues"))rolls+=e.at("rule")=="T001";
+    require(rolls==2&&input.at("report").at("coverage")==1,"Both rolled chord packets reproduce real input legality failures");
+    auto fixed=schedule::repair_dye_tracks(source,input,true);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1,"Idle-peer down roles close both simultaneous input packets");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Idle-peer input roles preserve the actual transfer budget");
+    for(const auto &old:cs){auto found=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[&](const json &c){return c.at("id")==old.at("id");});
+      require(found!=fixed.at("contacts").end()&&found->at("pressSource")==old.at("pressSource")&&found->at("startMs")==old.at("startMs")&&found->at("endMs")==old.at("endMs"),"Offloading retains each real down, source and clock");}
+    require(fixed.contains("rolledInputRepairAudit")&&fixed.at("rolledInputRepairAudit").size()==2,"Both packets use ordinary idle-index offloading");
+  }
   // Tight handoff and coincident diverging heads must replay in either frame.
   for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
     auto aff=parse_aff(shape==0?
