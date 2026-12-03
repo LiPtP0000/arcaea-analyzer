@@ -628,6 +628,24 @@ std::vector<Point> press_points(const Object &o){
   if(distance(p,o.point)>eps)points.push_back(p);
   return points;
 }
+bool hold_activated_before(const Source &s,const State &state,std::size_t oi,double deadline,const Contact &replacement,bool include_down=true){
+  const auto &hold=s.objects[oi];
+  if(include_down&&replacement.start<=deadline&&s.accepts(hold,at(s,replacement,replacement.start),replacement.start))return true;
+  auto previous=state.started_hold_times.find(oi);
+  if(previous!=state.started_hold_times.end()&&previous->second<=deadline)return true;
+  // The owner's old active episode is replaced, not retained. Its down can
+  // only be credited after an actual surviving prefix has been appended.
+  for(const auto &peer:state.active)if(peer&&peer->owner!=replacement.owner&&peer->start<=deadline&&s.accepts(hold,at(s,*peer,peer->start),peer->start))return true;
+  return false;
+}
+bool holds_activated(const Source &s,const State &state,const Contact &c){
+  for(auto oi:c.objects)if(s.objects[oi].kind=="hold"){
+    double deadline=c.end;
+    for(auto ti:c.ticks)if(s.ticks[ti].object==oi)deadline=std::min(deadline,s.ticks[ti].end);
+    if(!hold_activated_before(s,state,oi,deadline,c))return false;
+  }
+  return true;
+}
 bool down_safe(const Source &s,const State &state,Contact &c) {
   // Do not create an unintended early/Far press while entering a long control.
   // Full chronological consumption is checked again after the entire plan.
@@ -645,10 +663,7 @@ bool down_safe(const Source &s,const State &state,Contact &c) {
     if(s.objects[*selected].kind=="sky") {
       for(auto oi:s.hold_objects) {
         const auto &o=s.objects[oi];if(o.kind!="hold"||o.time>s.objects[*selected].time||!s.accepts(o,down_point,c.start))continue;
-        bool started=false;
-        for(auto &a:state.active)if(a&&a->start<=c.start&&s.accepts(o,at(s,*a,a->start),a->start))started=true;
-        auto historical=state.started_hold_times.find(oi);
-        if(historical!=state.started_hold_times.end()&&historical->second<=c.start)started=true;
+        bool started=hold_activated_before(s,state,oi,c.start,c,false);
         if(!started){if(c.press)return false;return true;}
       }
     }
@@ -1464,13 +1479,14 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             if(peer_shift){auto [g,shift]=*peer_shift;
               if(g==f||!candidate.active[g])continue;
               auto &peer=*candidate.active[g];peer.offset=shift;
-              if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||(!down_safe(s,candidate,peer)||!scoped_contact(candidate,peer)))continue;
+              if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||(!down_safe(s,candidate,peer)||!holds_activated(s,candidate,peer)||!scoped_contact(candidate,peer)))continue;
             }
-            if((!down_safe(s,candidate,c)||!scoped_contact(candidate,c))||c.press||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
             if(candidate.active[f]){
               if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
               append(s,work_cache,candidate,*candidate.active[f]);
+              candidate.active[f].reset();
             }
+            if((!down_safe(s,candidate,c)||!holds_activated(s,candidate,c)||!scoped_contact(candidate,c))||c.press||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
             candidate.active[f]=c;candidate.last_press[f]=start;rank(s,work_cache,candidate);
             planning_checkpoint();next.push_back(std::move(candidate));++joint_added;++searched;
           }
@@ -1535,8 +1551,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       bool possible=false,base_available=false;
       std::size_t packet=0;for(auto index:s.discrete_order)if(std::abs(s.objects[index].time-o.time)<=2)++packet;
       for(int fallback=0;fallback<(mode==1?1:2)&&!possible;++fallback){
-        auto coarse_valid=[&](const Contact &v){
-          if(!valid(s,v))return false;
+        auto coarse_valid=[&](const Contact &v,const State *retained=nullptr){
+          if(!valid(s,v)||!holds_activated(s,retained?*retained:state,v))return false;
           // A down carried into an Arc must not acquire the other hand's
           // color during its entry. That ownership can poison an entire
           // connected family even though every local tick has geometry.
@@ -1546,7 +1562,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         auto coarse_down_safe=[&](State &v,Contact &c){
           // down_safe can bind an incidental real down and append its Source.
           // Check the final object set, including that down's extra quota.
-          return down_safe(s,v,c)&&scoped_contact(v,c);
+          return down_safe(s,v,c)&&holds_activated(s,v,c)&&scoped_contact(v,c);
         };
         for(int f:work_cache.fingers) {
         if(!schedule_hand_allowed(o,owners[f]))continue;
@@ -1596,10 +1612,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               }
               if(resumed.ticks.empty())resumed=c;
               bool prefix_valid=omit||(prefix.end>prefix.start+(prefix.press?8.:0.)&&coarse_valid(prefix)&&stable(s,prefix));
-              if(lift&&prefix_valid&&coarse_valid(resumed)&&stable(s,resumed)){
+              if(lift&&prefix_valid&&stable(s,resumed)){
                 auto excursion=state;excursion.active[f].reset();
                 if(!omit)append(s,work_cache,excursion,prefix);
-                if(coarse_down_safe(excursion,resumed)&&(capacity(s,excursion,resumed,f)&&(mode!=1||same_hand_span_ok(s,excursion,resumed,f)))){
+                if(coarse_valid(resumed,&excursion)&&coarse_down_safe(excursion,resumed)&&(capacity(s,excursion,resumed,f)&&(mode!=1||same_hand_span_ok(s,excursion,resumed,f)))){
                   excursion.active[f]=resumed;excursion.covered_press.insert(oi);excursion.last_press[f]=a;excursion.nominal_press[f]=o.time;
                   rank(s,work_cache,excursion);next.push_back(std::move(excursion));possible=true;if(f<2)base_available=true;++searched;
                 }
@@ -1614,9 +1630,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               for(auto index:old.objects)if(!discrete(s.objects[index]))resumed.objects.push_back(index);
               for(auto ti:old.ticks)if(hit(s,prefix,ti))prefix.ticks.push_back(ti);else resumed.ticks.push_back(ti);
               bool omit=!old.press&&prefix.ticks.empty();
-              if((omit||(coarse_valid(prefix)&&stable(s,prefix)))&&coarse_valid(resumed)&&stable(s,resumed)){
+              if((omit||(coarse_valid(prefix)&&stable(s,prefix)))&&stable(s,resumed)){
                 auto excursion=state;excursion.active[f].reset();if(!omit)append(s,work_cache,excursion,prefix);
-                if(coarse_down_safe(excursion,resumed)&&(capacity(s,excursion,resumed,f)&&(mode!=1||same_hand_span_ok(s,excursion,resumed,f)))){
+                if(coarse_valid(resumed,&excursion)&&coarse_down_safe(excursion,resumed)&&(capacity(s,excursion,resumed,f)&&(mode!=1||same_hand_span_ok(s,excursion,resumed,f)))){
                   excursion.active[f]=resumed;rank(s,work_cache,excursion);next.push_back(std::move(excursion));possible=true;if(f<2)base_available=true;++searched;
                 }
               }
@@ -1690,8 +1706,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
                 // Jointly postpone a control entry after a press; recheck every
                 // earlier tick instead of combining independent time bounds.
                 auto delayed=old;delayed.start=c.end+1;
-                if(coarse_valid(delayed)&&stable(s,delayed)&&coarse_down_safe(candidate,delayed)&&(mode!=1||same_hand_span_ok(s,candidate,delayed,f))&&(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f)))) {
-                  auto inserted=candidate;append(s,work_cache,inserted,c);inserted.active[f]=delayed;
+                if(stable(s,delayed)&&(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f)))) {
+                  auto inserted=candidate;inserted.active[f].reset();append(s,work_cache,inserted,c);
+                  if(!coarse_valid(delayed,&inserted)||!coarse_down_safe(inserted,delayed)||(mode==1&&!same_hand_span_ok(s,inserted,delayed,f)))continue;
+                  inserted.active[f]=delayed;
                   inserted.covered_press.insert(oi);inserted.last_press[f]=a;inserted.nominal_press[f]=o.time;
                   rank(s,work_cache,inserted);next.push_back(std::move(inserted));possible=true;if(f<2)base_available=true;++searched;
                 }
@@ -1702,14 +1720,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             candidate.active[f]=old;
             if(c.start-old.end<eps&&distance(at(s,old,old.end),at(s,c,c.start))>eps)continue;
           }
-          if(!coarse_valid(c)||!coarse_down_safe(candidate,c)||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
           if(candidate.active[f]){
             // A nominal unit tail does not finish its connected color family.
             // Previously only cuts strictly inside an episode checked this,
             // allowing a later down to silently close a still-needed owner.
             if((!fallback||mode==1)&&!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
             append(s,work_cache,candidate,*candidate.active[f]);
+            candidate.active[f].reset();
           }
+          if(!coarse_valid(c,&candidate)||!coarse_down_safe(candidate,c)||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
           candidate.active[f]=c;candidate.last_press[f]=c.start;
           if(c.press){candidate.covered_press.insert(*c.press);candidate.nominal_press[f]=s.objects[*c.press].time;}
           if(fallback&&mode!=1)++candidate.unsafe_lifts;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;if(f<2)base_available=true;++searched;

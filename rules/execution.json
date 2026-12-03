@@ -455,7 +455,8 @@
         "minimumIdleMs": 40,
         "maximumPathKnots": 4096,
         "maximumContacts": 128,
-        "semantics": "Proposal windows prefer verified common idle boundaries and include adjacent air transfers. Dense/continuous blocks retain bounded seeds with frozen boundary context. Full Source replay and outside-window physics remain mandatory."
+        "semantics": "Proposal windows prefer verified common idle boundaries and include adjacent air transfers. Contact, knot and chart-time-span budgets keep dense or long continuous blocks on bounded seeds with frozen boundary context. Full Source replay and outside-window physics remain mandatory.",
+        "maximumSpanMs": 2000
       }
     },
     "robustnessAcceptance": {
@@ -586,7 +587,7 @@
       ]
     }
   ],
-  "implementationRevision": "stable-event-identity-ablation/1",
+  "implementationRevision": "hold-retained-down-state-bounded-motion/4",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",

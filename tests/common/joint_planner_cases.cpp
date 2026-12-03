@@ -395,9 +395,12 @@ void joint_planner_regressions(){
   const auto &chain_source=*chain_chart.judgments;
   auto donor=contact("chain-donor","R.index",0,1000,{1.25,1./8.5},{-.25,0});
   donor["path"]={{{"timeMs",0},{"point",{1.25,1./8.5}}},{{"timeMs",500},{"point",{1.25,1./8.5}}},{{"timeMs",517},{"point",{-.25,0}}},{{"timeMs",1000},{"point",{-.25,0}}}};
-  auto receiver=contact("chain-receiver","L.index",400,1000,{.25,0},{.25,0});
+  // Activate the first Hold before the donor slides in; the same left index
+  // then opens the second Hold. Sliding alone cannot activate either Hold.
+  auto activation=contact("chain-activation","L.index",400,408,{-.25,0},{-.25,0});
+  auto receiver=contact("chain-receiver","L.index",410,1000,{.25,0},{.25,0});
   for(const auto &o:chain_source.objects){if(o.kind=="arc"||o.point[0]<0)donor["sources"].push_back(o.id);else receiver["sources"].push_back(o.id);}
-  auto chain_plan=plan({donor,receiver});auto chain_report=schedule::check(chain_source,chain_plan);
+  auto chain_plan=plan({donor,activation,receiver});auto chain_report=schedule::check(chain_source,chain_plan);
   require(chain_report.at("status")=="valid","Continuous chain handoff fixture starts red clean");
   json chain_audit=json::array();auto handoff=schedule::replan_window(chain_source,schedule::replan_contacts(chain_plan),chain_plan,chain_report,{480,640,120},schedule::ReplanReason::Motion,chain_audit);
   require(chain_audit.back().at("nativeReplays").get<int>()<=2,"Continuous chain handoff obeys the native replay cap");

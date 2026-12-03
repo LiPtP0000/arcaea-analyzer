@@ -6,6 +6,7 @@ json heuristic_repair_windows(const json &plan,const json &regions,const json &s
   if(!settings.value("enabled",true)||plan.at("contacts").empty())return regions;
   const double eps=1e-7,min_span=settings.value("minimumSpanMs",1000.),idle=settings.value("minimumIdleMs",40.);
   const auto max_knots=settings.value("maximumPathKnots",std::size_t(4096)),max_contacts=settings.value("maximumContacts",std::size_t(128));
+  const double max_span=settings.value("maximumSpanMs",2000.);
   std::vector<std::pair<double,double>> spans,blocks;
   for(const auto &c:plan.at("contacts"))spans.push_back({c.at("startMs"),c.at("endMs")});
   std::sort(spans.begin(),spans.end());
@@ -27,7 +28,7 @@ json heuristic_repair_windows(const json &plan,const json &regions,const json &s
     std::size_t contacts=0,knots=0;
     for(const auto &c:plan.at("contacts"))if(c.at("startMs").get<double>()<natural_b&&c.at("endMs").get<double>()>natural_a){
       ++contacts;for(const auto &k:c.at("path")){double t=k.at("timeMs");knots+=t>=natural_a&&t<=natural_b;}}
-    const bool full=contacts<=max_contacts&&knots<=max_knots;
+    const bool full=contacts<=max_contacts&&knots<=max_knots&&natural_b-natural_a<=max_span;
     if(full){a=natural_a;b=natural_b;}
     else{
       // A long continuous block uses the seed with exact incoming/outgoing

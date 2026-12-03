@@ -27,6 +27,12 @@ void prefix_replay_regressions(){
     auto limited=schedule::heuristic_repair_windows(p,seeds,{{"maximumPathKnots",1}});
     require(limited[0]["selection"]=="bounded-seed-transfer-closure","Dense or continuous components fall back by work estimate");
     require(limited[0]["endMs"].get<double>()<3000,"Heuristic closure does not swallow an unrelated later action");
+    json long_plan={{"contacts",{episode("long-control",0,10000),episode("later",12000,12008)}}};
+    json local_seed={{{"finger","L.index"},{"startMs",5000.},{"endMs",5050.},{"contacts",{"long-control"}}}};
+    auto bounded=schedule::heuristic_repair_windows(long_plan,local_seed,{{"maximumSpanMs",2000.}});
+    require(bounded[0]["selection"]=="bounded-seed-transfer-closure"&&bounded[0]["startMs"]==4525.&&bounded[0]["endMs"]==5525.,"A sparse long controller uses the local defect support instead of optimizing unrelated crossings in its entire busy block");
+    auto expanded=schedule::heuristic_repair_windows(long_plan,local_seed,{{"maximumSpanMs",15000.}});
+    require(expanded[0]["selection"]=="idle-boundary-dependency-closure"&&expanded[0]["endMs"]==12000.,"The configured chart-time span still permits a complete idle-boundary closure");
   }
   {
     schedule::WorkLimits limits;limits.replayChecks=100;
@@ -77,6 +83,56 @@ void prefix_replay_regressions(){
     return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",source},{"sources",json::array()},
       {"path",{{{"timeMs",a},{"point",p}},{{"timeMs",b},{"point",q}}}}};
   };
+  for(bool mirror:{false,true}){
+    const double x=mirror?.75:.25,away=mirror?1.25:-.25;
+    const std::string lane=mirror?"3":"2";
+    auto short_prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,195,4);hold(1077,1127,"+lane+");"),false);
+    const auto &source=*short_prepared.judgments;
+    json dragged={contact("drag","L.index",1000,1127,{x,5.5/8.5},{x,0})};
+    auto rejected=schedule::replay_timeline(source,pointers(dragged));
+    require(rejected["judgmentHits"].empty(),"An untouched single-tick Hold cannot be activated by sliding an old sky contact into it");
+    json clicked={contact("click","R.index",1077,1085,{x,0},{x,0})};
+    require(schedule::replay_timeline(source,pointers(clicked))["judgmentHits"].size()==1,"A fresh click covers the single-tick Hold without a Tap timing conversion");
+    auto checkpoint=schedule::replay_timeline_incremental(source,pointers(dragged),1077.);
+    auto resumed=schedule::replay_timeline_incremental(source,pointers(dragged),std::nullopt,checkpoint.checkpoint);
+    require(resumed.report==rejected&&resumed.reusedSteps>0,"Prefix replay preserves the unactivated Hold state");
+
+    auto long_prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(1000,2000,"+lane+");"),false);
+    const auto &long_source=*long_prepared.judgments;
+    json handed={contact("activate","L.index",1000,1120,{x,0},{x,0}),
+      contact("handoff","R.index",1150,2000,{away,0},{x,0})};
+    handed[1]["path"].insert(handed[1]["path"].begin()+1,json{{"timeMs",1250},{"point",{x,0}}});
+    auto long_report=schedule::replay_timeline(long_source,pointers(handed));
+    require(long_report["judgmentHits"].size()==long_source.ticks.size(),"Hold activation survives release and permits a later dragged contact from the other hand");
+    auto activated_prefix=schedule::replay_timeline_incremental(long_source,pointers(handed),1120.);
+    auto activated_resume=schedule::replay_timeline_incremental(long_source,pointers(handed),std::nullopt,activated_prefix.checkpoint);
+    require(activated_resume.report==long_report&&activated_resume.reusedSteps>0,"Resumed replay retains Hold activation after the activating contact has lifted");
+    handed.erase(handed.begin());
+    require(schedule::replay_timeline(long_source,pointers(handed))["judgmentHits"].empty(),"The same long-Hold handoff cannot invent a missing initial activation");
+
+    auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,195,4);(0,4);arc(1000,1001,"+
+      std::to_string(x)+","+std::to_string(x)+",s,1,1,0,none,true)[arctap(1000)];hold(1077,1127,"+lane+");"));
+    auto plan=schedule::solve(*prepared.judgments,{{"nativeDraftOnly",true}});
+    require(plan["report"]["status"]=="valid","The current solver generates a fresh activating down after a sky note for a short Hold");
+    bool activated=false;
+    for(const auto &c:plan["contacts"]){double t=c["startMs"];if(t>=1077&&t<=1127&&prepared.judgments->accepts(prepared.judgments->objects.back(),c["path"][0]["point"].get<judgment::Point>(),t))activated=true;}
+    require(activated,"The short Hold must have an actual down, not just a declared continuous hit");
+  }
+  for(int lane:{1,2,3,4}){
+    const double x=lane==1?0.:lane==2?.25:lane==3?.75:1.;
+    std::string text="AudioOffset:0\n-\ntiming(0,174,4);(0,4);hold(1000,1690,"+std::to_string(lane)+");";
+    for(int i=0;i<5;++i){int t=1000+172*i;double u=x+(lane<=2?1.:-1.)*.167*i;
+      text+="arc("+std::to_string(t)+","+std::to_string(t+1)+","+std::to_string(u)+","+std::to_string(u)+",s,1,1,0,none,true)[arctap("+std::to_string(t)+")];";}
+    auto prepared=execution::prepare(parse_aff(text));
+    auto plan=schedule::solve(*prepared.judgments,{{"nativeDraftOnly",true},{"beamWidth",1}});
+    require(plan["report"]["status"]=="valid","A one-state beam must not retain a discarded Hold activation when its down is replaced by a sky excursion");
+    require(schedule::check(*prepared.judgments,plan)["coverage"]==1.,"A fresh independent replay confirms all retained Hold duties");
+  }
+  {
+    auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,1500,2);arc(0,1500,1,1,s,1,1,1,none,false);arc(500,501,.25,.25,s,1,1,0,none,true)[arctap(500)];"));
+    auto plan=schedule::solve(*prepared.judgments,{{"nativeDraftOnly",true},{"beamWidth",12}});
+    require(plan["report"]["status"]=="valid","Preserving the actual activating prefix still permits a continuous Hold/sky excursion");
+  }
   {
     using Span=schedule::ContactQuotaSpan;
     require(schedule::contact_quota_allows({Span{0,100,6,1},Span{0,100,7,1},Span{20,30,0,{}}}),"Two thumbs plus one index use one additional physical contact");

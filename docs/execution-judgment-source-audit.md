@@ -97,3 +97,13 @@ The single source implementation is `src/arcaea/judgment/source.cpp`; the joint 
 The prerepair candidate used coincident Arc centers. B001 replaces this with the creator-described strict game-plane distance below 200. The analyzer normalization is one unit per850 game units; raw AFF horizontal/vertical scales are850/450. Cached 30fps Testify frames show grey judgment regions while centers remain distinct, contradicting center coincidence. Retained noinput geometry participates. Full dye acquisition, group release and cooldown remain separate B-acceptance requirements. The multi-demand classifier remains distinct from the chosen plan: an extra finger in a heuristic candidate is not alone proof that the source cannot be performed with two contacts.
 
 The source does not reconcile negative timing-density behavior, establish exact zero-density timing windows or provide a normal witness for an Arc starting at zero BPM. Such rows are `unsupported`, with their source objects and counts retained. A one-tick connected predecessor cannot copy a previous tick; that degenerate outgoing adjustment remains unchanged rather than inventing a timestamp. Ordinary normal-corpus multi-tick connection boundaries have independent fixtures.
+
+### Hold activation repair, 2026-12-03
+
+Hold activation now requires an actual down inside the present Hold box. Dragging an existing contact into an untouched Hold cannot score its ticks. Activation persists after release, allowing subsequent coverage or handoff; a single-tick Hold retains its long-note window.
+
+Candidate validation and input priority use the contacts retained after an edit. Replacing an active episode cannot borrow that episode's discarded down. A retained prefix is appended before checking the resumed episode; joint placement and postponed entry follow the same rule. Independent chronological replay enforces activation without consulting the candidate's declared hits.
+
+Native regressions cover mirrored short and long Holds, inactive and activated checkpoint continuation, handoff after release, all four lanes with a one-state beam, and legal excursions that preserve an activating prefix. Fresh full-pipeline validation in `runs/hold-retained-state-20261203/` passed for `csqn:future` and `alterego:eternal`, including independent replay with zero missing Hold judgments. The earlier four missing judgments on csqn are all absent. These software results do not establish human feasibility or prove that every remaining corpus failure is resolved.
+
+The frozen run in `runs/baseline-732-hold-motion-20261203/` predates the retained-state candidate repair. Its results remain evidence of that snapshot, not validation of the repaired search.

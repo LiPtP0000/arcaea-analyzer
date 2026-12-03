@@ -286,10 +286,9 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
       }else log("colorless-group-end",time,color);
       ++ending;
     }
-    // A dragged existing contact may already have touched a Hold before a down.
-    for(auto index:active_inputs){positions[index]=inputs[index].at(time);
-      for(auto oi:active_objects)if(s.objects[oi].kind=="hold"&&s.accepts(s.objects[oi],positions[index],time))hold_started[oi]=true;
-    }
+    // Only an actual down in the Hold box activates it. Once activated, its
+    // remaining ticks may be covered by existing contacts or another hand.
+    for(auto index:active_inputs)positions[index]=inputs[index].at(time);
     std::vector<int> downs;
     std::map<int,double> hold_priority;
     while(ci<inputs.size()&&inputs[ci].start<=time+eps){
@@ -394,6 +393,7 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
       if(t.end<time-eps){it=pending.erase(it);continue;}
       bool window=false;for(auto w:s.windows(t))if(time>=w[0]-eps&&time<=w[1]+eps)window=true;
       int selected=-1;bool preferred=false;
+      if(o.kind=="hold"&&!hold_started[t.object]){++it;continue;}
       if(window)for(auto index:active_inputs){if(!s.accepts(o,positions[index],time))continue;spatial_seen[tick]=true;
         if(o.kind=="arc"&&!released.count(int(o.arc.color))&&inputs[index].color!=int(o.arc.color))continue;
         bool declared=inputs[index].declared.count(o.id);

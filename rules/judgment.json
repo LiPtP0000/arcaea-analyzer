@@ -110,7 +110,7 @@
       "id": "J007",
       "level": "hard",
       "name": "Input consumption and priority",
-      "detector": "Replay each down once; prioritize earlier discrete objects, sky over simultaneous ground, and untouched Hold over sky.",
+      "detector": "Replay each down once; prioritize earlier discrete objects, sky over simultaneous ground, and untouched Hold over sky. An actual down inside a present Hold activates it; only activated Holds permit dragged continuation or handoff. Single-tick Holds retain long-note windows.",
       "witnesses": [
         "discrete-priority",
         "hold-priority",
@@ -179,5 +179,5 @@
     "applicability": "Dye parameters do not apply when the source contains no playable Arc objects. All Arc-bearing sources retain the existing unresolved mechanism parameters, including when there are no contacts.",
     "ambiguityAccounting": "Record every actual acquisition episode; deduplicate contact/color pairs only within one replay tick. Repeated later hazards are not hidden by chart-wide pair identity."
   },
-  "implementationRevision": "chronological-replay/per-acquisition-ambiguity-accounting/1"
+  "implementationRevision": "chronological-replay/hold-down-activation/2"
 }
