@@ -7,6 +7,7 @@
 #include "arcaea/execution/timeline.hpp"
 #include "arcaea/execution/prefix_replay.hpp"
 #include "arcaea/execution/contact_scope.hpp"
+#include "arcaea/execution/repair_windows.hpp"
 #include <stdexcept>
 
 namespace arcaea::schedule {
@@ -17,6 +18,16 @@ void prefix_replay_regressions(){
   using namespace arcaea;
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  {
+    auto episode=[](const char *id,double a,double b){return json{{"id",id},{"finger","L.index"},{"startMs",a},{"endMs",b},{"path",{{{"timeMs",a},{"point",{0.,0.}}},{{"timeMs",b},{"point",{0.,0.}}}}}};};
+    json p={{"contacts",{episode("control",0,900),episode("next",1200,1208),episode("outside",3000,3008)}}};
+    json seeds={{{"finger","L.index"},{"startMs",400.},{"endMs",800.},{"contacts",{"control"}}}};
+    auto windows=schedule::heuristic_repair_windows(p,seeds,json::object());
+    require(windows[0]["startMs"]==0&&windows[0]["endMs"]==1200,"Natural repair includes the outgoing air transfer and anchors at the next down");
+    auto limited=schedule::heuristic_repair_windows(p,seeds,{{"maximumPathKnots",1}});
+    require(limited[0]["selection"]=="bounded-seed-transfer-closure","Dense or continuous components fall back by work estimate");
+    require(limited[0]["endMs"].get<double>()<3000,"Heuristic closure does not swallow an unrelated later action");
+  }
   {
     schedule::WorkLimits limits;limits.replayChecks=100;
     schedule::WorkOperation operation(limits);

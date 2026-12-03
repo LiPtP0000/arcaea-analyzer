@@ -189,7 +189,7 @@ def test_auto_memory_limit(monkeypatch):
 
 
 @pytest.mark.parametrize('bypass,exhausted,expected_calls,expected_budget', [
-    (True, False, 0, None), (False, False, 1, 6), (False, True, 1, 12)])
+    (True, False, 0, None), (False, False, 1, 12), (False, True, 1, 12)])
 def test_completed_native_repair_is_not_repeated(tmp_path, monkeypatch, bypass, exhausted, expected_calls, expected_budget):
     calls = []
     def incomplete_native(command, aff, **kwargs):
@@ -242,6 +242,31 @@ def test_eco_shape_audit_never_authorizes_press_down_shift():
     after['contacts'][0]['path'][0]['timeMs'] = 1
     move = dict(kind='eco-clock-relax', contacts=['episode'], windowMs=[-20, 40])
     assert runner.refinement_shape_audit(before, after, [move])['normalGeometryChanged']
+
+
+def test_heuristic_window_closes_air_transfer_but_freezes_next_down():
+    import copy
+    from arcaea.execution.repair_windows import heuristic_repair_windows
+    def contact(cid, lo, hi):
+        return dict(id=cid, finger='L.index', startMs=lo, endMs=hi, pressSource=None, sources=[],
+                    path=[dict(timeMs=lo,point=[0,0]),dict(timeMs=hi,point=[0,0])])
+    before=dict(contacts=[contact('control',0,900),contact('next',1200,1208),contact('outside',3000,3008)],
+                report=dict(status='valid',coverage=1,timelineAudit=dict(ambiguities=[])),
+                fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
+                executionQualityMeasurements=dict(motionReview=dict(yellowRegions=[
+                    dict(finger='L.index',startMs=400,endMs=800,contacts=['control'])])))
+    seeds=before['executionQualityMeasurements']['motionReview']['yellowRegions']
+    windows=heuristic_repair_windows(before,seeds,{})
+    assert (windows[0]['startMs'],windows[0]['endMs'])==(0,1200)
+    candidate=copy.deepcopy(before)
+    candidate['contacts'][0]['path'][-1]['point'][0]=.1
+    audit=runner.refinement_shape_audit(before,candidate,[])
+    assert not audit['normalGeometryChanged'] and not audit['outsideSpeedIncreased']
+    candidate['contacts'][1]['path'][-1]['point'][0]=.1
+    assert runner.refinement_shape_audit(before,candidate,[])['normalGeometryChanged']
+    bounded=heuristic_repair_windows(before,seeds,dict(maximumPathKnots=1))
+    assert bounded[0]['selection']=='bounded-seed-transfer-closure'
+    assert bounded[0]['endMs']<3000
 
 
 def record_fixture(cid='a', **kwargs):
@@ -540,7 +565,7 @@ def test_clock_relax_can_trim_release_without_moving_real_press():
     assert runner.refinement_shape_audit(before,after,[dict(move,windowMs=[0,120])])['normalGeometryChanged']
 
 
-def test_progressing_short_repair_retains_configured_followup(tmp_path, monkeypatch):
+def test_progressing_work_repair_retains_configured_followup(tmp_path, monkeypatch):
     calls=[]
     def progressing(command,aff,**kwargs):
         if command=='repair':calls.append(kwargs['plan']['repairOptions']['maximumSeconds'])
@@ -557,7 +582,7 @@ def test_progressing_short_repair_retains_configured_followup(tmp_path, monkeypa
     monkeypatch.setattr(runner,'rule_definitions',lambda:{})
     row=runner.process_chart(dict(id='progress:future',path='progress:future.aff'),tmp_path)
     assert 'error' not in row,row
-    assert calls==[6,12]
+    assert calls==[12,12]
     assert row['redLineClear']
 
 
@@ -588,7 +613,7 @@ def test_refinement_topology_cost_allowance_requires_authorized_eco(tmp_path, mo
             yellowLineClear=polished,route=dict(peakSpeed=5 if polished else 20,motionDemand=8 if polished else 10,untimedDisplacements=0))
         return value
     monkeypatch.setattr(runner,'native',cost_native)
-    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':{'cost':{'nearTieFraction':.001}}})
+    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':{'cost':{'nearTieFraction':.001},'search':{'trajectoryRelaxation':{'windowHeuristic':{}}}}})
     row=runner.process_chart(dict(id='cost:future',path='cost:future.aff'),tmp_path,refine_rounds=1)
     assert 'error' not in row,row
     assert row['softwareAccepted'] is eco
@@ -647,7 +672,7 @@ def test_watchdog_round_continues_only_after_applied_region_progress(tmp_path, m
                        motionDemand=10-round_number, untimedDisplacements=0))
         return value
     monkeypatch.setattr(runner, 'native', progressing)
-    monkeypatch.setattr(runner, 'rule_definitions', lambda: {'execution.json': {'cost': {'nearTieFraction': .001}}})
+    monkeypatch.setattr(runner, 'rule_definitions', lambda: {'execution.json': {'cost': {'nearTieFraction': .001}, 'search': {'trajectoryRelaxation': {'windowHeuristic': {}}}}})
     row = runner.process_chart(dict(id='rounds:future',path='rounds:future.aff'),tmp_path)
     assert 'error' not in row, row
     assert len(calls) == (2 if progress else 1)

@@ -448,7 +448,15 @@
       "mirrorContract": "Whole-AFF Source-content frame independent of contact IDs; proposal-only integer coordinate ordering. Local construction bounds shrink inward at the existing1e-7ms numerical guard. Raw original exemption ranges and unmodified game/motion replay remain authoritative in both orientations; no unfinished proof commits.",
       "strengthContract": "Strength changes only proposal/replay budgets, never red legality, yellow thresholds, local exemption scope or normal shape protection.",
       "operatorOrder": "Within each initial yellow region: common stationary placement, box-constrained amplitude smoothing, then movement-clock widening inside actual Source windows. Compose disjoint clearing regions and replay the complete composition in both AFF orientations; no independent local proof bypasses final replay.",
-      "completionSemantics": "completed means the red/yellow refinement goal is met. searchCompleted means the bounded configured search ended; neither implies global optimality. Deadlines keep only previously committed complete replay checkpoints."
+      "completionSemantics": "completed means the red/yellow refinement goal is met. searchCompleted means the bounded configured search ended; neither implies global optimality. Deadlines keep only previously committed complete replay checkpoints.",
+      "windowHeuristic": {
+        "enabled": true,
+        "minimumSpanMs": 1000,
+        "minimumIdleMs": 40,
+        "maximumPathKnots": 4096,
+        "maximumContacts": 128,
+        "semantics": "Proposal windows prefer verified common idle boundaries and include adjacent air transfers. Dense/continuous blocks retain bounded seeds with frozen boundary context. Full Source replay and outside-window physics remain mandatory."
+      }
     },
     "robustnessAcceptance": {
       "enabled": true,

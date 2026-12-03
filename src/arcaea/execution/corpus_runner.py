@@ -70,8 +70,17 @@ def atomic_gzip(target, value):
         temporary.unlink(missing_ok=True)
 
 
-def refinement_shape_audit(before, after, moves, ta_windows=()):
-    """Authorize only actual bounded ECO changes; retain independent outside review."""
+def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prepared=False):
+    """Derive heuristic windows from verified input; audit bounded edits independently."""
+    if not _windows_prepared and is_clean(before):
+        from arcaea.execution.repair_windows import heuristic_repair_windows
+        reference=dict(before)
+        quality=dict(before.get('executionQualityMeasurements',{}))
+        review=dict(quality.get('motionReview',{}))
+        settings=rule_definitions()['execution.json']['search']['trajectoryRelaxation']['windowHeuristic']
+        review['yellowRegions']=heuristic_repair_windows(before,review.get('yellowRegions',[]),settings)
+        quality['motionReview']=review;reference['executionQualityMeasurements']=quality
+        return refinement_shape_audit(reference,after,moves,ta_windows,_windows_prepared=True)
     if ta_windows:
         import copy
         reference = copy.deepcopy(before)
@@ -91,7 +100,7 @@ def refinement_shape_audit(before, after, moves, ta_windows=()):
         review = after.get('executionQualityMeasurements', {}).get('motionReview', {})
         if not review.get('yellowLineClear') or review.get('route', {}).get('peakSpeed', math.inf) > review.get('peakSpeedThreshold', 0) + 1e-7:
             return dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
-        return refinement_shape_audit(reference, after, moves)
+        return refinement_shape_audit(reference, after, moves,_windows_prepared=True)
     if not moves:
         return normal_motion_audit(before, after)
     if any(m.get('kind') == 'eco-task-replan' for m in moves):
