@@ -945,9 +945,50 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
   }
   for(std::size_t variant=0;variant<variants;++variant)compose(0,alternatives.size(),variant);
+  // Overlapping hands need independent scoring clocks. Matching sibling
+  // indices alone misses an early fit on one hand paired with a late fit on
+  // the other, even though neither single-hand replay can retain acquisition.
+  if(fallback&&scope.size()<=8)for(std::size_t i=0;i<alternatives.size();++i)for(std::size_t j=i+1;j<alternatives.size();++j){
+    const auto &left=alternatives[i],&right=alternatives[j];
+    if(scope.at(left.front().first-1).at("finger")==scope.at(right.front().first-1).at("finger")||left.front().time>right.front().end_time||right.front().time>left.front().end_time)continue;
+    for(std::size_t x=0;x<std::min<std::size_t>(4,left.size());++x)for(std::size_t y=0;y<std::min<std::size_t>(4,right.size());++y){
+      if(x==y||!left[x].eco.is_null()||!right[y].eco.is_null())continue;
+      auto paired=left[x];paired.family="safe-box-paired-source-clocks";paired.last=100+4*x+y;
+      paired.time=std::min(paired.time,right[y].time);paired.end_time=std::max(paired.end_time,right[y].end_time);
+      paired.edits.insert(paired.edits.end(),right[y].edits.begin(),right[y].edits.end());
+      paired.targets.insert(paired.targets.end(),right[y].targets.begin(),right[y].targets.end());paired.gain+=right[y].gain;
+      out.push_back(std::move(paired));
+    }
+  }
   for(const auto &choices:alternatives)out.push_back(choices.front());
   if(alternatives.size()>3){compose(0,alternatives.size()/2,0);compose(alternatives.size()/2,alternatives.size(),0);}
   for(const auto &choices:alternatives)out.insert(out.end(),std::next(choices.begin()),choices.end());
+  // A minimum-energy fit can cross an opposite-color acquisition corridor.
+  // Retain the original bends as well as fitted knots when approaching that
+  // fit, so intermediate proposals preserve the real physical calendar.
+  // These are proposals only: local yellow clearance and every replay/probe
+  // still have to pass independently.
+  if(fallback&&!tightened&&scope.size()<=8){
+    const auto originals=out;
+    const auto ci=contact_index(p);
+    for(double fraction:{.875,.75,.5,.9375})for(const auto &recipe:originals){
+      repair_checkpoint();if(!recipe.eco.is_null())continue;
+      auto blended=recipe;blended.family+="-reference-blend";
+      blended.last+=std::size_t(fraction*16)*100;
+      for(auto &edit:blended.edits){
+        const auto &old=p.at("contacts").at(ci.at(edit.id));
+        json fitted={{"path",edit.path}};std::set<double> clocks;
+        for(const auto &k:edit.path)clocks.insert(k.at("timeMs").get<double>());
+        for(const auto &k:old.at("path"))if(k.at("timeMs").get<double>()>edit.a&&k.at("timeMs").get<double>()<edit.b)clocks.insert(k.at("timeMs").get<double>());
+        edit.path=json::array();
+        for(double t:clocks){auto x=at(old,t),y=at(fitted,t);Point q;
+          for(int d=0;d<2;++d)q[d]=x[d]+fraction*(y[d]-x[d]);
+          edit.path.push_back({{"timeMs",t},{"point",q}});
+        }
+      }
+      out.push_back(std::move(blended));
+    }
+  }
   return out;
 }
 
@@ -1343,6 +1384,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           if(n.low[axis]>n.high[axis])reachable=false;
           else n.point[axis]=std::clamp(n.point[axis],n.low[axis],n.high[axis]);
         }
+        const auto box_nodes=nodes;
         // Reserve the other axis's actual displacement. Independent full-speed
         // axis bounds otherwise produce diagonal steps above the Euclidean
         // speed limit and discard feasible local TA corrections.
@@ -1365,7 +1407,23 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
             if(low>high){reachable=false;break;}nodes[i].point[axis]=std::clamp(nodes[i].point[axis],low,high);
           }
         }
-        if(!reachable)continue;
+        if(!reachable){
+          // Axis propagation reserves the other axis's old displacement.
+          // Both axes may move together in a feasible diagonal correction;
+          // retry the original boxes against Euclidean speed discs instead.
+          nodes=box_nodes;reachable=true;
+          for(const auto &n:nodes)for(int axis=0;axis<2;++axis)reachable&=n.low[axis]<=n.high[axis];
+          if(!reachable)continue;
+          for(int pass=0;pass<96;++pass){repair_checkpoint();for(int reverse:{0,1})for(std::size_t j=0;j<nodes.size();++j){
+            const auto i=reverse?nodes.size()-1-j:j;auto &n=nodes[i];
+            for(int side:{-1,1}){if((side<0&&i==0)||(side>0&&i+1==nodes.size()))continue;
+              const auto k=side<0?i-1:i+1;const auto &other=nodes[k];
+              const double r=speed*std::abs(n.time-other.time)/1000,length=distance(n.point,other.point);
+              if(length>r&&length>0)for(int axis=0;axis<2;++axis)n.point[axis]=other.point[axis]+(n.point[axis]-other.point[axis])*r/length;
+              for(int axis=0;axis<2;++axis)n.point[axis]=std::clamp(n.point[axis],n.low[axis],n.high[axis]);
+            }
+          }}
+        }
         // Minimize the actual time-weighted local motion inside the same
         // boxes. Retaining every old bend after a TA clamp can unnecessarily
         // increase fixed-input W even when the yellow repair saved motion.
@@ -1485,17 +1543,18 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
       auto n=finger_necessity(s),mn=finger_necessity(*reflection.source);
       auto r=reference(s,best,nominal,n);auto old_b=reflection.plan(best);auto old_br=budget.replay(*reflection.source,old_b);auto mr=reference(*reflection.source,old_b,old_br,mn);
       const auto original_index=contact_index(best);
-      // Try compact 80 ms support first (keeps TA-only audit supports within
-      // the 40 ms half-width bound), then fall back to 160 ms if any witness
-      // still remains below threshold.
-      for(double support:{80.,160.}){
+      // Keep every TA-only support within the independent audit bounds;
+      // the wider fit is split into two authorized hit-centered supports.
+      for(double support:{40.,80.}){
         json windows=json::array();
         auto next=ta_nudge(cs,canonical,windows,budget,{},support);
+        const auto first_failure=next.value("taNudgeFailure",json());
         auto opposite=flip?reflection.plan(next,true):reflection.plan(next);json other_windows=json::array();
         opposite=ta_nudge(flip?s:*reflection.source,std::move(opposite),other_windows,budget,{},support);
+        const auto second_failure=opposite.value("taNudgeFailure",json());
         next=flip?reflection.plan(opposite):reflection.plan(opposite,true);
         for(auto w:other_windows){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;windows.push_back(std::move(w));}
-        audit.push_back({{"family","ta-polish"},{"status","rejected"},{"reason","construction"},{"windows",windows},{"failure",next.value("taNudgeFailure",json())}});
+        audit.push_back({{"family","ta-polish"},{"status","rejected"},{"reason","construction"},{"windows",windows},{"failure",first_failure},{"mirrorFailure",second_failure}});
         if(windows.empty())continue;
         auto a=flip?reflection.plan(next,true):next;
         // Undo round-trip reflection noise at unchanged knots, especially on
@@ -1537,6 +1596,11 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         return;
       }
     };
+    if(red_complete&&yellow_complete&&measure_touch_area_stability(s,best,nominal).at("belowThresholdCount")!=0){
+      // TA recovery has its own bounded supports and complete admission.
+      // Idle-index burst exploration must not consume its replay budget.
+      search_started=true;polish_clear();return finish(applied?"refined":"early-accept");
+    }
     if(red_complete&&yellow_complete&&burst_windows.empty()){search_started=true;polish_clear();return finish(applied?"refined":"early-accept");}
     std::unique_ptr<Reflection> reflected_source;
     try {reflected_source=std::make_unique<Reflection>(s);}
