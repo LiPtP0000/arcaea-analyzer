@@ -1926,8 +1926,8 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
     std::sort(carrier_intervals.begin(),carrier_intervals.end());std::vector<judgment::Interval> episode_segments;
     for(auto span:carrier_intervals){if(episode_segments.empty()||span[0]>episode_segments.back()[1]+eps)episode_segments.push_back(span);
       else episode_segments.back()[1]=std::max(episode_segments.back()[1],span[1]);}
-    int entry_limit=maximum;
-    for(const auto &source:unique){const json *chosen=nullptr;
+    int entry_limit=maximum;std::set<std::string> quota_evidence_ids;
+    for(const auto &source:unique){const json *chosen=nullptr;std::vector<const json*> serving_proofs;
       for(const auto &proof:necessity.certificates){if(proof.at("kind")=="single-hand-dual-arc"||!applicable.at(proof.at("id")))continue;
         if(proof.at("kind")=="invoked-single-hand-dual-arc"){
           bool bound=false;for(const auto &binding:proof.at("bindings")){
@@ -1972,15 +1972,21 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
           }
         }
         if(!serves)continue;
+        // Source admission still chooses its strongest individual witness.
+        // Equal-capacity adjacent witnesses also retain their own local
+        // quota clocks; choosing the first one must not erase the next span.
+        serving_proofs.push_back(&proof);
         if(!chosen||proof.at("extraBeyondTwo").get<int>()>chosen->at("extraBeyondTwo").get<int>()||
            (proof.at("extraBeyondTwo")==chosen->at("extraBeyondTwo")&&proof.at("controls").empty()&&!chosen->at("controls").empty()))chosen=&proof;
       }
-      if(chosen){covered.insert(source);evidence_ids.insert(chosen->at("id"));entry_limit=std::min(entry_limit,chosen->at("extraBeyondTwo").get<int>());}
+      if(chosen){covered.insert(source);evidence_ids.insert(chosen->at("id"));entry_limit=std::min(entry_limit,chosen->at("extraBeyondTwo").get<int>());
+        for(const auto *p:serving_proofs)if(p->at("extraBeyondTwo")==chosen->at("extraBeyondTwo"))quota_evidence_ids.insert(p->at("id"));}
     }
     json evidence=json::array();for(const auto &id:evidence_ids){evidence.push_back(id);applied.insert(id);}
     double start=c.at("startMs");const auto entry_extras=active_at(start+eps);
+    quota_evidence_ids.insert(evidence_ids.begin(),evidence_ids.end());
     std::vector<const json*> selected_proofs;for(const auto &proof:necessity.certificates)
-      if(evidence_ids.count(proof.at("id")))selected_proofs.push_back(&proof);
+      if(quota_evidence_ids.count(proof.at("id")))selected_proofs.push_back(&proof);
     const bool optional_dual=std::any_of(selected_proofs.begin(),selected_proofs.end(),[](const json *p){return p->at("kind")=="invoked-single-hand-dual-arc";});
     auto quota_proofs=selected_proofs;
     if(optional_dual)for(const auto &proof:necessity.certificates)
@@ -2025,6 +2031,7 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
     bool certified=!unique.empty()&&covered.size()==unique.size()&&within_quota;all=all&&certified;
     episodes.push_back({{"contact",c.at("id")},{"finger",name},{"sources",sources},{"certificates",evidence},
       {"holdActivationSources",hold_activations[cid]},
+      {"quotaCertificates",quota_evidence_ids},
       {"admissionSources",unique},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
       {"necessaryCarrierSourceEndMs",std::isfinite(necessary_carrier_end)?json(necessary_carrier_end):json(nullptr)},
       {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",auxiliary_at(start+eps)},{"peakActiveExtraFingers",peak_auxiliary},

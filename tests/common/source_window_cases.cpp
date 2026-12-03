@@ -306,6 +306,28 @@ void source_window_regressions(){
     require(!episode.at("holdActivationSources").empty()==(invalid==0||invalid==7),"Premature, late, outside, redundant, tied or unscored downs cannot invent Hold activation evidence");
     require(input.at("report").at("timelineAudit").at("physicalInputConsumptions").empty(),"Short Hold activation never fabricates a Tap/Sky physical consumption");
   }
+  // One continuous carrier keeps its original three-control prefix and both
+  // adjacent four-control witnesses. An actual gap between witnesses still
+  // rejects a fourth physical contact; their quota spans are never bridged.
+  for(bool flip:{false,true})for(bool tail_supported:{false,true}){
+    schedule::WorkOperation operation;
+    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);hold(0,1000,2);hold(300,600,3);arc(0,300,.2,.2,s,1,1,0,none,false);arc(300,1000,.2,.2,s,1,1,0,none,false);arc(0,1000,.8,.8,s,1,1,1,none,false);";
+    aff+=tail_supported?"hold(600,1000,3);":"hold(750,1000,3);";auto parsed=parse_aff(aff);
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
+      if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto reflect=[&](Point p){if(flip)p[0]=1-p[0];return p;};
+    auto blue=make({{-24,reflect({.2,y})},{1024,reflect({.2,y})}});blue["id"]="adjacent-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
+    auto red=make({{-24,reflect({.8,y})},{1024,reflect({.8,y})}});red["id"]="adjacent-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";
+    for(const auto &o:s.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,blue["finger"])?blue:red)["sources"].push_back(o.id);
+    auto first=make({{20,reflect({.25,0})},{1024,reflect({.25,0})}});first["id"]="adjacent-first-hold";first["finger"]=flip?"R.index":"L.index";
+    auto middle=make({{320,reflect({.75,0})},{624,reflect({.75,0})}});middle["id"]="adjacent-middle-hold";middle["finger"]=flip?"L.index":"R.index";
+    auto tail=make({{tail_supported?644.:770.,reflect({.75,0})},{1024,reflect({.75,0})}});tail["id"]="adjacent-tail-hold";tail["finger"]=flip?"L.index":"R.index";
+    auto input=plan(blue);for(const auto &c:{red,first,middle,tail})input["contacts"].push_back(c);input["report"]=schedule::check(s,input);
+    if(!tail_supported){auto gap=make({{644,reflect({.75,0})},{724,reflect({.75,0})}});gap["id"]="unsupported-quota-gap";gap["finger"]=tail["finger"];input["contacts"].push_back(gap);input["report"]=schedule::check(s,input);}
+    auto policy=schedule::finger_policy(s,input,schedule::finger_necessity(s));
+    require(input.at("report").at("coverage")==1.&&input.at("report").at("physicalContactPeak")==4,"Adjacent Source quota fixture really scores its obligations with a four-contact tail");
+    require(policy.at("fingerScopeSupported").get<bool>()==tail_supported,"Actual Source-bound adjacent quota witnesses cover their own spans, while an unsupported fourth-contact tail remains rejected in both orientations");
+  }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.
   auto ordinary=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1,.25,.25,s,.5,.5,0,none,true)[arctap(0)];arc(0,1000,.2,.3,s,.5,.5,0,none,false);");
