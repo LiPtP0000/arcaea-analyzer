@@ -11,6 +11,7 @@
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/arc_clock_phases.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include <algorithm>
 #include <array>
@@ -410,11 +411,12 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   const bool all_present=family.find("all-present")!=std::string::npos;
   const bool exclusive=family.find("original-exclusive")!=std::string::npos;
   const bool interleaved=family.find("interleaved-clock-relaxation")!=std::string::npos;
+  const bool independent_arc=family.find("independent-arc-clock-relaxation")!=std::string::npos;
   const bool keep_entries=exclusive||family.find("original-entry")!=std::string::npos;
   const bool seed_only=family.find("seed-contacts")!=std::string::npos;
   const bool transit=family.find("transit")!=std::string::npos;
   const bool y_escape=family.find("y-escape")!=std::string::npos;
-  const bool relaxed=interleaved||family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
+  const bool relaxed=independent_arc||interleaved||family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
   const bool release=relaxed&&family.find("-release")!=std::string::npos;
   const bool ta_clock=family.find("ta-clock")!=std::string::npos;
   const judgment::Object *release_source=nullptr;
@@ -607,6 +609,17 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       auto routed=h;routed["contact"]=id;routed_credits.push_back(std::move(routed));credited.push_back(&routed_credits.back());break;
     }
   }
+  ArcClockPattern arc_clocks;
+  if(independent_arc){std::vector<ArcClockDuty> duties;
+    for(const auto *credit:credited){const auto &h=*credit;const auto &o=*objects.at(h.at("source"));if(o.kind!="arc"||!arc_hand_allowed(o,finger))continue;
+      const auto &c=*contacts.at(h.at("contact"));ArcClockDuty duty;duty.judgment=h.at("judgment");duty.source=o.id;duty.preferred=h.at("timeMs");duty.preserveEntry=duty.preferred-c.at("startMs").get<double>()<=phase+8;
+      for(auto w:s.windows(*ticks.at(duty.judgment))){double lo=std::max({a,c.at("startMs").get<double>(),w[0]}),hi=std::min({b,c.at("endMs").get<double>(),w[1]});if(!duty.preserveEntry&&hi-lo>=2*phase){lo+=phase;hi-=phase;}if(lo<=hi)duty.windows.push_back({lo,hi});}
+      duties.push_back(std::move(duty));
+    }
+    auto patterns=independent_arc_clock_patterns(s,duties,phase);detail["independentArcPatterns"]=patterns.size();
+    if(clock_variant<0||std::size_t(clock_variant)>=patterns.size())return reject("no-independent-arc-clock-pattern");
+    arc_clocks=std::move(patterns[clock_variant]);detail["independentArcClocks"]=arc_clocks;
+  }
   for(const auto *credit:credited){const auto &h=*credit;
     auto ci=contacts.find(h.at("contact"));if(ci==contacts.end())continue;double old=h.at("timeMs");if(old<a||old>b)continue;
     const auto &o=*objects.at(h.at("source"));if(o.kind!="arc"&&o.kind!="hold")continue;
@@ -618,7 +631,10 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       const double actual_lo=lo,actual_hi=hi;
       if(hi-lo>=2*phase){lo+=phase;hi-=phase;}
       double t=clock_variant<0?lo:clock_variant>0?hi:relaxed?(lo+hi)/2:std::clamp(old,lo,hi);double score=std::abs(t-old);
-      if(interleaved){
+      if(independent_arc&&o.kind=="arc"){
+        auto clock=arc_clocks.find(h.at("judgment").get<std::string>());if(clock==arc_clocks.end()||clock->second<actual_lo||clock->second>actual_hi)continue;
+        t=clock->second;score=std::abs(t-old);
+      }else if(interleaved){
         // Coincident Hold/Arc calendars need separate scoring phases. A
         // single early/middle/late choice can make disjoint vertical cores
         // adjacent even though both full Source windows have real slack.
@@ -659,7 +675,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       const bool left_side=!finger.empty()&&finger[0]=='L';
       const double hx_lo=left_side?home_x-.005:home_x,hx_hi=left_side?home_x:home_x+.005;
       if(n.low[0]<=hx_hi&&n.high[0]>=hx_lo){n.low[0]=std::max(n.low[0],hx_lo);n.high[0]=std::min(n.high[0],hx_hi);}
-    }else box(s,o,chosen,phase,node(chosen),!moving||(exclusive&&ta_clock));
+    }else box(s,o,chosen,phase,node(chosen),!moving||(exclusive&&ta_clock&&!independent_arc));
     if(safe&&!y_escape&&o.kind=="arc"&&(old-ci->second->at("startMs").get<double>()<=phase+5||ci->second->at("endMs").get<double>()-old<=phase+5)){
       auto &n=node(chosen);for(double dt:{-phase,phase}){
         const double probe=std::clamp(chosen+dt,o.time,o.end);
@@ -936,7 +952,14 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     const auto &route=routes.at(region.at("finger"));
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
-    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("interleaved-clock-relaxation")!=std::string::npos?std::vector<int>{0,1,2,3}:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"})for(int clock:(family.find("independent-arc-clock-relaxation")!=std::string::npos||family.find("interleaved-clock-relaxation")!=std::string::npos)?std::vector<int>{0,1,2,3}:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+      if(family.find("independent-arc-clock-relaxation")!=std::string::npos){
+        std::size_t arcs=0;bool hold=false,blocked=false,incumbent=false;
+        for(const auto &h:witnesses){const auto &o=*objects.at(h.at("source"));arcs+=o.kind=="arc";hold|=o.kind=="hold";}
+        for(const auto &[key,d]:seen_clocks){const auto why=d.value("reason",std::string{});blocked|=why=="unreachable-selected-clock-boxes"||why=="source-window-candidate-boxes-conflict";}
+        for(const auto &choice:choices)incumbent|=choice.family.find("independent-arc-clock-relaxation")==std::string::npos;
+        if(arcs<2||hold||(!exclusive_phase&&(incumbent||!blocked)))continue;
+      }
       if(family.find("interleaved-clock-relaxation")!=std::string::npos){
         // A failed selected-clock rectangle system is constructive evidence
         // for separate Source phases. Preserve every incumbent valid fit.

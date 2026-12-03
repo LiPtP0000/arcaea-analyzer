@@ -471,6 +471,21 @@ void trajectory_refinement_regressions(){
     std::size_t repaired=0;for(const auto &move:result["trajectoryRefinement"]["appliedEcoMoves"])repaired+=move.value("transferPhaseHeadroom",false);
     require(repaired==2,"An earlier strict ECO proof does not hide the next real entry/transfer witness");
   }
+  // Two parallel same-color Sources have overlapping wide calendars.
+  // Moving both clocks early/middle/late keeps their 40ms separation; an
+  // independent pair can use the existing approach time without an ECO.
+  const auto independent_source=parse_aff("AudioOffset:0\n-\ntiming(0,204,4);arc(0,200,0,0,s,1,1,0,none,false);arc(40,240,1,1,s,1,1,0,none,false);\n");
+  auto independent_plan=plan(contact("independent-controller","L.index",{{0,{-.6,y}},{8,{-.6,y}},{100,{-.6,y}},{101,{0,y}},{110,{0,y}},{120,{1,y}},{240,{1,y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(independent_source):independent_source,false);
+    auto initial=mirrored_case?reflected(independent_plan):independent_plan;
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowLineClear"]==false,"The independent Source-clock fixture starts red legal with actual fast visits");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"maximumReplayChecks",64}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Independent Source clocks pass complete mirrored red, motion, TA and coherent admission");
+    require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==0&&result["contacts"][0]["startMs"]==0&&result["contacts"][0]["endMs"]==240,"The independent phase fit retains the original physical down/up clocks without spending an ECO");
+    bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
+    require(used,"The actual accepted transaction uses independent per-judgment clocks");
+  }
   // Three adjacent tight transfers share one connected bounded proof,
   // retaining the ordinary opposite controller throughout the long block.
   std::string connected_aff="AudioOffset:0\n-\ntiming(0,600,4);arc(0,5000,-1,-1,s,1,1,0,none,false);";
