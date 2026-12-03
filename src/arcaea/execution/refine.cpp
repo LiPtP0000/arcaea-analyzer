@@ -1348,10 +1348,18 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
     for(const auto &h:eligible){
       const auto &o=*objects.at(h.at("source"));
       auto &c=candidate["contacts"].at(index.at(h.at("contact")));
+      json fit_rejections=json::object(),first_replay_failure;
       double hit=h.at("witnessTimeMs");
+      // The chronological ledger may round an entry one ULP outside its
+      // physical contact. Snap only that numerical sliver, not a real clock
+      // discrepancy, before constructing a support at the actual down.
+      const double begin=c.at("startMs"),end=c.at("endMs");
+      if(hit<begin&&begin-hit<=eps)hit=begin;
+      if(hit>end&&hit-end<=eps)hit=end;
       // A continuous judgment window can span an entire arc. A late best
-      // witness must not force TA-only edits far from the actual scored hit.
-      if(maximum_support<=80.&&std::abs(hit-h.at("timeMs").get<double>())>40.)hit=h.at("timeMs");
+      // witness may use the existing pair of bounded 40 ms supports, but
+      // must not force TA-only edits beyond their 80 ms combined extent.
+      if(maximum_support<=80.&&std::abs(hit-h.at("timeMs").get<double>())>80.)hit=std::clamp(h.at("timeMs").get<double>(),begin,end);
       double support=hit,lo=0,hi=0;
       auto before=c;bool fitted=false,has_before=false,has_after=false;
       for(const auto &other:candidate.at("contacts"))if(other.at("id")!=c.at("id")&&other.at("finger")==c.at("finger")){
@@ -1388,6 +1396,26 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
             if(!ground&&q[1]<=5.5/8.5&&q[1]+ry>=5.5/8.5)high[1]=1e30;
             intersect(n,low,high);
           }
+          // A TA correction must not smooth a formerly exclusive knot into
+          // the other hand's Arc box. In particular, keep the exit corridor
+          // after the scored color ends; a tiny upward fit can otherwise
+          // acquire the overlapping opposite color at that exact boundary.
+          for(auto oi:s.arc_objects){const auto &other=s.objects[oi];
+            if(other.auxiliary||arc_hand_allowed(other,c.at("finger"))||!s.present(other,t))continue;
+            const auto target=s.target(other,t);const double rx=1.9/8.5,ry=2.5/8.5;
+            Point low{target[0]-rx,target[1]-ry},high{target[0]+rx,target[1]+ry};
+            if(target[1]<=5.5/8.5&&target[1]+ry>=5.5/8.5)high[1]=1e30;
+            int axis=-1;bool below=false;double clearance=0;
+            for(int d=0;d<2;++d){
+              double gap=low[d]-q[d];if(gap>clearance){axis=d;below=true;clearance=gap;}
+              gap=q[d]-high[d];if(gap>clearance){axis=d;below=false;clearance=gap;}
+            }
+            if(axis>=0&&clearance>eps){const double guard=std::min(1e-5,clearance/2);
+              if(below)n.high[axis]=std::min(n.high[axis],low[axis]-guard);
+              else n.low[axis]=std::max(n.low[axis],high[axis]+guard);
+              n.constrained=true;
+            }
+          }
           if((t==lo&&(lo>c.at("startMs").get<double>()||has_before))||(t==hi&&(hi<c.at("endMs").get<double>()||has_after))){n.low=n.high=q;n.fixed=true;}
           nodes.push_back(n);
         }
@@ -1396,6 +1424,34 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           if(n.low[axis]>n.high[axis])reachable=false;
           else n.point[axis]=std::clamp(n.point[axis],n.low[axis],n.high[axis]);
         }
+        // Changing a real down/up point also changes the adjacent unobserved
+        // transfer. Keep that transfer's old distance bound while fitting the
+        // TA rectangle, so a local correction cannot speed up normal motion.
+        auto transfer_endpoint=[&](WindowNode &n,bool entry){
+          if(n.fixed)return true;
+          const json *peer=nullptr;
+          for(const auto &other:candidate.at("contacts")){
+            if(other.at("id")==c.at("id")||other.at("finger")!=c.at("finger"))continue;
+            if(entry&&other.at("endMs").get<double>()<begin-eps&&(!peer||other.at("endMs").get<double>()>peer->at("endMs").get<double>()))peer=&other;
+            if(!entry&&other.at("startMs").get<double>()>end+eps&&(!peer||other.at("startMs").get<double>()<peer->at("startMs").get<double>()))peer=&other;
+          }
+          if(!peer)return true;
+          Point anchor=at(*peer,entry?peer->at("endMs").get<double>():peer->at("startMs").get<double>());
+          const double radius=distance(anchor,at(before,entry?begin:end));
+          if(distance(anchor,n.point)>radius){
+            Point inside;for(int d=0;d<2;++d)inside[d]=std::clamp(anchor[d],n.low[d],n.high[d]);
+            if(distance(anchor,inside)>radius)return false;
+            const auto outside=n.point;double a=0,b=1;
+            for(int pass=0;pass<64;++pass){double r=(a+b)/2;Point q;for(int d=0;d<2;++d)q[d]=outside[d]+r*(inside[d]-outside[d]);
+              if(distance(anchor,q)<=radius)b=r;else a=r;
+            }
+            for(int d=0;d<2;++d)n.point[d]=outside[d]+b*(inside[d]-outside[d]);
+          }
+          n.low=n.high=n.point;n.fixed=true;return true;
+        };
+        if(lo==begin)reachable&=transfer_endpoint(nodes.front(),true);
+        if(hi==end)reachable&=transfer_endpoint(nodes.back(),false);
+        if(!reachable){fit_rejections["endpoint-transfer"]=fit_rejections.value("endpoint-transfer",0)+1;continue;}
         const auto box_nodes=nodes;
         // Reserve the other axis's actual displacement. Independent full-speed
         // axis bounds otherwise produce diagonal steps above the Euclidean
@@ -1461,7 +1517,11 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
         // window. Try the remaining clocks/supports instead of returning the
         // first geometric fit only to lose it at the complete admission gate.
         const auto trial=budget.replay(s,candidate,true);
-        if(!includes(hits(trial),hits(report))||!refinement_nominal_clean(trial)){c=before;continue;}
+        if(!includes(hits(trial),hits(report))||!refinement_nominal_clean(trial)){
+          fit_rejections["nominal-replay"]=fit_rejections.value("nominal-replay",0)+1;
+          if(first_replay_failure.is_null())first_replay_failure={{"centerMs",center},{"startMs",lo},{"endMs",hi},{"issues",trial.at("issues")},{"ambiguities",trial.at("timelineAudit").at("ambiguities")}};
+          c=before;continue;
+        }
         fitted=true;break;
       }
       if(fitted)break;
@@ -1477,7 +1537,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           }
         }else windows.push_back({{"contact",c.at("id")},{"finger",c.at("finger")},{"startMs",lo},{"endMs",hi},{"hitTimeMs",support}});
       }
-      else{c=before;candidate["taNudgeFailure"]=h;}
+      else{c=before;candidate["taNudgeFailure"]=h;candidate["taNudgeFailure"]["fitRejections"]=fit_rejections;if(!first_replay_failure.is_null())candidate["taNudgeFailure"]["firstReplayFailure"]=first_replay_failure;}
     }
     if(!any_fitted)break;
   }

@@ -29,6 +29,58 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A short alternating chain releases and reacquires color repeatedly. A
+  // controller which drifts into the common box must be separated together
+  // with its peer, not move the steal to the next authored unit.
+  for(bool reflected:{false,true})for(bool crossed:{false,true}){
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);";
+    for(int i=0;i<16;++i){const int start=200+44*i;const double x=i%2?.58:.42;
+      text+="arc("+std::to_string(start)+","+std::to_string(start+66)+","+std::to_string(x)+","+std::to_string(x)+",s,0,0,"+std::to_string(i%2)+",none,false);";}
+    auto aff=parse_aff(text);
+    if(crossed)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();}
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x){if(crossed)x=1-x;return json{{"timeMs",t},{"point",{reflected?1-x:x,1./8.5}}};};
+    auto left=fixture_contact("chain-left",reflected?"R.index":"L.index",0,1400,{k(0,.334),k(486,.334),k(526,.42),k(1400,.42)});
+    auto right=fixture_contact("chain-right",reflected?"L.index":"R.index",0,1400,{k(0,.58),k(1400,.58)});
+    for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,left.at("finger"))?left:right)["sources"].push_back(o.id);
+    auto input=plan(json::array({left,right}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Alternating chain reproduces actual wrong-hand acquisitions");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1,"Paired clearance preserves every alternating-chain judgment");
+    require(schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&replay.at("physicalContactPeak").get<int>()==2,"Paired clearance eliminates actual events with two fingers");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Paired clearance retains transition-motion admission");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="paired-controller-clearance-corridor";
+    require(used,"Alternating-chain regression exercises atomic paired clearance in both orientations");
+  }
+  // Both same-color siblings require a physical common carrier.
+  for(bool reflected:{false,true}){
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);";
+    for(int i=0;i<5;++i){int t=200+76*i;
+      text+="arc("+std::to_string(t)+","+std::to_string(t+100)+",.5,.5,s,0,0,1,none,false);";
+      for(const char *x:{".38",".63"})text+="arc("+std::to_string(t+1)+","+std::to_string(t+57)+","+x+","+x+",s,0,0,0,none,false);";}
+    auto aff=parse_aff(text);if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x){return json{{"timeMs",t},{"point",{reflected?1-x:x,1./8.5}}};};
+    auto left=fixture_contact("shared-blue",reflected?"R.index":"L.index",201,700,{k(201,.254),k(700,.254)});
+    auto right=fixture_contact("earlier-red",reflected?"L.index":"R.index",200,700,{k(200,.5),k(700,.5)});
+    for(const auto &o:source.objects)if(o.kind=="arc")right["sources"].push_back(o.id);
+    auto input=plan(json::array({left,right}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Parallel sibling fixture reproduces wrong-hand sharing");
+    auto relabeled=input;
+    relabeled["contacts"][0]["sources"]=json::array();relabeled["contacts"][1]["sources"]=json::array();
+    for(const auto &o:source.objects)if(o.kind=="arc")relabeled["contacts"][schedule::arc_hand_allowed(o,left.at("finger"))?0:1]["sources"].push_back(o.id);
+    auto relabeled_report=schedule::check(source,relabeled);
+    require(schedule::actual_arc_hand_event_count(source,relabeled,relabeled_report)>0,"Source declarations alone cannot repair absent shared geometry");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Common-box carrier covers both siblings without acquiring the wrong color");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Shared sibling recovery preserves continuous motion");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="same-color-common-box-controller";
+    require(used,"Parallel sibling regression exercises actual common-box recovery in both frames");
+  }
   // Tight handoff and coincident diverging heads must replay in either frame.
   for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
     auto aff=parse_aff(shape==0?

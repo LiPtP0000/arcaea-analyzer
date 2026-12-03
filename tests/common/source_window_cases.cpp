@@ -5,6 +5,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/work_budget.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace arcaea;
@@ -185,6 +186,89 @@ void source_window_regressions(){
   auto occupied=make({{40,{.5,y}},{120,{.5,y}},{500,{1,y}},{540,{1,y}}});occupied["finger"]="R.index";
   require(own&&schedule::source_window_exclusive_curves(*overlap.judgments,occupied,*own,same_hand).empty(),"Another overlapping normal Source duty blocks replacement rather than being flattened by acquisition repair");
 
+  // A shareable extra Arc can overlap either of two Holds without making the
+  // three spatially separated Holds one two-finger control. Its calendar cuts
+  // must not erase their longer, Source-derived ergonomic support.
+  auto subset_holds=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,2200,1);hold(200,2400,2);hold(400,2600,3);");
+  for(bool flip:{false,true})for(int arc_case:{0,1,2})for(int hold_count:{3,4}){
+    auto parsed=subset_holds;
+    if(hold_count==4){auto more=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(600,2800,4);");for(auto e:more["events"])if(e["kind"]=="hold")parsed["events"].push_back(e);}
+    if(arc_case){auto arcs=parse_aff(arc_case==1?"AudioOffset:0\n-\ntiming(0,150,4);arc(900,1000,0,0,s,0,0,0,none,false);":"AudioOffset:0\n-\ntiming(0,150,4);arc(900,950,0,0,s,0,0,0,none,false);arc(950,1000,0,0,s,0,0,0,none,false);");
+      for(auto e:arcs["events"])if(e["kind"]=="arc")parsed["events"].push_back(e);}
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
+      if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}}
+    auto fixture=execution::prepare(parsed,false);auto necessity=schedule::finger_necessity(*fixture.judgments);
+    std::set<std::string> holds;for(const auto &o:fixture.judgments->objects)if(o.kind=="hold")holds.insert(o.id);
+    bool supported=false,long_three=false;
+    for(const auto &proof:necessity.certificates)if(proof.at("kind")=="ergonomic-sustained-overlap"&&proof.at("basis")=="ergonomic"&&
+        proof.at("minimumDistinctFingers")==hold_count&&proof.at("startMs").get<double>()<=(hold_count==3?400:600)&&proof.at("endMs").get<double>()>=2200){
+      std::set<std::string> ids;for(const auto &id:proof.at("continuousSources"))ids.insert(id);
+      supported|=std::includes(ids.begin(),ids.end(),holds.begin(),holds.end());
+    }
+    for(const auto &proof:necessity.certificates)if(proof.at("kind")=="ergonomic-sustained-overlap"&&proof.at("basis")=="ergonomic"&&
+        proof.at("minimumDistinctFingers")==3&&proof.at("startMs").get<double>()<=400&&proof.at("endMs").get<double>()>=2200)long_three=true;
+    require(supported,"A compatible extra Source and its splitting cannot erase separated three/four-Hold ergonomic support in either orientation");
+    require(long_three,"A later fourth control preserves the longer three-control ergonomic witness");
+    for(const auto &proof:necessity.certificates)if(proof.contains("supportMethod"))for(const auto &existing:necessity.certificates)
+      if(!existing.contains("supportMethod")&&existing.at("kind")=="ergonomic-sustained-overlap"&&
+          existing.at("minimumDistinctFingers").get<int>()>=proof.at("minimumDistinctFingers").get<int>()&&
+          existing.at("startMs").get<double>()<=proof.at("startMs").get<double>()&&existing.at("endMs").get<double>()>=proof.at("endMs").get<double>())
+        require(!std::all_of(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),[&](const json &id){return std::find(existing.at("continuousSources").begin(),existing.at("continuousSources").end(),id)!=existing.at("continuousSources").end();}),"An existing complete stronger witness must not flood the finite physical search with redundant subset proofs");
+  }
+  auto compatible_three=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,2200,1);hold(200,2400,2);arc(400,2300,0,0,s,0,0,0,none,false);"),false);
+  for(const auto &proof:schedule::finger_necessity(*compatible_three.judgments).certificates)
+    require(proof.value("supportMethod","")!="continuous-separated-source-subset","Three overlapping objects alone do not establish separated three-control support");
+  for(bool flip:{false,true})for(int hold_count:{3,4}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff(std::string("AudioOffset:0\n-\ntiming(0,150,4);hold(300,900,1);hold(300,900,2);hold(300,900,3);")+(hold_count==4?"hold(300,900,4);":""));
+    if(flip)for(auto &e:parsed["events"])if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
+    json seed={{"format","execution-plan/2"},{"contacts",json::array()}};seed["report"]=schedule::check(s,seed);
+    auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
+    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Complete three/four-Hold ergonomic groups really activate and earn every judgment with admitted fingers in both orientations");
+    for(const auto &c:fixed.at("contacts")){require(c.at("startMs").get<double>()>=300&&c.at("startMs").get<double>()<900,"Generated ergonomic Hold candidates down while the real Hold is present");
+      for(const auto &k:c.at("path"))require(k.at("timeMs").get<double>()>=c.at("startMs").get<double>()&&k.at("timeMs").get<double>()<=c.at("endMs").get<double>(),"Hold onset adjustment keeps every motion knot inside the actual episode");}
+  }
+  for(bool flip:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);(300,4);");
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1;}
+      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
+    require(necessity.certificates.empty(),"A single ordinary Arc supplies no extra-finger proof");
+    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
+    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
+    auto seed=plan(down);seed["report"]=schedule::check(s,seed);
+    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);
+    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"An actual free index window repairs an ordinary Arc without an extra-finger certificate");
+    for(const auto &c:fixed.at("contacts"))require(c.at("finger")=="L.index"||c.at("finger")=="R.index","Certificate-free continuous repair adds only real base-index episodes");
+  }
+  for(bool flip:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(200,700,.3,.8,s,1,1,0,none,false);(1200,4);");
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1;}
+      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
+    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
+    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
+    auto seed=plan(down);seed["report"]=schedule::check(s,seed);auto fixed=schedule::certified_arc_carriers(s,seed,schedule::finger_necessity(s));
+    for(const auto &h:fixed.at("report").at("judgmentHits"))require(h.at("source")!=s.objects.front().id,"A short isolated hit cannot reserve an up whose cooldown blocks an unresolved connected continuation in either orientation");
+  }
+  for(bool flip:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);hold(200,1700,3);arc(500,1400,1,1,s,1,1,1,none,false);hold(800,1500,1);");
+    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+      if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
+    const auto &blue=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="arc"&&o.time==0;});
+    const auto &hold=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="hold"&&o.time==200;});
+    auto arc=make({{0,blue.point},{2000,blue.point}});arc["id"]="existing-arc";arc["finger"]=flip?"R.index":"L.index";arc["sources"]={blue.id};
+    auto ground=make({{220,hold.point},{1700,hold.point}});ground["id"]="existing-hold";ground["finger"]=flip?"L.index":"R.index";ground["sources"]={hold.id};
+    auto seed=plan(arc);seed["contacts"].push_back(ground);seed["report"]=schedule::check(s,seed);
+    auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
+    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("fingerPolicy").at("arcHandAssignment").at("accepted")==true,"Flexible Hold completion and fixed-hand missing Arcs share a complete independently replayed candidate portfolio in both orientations");
+    require(fixed.contains("ergonomicCompletionPortfolio")&&fixed.at("ergonomicCompletionPortfolio").at("attempts").size()==2,"Both completion orders remain reviewable physical attempts from the same input");
+  }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.
   auto ordinary=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1,.25,.25,s,.5,.5,0,none,true)[arctap(0)];arc(0,1000,.2,.3,s,.5,.5,0,none,false);");

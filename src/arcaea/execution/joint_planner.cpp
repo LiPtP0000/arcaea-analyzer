@@ -896,6 +896,36 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
           double t=e.value("startMs",e.value("timeMs",0.));if(t<lo||t>hi)continue;
           for(auto index:contacts){const auto &c=plan.at("contacts")[index];if(!arc_hand_allowed(o,c.at("finger")))continue;double a=c.at("startMs"),b=c.at("endMs");
             if(o.kind=="tap"||o.kind=="sky"){
+              // A completed controller can make room for a new down instead
+              // of keeping its unused authored tail through that down. Use
+              // actual credits and gray transitions; the full boundary gate
+              // below still preserves future auxiliary protection/cooldown.
+              const double down=o.time;
+              if(down>=lo&&down+8<=hi&&b>=down-2*phase&&b<=down+2*phase){
+                double last=-1e30;
+                for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id"))last=std::max(last,h.at("timeMs").get<double>());
+                if(last>-1e20){
+                  std::vector<std::pair<double,double>> releases;
+                  for(const auto &d:old.at("timelineAudit").at("dye"))
+                    if(d.value("kind",std::string{})=="proximity-release"&&d.value("contact",json())==c.at("id")&&d.at("timeMs").get<double>()>last)
+                      releases.emplace_back(d.at("timeMs").get<double>()+1,0.);
+                  for(double lead:{2*phase,3*phase})releases.emplace_back(std::max({last+lead,a+8,lo+1}),1.);
+                  std::set<double> seen_releases;
+                  for(const auto &[release,preference]:releases){
+                    if(release<a+8||release<lo||release>=b||release>=down||!seen_releases.insert(release).second)continue;
+                    bool busy=false;std::set<std::string> ids;
+                    for(std::size_t j=0;j<cs.size();++j){const auto &other=cs[j];ids.insert(other.at("id"));
+                      if(j!=index&&other.at("finger")==c.at("finger")&&other.at("startMs").get<double>()<down+8&&other.at("endMs").get<double>()>down)busy=true;
+                    }
+                    if(busy)continue;
+                    std::string fresh="post-score-down-"+o.id;while(ids.count(fresh))fresh+="-new";
+                    json press={{"id",fresh},{"finger",c.at("finger")},{"startMs",down},{"endMs",down+8},{"pressSource",o.id},
+                      {"sources",json::array({o.id})},{"judgmentHits",json::array()},{"method","post-score-required-down"},
+                      {"path",json::array({json{{"timeMs",down},{"point",o.point}},json{{"timeMs",down+8},{"point",o.point}}})}};
+                    add_patch({{{index,clip(c,a,release)}},{},{std::move(press)},"post-score-required-down",preference});
+                  }
+                }
+              }
               if(t-2*phase-8<=a||a+3*phase>=t||b<=t+2*phase||t+8+phase>=b)continue;
               auto state=dye_state(plan,old,t-2*phase);bool safe=true;for(int col=0;col<2;++col)if(state.colorOwner[col]==hand(c)&&!state.protectionToken[col])safe=false;
               if(!safe)continue;
@@ -979,6 +1009,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         if(actionCounts["causal-source-entry"]>0)order.insert(order.begin(),"causal-source-entry");
         if(actionCounts["causal-directional-entry"]>0)order.insert(order.begin(),"causal-directional-entry");
         if(actionCounts["causal-clean-release"]>0)order.insert(order.begin(),"causal-clean-release");
+        if(actionCounts["post-score-required-down"]>0)order.insert(order.begin(),"post-score-required-down");
         auto priority=[&](const std::string &action){return std::find(order.begin(),order.end(),action)-order.begin();};
         // Within a class, prefer paths that clear the causal contact/Arc
         // geometry over the next few phases, rather than a cheap one-ms escape.

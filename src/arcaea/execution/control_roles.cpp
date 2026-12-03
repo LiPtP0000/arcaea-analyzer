@@ -10,6 +10,7 @@
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/policy.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -156,6 +157,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   static const double transfer_ms=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
   const double rx=1.9/8.5,ry=2.5/8.5;
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  auto chronological_arcs=s.arc_objects;
+  std::stable_sort(chronological_arcs.begin(),chronological_arcs.end(),[&](auto a,auto b){return std::pair{s.objects[a].time,s.objects[a].end}<std::pair{s.objects[b].time,s.objects[b].end};});
   auto hits=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("judgmentHits"))ids.insert(h.at("judgment"));return ids;};
   auto failures=[](const json &r){return stable_rule_keys(r,{"E007"});};
   auto risks=[](const json &r){std::set<std::string> ids;if(red_repair_phase)return ids;for(const auto &h:r.at("warnings"))ids.insert(h.at("rule").get<std::string>()+h.at("judgment").get<std::string>());return ids;};
@@ -164,7 +167,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -180,7 +183,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
     audit.push_back({{"method","arc-hand-boundary"},{"hasExtras",boundary.hasExtras},{"supported",boundary.supported}});
     if(!boundary.supported){best["arcHandRepairAudit"]=audit;return best;}
     const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
-    const int proposal_limit=boundary.hasExtras?48:24;
+    const int proposal_limit=(boundary.hasExtras?48:24)+9;
     for(int round=0;round<(boundary.hasExtras?24:12);++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
       auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
@@ -192,13 +195,14 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       double peak_limit=route_peak_speed_trigger();
       if(!old_peak.is_null())peak_limit=std::max(peak_limit,old_peak.get<double>());
       bool progress=false;
-      auto admit=[&](json candidate,const char *method){
+      auto admit=[&](json candidate,const char *method,bool freeze_extras=false){
         repair_checkpoint();if(proposals>=proposal_limit)return false;++proposals;
         auto reject=[&](const char *why){auto &n=rejected[std::string(method)+":"+why];n=n.is_number()?n.get<int>()+1:1;return false;};
         if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("transition-motion");
         auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7)return reject("route-motion");
         if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
         auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return reject("replay-ledgers");
+        if(freeze_extras&&!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
         candidate["report"]=r;auto policy=finger_policy(s,candidate,necessity);
         if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||!contains(stable_rule_keys(best.at("report"),{"E001","E002","E003","E004","E005","E006"}),stable_rule_keys(r,{"E001","E002","E003","E004","E005","E006"})))return false;
         candidate["fingerPolicy"]=std::move(policy);
@@ -206,6 +210,64 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
+      // Adjacent short blue/red units can repeatedly reacquire both existing
+      // controllers. Separate the pair in one transaction: clearing only the
+      // first offending hand can move the same steal to its peer or next unit.
+      // Offsets and horizons are proposals; all actual events, inputs, scope
+      // and continuous motion still pass the unchanged full replay gates.
+      for(const auto &v:bad){
+        if(progress||proposals>=proposal_limit||paired_proposals>=9)break;
+        const double time=v.at("timeMs");
+        int short_units=0;bool blue=false,red=false;std::array<judgment::Point,2> centers{};std::array<int,2> counts{};
+        for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];
+          if(unit.auxiliary||unit.end-unit.time>8*phase||unit.end<time-8*phase||unit.time>time+8*phase)continue;
+          int color=int(unit.arc.color);if(color!=0&&color!=1)continue;
+          auto q=s.target(unit,std::clamp(time,unit.time,unit.end));for(int axis=0;axis<2;++axis)centers[color][axis]+=q[axis];++counts[color];
+          if(color==0){blue=true;++short_units;}else {red=true;++short_units;}
+        }
+        if(short_units<3||!blue||!red)continue;
+        // Source geometry, rather than left/right screen placement, selects
+        // the separation direction. Normalize by the same hitbox axes so
+        // crossing and vertical chains reflect with their physical hands.
+        judgment::Point direction{(centers[0][0]/counts[0]-centers[1][0]/counts[1])/rx,
+                        (centers[0][1]/counts[0]-centers[1][1]/counts[1])/ry};
+        double norm=std::hypot(direction[0],direction[1]);if(norm<1e-9){direction={-1,0};norm=1;}
+        direction[0]/=norm;direction[1]/=norm;
+        std::array<std::size_t,2> pair{};std::array<bool,2> found{};std::array<double,2> entry_delay{1e30,1e30};
+        for(std::size_t i=0;i<best.at("contacts").size();++i){const auto &c=best.at("contacts")[i];
+          const auto f=c.at("finger").get<std::string>();int hand=f=="L.index"?0:f=="R.index"?1:-1;
+          double delay=std::max(0.,c.at("startMs").get<double>()-time);
+          if(hand<0||delay>phase||c.at("endMs").get<double>()<=time||delay>=entry_delay[hand])continue;
+          pair[hand]=i;found[hand]=true;entry_delay[hand]=delay;
+        }
+        if(!found[0]||!found[1])continue;
+        double lo=time-3*phase;
+        // A fresh continuous controller may start inside this corridor. Its
+        // entry point can be selected before its first acquisition; no old
+        // down/prefix exists there to ramp from. Actual discrete downs retain
+        // their original dwell, and all free transfers remain motion-checked.
+        for(auto i:pair){const auto &c=best.at("contacts")[i];if(!c.at("pressSource").is_null())lo=std::max(lo,c.at("startMs").get<double>()+8+phase);}
+        if(lo>time)continue;
+        for(double horizon:{16.,8.,24.})for(double fraction:{.75,.5,.25}){
+          if(progress||proposals>=proposal_limit||paired_proposals>=9)break;
+          const double hi=time+horizon*phase;
+          auto candidate=best;
+          for(int hand=0;hand<2;++hand){auto &c=candidate["contacts"][pair[hand]];const auto original=c;
+            double start=c.at("startMs"),end=c.at("endMs");std::set<double> clocks;
+            for(const auto &k:c.at("path"))clocks.insert(k.at("timeMs").get<double>());
+            for(double t:{lo-phase,lo,hi,hi+phase})if(t>start&&t<end)clocks.insert(t);
+            json path=json::array();for(double t:clocks){auto q=stage2_util::path_at(original,t);
+              double weight=t<lo?std::clamp((t-lo+phase)/phase,0.,1.):t>hi?std::clamp((hi+phase-t)/phase,0.,1.):1.;
+              double sign=hand==(required_arc_hand(0)=="R"?1:0)?1.:-1.;
+              q[0]+=sign*fraction*rx*direction[0]*weight;
+              q[1]+=sign*fraction*ry*direction[1]*weight;path.push_back({{"timeMs",t},{"point",q}});
+            }c["path"]=std::move(path);c.erase("sourceWindowExclusive");
+          }
+          ++paired_proposals;
+          if(admit(std::move(candidate),"paired-controller-clearance-corridor",true))break;
+        }
+      }
+      if(progress)continue;
       for(const auto &v:bad){
         if(proposals>=proposal_limit)break;
         if(!attempted.emplace(v.at("contact").get<std::string>(),v.at("source").dump()).second)continue;
@@ -225,6 +287,37 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
         if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // Parallel same-color columns can straddle the other color's owner.
+        // Geometric exclusivity then loses a legitimate shared obligation.
+        // Derive a fixed common box for the correct existing controller;
+        // chronological ownership and full replay decide whether sharing it
+        // is legal, including every sibling judgment and future color event.
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
+          const auto &carrier=best.at("contacts")[other];
+          if(!arc_hand_allowed(o,carrier.at("finger"))||!carrier.at("pressSource").is_null()||carrier.at("startMs").get<double>()>v.at("timeMs").get<double>()+phase||carrier.at("endMs").get<double>()<=v.at("timeMs").get<double>())continue;
+          double xlo=-1e30,xhi=1e30,ylo=-1e30,yhi=1e30,finish=o.time;int units=0;std::vector<const judgment::Object*> shared;
+          for(auto oi:chronological_arcs){const auto &unit=s.objects[oi];
+            if(unit.auxiliary||unit.arc.color!=o.arc.color||unit.time<o.time-phase)continue;
+            if(unit.time>carrier.at("endMs").get<double>()||(units&&unit.time-finish>2*phase)||unit.arc.x0!=unit.arc.x1||unit.arc.y0!=unit.arc.y1)break;
+            auto q=s.target(unit,unit.time);double a=std::max(xlo,q[0]-rx),b=std::min(xhi,q[0]+rx),c=std::max(ylo,q[1]-ry),d=std::min(yhi,q[1]+ry);
+            if(a>=b||c>=d)break;xlo=a;xhi=b;ylo=c;yhi=d;finish=std::max(finish,unit.end);++units;shared.push_back(&unit);
+          }
+          if(units<2||xhi<=xlo||yhi<=ylo)continue;
+          auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,o.time,std::min(finish,carrier.at("endMs").get<double>()),[&](double){return judgment::Point{(xlo+xhi)/2,(ylo+yhi)/2};},2*phase);
+          p["contacts"][other].erase("sourceWindowExclusive");
+          // Rebind the obligations whose common geometry was actually
+          // constructed. Declarations only break simultaneous valid-hit ties;
+          // they cannot make an absent or incorrectly dyed contact score.
+          for(const auto *unit:shared){auto &declared=p["contacts"][other]["sources"];
+            if(std::find(declared.begin(),declared.end(),json(unit->id))==declared.end())declared.push_back(unit->id);
+            for(std::size_t j=0;j<p.at("contacts").size();++j)if(j!=other){auto &peer=p["contacts"][j];auto f=peer.at("finger").get<std::string>();
+              if((f!="L.index"&&f!="R.index")||arc_hand_allowed(*unit,f))continue;
+              auto &ids=peer["sources"];ids.erase(std::remove(ids.begin(),ids.end(),json(unit->id)),ids.end());
+            }
+          }
+          if(admit(std::move(p),"same-color-common-box-controller",true))break;
+        }
+        if(progress)break;
         // Some complete episodes have the opposite physical role, including
         // auxiliary controllers. Exchange real finger calendars atomically;
         // replay still decides every acquisition, hit and certificate scope.

@@ -4,6 +4,7 @@
 #include "arcaea/execution/schedule.hpp"
 #include <iostream>
 #include <stdexcept>
+#include <limits>
 using namespace arcaea;
 void trajectory_refinement_regressions(){
   using judgment::Point;
@@ -153,6 +154,47 @@ void trajectory_refinement_regressions(){
     require(!schedule::failed_probe_non_regression(more_issues,failed_probe),"Relative probe admission rejects increased issue counts");
     auto lost_hit=failed_probe;lost_hit["judgmentHits"]=json::array();
     require(!schedule::failed_probe_non_regression(lost_hit,failed_probe),"Relative coherent probes retain every baseline judgment identity");
+  }
+  // A legitimate down can be recorded one ULP before its stored contact
+  // start. TA construction must use the same physical boundary, and moving
+  // that boundary point must not accelerate the incoming free transfer.
+  auto rounded_source=parse_aff("AudioOffset:0\n-\ntiming(0,120,4);(39834,3);\n");
+  const double rounded_down=std::nextafter(39834.,std::numeric_limits<double>::infinity());
+  for(bool with_transfer:{false,true})for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(rounded_source):rounded_source,false);
+    auto initial=plan(contact("rounded-ground","L.index",{{rounded_down,{.5224538823529411,.27058823529411763}},{rounded_down+100,{.5224538823529411,.27058823529411763}}}));
+    if(with_transfer)initial["contacts"].push_back(contact("free-approach","L.index",{{rounded_down-200,{0,5.5/8.5}},{rounded_down-100,{0,5.5/8.5}}}));
+    if(mirrored_case)initial=reflected(initial);
+    initial["contacts"][0]["pressSource"]=prepared.judgments->objects.front().id;
+    initial["contacts"][0]["sources"]={prepared.judgments->objects.front().id};
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"]==1,"Rounded physical-down fixture begins legal but TA-marginal");
+    const auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*prepared.judgments,polished);
+    require(schedule::refinement_nominal_clean(after)&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"A sub-epsilon down boundary remains eligible for actual TA repair in both frames");
+    require(before["timelineAudit"]["physicalInputConsumptions"]==after["timelineAudit"]["physicalInputConsumptions"],"Rounded-boundary TA correction preserves the real down clock and Source consumption");
+    require(polished["contacts"][0]["startMs"]==initial["contacts"][0]["startMs"]&&polished["contacts"][0]["endMs"]==initial["contacts"][0]["endMs"],"TA boundary correction changes neither physical contact clock");
+    if(with_transfer)require(schedule::measure_route_motion(polished)["peakSpeed"].get<double>()<=schedule::measure_route_motion(initial)["peakSpeed"].get<double>()+1e-8,"A TA-corrected down never accelerates its unedited incoming transfer");
+  }
+  // A late TA witness before a neighboring color's acquisition needs its
+  // original exit side. Merely raising that witness enters the other box.
+  auto late_source=parse_aff("AudioOffset:0\n-\ntiming(0,195,4);arc(37999,38076,1,1,s,.96,.98,1,none,false);arc(38076,38128,.97,.99,s,1,1,0,none,false);\n");
+  auto late=plan(contact("late-red","R.index",{{37944,{1,.36302055013672535}},{37964,{1.1921162192528654,.3666967149484164}},{38025,{1.2158824529411765,.3728933640699526}},{38036,{1.0971471016646885,.37604121786327566}},{38076,{1,.35110294117647056}},{38096,{1,.35110294117647056}}}));
+  late["contacts"].push_back(contact("late-blue","L.index",{{38076,{.97,5.5/8.5}},{38128,{.99,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(late_source):late_source,false);
+    auto initial=mirrored_case?reflected(late):late;
+    initial["contacts"][0]["sources"]={prepared.judgments->objects[0].id};initial["contacts"][1]["sources"]={prepared.judgments->objects[1].id};
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowLineClear"]==true,"Late-witness opposite-color fixture begins completely nominal and motion clear");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"].get<int>()>0,"Late-witness fixture retains an actual sustained TA deficit");
+    const auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*prepared.judgments,polished);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"A bounded late TA fit preserves the other color's acquisition corridor in both frames");
+    for(const auto &w:polished["trajectoryRefinement"]["taPolishWindows"]){double anchor=w["hitTimeMs"],lo=w["startMs"],hi=w["endMs"];bool supported=false;
+      for(const auto &h:before["judgmentHits"])supported|=h["contact"]==w["contact"]&&std::abs(h["timeMs"].get<double>()-anchor)<=40.;
+      require(supported&&lo<=anchor&&anchor<=hi&&lo>=anchor-40.&&hi<=anchor+40.,"Late TA support keeps the existing independent runner clock bounds");
+    }
   }
   // A diagonal arc needs a speed budget for both axes at its phase sample.
   auto diagonal_source=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,170,.25,1,s,0,1,0,none,false);\n");

@@ -8,6 +8,8 @@
 #include "arcaea/execution/prefix_replay.hpp"
 #include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/repair_windows.hpp"
+#include "arcaea/execution/joint_planner.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include <stdexcept>
 
 namespace arcaea::schedule {
@@ -18,6 +20,60 @@ void prefix_replay_regressions(){
   using namespace arcaea;
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto x=[&](double value){return mirrored?1-value:value;};
+    auto color=[&](int value){return mirrored?1-value:value;};
+    auto name=[&](int hand,const char *digit){return std::string((hand^int(mirrored))?"R.":"L.")+digit;};
+    std::string text="AudioOffset:0\n-\ntiming(0,200,4);";
+    auto arc=[&](int a,int b,double left,double right,double y0,double y1,int c,bool press){
+      text+="arc("+std::to_string(a)+","+std::to_string(b)+","+std::to_string(x(left))+","+std::to_string(x(right))+",soso,"+std::to_string(y0)+","+std::to_string(y1)+","+std::to_string(color(c))+",none,false)";
+      if(press)text+="[arctap("+std::to_string(a)+")]";text+=";";
+    };
+    arc(0,200,0,0,1,1,0,false);arc(0,200,1,1,1,1,1,false);
+    arc(700,1000,0,.5,1,0,0,false);arc(700,1000,1,.5,1,0,1,false);
+    text+="arc(1000,1000,.5,.5,s,1,1,3,none,true)[arctap(1000)];";
+    arc(1500,2200,0,0,1,1,0,false);arc(1500,2200,1,1,1,1,1,false);
+    text+="hold(1500,2200,"+std::to_string(mirrored?4:1)+");hold(1500,2200,"+std::to_string(mirrored?1:4)+");";
+    auto chart=execution::prepare(parse_aff(text));const auto &s=*chart.judgments;
+    auto object=[&](const char *kind,double time,double px)->const judgment::Object&{
+      auto it=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.kind==kind&&o.time==time&&std::abs(o.point[0]-x(px))<1e-7;});
+      if(it==s.objects.end())throw std::runtime_error("Terminal down fixture object missing");return *it;
+    };
+    json contacts=json::array();
+    for(int hand:{0,1}){
+      const auto &head=object("arc",0,hand),&tail=object("arc",700,hand),&future=object("arc",1500,hand),&hold=object("hold",1500,hand?1.25:-.25);
+      json path=json::array({json{{"timeMs",0.},{"point",s.target(head,0)}},json{{"timeMs",200.},{"point",s.target(head,200)}}});
+      double tail_credit=700;for(auto ti:tail.ticks)tail_credit=std::max(tail_credit,s.ticks[ti].time);
+      const double followed=std::min(900.,tail_credit+40);
+      for(double t=700;t<=followed;t+=5)path.push_back({{"timeMs",t},{"point",s.target(tail,t)}});
+      // The unused tail has already left both colored boxes, but the old
+      // contact stays down until the later sky clock and blocks its new down.
+      const judgment::Point gray{x(.5),1.};
+      path.push_back({{"timeMs",950.},{"point",gray}});path.push_back({{"timeMs",1000.},{"point",gray}});
+      contacts.push_back({{"id",name(hand,"index-old")},{"finger",name(hand,"index")},{"startMs",0.},{"endMs",1000.},{"pressSource",nullptr},{"sources",json::array({head.id,tail.id})},{"path",path}});
+      double last=1500;for(auto ti:future.ticks)last=std::max(last,s.ticks[ti].time);double end=std::min(2199.,last+40.);
+      contacts.push_back({{"id",name(hand,"thumb-future")},{"finger",name(hand,"thumb")},{"startMs",1500.},{"endMs",end},{"pressSource",nullptr},{"sources",json::array({future.id})},{"path",json::array({json{{"timeMs",1500.},{"point",future.point}},json{{"timeMs",end},{"point",future.point}}})}});
+      contacts.push_back({{"id",name(hand,"index-hold")},{"finger",name(hand,"index")},{"startMs",1500.},{"endMs",2200.},{"pressSource",nullptr},{"sources",json::array({hold.id})},{"path",json::array({json{{"timeMs",1500.},{"point",hold.point}},json{{"timeMs",2200.},{"point",hold.point}}})}});
+    }
+    json before={{"format","execution-plan/2"},{"contacts",contacts}};before["report"]=schedule::check(s,before);
+    require(before.at("report").at("issues").size()==1&&before.at("report").at("issues")[0].at("rule")=="E001","Terminal down fixture has exactly the missing sky input");
+    int protected_thumbs=0;
+    for(const auto &e:before.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="protected-up"&&e.value("contact",std::string{}).find("thumb-future")!=std::string::npos)++protected_thumbs;
+    require(protected_thumbs==2,"Terminal fixture carries both real protection tokens into later thumb releases");
+    auto boundary=schedule::freeze_extra_boundary(s,before);
+    if(!boundary.supported)throw std::runtime_error("Future terminal fixture scope: "+boundary.policy.dump());
+    require(boundary.supported&&boundary.hasExtras,"Future Arc thumbs retain source-supported admission");
+    schedule::RedRepairPhase repair_phase(before.at("report"));
+    json audit;auto after=schedule::plan_joint_conflict_windows(s,before,audit);
+    require(after.has_value()&&after->at("report").at("status")=="valid"&&after->at("report").at("coverage")==1,"Post-score fresh down clears the missed terminal sky");
+    require(audit.at("acceptedByAction").value("post-score-required-down",0)>0,"Terminal recovery is reached by the new actual-clock proposal family");
+    require(schedule::preserves_extra_boundary(s,boundary,*after,after->at("report"),false),"Earlier up cannot consume protection needed by unchanged future thumbs");
+    require(schedule::continuous_red_repair_admitted(s,before,*after),"Terminal down retains the existing transition-motion admission");
+    bool actual=false;const auto &target=object("sky",1000,.5);
+    for(const auto &input:after->at("report").at("timelineAudit").at("physicalInputConsumptions"))if(input.at("source")==target.id&&input.at("timeMs")==1000.)actual=true;
+    require(actual,"Terminal proposal presses at the Source clock rather than the early judgment-window edge");
+  }
   {
     auto episode=[](const char *id,double a,double b){return json{{"id",id},{"finger","L.index"},{"startMs",a},{"endMs",b},{"path",{{{"timeMs",a},{"point",{0.,0.}}},{{"timeMs",b},{"point",{0.,0.}}}}}};};
     json p={{"contacts",{episode("control",0,900),episode("next",1200,1208),episode("outside",3000,3008)}}};
