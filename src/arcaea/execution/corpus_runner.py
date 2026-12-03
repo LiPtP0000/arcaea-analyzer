@@ -247,7 +247,7 @@ def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, 
     ta = (plan.get('executionQualityMeasurements') or {}).get('touchAreaStability') or {}
     return dict(seconds=round(wall, 3), cpuSeconds=round(cpu, 3), wallToCpuRatio=ratio,
                 wallClockTruncated=bool(reasons), wallClockTruncationReasons=reasons,
-                workBudgetExhausted=bool(plan.get("workBudget",{}).get("optionalWorkExhausted") or plan.get("search",{}).get("generationCompleted") is False or plan.get("trajectoryRefinement",{}).get("status")=="work-budget-exhausted"),
+                workBudgetExhausted=bool(plan.get("workBudget",{}).get("optionalWorkExhausted") or plan.get("search",{}).get("generationCompleted") is False or plan.get("trajectoryRefinement",{}).get("status") in ("work-budget-exhausted","budget-exhausted")),
                 schedulerContention=bool(reasons and ratio is not None and ratio >= 2),
                 minTouchAreaStability=ta.get('minimumStability', ta.get('minTouchAreaStability')),
                 taBelowThresholdCount=ta.get('belowThresholdCount', ta.get('taBelowThresholdCount')))

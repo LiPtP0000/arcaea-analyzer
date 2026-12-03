@@ -7,7 +7,7 @@
   "rules": "rules",
   "defaultPort": 8796,
   "workers": 1,
-  "timeoutSeconds": 180,
+  "timeoutSeconds": 0,
   "deployment": {
     "engine": "runtime/candidate-preview/bin/analyzer",
     "source": "runtime/candidate-preview/source",
@@ -18,7 +18,7 @@
   "corpus": "/home/liptp/sjq/arcaea-b50/build/aff-research/current",
   "catalog": "/home/liptp/sjq/arcaea-b50/Resources/chart-constants.json",
   "torchThreads": 1,
-  "jobTimeoutSeconds": 600,
+  "jobTimeoutSeconds": 0,
   "maxUploadBytes": 4194304,
   "port": 8796,
   "state": "data/state"

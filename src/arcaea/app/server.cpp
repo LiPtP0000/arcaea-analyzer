@@ -322,6 +322,7 @@ static json run_python(Store &store, const std::string &id, const std::string &c
       break;
     canceled = stopping || store.job(id).at("cancel_requested").get<int>() != 0;
     timed_out =
+        config.value("jobTimeoutSeconds",0)>0 &&
         clock_type::now() - start > std::chrono::seconds(config.at("jobTimeoutSeconds").get<int>());
     if (canceled || timed_out) {
       kill(-pid, SIGTERM);
