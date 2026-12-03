@@ -14,6 +14,7 @@
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/source_windows.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/stage2_historical_integration.hpp"
 #include "arcaea/execution/alternatives.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/legalize.hpp"
@@ -951,6 +952,25 @@ static void sanitize_scope(const Source &s,json &plan,const Necessity &necessity
       std::size_t hits=0;for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("contact")==c->at("id"))++hits;
       if(it==cs.end()||hits<loss){it=c;loss=hits;}
     }
+    // A carrier's own hit count misses its global dye/cooldown effects on
+    // later contacts. Compare a bounded set of removals on the full timeline
+    // before choosing which unsupported extra to repair or remove.
+    if(rejected.size()>1){
+      std::vector<std::pair<std::size_t,std::size_t>> choices;
+      for(std::size_t i=0;i<cs.size();++i)if(rejected.count(cs[i].at("id"))){
+        std::size_t hits=0;for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("contact")==cs[i].at("id"))++hits;
+        choices.emplace_back(hits,i);
+      }
+      std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+      std::tuple<std::size_t,std::size_t,std::size_t> best_loss{~std::size_t(0),~std::size_t(0),~std::size_t(0)};
+      for(std::size_t k=0;k<std::min<std::size_t>(4,choices.size());++k){
+        const auto [hits,i]=choices[k];auto trial=plan;
+        trial["contacts"].erase(trial["contacts"].begin()+i);
+        auto replay=check(s,trial);
+        auto key=std::tuple{constraint_errors(replay),s.ticks.size()-replay.at("judgmentHits").size(),hits};
+        if(key<best_loss){best_loss=key;it=cs.begin()+i;}
+      }
+    }
     // With no extras the policy is vacuously supported; this is unreachable
     // for a well-formed plan unless a new policy family lacks diagnostics.
     if(it==cs.end())for(auto c=cs.begin();c!=cs.end();++c)if(finger(c->at("finger"))>=2){it=c;break;}
@@ -1471,8 +1491,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       }
       bool possible=false,base_available=false;
       std::size_t packet=0;for(auto index:s.discrete_order)if(std::abs(s.objects[index].time-o.time)<=2)++packet;
-      for(int fallback=0;fallback<2&&!possible;++fallback){
-        auto coarse_valid=[&](const Contact &v){return valid(s,v);};
+      for(int fallback=0;fallback<(mode==1?1:2)&&!possible;++fallback){
+        auto coarse_valid=[&](const Contact &v){
+          if(!valid(s,v))return false;
+          // A down carried into an Arc must not acquire the other hand's
+          // color during its entry. That ownership can poison an entire
+          // connected family even though every local tick has geometry.
+          const bool carrier=std::any_of(v.objects.begin(),v.objects.end(),[&](auto oi){return s.objects[oi].kind=="arc";});
+          return mode!=1||!v.press||!carrier||incidental_wrong_hand_touches(s,v)==0;
+        };
         auto coarse_down_safe=[&](State &v,Contact &c){
           // down_safe can bind an incidental real down and append its Source.
           // Check the final object set, including that down's extra quota.
@@ -1615,7 +1642,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             if(old.end>a) {
               double release=earliest_release(s,old);
               double gap=distance(at(s,old,release),at(s,c,a))>eps?margin_ms():0.;
-              if(release+gap<=a&&(fallback||safe_color_lift(s,old,std::min(old.end,a-gap))))old.end=std::min(old.end,a-gap);
+              if(release+gap<=a&&((fallback&&mode!=1)||safe_color_lift(s,old,std::min(old.end,a-gap))))old.end=std::min(old.end,a-gap);
               else if(discrete(o)&&!old.press) {
                 // Jointly postpone a control entry after a press; recheck every
                 // earlier tick instead of combining independent time bounds.
@@ -1637,12 +1664,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             // A nominal unit tail does not finish its connected color family.
             // Previously only cuts strictly inside an episode checked this,
             // allowing a later down to silently close a still-needed owner.
-            if(!fallback&&!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
+            if((!fallback||mode==1)&&!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
             append(s,work_cache,candidate,*candidate.active[f]);
           }
           candidate.active[f]=c;candidate.last_press[f]=c.start;
           if(c.press){candidate.covered_press.insert(*c.press);candidate.nominal_press[f]=s.objects[*c.press].time;}
-          if(fallback)++candidate.unsafe_lifts;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;if(f<2)base_available=true;++searched;
+          if(fallback&&mode!=1)++candidate.unsafe_lifts;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;if(f<2)base_available=true;++searched;
         }
       }
       }
@@ -2159,8 +2186,28 @@ json solve(const Source &s,const json &settings) {
       auto started=std::chrono::steady_clock::now();
       RepairBudget final_budget(std::max(0.,std::chrono::duration<double>(solve_deadline-started).count()-2.));
       RedRepairPhase red(plan.at("report"));json history=json::array(),audit=json::array();
-      stage2_transactions_pass(s,plan,history,audit,repair_deadline);
-      stage2_residual_transactions_pass(s,plan,history,audit,repair_deadline);
+      if(necessity.certificates.empty()){
+        // A chart can have dozens of independent missing downs. The generic
+        // portfolio's two rounds service too few of them; give its existing
+        // certified closure a fixed batch allowance on the selected ledger.
+        try{RepairBudget batch_budget(6.);
+          for(int batch=0;batch<16;++batch){
+            const auto before=plan.at("contacts");
+            stage2_util::ProposalBudget proposals(128);
+            stage2_util::run_unified_historical_e006_e001_closure(s,necessity,plan,history,audit);
+            if(plan.at("contacts")==before||constraint_errors(plan.at("report"))==0)break;
+          }
+        }catch(const RepairDeadlineReached &){}catch(const stage2_util::ProposalLimitReached &){}
+      }
+      // Give independent residual events a fixed minimum number of passes.
+      // A successful first transaction must not strand the next event merely
+      // because the legacy finalist portfolio has already been evaluated.
+      for(int round=0;round<2;++round){
+        const auto before=plan.at("contacts");
+        stage2_transactions_pass(s,plan,history,audit,repair_deadline);
+        stage2_residual_transactions_pass(s,plan,history,audit,repair_deadline);
+        if(plan.at("contacts")==before||constraint_errors(plan.at("report"))==0||solve_expired(2))break;
+      }
       plan["selectedStage2Transactions"]={{"history",history},{"audit",audit}};
       plan["measurements"]=demands(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);
       internal_repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
@@ -2178,15 +2225,16 @@ json solve(const Source &s,const json &settings) {
     if(!solve_expired(2))plan=apply_ergonomic_candidates(s,plan,necessity);
     plan=complete_certified(std::move(plan));
     auto ready=plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);
+    bool ta_clear=false;
     if(ready){auto motion=review_route_motion(plan);
       // Route screening does not include the independently measured TA meter.
       auto ta=measure_touch_area_stability(s,plan,plan.at("report"));
-      const bool ta_clear=!ta.contains("minimumStability")||ta.at("minimumStability").get<double>()>=.995;
+      ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
       if(motion.at("yellowLineClear").get<bool>()&&ta_clear){
         plan["trajectoryRefinement"]={{"status","early-accept"},{"completed",true},{"reason","independently-replayable-clean-input-with-clear-motion-screen"},{"replayChecks",0}};return plan;
       }
     }
-    if(settings.value("deferTrajectoryRefinement",false)){
+    if(settings.value("deferTrajectoryRefinement",false)&&(!ready||ta_clear)){
       plan["trajectoryRefinement"]={{"status",ready?"deferred-motion-review":"requires-unambiguous-legal-input"},{"completed",false},{"replayChecks",0}};return plan;
     }
     if(solve_expired(2))return refine_trajectory(s,plan,{{"maximumSeconds",0.}});
@@ -2199,6 +2247,13 @@ json solve(const Source &s,const json &settings) {
       plan=optimize_role_handoff(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("verified-handoff-selection");
     }
     plan=refine_trajectory(s,plan);timings.mark("legal-trajectory-relaxation");
+    // Refinement may finish its TA construction without finding a legal move.
+    // Its motion-only early exit must not become a TA signoff at this boundary.
+    if(plan.at("trajectoryRefinement").value("status","")=="early-accept"&&
+       measure_touch_area_stability(s,plan,plan.at("report")).at("minimumStability").get<double>()<.995){
+      plan["trajectoryRefinement"]["status"]="requires-touch-area-polish";
+      plan["trajectoryRefinement"]["completed"]=false;
+    }
     return plan;
   };
   bool has_necessary_extra=false;
@@ -2214,9 +2269,8 @@ json solve(const Source &s,const json &settings) {
       int default_bw=judgment::definition("execution").at("search").at("beamWidth").get<int>();
       mode0_settings["beamWidth"]=std::min(mode0_settings.value("beamWidth",default_bw),4);
       mode0_settings["_repairDeadlineSeconds"]=std::min(bounded_settings.at("_repairDeadlineSeconds").get<double>(),now+0.5);
-    }else if(necessity.certificates.size()>2){
-      mode0_settings["_repairDeadlineSeconds"]=std::min(bounded_settings.at("_repairDeadlineSeconds").get<double>(),now+7.);
-    } // Sparse ergonomic families retain the full seven-second repair slice after generation.
+    } // Ergonomic families receive their seven-second repair slice after
+      // generation, rather than losing it to load-dependent generation time.
   }
   const bool observe_mode0=native_draft.is_null();
   auto mode0_started=std::chrono::steady_clock::now();
