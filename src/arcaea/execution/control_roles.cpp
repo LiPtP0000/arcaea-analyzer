@@ -416,35 +416,6 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           }
           if(progress)break;
         }
-        // After a real proximity reset, clearing one hand can give the next
-        // opposite-color head to its peer. Keep both routes outside competing
-        // short-unit boxes, then return the proper owner before the incidental
-        // one. Each original down, full input ledger and future dye state is
-        // still admitted together, never by separate local event counts.
-        double entry_time=v.at("timeMs");bool recent_gray=false;
-        for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.at("color")==int(o.arc.color)&&e.at("timeMs").get<double>()>=entry_time-4*phase&&e.at("timeMs").get<double>()<=entry_time+1e-7)recent_gray=true;
-        if(recent_gray&&o.end-o.time<=16*phase&&(o.arc.color==0||o.arc.color==1)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
-          auto point=stage2_util::path_at(c,entry_time),target=s.target(o,entry_time);
-          for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&entry_proposals<4;++other){const auto peer=best.at("contacts")[other];auto f=peer.at("finger").get<std::string>();
-            if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||peer.at("startMs").get<double>()>entry_time-3*phase||peer.at("endMs").get<double>()<=entry_time||c.at("startMs").get<double>()>entry_time-3*phase)continue;
-            for(int axis:{1,0})for(double direction:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
-              if(progress||entry_proposals>=4)break;auto p=best;bool ready=true;
-              for(int hand=0;hand<2;++hand){const auto original=hand?peer:c;double hi=entry_time+(hand?phase:2*phase),sign=hand?-direction:direction,radius=axis?ry:rx,need=0;std::set<double> clocks{entry_time-phase,hi};
-                for(double t=entry_time-phase;t<hi;t+=4)clocks.insert(t);
-                for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.time>=entry_time-phase&&unit.time<=hi)clocks.insert(unit.time);if(unit.end>=entry_time-phase&&unit.end<=hi)clocks.insert(unit.end);}
-                for(double t:clocks){auto q=stage2_util::path_at(original,t);
-                  for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=(hand?1-int(o.arc.color):int(o.arc.color))||unit.time>t||unit.end<t||!s.accepts(unit,q,t))continue;
-                    auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(q[axis]-aim[axis]));}}
-                if(need<=0){ready=false;break;}double offset=sign*need;
-                p["contacts"][hand?other:index]=stage2_util::overlay_fn(original,entry_time-phase,hi,[&](double t){auto q=stage2_util::path_at(original,t);q[axis]+=offset;return q;},2*phase);
-                p["contacts"][hand?other:index].erase("sourceWindowExclusive");
-              }
-              if(!ready)continue;++entry_proposals;
-              if(admit(std::move(p),"paired-gray-source-window-reentry",true,true))break;
-            }
-          }
-          if(progress)break;
-        }
         // End clocks are exclusive. Keep an already valid terminal position
         // through the next head and its real margin, rather than transfer that
         // head to the other hand at the exact lift clock. The next actual down
@@ -692,6 +663,44 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           for(double offset:{0.,-phase,phase}){double t=v.at("timeMs").get<double>()+offset;if(t<carrier.at("startMs").get<double>()+8+2*phase||t>carrier.at("endMs").get<double>()-2*phase)continue;auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});if(admit(std::move(p),"required-hand-source-window-visit"))break;}
         }
         if(progress)break;
+      }
+      // Preserve the existing visit/entry closure before considering paired
+      // gray reentry. Native draft repair must leave that closure available
+      // to joint planning; explicit whole-plan repair supplies the fallback.
+      if(!progress&&input.contains("repairOptions")&&entry_proposals<4)for(const auto &v:bad){
+        if(progress||entry_proposals>=4||v.at("source").is_null())continue;
+        auto oi=objects.find(v.at("source").get<std::string>());if(oi==objects.end()||oi->second->kind!="arc")continue;const auto &o=*oi->second;
+        auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(ci==best.at("contacts").end())continue;
+        std::size_t index=ci-best.at("contacts").begin();const auto c=*ci;
+        // After a real proximity reset, clearing one hand can give the next
+        // opposite-color head to its peer. Keep both routes outside competing
+        // short-unit boxes, then return the proper owner before the incidental
+        // one. Each original down, full input ledger and future dye state is
+        // still admitted together, never by separate local event counts.
+        double entry_time=v.at("timeMs");bool recent_gray=false;
+        for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.at("color")==int(o.arc.color)&&e.at("timeMs").get<double>()>=entry_time-4*phase&&e.at("timeMs").get<double>()<=entry_time+1e-7)recent_gray=true;
+        if(recent_gray&&o.end-o.time<=16*phase&&(o.arc.color==0||o.arc.color==1)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
+          auto point=stage2_util::path_at(c,entry_time),target=s.target(o,entry_time);
+          for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&entry_proposals<4;++other){const auto peer=best.at("contacts")[other];auto f=peer.at("finger").get<std::string>();
+            if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||peer.at("startMs").get<double>()>entry_time-3*phase||peer.at("endMs").get<double>()<=entry_time||c.at("startMs").get<double>()>entry_time-3*phase)continue;
+            for(int axis:{1,0})for(double direction:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
+              if(progress||entry_proposals>=4)break;auto p=best;bool ready=true;
+              for(int hand=0;hand<2;++hand){const auto original=hand?peer:c;double hi=entry_time+(hand?phase:2*phase),sign=hand?-direction:direction,radius=axis?ry:rx,need=0;std::set<double> clocks{entry_time-phase,hi};
+                for(double t=entry_time-phase;t<hi;t+=4)clocks.insert(t);
+                for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.time>=entry_time-phase&&unit.time<=hi)clocks.insert(unit.time);if(unit.end>=entry_time-phase&&unit.end<=hi)clocks.insert(unit.end);}
+                for(double t:clocks){auto q=stage2_util::path_at(original,t);
+                  for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=(hand?1-int(o.arc.color):int(o.arc.color))||unit.time>t||unit.end<t||!s.accepts(unit,q,t))continue;
+                    auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(q[axis]-aim[axis]));}}
+                if(need<=0){ready=false;break;}double offset=sign*need;
+                p["contacts"][hand?other:index]=stage2_util::overlay_fn(original,entry_time-phase,hi,[&](double t){auto q=stage2_util::path_at(original,t);q[axis]+=offset;return q;},2*phase);
+                p["contacts"][hand?other:index].erase("sourceWindowExclusive");
+              }
+              if(!ready)continue;++entry_proposals;++proposal_limit;
+              if(admit(std::move(p),"paired-gray-source-window-reentry",true,true))break;
+            }
+          }
+          if(progress)break;
+        }
       }
       if(!progress)break;
     }
