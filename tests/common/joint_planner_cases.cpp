@@ -29,6 +29,28 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A timinggroup with a delayed first timing exposes its future first Arc
+  // at earlier scroll positions. Avoid the real acquisition until a proper
+  // present-time duty releases both colors; do not use authored time bounds.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,3);arc(400,500,1,1,s,1,1,1,none,false);timinggroup(){timing(6000,150,4);arc(6000,6200,1,1,s,1,1,0,none,false);};");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    auto early=fixture_contact("early-carried-down",reflected?"L.index":"R.index",0,800,{k(0,.75,0),k(8,.75,0),k(400,1,y),k(480,1,y),k(520,.5,y),k(800,.5,y)});
+    auto late=fixture_contact("future-proper-owner",reflected?"R.index":"L.index",5980,6240,{k(5980,1,y),k(6240,1,y)});
+    for(const auto &o:source.objects){if(o.kind=="tap"){early["pressSource"]=o.id;early["sources"].push_back(o.id);}else if(o.kind=="arc")(o.time==400?early:late)["sources"].push_back(o.id);}
+    auto input=plan(json::array({early,late}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Delayed timinggroup fixture reproduces a future Source acquisition");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Actual visible-episode clearance keeps present and future judgments with their proper hands");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Visible-episode clearance retains the original physical peak");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Visible-episode clearance retains the real carried down");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="revisited-source-control-clearance";
+    require(used,"Delayed timinggroup fixture exercises the actual visibility-based candidate in both frames");
+  }
   // Both separated columns contain both colors. The same two indices must
   // visit both columns rather than each consume a fixed column's two colors.
   for(bool reflected:{false,true})for(int stagger:{0,1}){

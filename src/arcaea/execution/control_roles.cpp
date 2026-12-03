@@ -215,7 +215,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -393,6 +393,29 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
         if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // Scroll-space presence can expose a future or past Source outside its
+        // authored score interval. Separate this actual acquisition episode
+        // until the next witnessed proximity reset, then restore the original
+        // route for every proper duty. Authored clocks do not bound presence.
+        double visible_time=v.at("timeMs");
+        if(v.at("evidence")=="actual-dye-acquisition"&&(visible_time<o.time-phase||visible_time>o.end+phase)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
+          double release=1e30;
+          for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.value("contact",json(nullptr))==c.at("id")&&e.at("timeMs").get<double>()>visible_time&&e.at("timeMs").get<double>()<=visible_time+32*phase)release=std::min(release,e.at("timeMs").get<double>());
+          if(release!=1e30){auto point=stage2_util::path_at(c,visible_time),target=s.target(o,visible_time);
+            for(int axis:{1,0})for(double sign:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
+              if(progress||visible_proposals>=12)break;double need=0,radius=axis?ry:rx;std::set<double> clocks{visible_time-phase,visible_time,release};
+              for(double t=visible_time-phase;t<release;t+=4)clocks.insert(t);
+              for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>=visible_time-phase&&k.at("timeMs").get<double>()<=release)clocks.insert(k.at("timeMs").get<double>());
+              for(double t:clocks){auto p=stage2_util::path_at(c,t);
+                for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=o.arc.color||!s.accepts(unit,p,t))continue;auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(p[axis]-aim[axis]));}}
+              if(need<=0)continue;auto candidate=best;double offset=sign*need;
+              candidate["contacts"][index]=stage2_util::overlay_fn(c,visible_time-phase,release,[&](double t){auto p=stage2_util::path_at(c,t);p[axis]+=offset;return p;},2*phase);
+              candidate["contacts"][index].erase("sourceWindowExclusive");++visible_proposals;++proposal_limit;
+              if(admit(std::move(candidate),"revisited-source-control-clearance",true,true))break;
+            }
+          }
+          if(progress)break;
+        }
         // After a real proximity reset, clearing one hand can give the next
         // opposite-color head to its peer. Keep both routes outside competing
         // short-unit boxes, then return the proper owner before the incidental
