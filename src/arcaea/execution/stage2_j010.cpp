@@ -2,6 +2,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/motion.hpp"
 
 #include <algorithm>
 #include <array>
@@ -490,6 +491,71 @@ bool route_exclusively(const judgment::Source &s, const Necessity &nec,
 }
 
 } // namespace
+
+// Keep a plateau around a grazing acquisition, with physical ingress/egress
+// on the existing route. A triangular pulse can cross the box again before
+// the acquisition is complete, or exceed the admitted transition speed.
+static bool residual_grazing_plateau(const judgment::Source &s,const Necessity &nec,
+                                     json &best,json &history,json &audit,double phase){
+  const auto events=best.at("report").at("timelineAudit").at("ambiguities");
+  const bool mirror=source_search_mirror(s);
+  for(const auto &event:events){
+    if(event.at("kind")!="simultaneous-color-priority")continue;
+    const double time=event.at("timeMs");
+    for(auto index:implicated_contacts(best.at("contacts"),event)){
+      const auto original=best.at("contacts")[index];
+      const auto point=path_at(original,time);
+      for(const auto &id:event.at("sources"))for(auto oi:s.arc_objects){
+        const auto &bad=s.objects[oi];
+        if(bad.id!=id||arc_hand_allowed(bad,original.at("finger")))continue;
+        const auto target=s.target(bad,time);
+        for(int axis:{0,1})for(int direction:{-1,1}){
+          const double sign=direction*(axis==0&&mirror?-1.:1.);
+          if(axis==1&&sign>0&&target[1]<=5.5/8.5&&target[1]+2.5/8.5>=5.5/8.5)continue;
+          Point delta{};delta[axis]=target[axis]+sign*((axis==0?1.9:2.5)/8.5+.005)-point[axis];
+          bool safe=true;
+          auto moved=point;moved[axis]+=delta[axis];
+          for(auto ai:s.arc_objects){const auto &own=s.objects[ai];
+            if(!own.auxiliary&&arc_hand_allowed(own,original.at("finger"))&&s.present(own,time)&&
+               std::find(original.at("sources").begin(),original.at("sources").end(),json(own.id))!=original.at("sources").end()&&
+               !s.accepts(own,moved,time))safe=false;
+          }
+          if(!safe)continue;
+          for(double width:{2.,phase}){
+            if(certify_and_apply(s,nec,best,history,audit,"J010ResidualGrazingPlateau",[&](double a,double b)->std::optional<json>{
+              const double start=original.at("startMs").get<double>()+(original.at("pressSource").is_null()?0.:8.);
+              const double end=original.at("endMs");
+              const double lo=std::max(start,time-width+a),hi=std::min(end,time+width+b);
+              const double ramp=std::min(120.,std::max(2*phase,std::ceil(std::hypot(delta[0],delta[1])*1000./(.85*route_peak_speed_trigger()))));
+              const double left=std::max(start,lo-ramp),right=std::min(end,hi+ramp);
+              if(left>=lo||right<=hi)return std::nullopt;
+              std::set<double> times{left,lo,hi,right};
+              for(const auto &k:original.at("path"))times.insert(k.at("timeMs").get<double>());
+              for(double t=left+4;t<right;t+=4)times.insert(t);
+              json path=json::array();
+              for(double t:times){auto p=path_at(original,t);double weight=0.;
+                if(t>left&&t<right)weight=t<lo?(t-left)/(lo-left):t>hi?(right-t)/(right-hi):1.;
+                p[0]+=weight*delta[0];p[1]+=weight*delta[1];push_knot(path,t,p);
+              }
+              auto candidate=best;candidate["contacts"][index]["path"]=std::move(path);return candidate;
+            },true))return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+void run_residual_j010_closure(const judgment::Source &s, const Necessity &nec,
+                               json &best, json &history, json &audit) {
+  const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
+  while (!best.at("report").at("timelineAudit").at("ambiguities").empty()) {
+    repair_checkpoint();
+    if (residual_grazing_plateau(s, nec, best, history, audit, phase)) continue;
+    if (!bypass_between_hits(s, nec, best, history, audit, phase)) return;
+  }
+}
 
 void run_unified_j010_closure(const judgment::Source &s, const Necessity &nec,
                               json &best, json &history, json &audit) {
