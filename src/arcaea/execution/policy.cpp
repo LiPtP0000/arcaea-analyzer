@@ -603,6 +603,63 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())return false;
       p["fingerPolicy"]=std::move(policy);return true;
     };
+    // A continuous miss may lie in a real gap between index episodes. It is
+    // not a down packet and needs no extra-finger certificate. Search the
+    // actual tick windows, including calendar edges, before occupied owners.
+    bool gap_completed=false;
+    const double transfer=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
+    for(const std::string f:{reflected?"R.index":"L.index",reflected?"L.index":"R.index"}){
+      if(o.kind=="arc"&&!arc_hand_allowed(o,f))continue;
+      for(auto ti:o.ticks){if(oldhits.count(s.ticks[ti].id))continue;
+        for(auto window:s.windows(s.ticks[ti])){
+          const double dwell=8;
+          std::vector<double> starts{window[0],(window[0]+window[1]-dwell)/2,window[1]-dwell};
+          for(const auto &c:old.at("contacts"))if(c.at("finger")==f){
+            starts.push_back(c.at("endMs").get<double>()+transfer);
+            starts.push_back(c.at("startMs").get<double>()-transfer-dwell);
+          }
+          std::sort(starts.begin(),starts.end());
+          starts.erase(std::unique(starts.begin(),starts.end()),starts.end());
+          for(double begin:starts){
+            double end=begin+dwell;
+            if(begin<window[0]||end>window[1]||local_checks>=8)continue;
+            if(std::any_of(old.at("contacts").begin(),old.at("contacts").end(),[&](const json &c){return c.at("finger")==f&&c.at("startMs").get<double>()<end+transfer&&c.at("endMs").get<double>()>begin-transfer;}))continue;
+            auto p=old;json path=json::array();
+            for(double t=begin;t<end;t+=4)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});
+            path.push_back({{"timeMs",end},{"point",s.target(o,end)}});
+            std::string id="continuous-index-window-"+o.id;
+            while(std::any_of(p.at("contacts").begin(),p.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="-next";
+            p["contacts"].push_back({{"id",id},{"finger",f},{"startMs",begin},{"endMs",end},{"pressSource",nullptr},{"sources",{o.id}},{"path",path},{"method","continuous-index-source-window"}});
+            if(admissible(p)){best=std::move(p);gap_completed=true;break;}
+          }if(gap_completed)break;
+        }if(gap_completed)break;
+      }if(gap_completed)break;
+    }
+    if(gap_completed){audit.push_back({{"method","continuous-index-source-window"},{"source",o.id},{"certificateId",proof?proof->at("id"):json(nullptr)},{"usedInPlan",true}});pending.erase(o.id);continue;}
+    // A certified successor can already occupy the only admissible thumb.
+    // Extend that same no-down controller over its connected predecessor,
+    // retaining its identity and every successor knot instead of overlapping
+    // it with a second contact on the same physical finger.
+    bool continued=false;
+    if(proof&&o.kind=="arc")for(std::size_t ci=0;ci<old.at("contacts").size();++ci){
+      const auto &c=old.at("contacts")[ci];double start=c.at("startMs");
+      if(!c.at("pressSource").is_null()||!arc_hand_allowed(o,c.at("finger"))||start<o.time||start>o.end+phase+4)continue;
+      bool connected=false;
+      for(auto successor:o.successors)if(std::find(c.at("sources").begin(),c.at("sources").end(),json(s.objects[successor].id))!=c.at("sources").end())connected=true;
+      if(!connected)continue;
+      const double inward=c.at("finger").get<std::string>()[0]=='L'?1.:-1.;
+      for(double offset:{0.,inward*.22,-inward*.22}){
+        auto p=old;auto &next=p["contacts"][ci];double begin=o.time-phase-4;
+        auto point=[&](double t){auto q=s.target(o,t);q[0]+=offset*std::clamp((o.end-t)/(o.end-o.time),0.,1.);return q;};
+        json path=json::array();for(double t=begin;t<o.end;t+=4)path.push_back({{"timeMs",t},{"point",point(t)}});
+        path.push_back({{"timeMs",o.end},{"point",s.target(o,o.end)}});
+        for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>o.end)path.push_back(k);
+        next["startMs"]=begin;next["path"]=std::move(path);next["sources"].push_back(o.id);
+        if(admissible(p)){best=std::move(p);continued=true;break;}
+      }
+      if(continued)break;
+    }
+    if(continued){audit.push_back({{"method","certified-owner-predecessor-continuation"},{"source",o.id},{"certificateId",proof->at("id")},{"usedInPlan",true}});pending.erase(o.id);continue;}
     // Prefer an existing owner. Adding a same-color thumb cannot acquire while
     // the index still owns that color, even when the target ticks are missing.
     bool completed=false;
