@@ -11,6 +11,84 @@ from tests.judgment.test_source import chart, engine
 
 
 class TechniqueInvocationTest(unittest.TestCase):
+    def supplement(self, plan):
+        return dict(tools=[dict(tool='single-hand-dual-arc',segments=[
+            {k:v for k,v in r.items() if k!='technique'} for r in plan['techniqueInvocations']])])
+
+    def test_solve_uses_explicit_supplement_and_independent_replay(self):
+        for hand in ('L','R'):
+            with self.subTest(hand=hand):
+                text, old = self.fixture(hand)
+                supplement=self.supplement(old)
+                solved=engine('solve',text,settings=dict(supplement=supplement,beamWidth=12,
+                              nativeDraftOnly=True,deferTrajectoryRefinement=True))
+                self.assertEqual(solved['supplement'],supplement)
+                self.assertEqual(solved['report']['coverage'],1)
+                self.assertFalse(solved['report']['issues'])
+                self.assertEqual({c['finger'] for c in solved['contacts']},{hand+'.index',hand+'.thumb'})
+                # Only input declaration and generated paths survive this replay.
+                checked=engine('check',text,plan={k:solved[k] for k in ('format','contacts','supplement')})
+                self.assertFalse(checked['report']['issues'])
+                self.assertTrue(checked['fingerPolicy']['accepted'])
+                self.assertTrue(checked['report']['arcHandExemptions']['exemptedEvents'])
+                bare={k:solved[k] for k in ('format','contacts')}
+                self.assertTrue(any(e['rule']=='E007' for e in engine('check',text,plan=bare)['report']['issues']))
+
+    def test_supplement_rejects_unknown_tools_conflicts_and_partial_source_scope(self):
+        text,plan=self.fixture()
+        for change in ('unknown','partial','conflict'):
+            supplement=self.supplement(plan)
+            tool=supplement['tools'][0]
+            if change=='unknown':tool['tool']='typo-tool'
+            elif change=='partial':tool['segments'][0]['startMs']=500
+            else:
+                extra=copy.deepcopy(tool['segments'][0]);extra['id']='conflicting'
+                for b in extra['bindings']:b['finger']=b['finger'].replace('L.','R.')
+                tool['segments'].append(extra)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                engine('solve',text,settings=dict(supplement=supplement,nativeDraftOnly=True))
+
+    def test_solve_supplement_four_downs_keep_independent_certification(self):
+        text,plan=self.fixture()
+        text+='(500,2);(500,3);'
+        solved=engine('solve',text,settings=dict(supplement=self.supplement(plan),beamWidth=12,
+                      nativeDraftOnly=True,deferTrajectoryRefinement=True))
+        checked=engine('check',text,plan={k:solved[k] for k in ('format','contacts','supplement')})
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertFalse(checked['report']['issues'])
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        self.assertEqual(checked['report']['physicalContactPeak'],4)
+        peer=next(e for e in checked['fingerPolicy']['extraEpisodes'] if e['finger']=='R.thumb')
+        self.assertNotIn('invocation/local-dual',peer['certificates'])
+
+    def test_solve_supplement_does_not_bind_later_sources_or_next_solve(self):
+        text,plan=self.fixture()
+        text+='arc(2000,3000,.15,.15,s,1,1,0,none,false);arc(2000,3000,.75,.75,s,1,1,1,none,false);'
+        solved=engine('solve',text,settings=dict(supplement=self.supplement(plan),nativeDraftOnly=True))
+        source=engine('judgment',text)
+        late_ids={o['id'] for o in source['objects'] if o['timeMs']>=2000}
+        late=[c for c in solved['contacts'] if late_ids.intersection(c['sources'])]
+        self.assertEqual({c['finger'] for c in late},{'L.index','R.index'})
+        default=engine('solve',text,settings=dict(nativeDraftOnly=True))
+        self.assertFalse(default.get('techniqueInvocations'))
+        self.assertEqual({c['finger'] for c in default['contacts']},{'L.index','R.index'})
+
+    def test_cli_supplement_and_conflicting_replay_metadata(self):
+        text,plan=self.fixture()
+        root=Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            (folder/'chart.aff').write_text(text)
+            (folder/'supplement.json').write_text(json.dumps(self.supplement(plan)))
+            result=subprocess.run([str(root/'analyzer'),'execution','solve','--file',str(folder/'chart.aff'),
+                                   '--supplement',str(folder/'supplement.json'),'--output',str(folder/'plan.json')],
+                                  cwd=root,capture_output=True,text=True,timeout=120)
+            self.assertEqual(result.returncode,0,result.stderr)
+            solved=json.loads((folder/'plan.json').read_text())
+            self.assertTrue(solved['fingerPolicy']['accepted'])
+            solved['supplement']['tools'][0]['segments'][0]['endMs']+=1
+            with self.assertRaises(ValueError):engine('check',text,plan=solved)
+
     def test_stationary_hold_arc_cover_needs_no_e007_exemption(self):
         text=chart('hold(0,3449,2);hold(0,3449,3);'
                    'arc(0,3449,.5,.38,s,0,0,0,none,false);'

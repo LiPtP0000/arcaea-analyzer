@@ -57,7 +57,7 @@ def parser():
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
-    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','invoke','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
+    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','identify','invoke','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
         sub = commands.add_parser(stage, help=f'Run the {stage} stage.').add_subparsers(dest='action', required=True)
         for action in actions:
             q = sub.add_parser(action)
@@ -110,6 +110,7 @@ def parser():
             if stage=='execution':
                 q.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
             if stage=='execution' and action=='solve':
+                q.add_argument('--supplement',type=Path,help='Chart-local JSON supplement containing explicitly scoped tools.')
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
     source = q.add_mutually_exclusive_group()
@@ -119,8 +120,11 @@ def parser():
     q.add_argument('--stages', nargs='+', choices=('judgment','execution','demands'))
     q.add_argument('--fresh', action='store_true')
     q.add_argument('--workers', type=int, choices=(1,2,3), default=1, help='Bounded native chart workers (default: 1).')
-    q = commands.add_parser('build', help='Build the isolated native engine and checks serially.')
+    q = commands.add_parser('build', help='Build the native engine and checks with clang++ (default: 2 jobs).')
     q.add_argument('--directory', type=Path, default=ROOT/'build/current')
+    q.add_argument('--compiler', type=Path, default=Path('clang++'), help='Clang C++ compiler executable or path.')
+    q.add_argument('-j', '--jobs', type=int, choices=(1,2), default=2, help='Bounded build jobs (default: 2).')
+    q.add_argument('--target', nargs='+', help='Build only named CMake targets, e.g. analyzer-engine (default: all).')
     q = commands.add_parser('serve', help='Serve the selected model; frozen A deployments preserve the existing analysis API.')
     q.add_argument('--deployment', choices=('current',), default='current'); q.add_argument('--port', type=int, default=8796)
     q = commands.add_parser('pages', help='Build GitHub Pages with exported analysis data.')
@@ -192,9 +196,13 @@ def main():
                 if args.action=='invoke':prepared_plan['techniqueInvocations']=load(args.invocations)
                 if args.action=='refine':prepared_plan['refinementOptions']=dict(strength=args.strength)
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
-                value = native(args.action if args.action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
+                solve_settings=None
+                if args.action=='solve':
+                    solve_settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings)
+                    if args.supplement:solve_settings['supplement']=load(args.supplement)
+                value = native(args.action if args.action in ('identify','invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
                                plan=prepared_plan,
-                               settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings) if args.action=='solve' else None, timeout=args.timeout)
+                               settings=solve_settings, timeout=args.timeout)
             else:
                 plan = load(args.plan) if args.plan else native('solve', args.file, settings=dict(beamWidth=args.beam_width), timeout=args.timeout)
                 if plan['report']['status']!='valid': return result_output(plan,args)
@@ -203,8 +211,9 @@ def main():
         if args.command=='build':
             guard_resources()
             subprocess.run(['cmake','-S',str(ROOT),'-B',str(args.directory),'-DCMAKE_BUILD_TYPE=Release',
-                            '-DCMAKE_CXX_COMPILER=/usr/bin/g++','-DARCAEA_ENABLE_LTO=OFF'],check=True)
-            return subprocess.run(['cmake','--build',str(args.directory),'-j1']).returncode
+                            '-DCMAKE_CXX_COMPILER='+str(args.compiler)],check=True)
+            targets = ['--target', *args.target] if args.target else []
+            return subprocess.run(['cmake','--build',str(args.directory),'-j'+str(args.jobs),*targets]).returncode
         if args.command=='serve':
             selected=ROOT/'models'/load(ROOT/'models/active.json')['modelVersion']
             if load(selected/'model.json').get('format')=='independent-a-model/1':

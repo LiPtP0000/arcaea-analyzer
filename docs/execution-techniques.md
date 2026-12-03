@@ -45,6 +45,24 @@ plans remain unresolved. This command does not prove Pragmatism or any entire
 chart solved, search an optimal split, or automatically enable exceptions during
 ordinary `solve`.
 
+To enable the tool before automatic generation, use the chart-local optional
+`solve` input field `supplement.tools`, or CLI `--supplement supplement.json`.
+Each list item has `tool: "single-hand-dual-arc"` and a nonempty `segments` list;
+each segment contains the invocation fields above except `technique`. This is
+an explicit human execution declaration. No chart-name dispatch or automatic
+exception inference is used. Unknown tool names, conflicting Source bindings
+and segment intervals that do not contain whole bound Sources are rejected.
+The solver binds those Sources to the declared fingers, generates their paths
+and clocks, and includes the expanded invocations in independent replay.
+The optional candidate capacity does not create a Source necessity certificate.
+The returned plan retains the supplement; independent checks accept the
+supplement alone, or verify that it agrees with expanded invocations.
+
+`config/execution-supplements/pragmatism-byd.json` records the six manually
+enabled dual-Arc intervals of 白魔王. It supplies permission and Source/finger
+bindings only. It does not supply a trajectory, guarantee solver success or
+enable any exception at the terminal stationary-cover passage.
+
 Independent replay revalidates Source IDs, colors, fingers and intervals, and
 requires actual overlapping controller witnesses for both bindings. Only matching
 Source/finger/time acquisitions and Arc judgments are exempt. Another Source of
@@ -71,9 +89,12 @@ contacts at analyzer x=.35/.65, with actual blue/left and red/right control
 assignments; it needs no E007 exception or extra finger. Both positions cover the
 complete required judgment regions with margin. The regression fixture tests
 this two-index cover directly. This is a manually constructed local alternative,
-not evidence that ordinary `solve` independently discovers the cover. Its current
-moving-Arc merge path does not enumerate whole-contact stationary shared-cover
-candidates, while the later trajectory stage requires an already legal plan.
+not evidence that the earlier `solve` independently discovered the cover. The
+joint AFF identification stage now computes complete inset common regions and
+offers stationary shared Source unions to beam search, including moving
+Arc/Hold pairs. This does not permit arbitrary single-source snake flattening,
+waive T003 or bypass independent dye and input replay. Tests for automatic
+discovery provide separate evidence from this historical manual repair.
 
 Technique labels describe the selected physical execution and are kept separate from source layout. Neither a high predicted constant nor a high movement cost establishes a technique or necessity.
 

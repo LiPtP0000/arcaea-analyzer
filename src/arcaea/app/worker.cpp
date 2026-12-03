@@ -12,6 +12,7 @@
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/invocations.hpp"
+#include "arcaea/execution/aff_identify.hpp"
 #include "arcaea/execution/alternatives.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/legalize.hpp"
@@ -26,6 +27,13 @@ int main(int argc,char **argv) {
     if(argc<3)throw std::invalid_argument("Usage: analyzer-engine COMMAND CHART.aff [PLAN.json]");
     auto parsed=parse_aff(read_text(argv[2],4*1024*1024));
     std::string command=argv[1];
+    if(command=="identify"){
+      auto chart=execution::prepare(parsed);
+      auto necessity=schedule::finger_necessity(*chart.judgments);
+      auto result=schedule::identify_aff_constraints(*chart.judgments,necessity.certificates);
+      result["timeOriginMs"]=chart.time_origin;
+      std::cout<<result.dump()<<'\n';return 0;
+    }
     if(command=="aff-rhythm") {
       auto chart=execution::prepare(parsed);json onsets=json::array();
       for(const auto &c:chart.clicks)onsets.push_back(c.time);

@@ -1,0 +1,202 @@
+{
+  "tools": [
+    {
+      "tool": "single-hand-dual-arc",
+      "segments": [
+        {
+          "bindings": [
+            {
+              "finger": "R.thumb",
+              "sources": [
+                "object-620",
+                "object-627",
+                "object-630",
+                "object-633",
+                "object-636",
+                "object-639",
+                "object-641",
+                "object-644",
+                "object-646",
+                "object-649",
+                "object-652",
+                "object-653",
+                "object-657",
+                "object-661",
+                "object-664",
+                "object-668",
+                "object-671"
+              ]
+            },
+            {
+              "finger": "R.index",
+              "sources": [
+                "object-621",
+                "object-628",
+                "object-631",
+                "object-634",
+                "object-637",
+                "object-640",
+                "object-642",
+                "object-645",
+                "object-647",
+                "object-650",
+                "object-651",
+                "object-654",
+                "object-659",
+                "object-663",
+                "object-666",
+                "object-669",
+                "object-672"
+              ]
+            }
+          ],
+          "endMs": 86870,
+          "id": "pragmatism-byd-81350",
+          "startMs": 81350
+        },
+        {
+          "bindings": [
+            {
+              "finger": "L.index",
+              "sources": [
+                "object-679",
+                "object-682",
+                "object-685",
+                "object-688",
+                "object-691",
+                "object-694",
+                "object-696",
+                "object-699",
+                "object-701",
+                "object-704",
+                "object-705",
+                "object-708",
+                "object-712",
+                "object-716"
+              ]
+            },
+            {
+              "finger": "L.thumb",
+              "sources": [
+                "object-678",
+                "object-681",
+                "object-684",
+                "object-687",
+                "object-690",
+                "object-693",
+                "object-695",
+                "object-698",
+                "object-700",
+                "object-703",
+                "object-706",
+                "object-707",
+                "object-711",
+                "object-715",
+                "object-717"
+              ]
+            }
+          ],
+          "endMs": 92380,
+          "id": "pragmatism-byd-86870",
+          "startMs": 86870
+        },
+        {
+          "bindings": [
+            {
+              "finger": "R.thumb",
+              "sources": [
+                "object-735",
+                "object-739",
+                "object-746",
+                "object-750"
+              ]
+            },
+            {
+              "finger": "R.index",
+              "sources": [
+                "object-736",
+                "object-738",
+                "object-741",
+                "object-743",
+                "object-745",
+                "object-749"
+              ]
+            }
+          ],
+          "endMs": 95120,
+          "id": "pragmatism-byd-92380",
+          "startMs": 92380
+        },
+        {
+          "bindings": [
+            {
+              "finger": "L.index",
+              "sources": [
+                "object-758",
+                "object-760",
+                "object-762",
+                "object-765",
+                "object-768",
+                "object-772"
+              ]
+            },
+            {
+              "finger": "L.thumb",
+              "sources": [
+                "object-757",
+                "object-761",
+                "object-767",
+                "object-771"
+              ]
+            }
+          ],
+          "endMs": 97890,
+          "id": "pragmatism-byd-95120",
+          "startMs": 95120
+        },
+        {
+          "bindings": [
+            {
+              "finger": "R.thumb",
+              "sources": [
+                "object-779",
+                "object-782"
+              ]
+            },
+            {
+              "finger": "R.index",
+              "sources": [
+                "object-780",
+                "object-783"
+              ]
+            }
+          ],
+          "endMs": 99280,
+          "id": "pragmatism-byd-97890",
+          "startMs": 97890
+        },
+        {
+          "bindings": [
+            {
+              "finger": "L.index",
+              "sources": [
+                "object-791",
+                "object-794"
+              ]
+            },
+            {
+              "finger": "L.thumb",
+              "sources": [
+                "object-792",
+                "object-795"
+              ]
+            }
+          ],
+          "endMs": 100600,
+          "id": "pragmatism-byd-99280",
+          "startMs": 99280
+        }
+      ]
+    }
+  ]
+}

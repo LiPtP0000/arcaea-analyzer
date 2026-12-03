@@ -9,6 +9,7 @@ import unittest
 
 from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
+from arcaea.app.pipeline import configuration
 
 
 def inventory():
@@ -24,10 +25,11 @@ def inventory():
 def main(args):
     suites = inventory()
     if args.list: print(json.dumps(suites,indent=2)); return 0
-    sys.path.insert(0,str(ROOT)); os.environ.setdefault('ANALYZER_TEST_BINARY',str(ROOT/'build/current/analyzer-server'))
+    build_directory=(ROOT/configuration()['engine']).parent
+    sys.path.insert(0,str(ROOT)); os.environ.setdefault('ANALYZER_TEST_BINARY',str(build_directory/'analyzer-server'))
     os.environ.setdefault('ARCAEA_TEST_BINARY',os.environ['ANALYZER_TEST_BINARY'])
     if args.suite=='native-core':
-        return subprocess.run(['ctest','--test-dir',str(ROOT/'build/current'),'-R','^native-core$','--output-on-failure'],cwd=ROOT).returncode
+        return subprocess.run(['ctest','--test-dir',str(build_directory),'-R','^native-core$','--output-on-failure'],cwd=ROOT).returncode
     selected = ['product','model','research','browser','formulas'] if args.suite=='all' else [args.suite]
     selected = [part for group in selected for part in ([group, 'product-pytest'] if group == 'product' else [group])]
     for group in selected:
@@ -43,7 +45,7 @@ def main(args):
             if result.returncode: return result.returncode
         else:
             if group=='product':
-                result = subprocess.run(['ctest','--test-dir',str(ROOT/'build/current'),'--output-on-failure'],cwd=ROOT)
+                result = subprocess.run(['ctest','--test-dir',str(build_directory),'--output-on-failure'],cwd=ROOT)
                 if result.returncode:return result.returncode
             names = [str(Path(p).with_suffix('')).replace('/','.') for p in suites[group] if p.endswith('.py')]
             started = time.monotonic()

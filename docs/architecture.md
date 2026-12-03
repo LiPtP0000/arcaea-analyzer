@@ -3,13 +3,52 @@
 ```mermaid
 flowchart LR
   AFF[AFF source] --> J[Judgment graph and windows]
-  J --> E[Joint finger schedule]
+  J --> I[Joint AFF cover and multi-finger identification]
+  I --> E[Joint finger schedule]
+  S[Chart-local supplement.tools] --> E
   E --> R[Independent replay and J/E/T checks]
   R -->|valid plan| D[Eight demand measurements]
   D --> M[Explicitly calibrated difficulty model]
 ```
 
 `aff` parses and canonicalizes inputs. `judgment` reconstructs score ticks and physical input obligations before any hand assignment. It retains auxiliary noinput Arc geometry, signed-scroll presence and all judgment connections. The judgment graph is independent of the color/ownership control graph.
+
+`execution identify` reads this Source and J/E/T rules without a plan or labels.
+It jointly reports conservative fixed-point shared-cover candidates, registered
+necessary multi-finger evidence, ergonomic options, fresh-down obligations and
+Hold activation obligations. Overlapping cover/multi-finger evidence remains
+coupled; the report never converts object count into a global finger minimum,
+collapses real downs, or clears dye/cooldown at local boundaries.
+
+For supported monotone Arc easing, complete coordinate extrema enclose the
+authored path analytically. Intersecting inset acceptance boxes yields a fixed
+region that works geometrically for every member, not a different point at each
+sample. The same kernel checks complete Source unions during beam generation,
+allowing moving Arc/Hold shared stationary candidates. Ordinary single-source
+moving snakes retain their geometry. Candidate points remain proposals: current
+input, timing, dye, hand, capacity and margin checks decide admission, followed
+by independent full replay. A mixed-color geometry witness never creates E007
+exemptions or authorizes a single controller.
+
+Optional human execution tools enter through the per-chart `solve` request's
+`supplement.tools` list. Each registered tool has explicit normalized-clock
+segments; the single-hand dual-Arc tool also binds blue/red Sources to an index
+and thumb of one hand. This affects candidate generation and carries scoped
+invocations into replay. It never activates from a chart name or an inferred
+certificate. Independent checking derives actual simultaneous controllers,
+limits E007 exemptions to the named Source/finger/time, and checks all other
+rules normally. Auxiliary capacity can compose with independently supported
+four-down packets without converting optional tools into necessity evidence.
+Output retains the manual supplement separately from AFF-only identification.
+
+The identification pass is bounded by intersection/candidate/member quotas in
+`search.affIdentification`. Exhaustion is explicit. Empty intersections do not
+prove that time-window-retimed or low-motion sharing is impossible; these
+families, larger groups and the unbounded sky extension remain unenumerated.
+The exposed lower bounds retain their original registered-family/packet scope,
+and ergonomic preferences remain separate from necessity. Both can overlap a
+cover candidate without contradiction. `solve` saves these pre-search facts as
+`affIdentification`; existing execution validation remains authoritative.
 
 Each Hold requires an actual down inside its present judgment box before its ticks can score. Sliding an already-down contact into an untouched Hold does not activate it. Activation persists after release and permits later continuous coverage or handoff by another contact. A single-tick Hold still needs this activating down and retains its long-note timing window; it is not converted to a Tap with a different timing target. The search checks activation against the retained post-edit contacts when merging or replacing episodes. A removed active down cannot authorize its replacement; a surviving activating prefix must be committed before checking a resumed controller. Input priority uses the same retained state. Chronological replay independently enforces activation, including resumed prefixes. Historical plans can therefore lose coverage under the corrected rules and must be replayed before reuse.
 

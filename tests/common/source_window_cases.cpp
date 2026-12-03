@@ -21,7 +21,7 @@ void source_window_regressions(){
   auto event=[](double t,const char *contact,const char *a,const char *b){return json{{"kind","simultaneous-color-priority"},{"contact",contact},{"sources",{a,b}},{"timeMs",t}};};
   auto old_ambiguity=clean,moved_ambiguity=clean;
   old_ambiguity["timelineAudit"]["ambiguities"]={event(100,"C","A","B"),event(200,"D","E","F")};
-  moved_ambiguity["timelineAudit"]["ambiguities"]={event(120,"C","A","B")};
+  moved_ambiguity["timelineAudit"]["ambiguities"]=json::array({event(120,"C","A","B")});
   require(schedule::replay_repair_progress(old_ambiguity,moved_ambiguity,{},true)&&schedule::replay_repair_progress(old_ambiguity,moved_ambiguity,{},true,true),"Clearing one actual ambiguity while moving the surviving episode is genuine progress under an independently guarded hand ledger");
   auto shifted_only=old_ambiguity;shifted_only["timelineAudit"]["ambiguities"][0]["timeMs"]=120;
   require(!schedule::replay_repair_progress(old_ambiguity,shifted_only,{},true,true),"Moving only a clock cannot count as repair progress");
@@ -32,7 +32,7 @@ void source_window_regressions(){
   repeated_new["timelineAudit"]["ambiguities"]={event(110,"C","A","B"),event(130,"C","A","B"),event(150,"C","A","B")};
   require(!schedule::replay_repair_progress(repeated_old,repeated_new,{},false,true),"New repeats cannot be offset by removing an unrelated ambiguity");
   auto old_other=clean,new_other=clean;json missing={{"rule","E006"},{"sources",{"Source","judgment"}}};
-  old_other["issues"]={missing};new_other["issues"]={missing,missing};
+  old_other["issues"]=json::array({missing});new_other["issues"]={missing,missing};
   require(!schedule::replay_repair_progress(old_other,new_other,{},false,true),"Source hand-event progress cannot hide increased multiplicity of another hard failure");
   const double y=5.5/8.5;
   auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,400,.1,.1,s,1,1,0,none,false);arc(500,900,.9,.9,s,1,1,0,none,false);");

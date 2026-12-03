@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "configure": "cmake -S . -B build/current -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/bin/g++ -DARCAEA_ENABLE_LTO=OFF",
+    "configure": "cmake -S . -B build/current -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++",
     "build": "./analyzer build",
     "start": "./analyzer serve",
     "test": "./analyzer test --suite product && ./analyzer test --suite model && ./analyzer test --suite research",

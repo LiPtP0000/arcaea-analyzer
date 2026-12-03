@@ -488,6 +488,16 @@
       "maximumProbeChecks": 268435456,
       "maximumCheckpoints": 67108864,
       "stopping": "Finite state/proposal limits and shared operation counts; elapsed seconds are telemetry only. workScale multiplies quotas in [1,16]."
+    },
+    "affIdentification": {
+      "enabled": true,
+      "maximumPairChecks": 32768,
+      "maximumCoverCandidates": 2048,
+      "maximumCoverMembers": 6,
+      "method": "whole-authored-path-inset-intersection/1",
+      "scope": "Source-only conservative geometry plus existing registered-family necessity/ergonomic evidence; all execution admission remains independent.",
+      "missingCandidateIsInfeasible": false,
+      "implicitE007Exemption": false
     }
   },
   "cost": {
@@ -587,7 +597,7 @@
       ]
     }
   ],
-  "implementationRevision": "explicit-dual-invocations-and-refinement-reflection/2",
+  "implementationRevision": "scoped-solve-tools-and-aff-identification/1",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",

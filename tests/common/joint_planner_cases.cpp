@@ -19,7 +19,7 @@ void joint_planner_regressions(){
   auto fast=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,10,.1,.9,s,1,1,0,none,false);"),false);
   const auto &fs=*fast.judgments;double y=5.5/8.5;
   auto before=plan(json::array());
-  auto authored=plan({contact("authored","L.index",0,10,{.1,y},{.9,y})});
+  auto authored=plan(json::array({contact("authored","L.index",0,10,{.1,y},{.9,y})}));
   auto admitted=schedule::review_repair_admission(fs,before,authored);
   require(schedule::route_peak_speed_trigger()<80,"Fixture exceeds the transition trigger");
   require(admitted.at("admitted")&&admitted.at("authoredFastFollowingExemptCount").get<int>()>0,"Authored fast following is admitted");
@@ -327,7 +327,7 @@ void joint_planner_regressions(){
       donor["pressSource"]=sky->id;donor["sources"]={sky->id,arc->id};
       donor["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
       if(fixture==0)donor["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",8.4},{"point",arc_point}},{{"timeMs",8.8},{"point",sky_point}},{{"timeMs",9.2},{"point",arc_point}},{{"timeMs",9.6},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
-      auto input=plan({donor});
+      auto input=plan(json::array({donor}));
       if(hold){auto q=source.target(*hold,120);auto receiver=contact("hold",mirrored?"L.index":"R.index",120,304,q,q);receiver["sources"]={hold->id};input["contacts"].push_back(receiver);}
       if(!hold){auto q=judgment::Point{mirrored?.2:.8,5.5/8.5};input["contacts"].push_back(contact("receiver",mirrored?"L.index":"R.index",120,304,q,q));}
       auto report=schedule::check(source,input);

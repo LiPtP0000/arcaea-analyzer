@@ -50,9 +50,63 @@ PY
 ./analyzer build
 ```
 
-WSL 编译、批处理、回归前，先读本机 `/home/liptp/skills/wsl-runtime-guard/SKILL.md`，检查内存、swap、cgroup 和磁盘；从单任务开始。`build` 使用串行构建；批处理建议 `--workers 1`。原生工作进程有独立进程组、超时和 128 MiB 单文件限制。
+`build` 统一使用 `clang++`，默认 `-j2`；资源不足时用 `./analyzer build -j1`。可用 `--compiler /path/to/clang++` 指定 Clang 路径，不再支持 GCC。`npm run configure` 和直接运行 CMake 也使用 Clang。
+
+核心库和原生测试默认预编译公共 `json.hpp`，避免每个源文件重复解析完整 JSON 头文件。本机安装了 `ccache` 时自动启用，缓存放在 `build/ccache`，容量上限为 512 MiB，不修改全局缓存配置；它主要帮助恢复以前编译过的相同输入，首次编译仍需生成对象文件。可用 CMake 选项 `ARCAEA_ENABLE_PCH=OFF`、`ARCAEA_ENABLE_CCACHE=OFF` 分别关闭。Release 仍使用原有优化等级和严格浮点选项。
+
+只改原生引擎时可运行 `./analyzer build --target analyzer-engine`；也可指定 `analyzer-server`、`analyzer-core-test`，或在 `--target` 后列出多个目标。省略 `--target` 时编译全部目标。运行完整测试前仍需编译相应测试、服务和共享库。
+
+WSL 编译、批处理、回归前，先读本机 `/home/liptp/skills/wsl-runtime-guard/SKILL.md`，检查内存、swap、cgroup 和磁盘；从单任务开始。批处理建议 `--workers 1`。原生工作进程有独立进程组、超时和 128 MiB 单文件限制。
 
 ## 3 对一张 AFF 求 B 手序
+
+可先运行 `./analyzer execution identify --file chart.aff --output constraints.json`，
+只用 AFF 和规则联合识别敷判定候选与多指证据。`sharedCoverCandidates` 给出固定公共区域和候选点；
+`necessaryMultiFingerEvidence` 与 `ergonomicMultiFingerOptions` 分别保留必要性和可选方案，
+`freshDownObligations`、`holdActivationObligations` 保留不能省略的输入条件。
+这些结果可以同时出现，不按对象数量强行给整段分类；完整执行仍由 `solve` 和 `check` 决定。
+`bounded-incomplete` 表示识别额度耗尽，找不到候选也不表示无法敷判定。
+普通 `solve` 自动运行这一步，并通过同一几何内核枚举共享静置候选，结果保存在 `affIdentification`。
+
+人工启用的局部工具放在求解输入的可选 `supplement.tools` 字段中，按谱面单独提供。
+CLI 用 `--supplement supplement.json` 读取该字段的内容。例如：
+
+```json
+{
+  "tools": [
+    {
+      "tool": "single-hand-dual-arc",
+      "segments": [
+        {
+          "id": "local-dual-1",
+          "startMs": 1000,
+          "endMs": 2000,
+          "bindings": [
+            {"source": "object-12", "finger": "L.index"},
+            {"source": "object-13", "finger": "L.thumb"}
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+时间使用减去 `timeOriginMs` 后的 ExecutionPlan 毫秒；示例 Source ID 和时间须替换。
+原生 `solve` 输入是 `{"beamWidth":12,"supplement":{"tools":[...]}}`。
+`tools` 为可扩展列表，每个工具可列出多个 `segments`；当前注册 `single-hand-dual-arc`，未知工具报错。
+每个蓝/红绑定支持 `source` 或同色 `sources` 数组，且求解段落必须包含绑定 Source 的完整时间范围；
+当前不自动切开跨界 Source。段落只准许绑定的工具和对象，不授权其他时间、对象或手指。
+白魔王的人工声明保存于 `config/execution-supplements/pragmatism-byd.json`：
+
+```sh
+./analyzer execution solve --file chart.aff \
+  --supplement config/execution-supplements/pragmatism-byd.json --output plan.json
+```
+
+这个文件只提供人工工具范围和绑定，不提供接触轨迹或按下时序；自动求解仍须生成并验收它们。
+输出保留 `supplement` 和展开后的 `techniqueInvocations`，独立 `check` 重验，二者不一致时报错。
+不传补充字段时保持默认规则，不按曲名自动读取补丁。结尾敷判定继续通过 AFF 自动识别和搜索。
 
 将 `analyzer_chart` 换成实际路径。输出 JSON 的父目录会由程序创建。
 

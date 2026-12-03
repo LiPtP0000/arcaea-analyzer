@@ -11,6 +11,7 @@
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/invocations.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -50,6 +51,7 @@ void splice_knot(std::map<double,Point> &knots,double t,Point q){
 json bare(const json &p){
   json out={{"format","execution-plan/2"},{"contacts",p.at("contacts")}};
   if(p.contains("techniqueInvocations"))out["techniqueInvocations"]=p.at("techniqueInvocations");
+  else if(p.contains("supplement"))out["techniqueInvocations"]=supplement_invocations(p);
   return out;
 }
 std::multiset<std::string> rows(const json &values){std::multiset<std::string> out;for(const auto &v:values)out.insert(v.dump());return out;}

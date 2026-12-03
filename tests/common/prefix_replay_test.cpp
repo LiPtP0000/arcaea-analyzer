@@ -88,10 +88,11 @@ void prefix_replay_regressions(){
     const std::string lane=mirror?"3":"2";
     auto short_prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,195,4);hold(1077,1127,"+lane+");"),false);
     const auto &source=*short_prepared.judgments;
-    json dragged={contact("drag","L.index",1000,1127,{x,5.5/8.5},{x,0})};
+    // Braces around one returned JSON value copy the object; replay needs an array.
+    json dragged=json::array({contact("drag","L.index",1000,1127,{x,5.5/8.5},{x,0})});
     auto rejected=schedule::replay_timeline(source,pointers(dragged));
     require(rejected["judgmentHits"].empty(),"An untouched single-tick Hold cannot be activated by sliding an old sky contact into it");
-    json clicked={contact("click","R.index",1077,1085,{x,0},{x,0})};
+    json clicked=json::array({contact("click","R.index",1077,1085,{x,0},{x,0})});
     require(schedule::replay_timeline(source,pointers(clicked))["judgmentHits"].size()==1,"A fresh click covers the single-tick Hold without a Tap timing conversion");
     auto checkpoint=schedule::replay_timeline_incremental(source,pointers(dragged),1077.);
     auto resumed=schedule::replay_timeline_incremental(source,pointers(dragged),std::nullopt,checkpoint.checkpoint);

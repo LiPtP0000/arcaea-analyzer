@@ -678,8 +678,14 @@ def legacy_operator_telemetry(rows):
             for name,total in sorted(totals.items())}
 
 
+def replay_input(plan, **options):
+    """Keep explicit local permissions with contacts; never trust derived reports."""
+    payload = {key: plan[key] for key in ('format', 'contacts', 'supplement', 'techniqueInvocations') if key in plan}
+    return dict(payload, **options)
+
+
 def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1):
-    """Only AFF and rules are inputs; verification uses this invocation's contacts."""
+    """AFF, rules and explicit manifest tool declarations are the only inputs."""
     clamp_threads(threads_per_job)
     start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
     work.mkdir(parents=True,exist_ok=True)
@@ -688,13 +694,16 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         source=native('judgment',aff,timeout=timeout,work=work)
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
         native_started=time.monotonic();stage='nativeSolve'
-        plan=native('solve',aff,settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True),timeout=timeout,work=work)
+        settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True)
+        if 'supplement' in item:
+            settings['supplement']=item['supplement']
+        plan=native('solve',aff,settings=settings,timeout=timeout,work=work)
         native_seconds=time.monotonic()-native_started
         if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
         lineage={k:v for k,v in plan.items() if k not in ('format','contacts','report','measurements','fingerPolicy','executionQualityMeasurements','inputProfile','timeOriginMs')}
         stage='nativeCheck'
-        checked=native('check',aff,plan=dict(format=plan['format'],contacts=plan['contacts']),timeout=timeout,work=work)
+        checked=native('check',aff,plan=replay_input(plan),timeout=timeout,work=work)
         stages=[motion_snapshot('after-native-solve',checked)]
         repair_started=time.monotonic()
         repair_audit=[]
@@ -718,9 +727,9 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             if step > 0:repair_seconds=requested_repair_seconds
             try:
                 stage='externalRepair'
-                proposal=native('repair',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],workScale=work_scale,
+                proposal=native('repair',aff,plan=replay_input(checked,workScale=work_scale,
                     repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
-                verified=native('check',aff,plan=dict(format=proposal['format'],contacts=proposal['contacts']),timeout=timeout,work=work)
+                verified=native('check',aff,plan=replay_input(proposal),timeout=timeout,work=work)
             except ValueError as error:
                 repair_audit.append(dict(round=step+1,applied=False,error=str(error)));break
             partial=failures(verified)==failures(checked) and partial_hand_repair_progress(checked,verified)
@@ -762,8 +771,8 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
-                polished=native('refine',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
-                candidate=native('check',aff,plan=dict(format=polished['format'],contacts=polished['contacts']),timeout=timeout,work=work)
+                polished=native('refine',aff,plan=replay_input(checked,workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
+                candidate=native('check',aff,plan=replay_input(polished),timeout=timeout,work=work)
             except ValueError as error:
                 refinement_audit.append(dict(round=step+1,applied=False,error=str(error)))
                 lineage['trajectoryRefinement']=dict(status='operator-error',completed=False,error=str(error));break

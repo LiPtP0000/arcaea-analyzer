@@ -85,6 +85,33 @@ def test_chart_isolation_atomic_and_diagnostics(tmp_path, monkeypatch):
     assert not list(tmp_path.rglob('*.tmp*'))
 
 
+def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
+    supplement = {'tools': [{'tool': 'single-hand-dual-arc', 'segments': [{'id': 'local'}]}]}
+    invocations = [{'id': 'local', 'technique': 'single-hand-dual-arc'}]
+    calls = []
+    def with_tools(command, aff, **kwargs):
+        calls.append(command)
+        result = fake_native(command, aff, **kwargs)
+        if command == 'judgment':
+            return result
+        payload = kwargs['settings'] if command == 'solve' else kwargs['plan']
+        assert payload['supplement'] == supplement
+        if command != 'solve':
+            assert payload['techniqueInvocations'] == invocations
+            assert 'report' not in payload
+        result.update(supplement=supplement, techniqueInvocations=invocations)
+        return result
+    monkeypatch.setattr(runner, 'native', with_tools)
+    monkeypatch.setattr(runner, 'rule_definitions', lambda: {})
+    row = runner.process_chart(dict(id='a', path='a.aff', supplement=supplement), tmp_path)
+    assert 'error' not in row
+    assert row['softwareAccepted']
+    assert calls == ['judgment', 'solve', 'check']
+    saved = json.loads(gzip.decompress((tmp_path/'plans/a.json.gz').read_bytes()))
+    assert saved['supplement'] == supplement
+    assert saved['techniqueInvocations'] == invocations
+
+
 def test_atomic_replace_uses_pid(tmp_path, monkeypatch):
     original = Path.replace
     seen = []

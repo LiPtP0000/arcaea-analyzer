@@ -7,6 +7,56 @@
 #include <stdexcept>
 
 namespace arcaea::schedule {
+namespace {
+thread_local const judgment::Source *tool_source=nullptr;
+thread_local json tool_rows=json::array();
+thread_local std::map<const judgment::Object *,std::string> tool_fingers;
+}
+json supplement_invocations(const json &request){
+  json result=json::array();
+  if(!request.contains("supplement"))return result;
+  const auto &supplement=request.at("supplement");
+  if(!supplement.is_object())throw std::invalid_argument("supplement must be an object");
+  const auto tools=supplement.value("tools",json::array());
+  if(!tools.is_array())throw std::invalid_argument("supplement.tools must be an array");
+  for(const auto &tool:tools){
+    if(!tool.is_object()||tool.value("tool","")!="single-hand-dual-arc")
+      throw std::invalid_argument("Unknown supplement tool; supported: single-hand-dual-arc");
+    const auto &segments=tool.at("segments");
+    if(!segments.is_array()||segments.empty())throw std::invalid_argument("Each supplement tool requires explicit segments");
+    for(auto segment:segments){
+      if(!segment.is_object()||segment.contains("technique"))throw std::invalid_argument("Tool segment must be an object without a technique override");
+      segment["technique"]=tool.at("tool");result.push_back(std::move(segment));
+    }
+  }
+  return result;
+}
+SolveToolScope::SolveToolScope(const judgment::Source &s,const json &request)
+  :previous_source(tool_source),previous_rows(tool_rows),previous_fingers(tool_fingers){
+  if(request.contains("techniqueInvocations"))throw std::invalid_argument("solve tools must be declared in supplement.tools");
+  const auto rows=supplement_invocations(request);
+  auto validated=validated_technique_invocations(s,{{"techniqueInvocations",rows}});
+  // Generation currently places whole Sources. Never extend a local permission
+  // across a Source boundary implicitly; split the source/episode explicitly.
+  std::map<std::string,std::string> assigned;
+  for(const auto &r:validated)for(const auto &b:r.at("bindings"))for(const auto &id:invocation_sources(b)){
+    const auto key=id.get<std::string>(),finger=b.at("finger").get<std::string>();
+    const auto &o=*std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &v){return v.id==key;});
+    if(o.time<r.at("startMs").get<double>()||o.end>r.at("endMs").get<double>())
+      throw std::invalid_argument("solve tool segment must contain each bound Source's whole authored interval");
+    auto [it,inserted]=assigned.emplace(key,finger);
+    if(!inserted&&it->second!=finger)throw std::invalid_argument("Conflicting solve tool finger bindings for one Source");
+  }
+  std::map<const judgment::Object *,std::string> fingers;
+  for(const auto &o:s.objects)if(auto it=assigned.find(o.id);it!=assigned.end())fingers[&o]=it->second;
+  tool_rows=std::move(validated);tool_fingers=std::move(fingers);tool_source=&s;
+}
+SolveToolScope::~SolveToolScope(){tool_source=previous_source;tool_rows=std::move(previous_rows);tool_fingers=std::move(previous_fingers);}
+const json &solve_tool_invocations(){return tool_rows;}
+std::string solve_tool_finger(const judgment::Object &o){
+  // Source identity prevents permissions leaking into another chart/reflection.
+  auto it=tool_fingers.find(&o);return it==tool_fingers.end()?std::string():it->second;
+}
 json invocation_sources(const json &binding){
   if(binding.contains("sources")){
     if(binding.contains("source")||!binding.at("sources").is_array()||binding.at("sources").empty())
@@ -16,7 +66,10 @@ json invocation_sources(const json &binding){
   return json::array({binding.at("source")});
 }
 json validated_technique_invocations(const judgment::Source &s, const json &plan) {
-  const auto rows=plan.value("techniqueInvocations",json::array());
+  const auto declared=supplement_invocations(plan);
+  const auto rows=plan.value("techniqueInvocations",declared);
+  if(plan.contains("supplement")&&plan.contains("techniqueInvocations")&&rows!=declared)
+    throw std::invalid_argument("supplement.tools and techniqueInvocations disagree");
   if(!rows.is_array())throw std::invalid_argument("techniqueInvocations must be an array");
   std::map<std::string,const judgment::Object*> objects;
   for(const auto &o:s.objects)objects[o.id]=&o;

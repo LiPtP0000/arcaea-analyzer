@@ -41,6 +41,7 @@ std::string required_arc_hand(int color){
   auto key=std::to_string(color);return hands.contains(key)?hands.at(key).get<std::string>():std::string();
 }
 bool arc_hand_allowed(const judgment::Object &o,const std::string &finger){
+  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
   if(o.kind!="arc")return true;auto hand=required_arc_hand(int(o.arc.color));
   return hand.empty()||(!finger.empty()&&finger.substr(0,1)==hand);
 }
