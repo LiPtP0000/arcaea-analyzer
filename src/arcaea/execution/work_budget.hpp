@@ -19,6 +19,18 @@ inline bool optional_work_exhausted(){
     work_usage.probeChecks>=work_limits.probeChecks || work_usage.checkpoints>=work_limits.checkpoints;
 }
 inline bool repair_work_exhausted(){return optional_work_exhausted() || work_usage.replayChecks>=repair_work_end;}
+// Reserve bounded shares for chronological phases without resetting usage.
+// Exhausting one phase does not consume the later phases' allowance.
+struct WorkSlice {
+  WorkLimits previous=work_limits;
+  explicit WorkSlice(double share){
+    auto cap=[&](std::size_t used,std::size_t total){return std::min(total,used+std::size_t(double(total)*share));};
+    work_limits.replayChecks=cap(work_usage.replayChecks,previous.replayChecks);
+    work_limits.probeChecks=cap(work_usage.probeChecks,previous.probeChecks);
+    work_limits.checkpoints=cap(work_usage.checkpoints,previous.checkpoints);
+  }
+  ~WorkSlice(){work_limits=previous;}
+};
 struct WorkOperation {
   WorkUsage previous=work_usage;WorkLimits previous_limits=work_limits;
   explicit WorkOperation(WorkLimits limits={}){work_usage={};work_limits=limits;}

@@ -1478,7 +1478,9 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
   const auto settings=judgment::definition("execution").at("search").at("trajectoryRelaxation");
   std::string strength=options.value("strength",std::string("normal"));
   if(!settings.at("budgets").contains(strength))throw std::invalid_argument("Unknown trajectory refinement strength");
-  const auto limits=settings.at("budgets").at(strength);Budget budget{std::clamp(options.value("maximumReplayChecks",4*limits.at("maximumReplayChecks").get<int>()),0,4*limits.at("maximumReplayChecks").get<int>()),0};
+  const auto limits=settings.at("budgets").at(strength);
+  const int replay_limit=4*limits.at("maximumReplayChecks").get<int>()*std::clamp(options.value("workScale",1),1,16);
+  Budget budget{std::clamp(options.value("maximumReplayChecks",replay_limit),0,replay_limit),0};
   int window_rounds=0;int eco_rounds=std::clamp(options.value("ecoRoundsUsed",0),0,8);json eco_moves=options.value("appliedEcoMoves",json::array()),unreachable_regions=json::array();
   json eco_attempts=json::array();
   if(!eco_moves.empty())eco_attempts=eco_moves.back().value("regionAttempts",json::array());

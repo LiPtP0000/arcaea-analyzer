@@ -105,8 +105,9 @@ def parser():
             if stage=='execution' and action=='hand-standard':
                 q.add_argument('--standard-profile',type=Path,default=ROOT/'config/hand-standard.json',
                                help='Explicit elicited hand standard; native legality checks remain mandatory.')
-            if stage=='execution' and action=='solve':
+            if stage=='execution':
                 q.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
+            if stage=='execution' and action=='solve':
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
     source = q.add_mutually_exclusive_group()
@@ -185,6 +186,7 @@ def main():
                 value=explain(source,plan,plan['report'],rule_definitions()['techniques.json'])
             elif args.command=='execution':
                 prepared_plan=load(args.plan) if args.plan else None
+                if prepared_plan is not None:prepared_plan["workScale"]=args.work_scale
                 if args.action=='refine':prepared_plan['refinementOptions']=dict(strength=args.strength)
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
                 value = native(args.action if args.action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,

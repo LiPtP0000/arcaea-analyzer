@@ -247,7 +247,7 @@ def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, 
     ta = (plan.get('executionQualityMeasurements') or {}).get('touchAreaStability') or {}
     return dict(seconds=round(wall, 3), cpuSeconds=round(cpu, 3), wallToCpuRatio=ratio,
                 wallClockTruncated=bool(reasons), wallClockTruncationReasons=reasons,
-                workBudgetExhausted=bool(plan.get("workBudget",{}).get("optionalWorkExhausted") or plan.get("search",{}).get("generationCompleted") is False or plan.get("trajectoryRefinement",{}).get("status") in ("work-budget-exhausted","budget-exhausted")),
+                workBudgetExhausted=bool(plan.get("workBudget",{}).get("optionalWorkExhausted") or any(r.get("repairWorkExhausted",False) for r in plan.get("generation",{}).get("freshRepairAudit",[])) or plan.get("search",{}).get("generationCompleted") is False or plan.get("trajectoryRefinement",{}).get("status") in ("work-budget-exhausted","budget-exhausted")),
                 schedulerContention=bool(reasons and ratio is not None and ratio >= 2),
                 minTouchAreaStability=ta.get('minimumStability', ta.get('minTouchAreaStability')),
                 taBelowThresholdCount=ta.get('belowThresholdCount', ta.get('taBelowThresholdCount')))
@@ -705,16 +705,11 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
                     and not needs_reserved_repair):
                 repair_audit.append(dict(round=1, applied=False, skipped='multi-finger-certified-bypass'))
                 break
-            if (step == 0 and not plan.get('repairBudgetExhausted', False)
-                    and plan.get('generationCompleted', plan.get('search', {}).get('generationCompleted', True))
-                    and not needs_reserved_repair
-                    and checked['contacts'] == plan['contacts'] and native_seconds < maximum_seconds - 2):
-                repair_seconds = min(requested_repair_seconds, 6)
             if step >= repair_rounds:break
             if step > 0:repair_seconds=requested_repair_seconds
             try:
                 stage='externalRepair'
-                proposal=native('repair',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],
+                proposal=native('repair',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],workScale=work_scale,
                     repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
                 verified=native('check',aff,plan=dict(format=proposal['format'],contacts=proposal['contacts']),timeout=timeout,work=work)
             except ValueError as error:
@@ -731,7 +726,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
                 methods=proposal.get('replayRepairs',[]),arcHandRepairs=proposal.get('arcHandRepairAudit',[]),
                 finalAdmission=proposal.get('repairFinalAdmission'),continuityCandidateAudit=proposal.get('continuityRepairAudit',[]),
                 stageBudgetAudit=proposal.get('stageBudgetAudit'),packetCompletion=proposal.get('packetCompletion'),
-                requestedSeconds=repair_seconds,
+                requestedSeconds=repair_seconds,workBudget=proposal.get("workBudget"),repairWorkExhausted=proposal.get("repairBudgetExhausted",False),
                 acceptedWindowReplans=[x for x in proposal.get('localWindowReplanAudit',[]) if x.get('accepted')]))
             if not improves:break
             checked=verified
@@ -758,7 +753,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
-                polished=native('refine',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],refinementOptions=refine_options),timeout=timeout,work=work)
+                polished=native('refine',aff,plan=dict(format=checked['format'],contacts=checked['contacts'],workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
                 candidate=native('check',aff,plan=dict(format=polished['format'],contacts=polished['contacts']),timeout=timeout,work=work)
             except ValueError as error:
                 refinement_audit.append(dict(round=step+1,applied=False,error=str(error)))

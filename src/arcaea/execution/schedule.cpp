@@ -2288,7 +2288,7 @@ static json solve_impl(const Source &s,const json &settings) {
     if(settings.value("deferTrajectoryRefinement",false)&&(!ready||ta_clear)){
       plan["trajectoryRefinement"]={{"status",ready?"deferred-motion-review":"requires-unambiguous-legal-input"},{"completed",false},{"replayChecks",0}};return plan;
     }
-    if(solve_expired(2))return refine_trajectory(s,plan,{{"maximumSeconds",0.}});
+    if(solve_expired(2))return refine_trajectory(s,plan,{{"maximumReplayChecks",0}});
     bool phases=judgment::definition("execution").at("search").value("phaseOptimization",json::object()).value("applyDuringSolve",false);
     if(phases){plan=optimize_execution_phases(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("coupled-phase-portfolio");}
     else if(judgment::definition("execution").at("search").value("entryOptimization",json::object()).value("applyDuringSolve",false)){
@@ -2297,7 +2297,7 @@ static json solve_impl(const Source &s,const json &settings) {
     if(!phases&&plan.value("entryOptimization",json::object()).value("appliedSplits",0)==0&&judgment::definition("execution").at("search").value("handoffOptimization",json::object()).value("applyDuringSolve",false)){
       plan=optimize_role_handoff(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("verified-handoff-selection");
     }
-    plan=refine_trajectory(s,plan);timings.mark("legal-trajectory-relaxation");
+    plan=refine_trajectory(s,plan,{{"workScale",settings.value("workScale",1)}});timings.mark("legal-trajectory-relaxation");
     // Refinement may finish its TA construction without finding a legal move.
     // Its motion-only early exit must not become a TA signoff at this boundary.
     if(plan.at("trajectoryRefinement").value("status","")=="early-accept"&&
@@ -2327,6 +2327,8 @@ static json solve_impl(const Source &s,const json &settings) {
   auto mode0_started=std::chrono::steady_clock::now();
   const bool reserve_for_mode1=(has_necessary_extra||necessity.certificates.size()>2)&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
   auto base=[&]{
+    std::optional<WorkSlice> work_slice;
+    if(reserve_for_mode1)work_slice.emplace(.35);
     std::optional<SolveBudget> slice;
     const double remaining=64.;
     if(reserve_for_mode1&&remaining>18.)
@@ -2352,7 +2354,7 @@ static json solve_impl(const Source &s,const json &settings) {
     {"status",base.at("fingerPolicy").at("status")},{"failureIsNecessityProof",false}};
   if(base.at("fingerPolicy").at("accepted")==true){base["twoIndexSearch"]=attempt;return finish(std::move(base));}
   json completed;
-  auto completion=complete_certified(base,necessity.eligible_extra_sources.empty()?6.:has_necessary_extra?1.5:2.);
+  auto completion=[&]{std::optional<WorkSlice> slice;if(reserve_for_mode1)slice.emplace(.10);return complete_certified(base,necessity.eligible_extra_sources.empty()?6.:has_necessary_extra?1.5:2.);}();
   // Completion evidence belongs to the contacts that were actually replayed.
   if(completion.at("contacts")==base.at("contacts")&&completion.contains("packetCompletion"))
     base["packetCompletion"]=completion.at("packetCompletion");
@@ -2367,7 +2369,7 @@ static json solve_impl(const Source &s,const json &settings) {
     auto mode1_settings=bounded_settings;
     double reserve=has_necessary_extra?6.:5.;
     mode1_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(solve_deadline.time_since_epoch()).count()-reserve;
-    auto searched=[&]{SolveBudget slice(std::max(0.,64.-reserve));return search(s,mode1_settings,1,necessity,nullptr,&internal_repair_seconds);}();
+    auto searched=[&]{WorkSlice work_slice(.40);SolveBudget slice(std::max(0.,64.-reserve));return search(s,mode1_settings,1,necessity,nullptr,&internal_repair_seconds);}();
     // Transfer only real non-overlapping downs, then replay the entire winner.
     // A completion on the discarded two-index seed is never a certificate for
     // a different multi-finger contact set.

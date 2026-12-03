@@ -41,10 +41,19 @@ int main(int argc,char **argv) {
     }
     if(command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);json plan;
-      schedule::WorkOperation work_operation;
+      const json request=argc>=4?read_json(argv[3]):json::object();
+      const auto scale=request.value("workScale",1u);
+      if(scale<1||scale>16)throw std::invalid_argument("workScale must be in [1,16]");
+      const auto quotas=judgment::definition("execution").at("search").at("workBudget");
+      schedule::WorkLimits limits;
+      limits.replayChecks=quotas.at("maximumReplayChecks").get<std::size_t>()*scale;
+      limits.stageReplayChecks=quotas.at("maximumStageReplayChecks").get<std::size_t>()*scale;
+      limits.probeChecks=quotas.at("maximumProbeChecks").get<std::size_t>()*scale;
+      limits.checkpoints=quotas.at("maximumCheckpoints").get<std::size_t>()*scale;
+      schedule::WorkOperation work_operation(limits);
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
-        plan=read_json(argv[3]);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
+        plan=request;if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
         if(command!="check"&&command!="boundary-state"&&command!="refine"&&judgment::definition("execution").at("search").at("roleOptimization").value("freshInputBudget",json::object()).value("enabled",false)&&
            plan.contains("search")&&plan.at("search").contains("objective")&&plan.at("search").at("objective").contains("minimumCandidateBurden")){
           auto current=schedule::demands(*chart.judgments,plan);auto claimed=plan.at("search").at("objective").at("minimumCandidateBurden");
@@ -67,7 +76,7 @@ int main(int argc,char **argv) {
         if(command=="optimize")plan=schedule::optimize_execution_phases(*chart.judgments,plan);
         if(command=="recover-inputs")plan=schedule::recover_discrete_inputs(*chart.judgments,plan);
         if(command=="route-windows")plan=schedule::optimize_route_windows(*chart.judgments,plan);
-        if(command=="refine")plan=schedule::refine_trajectory(*chart.judgments,plan,plan.value("refinementOptions",json::object()));
+        if(command=="refine"){auto options=plan.value("refinementOptions",json::object());options["workScale"]=scale;plan=schedule::refine_trajectory(*chart.judgments,plan,options);}
         if(command=="refine"&&(!plan.contains("report")||plan.at("trajectoryRefinement").at("replayChecks")==0||
            (!plan.at("trajectoryRefinement").at("completed").get<bool>()&&plan.at("trajectoryRefinement").at("replayChecks").get<int>()<=1))){
           // A watchdog can fire before the initial checkpoint exists. Produce
@@ -81,7 +90,7 @@ int main(int argc,char **argv) {
         plan["measurements"]=schedule::demands(*chart.judgments,plan);
         plan["fingerPolicy"]=schedule::finger_policy(*chart.judgments,plan,necessity);
       }
-      else plan=schedule::solve(*chart.judgments,argc>=4?read_json(argv[3]):json::object());
+      else plan=schedule::solve(*chart.judgments,request);
       if(command=="solve")plan["generation"]={{"method","aff-only-native-search/1"},{"historicalContactsRead",false},{"frozenOutputFallback",false},{"executionRevision",judgment::definition("execution").at("revision")}};
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));

@@ -18,6 +18,16 @@ void prefix_replay_regressions(){
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
   {
+    schedule::WorkLimits limits;limits.replayChecks=100;
+    schedule::WorkOperation operation(limits);
+    {schedule::WorkSlice first(.35);schedule::work_usage.replayChecks=35;
+      require(schedule::optional_work_exhausted(),"The first phase stops at its work share");}
+    require(!schedule::optional_work_exhausted(),"Later phases retain their reserved work");
+    {schedule::WorkSlice next(.40);schedule::work_usage.replayChecks=75;
+      require(schedule::optional_work_exhausted(),"The second phase has a separate bounded share");}
+    require(!schedule::optional_work_exhausted(),"Finalization retains the unspent operation allowance");
+  }
+  {
     schedule::WorkLimits limits;limits.replayChecks=2;limits.stageReplayChecks=1;
     schedule::WorkOperation operation(limits);
     {
