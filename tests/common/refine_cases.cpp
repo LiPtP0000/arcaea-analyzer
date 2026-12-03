@@ -243,6 +243,23 @@ void trajectory_refinement_regressions(){
       require(supported&&lo<=anchor&&anchor<=hi&&lo>=anchor-40.&&hi<=anchor+40.,"Late TA support keeps the existing independent runner clock bounds");
     }
   }
+  // While two colors are actually gray their raw boxes may overlap. A
+  // former exterior corner cannot remain mandatory when the TA core lies
+  // across it; exact native replay still guards the later colored exit.
+  auto gray_source=parse_aff("AudioOffset:0\n-\ntiming(0,175,4);arc(0,342,0,1,si,1,1,0,none,false);arc(343,514,1,.5,s,1,0,0,none,false);arc(343,514,1,.5,s,1,1,1,none,false);\n");
+  auto gray_plan=plan(contact("gray-red","R.index",{{200,{.5949485564351,.227095136634047}},{280,{.75,1./8.5}},{343,{1.109463263318769,.6070237050043898}},{359,{1.1917457860337117,y}},{363,{1.180049879600963,y}},{514,{.7385,y}}}));
+  gray_plan["contacts"].push_back(contact("gray-blue","L.index",{{0,{0,y}},{342,{1,y}},{343,{1,y}},{363,{1.-10./171,y-90./(8.5*171)-.1}},{514,{.5,1./8.5-.1}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(gray_source):gray_source,false);
+    auto initial=mirrored_case?reflected(gray_plan):gray_plan;
+    for(const auto &o:prepared.judgments->objects)initial["contacts"][o.time==0||o.arc.y1==0?1:0]["sources"].push_back(o.id);
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowLineClear"]==true,"The gray overlapping-box fixture begins red and motion clear");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"].get<int>()>0,"The gray overlap retains a genuine sustained TA deficit");
+    const auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*prepared.judgments,polished);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"Released opposing geometry cannot exclude a feasible TA core in either frame");
+  }
   // A diagonal arc needs a speed budget for both axes at its phase sample.
   auto diagonal_source=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,170,.25,1,s,0,1,0,none,false);\n");
   auto diagonal_plan=plan(contact("diagonal-phase","L.index",{{-100,{0,1./8.5}},{0,{.43,1./8.5}},{20,{.58,.19}},{40,{.74,.29}},{170,{1.3,5.5/8.5}},{200,{1.3,5.5/8.5}}}));
@@ -413,6 +430,68 @@ void trajectory_refinement_regressions(){
       }
       if(entry.value("status",std::string{})=="accepted"&&entry.value("family",std::string{}).find("eco-")==0)excluded.clear();
     }
+  }
+  // A healthy late down earns a short first Arc before the yellow spike.
+  // Replacing that entry shifts it outside the first Source under +phase;
+  // retain the real entry prefix and fit only the later motion instead.
+  auto entry_source=parse_aff("AudioOffset:0\n-\ntiming(0,216,4);arc(0,23,.75,.75,s,.33,.33,1,none,false);arc(23,700,.8,.8,s,.5,.5,1,none,false);\n");
+  auto entry_plan=plan(contact("late-controller","R.index",{{20,{.75,.29235294117647065}},{23,{.77,.2817647058823529}},{28,{.77,.2817647058823529}},{100,{.8,.38235294117647056}},{150,{.8,.38235294117647056}},{160,{1.7,.38235294117647056}},{170,{.8,.38235294117647056}},{700,{.8,.38235294117647056}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(entry_source):entry_source,false);
+    auto initial=mirrored_case?reflected(entry_plan):entry_plan;
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowLineClear"]==false,"A late first-Arc entry is red legal before its later yellow spike");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Entry-preserving reconstruction clears the spike with full mirrored admission");
+    require(after["judgmentHits"].front()["timeMs"]==before["judgmentHits"].front()["timeMs"]&&result["contacts"][0]["startMs"]==20,"The first short Source retains its real down and actual judgment clock");
+    bool repaired=false;for(const auto &a:result["trajectoryRefinement"]["audit"])repaired|=a.value("family",std::string{})=="entry-preserving-composition"&&a.value("status",std::string{})=="accepted";
+    require(repaired,"A witnessed first-judgment loss reaches the bounded entry-preserving family");
+  }
+  // Two independent late discrete downs follow idle controller tails by
+  // exactly one phase. Keeping each down exposes a zero-time transfer under
+  // +phase; reclaim real post-score tail time on the original group-end side.
+  auto transfer_source=parse_aff("AudioOffset:0\n-\ntiming(0,600,4);arc(0,143,.75,1.25,s,1,1,1,none,false);arc(0,1,.75,.75,s,1,1,0,none,true)[arctap(0)];arc(286,287,.955,.955,s,.289,.289,0,none,true)[arctap(286)];arc(2000,2143,.75,1.25,s,1,1,1,none,false);arc(2000,2001,.75,.75,s,1,1,0,none,true)[arctap(2000)];arc(2286,2287,.955,.955,s,.289,.289,0,none,true)[arctap(2286)];\n");
+  auto transfer_plan=plan(contact("tail-controller","R.index",{{0,{.75,y}},{8,{.75,y}},{143,{1.25,y}},{286,{1.25,y}}}));
+  const double next_y=(1+4.5*.289)/8.5;
+  transfer_plan["contacts"].push_back(contact("tail-following","R.index",{{306,{.955,next_y}},{314,{.955,next_y}}}));
+  for(std::size_t i=0;i<2;++i){auto c=transfer_plan["contacts"][i];c["id"]=c["id"].get<std::string>()+"-second";c["startMs"]=c["startMs"].get<double>()+2000;c["endMs"]=c["endMs"].get<double>()+2000;for(auto &k:c["path"])k["timeMs"]=k["timeMs"].get<double>()+2000;transfer_plan["contacts"].push_back(std::move(c));}
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(transfer_source):transfer_source,false);
+    auto initial=mirrored_case?reflected(transfer_plan):transfer_plan;
+    for(const auto &o:prepared.judgments->objects){const std::size_t packet=o.time>=2000?2:0;const auto target=packet+(o.kind=="sky"&&o.time!=0&&o.time!=2000?1:0);initial["contacts"][target]["sources"].push_back(o.id);if(o.kind=="sky")initial["contacts"][target]["pressSource"]=o.id;}
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial)),"Both late-down packets begin with independently legal actual consumptions");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Successive post-score tail repairs retain full mirrored red, yellow and TA admission");
+    for(std::size_t i:{1,3}){
+      bool same_path=true;for(const auto &k:result["contacts"][i]["path"])for(int axis=0;axis<2;++axis)same_path&=std::abs(k["point"][axis].get<double>()-initial["contacts"][i]["path"][0]["point"][axis].get<double>())<1e-12;
+      require(result["contacts"][i]["startMs"]==initial["contacts"][i]["startMs"]&&result["contacts"][i]["endMs"]==initial["contacts"][i]["endMs"]&&same_path&&result["contacts"][i]["pressSource"]==initial["contacts"][i]["pressSource"],"The following discrete downs retain exact clocks and Source, with geometric path equal through reflection roundoff");
+    }
+    std::size_t repaired=0;for(const auto &move:result["trajectoryRefinement"]["appliedEcoMoves"])repaired+=move.value("transferPhaseHeadroom",false);
+    require(repaired==2,"An earlier strict ECO proof does not hide the next real entry/transfer witness");
+  }
+  // Separate Source clocks recover two local Arc/Hold transitions while a
+  // healthy opposite controller occupies the long surrounding block.
+  auto interleaved_source=parse_aff("AudioOffset:0\n-\ntiming(0,204,4);hold(0,1471,4);arc(0,294,0,1,si,1,1,0,none,false);arc(294,1765,1,-.5,soso,1,0,0,none,false);arc(200,5000,-1,-1,s,1,1,1,none,false);\n");
+  auto interleaved_plan=plan(contact("mixed-controller","L.index",{{183.73529411764684,{0.8314259578912723,0.6470588235294118}},{203.73529411764684,{0.8859442601391053,0.6470588235294118}},{223.73529411764684,{0.9303561224688806,0.6470588235294118}},{243.73529411764684,{0.9641549150185627,0.6470588235294118}},{263.73529411764684,{0.9869550768882455,0.6470588235294118}},{283.73529411764684,{0.9984965144395077,0.6470588235294118}},{294.0,{1.0,0.6470588235294118}},{303.73529411764684,{1.25,0.0}},{418.58823529411893,{1.25,0.0}},{492.58823529411893,{0.9585779727499697,0.6324392844999893}},{536.5882352941189,{0.9585779727499697,0.6324392844999893}},{610.5882352941189,{1.25,0.0}},{848.7647058823532,{1.25,0.0}},{933.7647058823532,{0.6408016805648624,0.5202829460817161}},{977.7647058823532,{0.6408016805648624,0.5202829460817161}},{1062.7647058823532,{1.25,0.0}},{1254.9411764705874,{1.25,0.0}},{1374.9411764705874,{0.07448212573541824,0.3204054561419123}},{1418.9411764705874,{0.07448212573541824,0.3204054561419123}},{1471.0,{0.5844494388355025,0.18140603031563923}},{1512.5,{0.9321007513584357,0.10107921283970227}},{1538.9411764705874,{0.8642788724569028,0.05985903841467112}},{1632.5,{-0.2922010122625218,0.16381287635576613}},{1676.5,{-0.35463007015128467,0.19612909455700803}},{1765,{0.4881826627714399,0.22779548176603}}}));
+  interleaved_plan["contacts"].push_back(contact("normal-controller","R.index",{{350,{-1,y}},{5000,{-1,y}}}));
+  interleaved_plan["contacts"].push_back(contact("captured-hold-head","R.index",{{0,{1.25,0}},{80,{1.25,0}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(interleaved_source):interleaved_source,false);
+    auto initial=mirrored_case?reflected(interleaved_plan):interleaved_plan;
+    for(const auto &o:prepared.judgments->objects){
+      if(o.kind=="hold"){initial["contacts"][0]["sources"].push_back(o.id);initial["contacts"][2]["sources"].push_back(o.id);}
+      else initial["contacts"][o.arc.color==(mirrored_case?1:0)?0:1]["sources"].push_back(o.id);
+    }
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowRegionCount"]==2,"The captured Hold and moving Arc fixture begins red legal with two yellow transitions");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"maximumReplayChecks",64}});
+    const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Independent Source clocks clear both transitions under the original mirrored physical and TA gates");
+    require(result["contacts"][1]==initial["contacts"][1]&&result["contacts"][2]==initial["contacts"][2],"Independent Source clocks preserve the healthy opposite controller and already captured Hold head exactly");
+    bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("interleaved-clock-relaxation")!=std::string::npos;
+    require(used,"The composed proof actually uses the independent Arc/Hold clock family");
   }
   // Two simultaneous moving colors share the clock solver, including the
   // boundary return. Both physical orientations retain full native legality.

@@ -692,6 +692,11 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     const json *proof=nullptr;
     for(const auto &p:necessity.certificates)if(continuous_certificate(p)&&
         std::find(p.at("continuousSources").begin(),p.at("continuousSources").end(),json(o.id))!=p.at("continuousSources").end()){proof=&p;break;}
+    // A packet elsewhere in the chart does not certify this control. Preserve
+    // the complete ordinary closure until this unproved Source is the single
+    // residual judgment, just as in a chart with no certificates at all.
+    if(!proof&&(pending.size()!=1||best.at("report").at("issues").size()!=1||
+        !best.at("report").at("timelineAudit").at("ambiguities").empty()))continue;
     auto point_at=[](const json &c,double t){const auto &path=c.at("path");
       auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
       if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
@@ -1790,6 +1795,26 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
   // score window. It remains an execution error, not an absent physical input.
   for(const auto &p:plan.at("report").at("timelineAudit").at("physicalInputConsumptions"))
     if(!p.at("targetJudgmentHit").get<bool>())actual[p.at("contact")].push_back(p.at("source"));
+  // A short real down can activate a Hold before its first scoring window,
+  // then hand every tick to an existing controller. Recover that physical
+  // duty from Source geometry and chronology, never from declared sources.
+  std::map<std::string,std::set<std::string>> hold_activations;
+  if(has_extras){
+    const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+    for(auto oi:s.hold_objects){const auto &o=s.objects[oi];double first_hit=std::numeric_limits<double>::infinity();
+      for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("source")==o.id)first_hit=std::min(first_hit,h.at("timeMs").get<double>());
+      if(!std::isfinite(first_hit))continue;
+      const json *first=nullptr;double earliest=std::numeric_limits<double>::infinity();bool tied=false;
+      for(const auto &c:plan.at("contacts")){double t=c.at("startMs");
+        if(t<o.time||t>o.end||t>first_hit||c.at("path").empty()||!s.accepts(o,c.at("path").front().at("point").get<judgment::Point>(),t))continue;
+        if(t<earliest-eps){earliest=t;first=&c;tied=false;}else if(std::abs(t-earliest)<=eps)tied=true;
+      }
+      if(!first||tied||first->at("endMs").get<double>()-earliest>short_press+eps)continue;
+      const auto name=first->at("finger").get<std::string>();if(name=="L.index"||name=="R.index")continue;
+      const auto cid=first->at("id").get<std::string>();hold_activations[cid].insert(o.id);
+      if(std::find(actual[cid].begin(),actual[cid].end(),o.id)==actual[cid].end())actual[cid].push_back(o.id);
+    }
+  }
   std::map<std::string,bool> applicable;std::set<std::string> applied;
   std::map<std::string,std::string> source_kinds;std::map<std::string,const judgment::Object*> source_objects;
   for(const auto &o:s.objects){source_kinds[o.id]=o.kind;source_objects[o.id]=&o;}
@@ -1992,6 +2017,7 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
     }
     bool certified=!unique.empty()&&covered.size()==unique.size()&&within_quota;all=all&&certified;
     episodes.push_back({{"contact",c.at("id")},{"finger",name},{"sources",sources},{"certificates",evidence},
+      {"holdActivationSources",hold_activations[cid]},
       {"admissionSources",unique},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
       {"necessaryCarrierSourceEndMs",std::isfinite(necessary_carrier_end)?json(necessary_carrier_end):json(nullptr)},
       {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",auxiliary_at(start+eps)},{"peakActiveExtraFingers",peak_auxiliary},

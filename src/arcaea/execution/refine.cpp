@@ -409,10 +409,11 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   const bool safe=family.find("safe-box")!=std::string::npos;
   const bool all_present=family.find("all-present")!=std::string::npos;
   const bool exclusive=family.find("original-exclusive")!=std::string::npos;
+  const bool interleaved=family.find("interleaved-clock-relaxation")!=std::string::npos;
   const bool keep_entries=exclusive||family.find("original-entry")!=std::string::npos;
   const bool transit=family.find("transit")!=std::string::npos;
   const bool y_escape=family.find("y-escape")!=std::string::npos;
-  const bool relaxed=family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
+  const bool relaxed=interleaved||family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
   const bool release=relaxed&&family.find("-release")!=std::string::npos;
   const bool ta_clock=family.find("ta-clock")!=std::string::npos;
   const judgment::Object *release_source=nullptr;
@@ -612,9 +613,18 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     double chosen=old,best=1e100;bool found=false;
     for(auto w:s.windows(*tick->second)){
       double lo=std::max({a,ci->second->at("startMs").get<double>(),w[0]}),hi=std::min({b,ci->second->at("endMs").get<double>(),w[1]});if(hi<lo)continue;
+      const double actual_lo=lo,actual_hi=hi;
       if(hi-lo>=2*phase){lo+=phase;hi-=phase;}
       double t=clock_variant<0?lo:clock_variant>0?hi:relaxed?(lo+hi)/2:std::clamp(old,lo,hi);double score=std::abs(t-old);
-      if(y_escape&&o.kind=="arc"){
+      if(interleaved){
+        // Coincident Hold/Arc calendars need separate scoring phases. A
+        // single early/middle/late choice can make disjoint vertical cores
+        // adjacent even though both full Source windows have real slack.
+        const bool early=clock_variant==0||clock_variant==2;
+        t=o.kind=="hold"?(early?lo:hi):clock_variant>=2?(early?hi:lo):lo+(hi-lo)*(early?.2:.8);
+        if(o.kind=="arc"&&old-ci->second->at("startMs").get<double>()<=phase+8)t=std::clamp(old,actual_lo,actual_hi);
+        score=std::abs(t-old);
+      }else if(y_escape&&o.kind=="arc"){
         const double rx=1.9/8.5,frac=judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
         const double ta_r=rx*(1.-frac)-2e-3;
         double best_key=-1e100;
@@ -921,7 +931,16 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     const auto &route=routes.at(region.at("finger"));
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
-    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("interleaved-clock-relaxation")!=std::string::npos?std::vector<int>{0,1,2,3}:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+      if(family.find("interleaved-clock-relaxation")!=std::string::npos){
+        // A failed selected-clock rectangle system is constructive evidence
+        // for separate Source phases. Preserve every incumbent valid fit.
+        bool arc=false,hold=false,blocked=false,incumbent=false;
+        for(const auto &h:witnesses){const auto &o=*objects.at(h.at("source"));arc|=o.kind=="arc";hold|=o.kind=="hold";}
+        for(const auto &[key,d]:seen_clocks){const auto why=d.value("reason",std::string{});blocked|=why=="unreachable-selected-clock-boxes"||why=="source-window-candidate-boxes-conflict";}
+        for(const auto &choice:choices)incumbent|=choice.family.find("interleaved-clock-relaxation")==std::string::npos;
+        if(!arc||!hold||(!exclusive_phase&&(incumbent||!blocked)))continue;
+      }
       if(family.find("zigzag-clock-relaxation")!=std::string::npos){
         std::set<std::string> acute_contacts;
         for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.value("kind",std::string{})=="acute-reversal"&&e.at("startMs").get<double>()<=hi&&e.at("endMs").get<double>()>=lo)for(const auto &id:e.at("contacts"))acute_contacts.insert(id);
@@ -1430,6 +1449,11 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
         std::map<double,Point> knots;knots[lo]=at(before,lo);knots[hi]=at(before,hi);
         for(const auto &k:before.at("path"))if(k.at("timeMs").get<double>()>lo&&k.at("timeMs").get<double>()<hi)knots[k.at("timeMs")]=k.at("point").get<Point>();
         for(double dt:{-phase,0.,phase})if(s.present(o,center+dt)&&center+dt>=lo&&center+dt<=hi)knots[center+dt]=at(before,center+dt);
+        // Resolve the real release/acquisition edge instead of interpolating
+        // from a gray box through the instant it becomes colored again.
+        if(o.kind=="arc")for(auto oi:s.arc_objects)for(double edge:{s.objects[oi].time,s.objects[oi].end})for(double dt:{-1e-5,1e-5}){
+          double t=edge+dt;if(t>lo&&t<hi)knots[t]=at(before,t);
+        }
         std::vector<WindowNode> nodes;
         for(const auto &[t,q]:knots){WindowNode n;n.time=t;n.point=q;
           if((t==center-phase||t==center||t==center+phase)&&s.present(o,t)){
@@ -1448,7 +1472,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           // after the scored color ends; a tiny upward fit can otherwise
           // acquire the overlapping opposite color at that exact boundary.
           for(auto oi:s.arc_objects){const auto &other=s.objects[oi];
-            if(other.auxiliary||arc_hand_allowed(other,c.at("finger"))||!s.present(other,t))continue;
+            if(other.auxiliary||arc_hand_allowed(other,c.at("finger"))||!s.present(other,t)||s.color_released(other,t))continue;
             preserve_exclusive_side(n,q,s.target(other,t));
           }
           if((t==lo&&(lo>c.at("startMs").get<double>()||has_before))||(t==hi&&(hi<c.at("endMs").get<double>()||has_after))){n.low=n.high=q;n.fixed=true;}
@@ -1459,6 +1483,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           if(n.low[axis]>n.high[axis])reachable=false;
           else n.point[axis]=std::clamp(n.point[axis],n.low[axis],n.high[axis]);
         }
+        if(!reachable){fit_rejections["source-boxes"]=fit_rejections.value("source-boxes",0)+1;continue;}
         // Changing a real down/up point also changes the adjacent unobserved
         // transfer. Keep that transfer's old distance bound while fitting the
         // TA rectangle, so a local correction cannot speed up normal motion.
@@ -2321,8 +2346,22 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             }
           }
         }
+        bool early_entry_miss=false;
+        if(!pass&&!eco&&witness.contains("failedProbe")){
+          const auto &failed=witness.at("failedProbe");
+          bool lost=failed.value("originalReason",json())=="lost-existing-judgment"||failed.value("mirrorReason",json())=="lost-existing-judgment";
+          // Strict ECO admission reports red failure before its missing-hit
+          // reason; the actual E001 witness still identifies the same entry.
+          for(const auto &issue:failed.value("issues",json::array()))lost|=issue.value("rule",std::string{})=="E001";
+          if(lost)for(const auto &h:failed.value("sourceWitness",json::array()))if(h.contains("contact")&&h.contains("sampleTimeMs")&&moved.count(h.at("contact"))){
+            const auto &old=best.at("contacts").at(index.at(h.at("contact")));
+            const auto &next=a.at("contacts").at(index.at(h.at("contact")));
+            const double start=old.at("startMs"),time=h.at("sampleTimeMs");
+            if(time>=start-eps&&time<=start+phase+8&&distance(at(old,start),at(next,start))>eps)early_entry_miss=true;
+          }
+        }
         if(!pass&&!eco&&witness.contains("failedProbe")&&
-           (witness.at("failedProbe").value("originalReason",std::string{})=="changed-extra-contact-or-policy"||witness.at("failedProbe").value("mirrorReason",std::string{})=="changed-extra-contact-or-policy")){
+           (early_entry_miss||witness.at("failedProbe").value("originalReason",json())=="changed-extra-contact-or-policy"||witness.at("failedProbe").value("mirrorReason",json())=="changed-extra-contact-or-policy")){
           bool retried=false;for(const auto &e:recipe.edits)retried|=e.family.find("original-entry")!=std::string::npos;
           if(!retried){
             Recipe preserved=recipe;preserved.family="entry-preserving-composition";preserved.edits.clear();preserved.gain=0;preserved.last=0;
@@ -2335,7 +2374,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
               const bool tighten=family.find("tightened-")==0;
               if(tighten)family=family.substr(10);
               family+="-original-entry";
-              construction.push_back({{"region",target},{"family",family},{"clockVariant",0},{"entryPolicyRepair",true}});
+              construction.push_back({{"region",target},{"family",family},{"clockVariant",0},{"entryPolicyRepair",true},{"entryJudgmentRepair",early_entry_miss}});
               auto fit=window_recipe(proposal_source,canonical,proposal_report,region,target,family,0,phase,route_peak_speed_trigger(),finger_route(canonical,region.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tighten);
               if(!fit){fitted=false;break;}
               preserved.edits.insert(preserved.edits.end(),fit->edits.begin(),fit->edits.end());preserved.gain+=fit->gain;
@@ -2343,11 +2382,17 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             if(fitted&&!preserved.edits.empty())pool.insert(pool.begin()+pi+1,std::move(preserved));
           }
         }
+        bool phase_transfer_collision=false;
+        if(!pass&&!eco&&witness.contains("failedProbe"))for(const auto &issue:witness.at("failedProbe").value("issues",json::array()))
+          if(issue.value("rule",std::string{})=="E003"&&issue.value("reason",std::string{})=="Displaced transfer has no time"&&
+             issue.at("startMs").get<double>()>=recipe.time&&issue.at("endMs").get<double>()<=recipe.end_time)
+            for(const auto &id:issue.at("sources"))phase_transfer_collision|=moved.count(id)>0;
         if(!pass&&!eco&&recipe.targets.size()==1&&witness.contains("failedProbe")&&
-           (witness.at("failedProbe").value("originalReason",std::string{})=="increased-extra-span-or-coordination"||witness.at("failedProbe").value("mirrorReason",std::string{})=="increased-extra-span-or-coordination"||
+           (phase_transfer_collision||witness.at("failedProbe").value("originalReason",std::string{})=="increased-extra-span-or-coordination"||witness.at("failedProbe").value("mirrorReason",std::string{})=="increased-extra-span-or-coordination"||
             witness.at("failedProbe").value("originalReason",std::string{})=="changed-extra-contribution"||witness.at("failedProbe").value("mirrorReason",std::string{})=="changed-extra-contribution")){
           // A coherent up shift can consume a later group-end token or
-          // lengthen overlap with a frozen thumb. Spend
+          // collide with a fixed following down, or lengthen overlap with a
+          // frozen thumb. Spend
           // genuine post-score tail time in a bounded ECO before attempting
           // the same path; all real hits, TA and extra ledgers replay again.
           auto released=canonical_mirror?reflection.plan(a):a;
@@ -2377,7 +2422,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             for(const auto &c:next.eco.at("contacts")){auto old=index.find(c.at("id"));if(old==index.end()||c==canonical.at("contacts").at(old->second))continue;
               next.edits.push_back({c.at("id"),"post-score-tail-headroom",recipe.time,recipe.end_time,json::array()});changed.push_back(c.at("id"));
             }
-            next.eco_window={{"startMs",recipe.time},{"endMs",recipe.end_time},{"finger",local_scope.at(recipe.first-1).at("finger")},{"region",local_scope.at(recipe.first-1)},{"contacts",changed},{"postScoreTailHeadroom",true},{"sourceGroupEndClocks",group_clocks}};
+            next.eco_window={{"startMs",recipe.time},{"endMs",recipe.end_time},{"finger",local_scope.at(recipe.first-1).at("finger")},{"region",local_scope.at(recipe.first-1)},{"contacts",changed},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",phase_transfer_collision},{"sourceGroupEndClocks",group_clocks}};
             pool.insert(pool.begin()+pi+1,std::move(next));
           }
         }

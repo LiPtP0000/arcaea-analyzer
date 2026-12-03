@@ -10,6 +10,7 @@
 #include "arcaea/execution/repair_windows.hpp"
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/arc_clock_phases.hpp"
 #include <stdexcept>
 
 namespace arcaea::schedule {
@@ -20,6 +21,34 @@ void prefix_replay_regressions(){
   using namespace arcaea;
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  std::vector<std::vector<double>> phase_clocks;
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    const std::string color=mirrored?"1":"0",left=mirrored?"1":"0",right=mirrored?"0":"1";
+    auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,100,"+left+","+right+",s,1,1,"+color+",none,false);arc(100,200,"+right+","+left+",s,1,1,"+color+",none,false);"),false);
+    const auto &s=*prepared.judgments;
+    const auto &first=s.objects[0],&second=s.objects[1];
+    std::vector<schedule::ArcClockDuty> duties{{s.ticks[first.ticks.front()].id,first.id,{{0,100}},0,false},{s.ticks[second.ticks.front()].id,second.id,{{100,200}},100,false}};
+    auto patterns=schedule::independent_arc_clock_patterns(s,duties,20);
+    require(!patterns.empty()&&patterns.size()<=4,"Independent Arc clocks have a finite candidate set");
+    std::vector<double> selected;bool slower=false;
+    for(const auto &pattern:patterns){
+      double a=pattern.at(duties[0].judgment),b=pattern.at(duties[1].judgment);
+      require(a>=0&&a<=100&&b>=100&&b<=200,"Every independently selected clock belongs to its actual Source window");
+      selected.push_back(a);selected.push_back(b);
+      auto p=s.target(first,a),q=s.target(second,b);
+      if(b>a&&std::hypot(q[0]-p[0],q[1]-p[1])*1000/(b-a)<5){
+        json c={{"id","phase-controller"},{"finger",mirrored?"R.index":"L.index"},{"startMs",a},{"endMs",b+8},{"pressSource",nullptr},{"sources",json::array({first.id,second.id})},{"path",json::array({json{{"timeMs",a},{"point",p}},json{{"timeMs",b},{"point",q}},json{{"timeMs",b+8},{"point",q}}})}};
+        auto checked=schedule::check(s,{{"format","execution-plan/2"},{"contacts",json::array({c})}});
+        slower|=checked.at("status")=="valid"&&checked.at("coverage")==1;
+      }
+    }
+    require(slower,"Independent clocks produce a complete real replay with lower transition speed than common early phases");
+    duties[0].preserveEntry=true;
+    for(const auto &pattern:schedule::independent_arc_clock_patterns(s,duties,20))require(pattern.at(duties[0].judgment)==0,"A frozen real entry clock cannot be moved by independent Arc phasing");
+    phase_clocks.push_back(std::move(selected));
+  }
+  require(phase_clocks[0]==phase_clocks[1],"Arc clock proposals commute with Source reflection");
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
     auto x=[&](double value){return mirrored?1-value:value;};

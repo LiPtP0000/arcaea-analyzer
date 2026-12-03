@@ -919,7 +919,11 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
               // actual credits and gray transitions; the full boundary gate
               // below still preserves future auxiliary protection/cooldown.
               const double down=o.time;
-              if(down>=lo&&down+8<=hi&&b>=down-2*phase&&b<=down+2*phase){
+              // This closes one final missing input after all continuous
+              // responsibilities are complete. Early insertion into a large
+              // unresolved itinerary steals its later closure's replay slots.
+              if(old.at("issues").size()==1&&old.at("timelineAudit").at("ambiguities").empty()&&
+                  down>=lo&&down+8<=hi&&b>=down-2*phase&&b<=down+2*phase){
                 double last=-1e30;
                 for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id"))last=std::max(last,h.at("timeMs").get<double>());
                 if(last>-1e20){

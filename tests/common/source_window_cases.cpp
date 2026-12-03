@@ -254,10 +254,11 @@ void source_window_regressions(){
     auto seed=plan(down);seed["report"]=schedule::check(s,seed);auto fixed=schedule::certified_arc_carriers(s,seed,schedule::finger_necessity(s));
     for(const auto &h:fixed.at("report").at("judgmentHits"))require(h.at("source")!=s.objects.front().id,"A short isolated hit cannot reserve an up whose cooldown blocks an unresolved connected continuation in either orientation");
   }
-  for(bool flip:{false,true})for(bool one_long_source:{false,true}){
+  for(bool flip:{false,true})for(bool one_long_source:{false,true})for(bool unrelated_packet:{false,true}){
     schedule::WorkOperation operation;
-    auto parsed=parse_aff(one_long_source?"AudioOffset:0\n-\ntiming(0,150,4);arc(100,1000,.2,.3,s,1,1,0,none,false);(1200,4);":
-      "AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(400,500,.7,.8,s,1,1,1,none,false);(800,4);");
+    std::string aff=one_long_source?"AudioOffset:0\n-\ntiming(0,150,4);arc(100,1000,.2,.3,s,1,1,0,none,false);(1200,4);":
+      "AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(400,500,.7,.8,s,1,1,1,none,false);(800,4);";
+    if(unrelated_packet)aff+="(2000,1);(2000,2);(2000,4);";auto parsed=parse_aff(aff);
     if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
       if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
     auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
@@ -265,7 +266,7 @@ void source_window_regressions(){
     auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
     auto seed=plan(down);seed["report"]=schedule::check(s,seed);const auto checks=schedule::work_usage.replayChecks;
     auto fixed=schedule::certified_arc_carriers(s,seed,necessity);
-    require(necessity.certificates.empty()&&fixed.at("contacts")==seed.at("contacts")&&schedule::work_usage.replayChecks==checks,"A many-Source or many-judgment uncertified itinerary retains its original full-closure contacts and replay budget in both orientations");
+    require(necessity.certificates.empty()==!unrelated_packet&&fixed.at("contacts")==seed.at("contacts")&&schedule::work_usage.replayChecks==checks,"A many-Source or many-judgment uncertified itinerary retains its original closure contacts and budget even with a packet certificate elsewhere, in both orientations");
   }
   for(bool flip:{false,true}){
     schedule::WorkOperation operation;
@@ -280,6 +281,30 @@ void source_window_regressions(){
     auto seed=plan(arc);seed["contacts"].push_back(ground);seed["report"]=schedule::check(s,seed);
     auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
     require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("fingerPolicy").at("arcHandAssignment").at("accepted")==true,"Flexible Hold completion and fixed-hand missing Arcs retain complete independently replayed coverage in both orientations");
+  }
+  // An eight-ms real Hold activation can hand all its score windows to an
+  // existing index. Admission must identify the causal down, without using
+  // the episode's declared Source list as evidence.
+  for(bool flip:{false,true})for(int invalid=0;invalid<8;++invalid){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff(invalid==7?"AudioOffset:0\n-\ntiming(0,60,4);hold(300,900,4);":
+      "AudioOffset:0\n-\ntiming(0,60,4);hold(300,900,1);hold(300,900,2);hold(300,900,4);");
+    if(flip)for(auto &e:parsed["events"])if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
+    auto reflect=[&](Point p){if(flip)p[0]=1-p[0];return p;};
+    const auto target=reflect({1.25,0}),peer=reflect({.25,0}),left=reflect({-.25,0});
+    auto a=make({{320,left},{900,left}});a["id"]="activation-left-index";a["finger"]=flip?"R.index":"L.index";
+    auto b=make({{320,peer},{500,peer},{600,target},{900,target}});b["id"]="activation-handoff-index";b["finger"]=flip?"L.index":"R.index";
+    if(invalid==4||invalid==6)b=make({{invalid==4?310.:320.,target},{500,peer},{600,target},{900,target}}),b["id"]="activation-handoff-index",b["finger"]=flip?"L.index":"R.index";
+    if(invalid==5)b=make({{320,peer},{900,peer}}),b["id"]="activation-handoff-index",b["finger"]=flip?"L.index":"R.index";
+    double down=invalid==1?290.:invalid==2?920.:320.;auto q=target;if(invalid==3)q[0]+=flip?-.4:.4;
+    auto extra=make({{down,q},{down+8,q}});extra["id"]="actual-short-activation";extra["finger"]=flip?"L.thumb":"R.thumb";
+    auto input=plan(a);input["contacts"].push_back(b);input["contacts"].push_back(extra);input["report"]=schedule::check(s,input);
+    auto admission=schedule::finger_policy(s,input,schedule::finger_necessity(s));
+    const auto &episode=admission.at("extraEpisodes").front();
+    require(admission.at("fingerScopeSupported").get<bool>()==(invalid==0),"Only a unique first in-range actual Hold down with later real handoff scores and Source proof admits a short extra episode, in both orientations");
+    require(!episode.at("holdActivationSources").empty()==(invalid==0||invalid==7),"Premature, late, outside, redundant, tied or unscored downs cannot invent Hold activation evidence");
+    require(input.at("report").at("timelineAudit").at("physicalInputConsumptions").empty(),"Short Hold activation never fabricates a Tap/Sky physical consumption");
   }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.

@@ -18,6 +18,54 @@
 namespace arcaea::schedule {
 namespace {
 int contact_hand(const json &contact){auto name=contact.at("finger").get<std::string>();return name.rfind("L.",0)==0?0:name.rfind("R.",0)==0?1:-1;}
+// A common physical box can be shared by both colors while the authored
+// units repeatedly release dye. Reenter only inside a witnessed gray span,
+// after its margin, so the proper existing controller is older at the next
+// acquisition. Intermediate packets are never admitted independently.
+int reenter_gray_pair(const judgment::Source &s,json &plan,double lo,double hi,double phase){
+  int resets=0;
+  for(;resets<12;++resets){
+    repair_checkpoint();auto replay=check(s,plan);const json *bad=nullptr;std::size_t index=0;
+    for(const auto &event:replay.at("timelineAudit").at("dye")){
+      if(event.at("kind")!="acquire"||event.at("timeMs").get<double>()<lo||event.at("timeMs").get<double>()>hi)continue;
+      auto at=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const json &c){return c.at("id")==event.at("contact");});
+      if(at==plan.at("contacts").end())continue;auto finger=at->at("finger").get<std::string>();
+      if((finger=="L.index"||finger=="R.index")&&finger.substr(0,1)!=required_arc_hand(event.at("color"))){bad=&event;index=at-plan.at("contacts").begin();break;}
+    }
+    if(!bad)break;
+    const auto old=plan.at("contacts")[index];double time=bad->at("timeMs"),proper_start=1e30;
+    for(const auto &peer:plan.at("contacts")){auto finger=peer.at("finger").get<std::string>();
+      if((finger=="L.index"||finger=="R.index")&&finger.substr(0,1)==required_arc_hand(bad->at("color"))&&peer.at("startMs").get<double>()<=time&&peer.at("endMs").get<double>()>time)proper_start=std::min(proper_start,peer.at("startMs").get<double>());
+    }
+    if(proper_start==1e30)return -1;
+    double gray=old.at("startMs"),cut=-1,last_credit=old.at("startMs").get<double>()+8;bool gray_now=true;int held=-1;
+    for(const auto &hit:replay.at("judgmentHits")){
+      if(hit.at("contact")!=old.at("id")||hit.at("timeMs").get<double>()>=time)continue;
+      auto at=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==hit.at("source");});
+      if(at!=s.objects.end()&&(at->kind=="hold"||(at->kind=="arc"&&arc_hand_allowed(*at,old.at("finger")))))last_credit=std::max(last_credit,hit.at("timeMs").get<double>()+phase+4);
+    }
+    auto propose=[&](){return std::max({gray+1,proper_start+1,last_credit});};
+    for(const auto &event:replay.at("timelineAudit").at("dye")){
+      if(event.at("timeMs").get<double>()>=time)continue;
+      bool contact=event.value("contact",json(nullptr))==old.at("id");
+      if(!contact&&!(event.at("kind")=="colorless-group-end"&&event.at("color")==held))continue;
+      double clock=event.at("timeMs");
+      if(event.at("kind")=="acquire"){double next=propose();if(gray_now&&next+1<clock)cut=next;gray_now=false;held=event.at("color");}
+      if(event.at("kind")=="proximity-release"||event.at("kind")=="colorless-group-end"){gray=clock;gray_now=true;held=-1;}
+    }
+    if(gray_now){double next=propose();if(next+1<time)cut=next;}
+    if(cut<lo||cut<0)return -1;
+    auto first=stage2_util::clip_contact(old,old.at("startMs"),cut),next=stage2_util::clip_contact(old,cut+1,old.at("endMs"));
+    first["id"]=old.at("id").get<std::string>()+"/gray-prefix-"+std::to_string(resets);next["pressSource"]=nullptr;
+    first.erase("judgmentHits");next.erase("judgmentHits");first.erase("sourceWindowExclusive");next.erase("sourceWindowExclusive");
+    json duties=json::array();for(const auto &id:next.at("sources")){
+      auto at=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});
+      if(at!=s.objects.end()&&at->kind!="tap"&&at->kind!="sky")duties.push_back(id);
+    }
+    next["sources"]=std::move(duties);plan["contacts"][index]=std::move(first);plan["contacts"].push_back(std::move(next));
+  }
+  return resets;
+}
 }
 ColorRoleScore ColorRoleModel::score(const std::function<int(const std::string &)> &owner) const {
   ColorRoleScore out;std::map<int,int> previous;
@@ -167,7 +215,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -183,7 +231,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
     audit.push_back({{"method","arc-hand-boundary"},{"hasExtras",boundary.hasExtras},{"supported",boundary.supported}});
     if(!boundary.supported){best["arcHandRepairAudit"]=audit;return best;}
     const auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
-    const int proposal_limit=(boundary.hasExtras?48:24)+25;
+    const int proposal_limit=(boundary.hasExtras?48:24)+31;
     for(int round=0;round<(boundary.hasExtras?24:12);++round){
       auto bad=arc_hand_violations(s,best,best.at("report"));if(bad.empty())break;
       auto before_observations=violations(best,best.at("report"));auto before_pairs=bad.size();
@@ -310,6 +358,35 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
         if(v.at("source").is_null())continue;const auto &o=*objects.at(v.at("source"));if(o.kind!="arc")continue;
+        // After a real proximity reset, clearing one hand can give the next
+        // opposite-color head to its peer. Keep both routes outside competing
+        // short-unit boxes, then return the proper owner before the incidental
+        // one. Each original down, full input ledger and future dye state is
+        // still admitted together, never by separate local event counts.
+        double entry_time=v.at("timeMs");bool recent_gray=false;
+        for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.at("color")==int(o.arc.color)&&e.at("timeMs").get<double>()>=entry_time-4*phase&&e.at("timeMs").get<double>()<=entry_time+1e-7)recent_gray=true;
+        if(recent_gray&&o.end-o.time<=16*phase&&(o.arc.color==0||o.arc.color==1)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
+          auto point=stage2_util::path_at(c,entry_time),target=s.target(o,entry_time);
+          for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&entry_proposals<4;++other){const auto peer=best.at("contacts")[other];auto f=peer.at("finger").get<std::string>();
+            if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||peer.at("startMs").get<double>()>entry_time-3*phase||peer.at("endMs").get<double>()<=entry_time||c.at("startMs").get<double>()>entry_time-3*phase)continue;
+            for(int axis:{1,0})for(double direction:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
+              if(progress||entry_proposals>=4)break;auto p=best;bool ready=true;
+              for(int hand=0;hand<2;++hand){const auto original=hand?peer:c;double hi=entry_time+(hand?phase:2*phase),sign=hand?-direction:direction,radius=axis?ry:rx,need=0;std::set<double> clocks{entry_time-phase,hi};
+                for(double t=entry_time-phase;t<hi;t+=4)clocks.insert(t);
+                for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.time>=entry_time-phase&&unit.time<=hi)clocks.insert(unit.time);if(unit.end>=entry_time-phase&&unit.end<=hi)clocks.insert(unit.end);}
+                for(double t:clocks){auto q=stage2_util::path_at(original,t);
+                  for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=(hand?1-int(o.arc.color):int(o.arc.color))||unit.time>t||unit.end<t||!s.accepts(unit,q,t))continue;
+                    auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(q[axis]-aim[axis]));}}
+                if(need<=0){ready=false;break;}double offset=sign*need;
+                p["contacts"][hand?other:index]=stage2_util::overlay_fn(original,entry_time-phase,hi,[&](double t){auto q=stage2_util::path_at(original,t);q[axis]+=offset;return q;},2*phase);
+                p["contacts"][hand?other:index].erase("sourceWindowExclusive");
+              }
+              if(!ready)continue;++entry_proposals;
+              if(admit(std::move(p),"paired-gray-source-window-reentry",true,true))break;
+            }
+          }
+          if(progress)break;
+        }
         // End clocks are exclusive. Keep an already valid terminal position
         // through the next head and its real margin, rather than transfer that
         // head to the other hand at the exact lift clock. The next actual down
@@ -370,15 +447,22 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
           const auto &carrier=best.at("contacts")[other];
           if(!arc_hand_allowed(o,carrier.at("finger"))||!carrier.at("pressSource").is_null()||carrier.at("startMs").get<double>()>v.at("timeMs").get<double>()+phase||carrier.at("endMs").get<double>()<=v.at("timeMs").get<double>())continue;
+          double earliest=o.time;auto anchor=s.target(o,o.time);double back_xlo=anchor[0]-rx,back_xhi=anchor[0]+rx,back_ylo=anchor[1]-ry,back_yhi=anchor[1]+ry;
+          for(auto it=chronological_arcs.rbegin();it!=chronological_arcs.rend();++it){const auto &unit=s.objects[*it];
+            if(unit.auxiliary||unit.arc.color!=o.arc.color||unit.time>o.time)continue;
+            if(unit.end<carrier.at("startMs").get<double>()-phase||unit.end<earliest-2*phase||unit.arc.x0!=unit.arc.x1||unit.arc.y0!=unit.arc.y1)break;
+            auto q=s.target(unit,unit.time);double a=std::max(back_xlo,q[0]-rx),b=std::min(back_xhi,q[0]+rx),c=std::max(back_ylo,q[1]-ry),d=std::min(back_yhi,q[1]+ry);
+            if(a>=b||c>=d)break;back_xlo=a;back_xhi=b;back_ylo=c;back_yhi=d;earliest=unit.time;
+          }
           double xlo=-1e30,xhi=1e30,ylo=-1e30,yhi=1e30,finish=o.time;int units=0;std::vector<const judgment::Object*> shared;
           for(auto oi:chronological_arcs){const auto &unit=s.objects[oi];
-            if(unit.auxiliary||unit.arc.color!=o.arc.color||unit.time<o.time-phase)continue;
+            if(unit.auxiliary||unit.arc.color!=o.arc.color||unit.time<earliest)continue;
             if(unit.time>carrier.at("endMs").get<double>()||(units&&unit.time-finish>2*phase)||unit.arc.x0!=unit.arc.x1||unit.arc.y0!=unit.arc.y1)break;
             auto q=s.target(unit,unit.time);double a=std::max(xlo,q[0]-rx),b=std::min(xhi,q[0]+rx),c=std::max(ylo,q[1]-ry),d=std::min(yhi,q[1]+ry);
             if(a>=b||c>=d)break;xlo=a;xhi=b;ylo=c;yhi=d;finish=std::max(finish,unit.end);++units;shared.push_back(&unit);
           }
           if(units<2||xhi<=xlo||yhi<=ylo)continue;
-          auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,o.time,std::min(finish,carrier.at("endMs").get<double>()),[&](double){return judgment::Point{(xlo+xhi)/2,(ylo+yhi)/2};},2*phase);
+          auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,earliest,std::min(finish,carrier.at("endMs").get<double>()),[&](double){return judgment::Point{(xlo+xhi)/2,(ylo+yhi)/2};},2*phase);
           p["contacts"][other].erase("sourceWindowExclusive");
           // Rebind the obligations whose common geometry was actually
           // constructed. Declarations only break simultaneous valid-hit ties;
@@ -388,6 +472,45 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             for(std::size_t j=0;j<p.at("contacts").size();++j)if(j!=other){auto &peer=p["contacts"][j];auto f=peer.at("finger").get<std::string>();
               if((f!="L.index"&&f!="R.index")||arc_hand_allowed(*unit,f))continue;
               auto &ids=peer["sources"];ids.erase(std::remove(ids.begin(),ids.end(),json(unit->id)),ids.end());
+            }
+          }
+          // The opposite controller must cover its own common box as well.
+          // Otherwise whichever same-color sibling is enumerated first can
+          // acquire the older incidental hand during a one-color endpoint.
+          // Keep the original ingress until the shared carrier is present,
+          // and restore the original egress after the final opposite head's
+          // margin rather than dragging a new center into its next duty.
+          if(units>=4&&age_proposals<2&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")&&c.at("pressSource").is_null()){
+            double ax=-1e30,bx=1e30,ay=-1e30,by=1e30,last_head=-1e30;int opposite_units=0;
+            for(auto oi:chronological_arcs){const auto &unit=s.objects[oi];
+              if(unit.auxiliary||unit.arc.color==o.arc.color||unit.time<shared.front()->time-phase||unit.time>finish||!arc_hand_allowed(unit,c.at("finger")))continue;
+              if(unit.arc.x0!=unit.arc.x1||unit.arc.y0!=unit.arc.y1){opposite_units=0;break;}
+              auto q=s.target(unit,unit.time);ax=std::max(ax,q[0]-rx);bx=std::min(bx,q[0]+rx);ay=std::max(ay,q[1]-ry);by=std::min(by,q[1]+ry);
+              last_head=std::max(last_head,unit.time);++opposite_units;
+            }
+            double begin=std::max(shared.front()->time,carrier.at("startMs").get<double>()+2*phase),end=std::min(last_head+phase,c.at("endMs").get<double>()-2*phase);
+            if(opposite_units>=3&&ax<bx&&ay<by&&end>begin&&c.at("startMs").get<double>()<=begin-2*phase){
+              auto coupled=p;auto entry=p.at("contacts")[index];
+              // Until the common carrier actually arrives, its predecessor
+              // may cover only one sibling. Keep the opposite controller in
+              // its own box and outside the uncovered siblings' x intervals.
+              std::vector<std::pair<double,double>> allowed{{ax,bx}};
+              for(const auto *unit:shared){if(unit->time>carrier.at("startMs").get<double>()||unit->end<shared.front()->time)continue;
+                double clock=std::max(shared.front()->time,unit->time);bool covered=false;
+                for(const auto &peer:best.at("contacts"))if(arc_hand_allowed(*unit,peer.at("finger"))&&peer.at("startMs").get<double>()<=clock&&peer.at("endMs").get<double>()>clock&&s.accepts(*unit,stage2_util::path_at(peer,clock),clock)){covered=true;break;}
+                if(covered)continue;auto target=s.target(*unit,clock);std::vector<std::pair<double,double>> next;
+                for(auto interval:allowed){if(interval.first<target[0]-rx*1.01)next.emplace_back(interval.first,std::min(interval.second,target[0]-rx*1.01));if(interval.second>target[0]+rx*1.01)next.emplace_back(std::max(interval.first,target[0]+rx*1.01),interval.second);}
+                allowed=std::move(next);
+              }
+              if(!allowed.empty()){
+                auto interval=*std::max_element(allowed.begin(),allowed.end(),[](auto a,auto b){return a.second-a.first<b.second-b.first;});
+                judgment::Point target{(interval.first+interval.second)/2,(ay+by)/2};
+                entry=stage2_util::overlay_fn(entry,shared.front()->time-phase,carrier.at("startMs").get<double>(),[&](double){return target;},2*phase);
+              }
+              coupled["contacts"][index]=stage2_util::overlay_fn(entry,begin,end,[&](double){return judgment::Point{(ax+bx)/2,(ay+by)/2};},2*phase);
+              coupled["contacts"][index].erase("sourceWindowExclusive");++age_proposals;
+              int resets=reenter_gray_pair(s,coupled,shared.front()->time,finish,phase);
+              if(resets>0&&admit(std::move(coupled),"paired-common-box-gray-reentry",true,true))break;
             }
           }
           if(admit(std::move(p),"same-color-common-box-controller",true))break;

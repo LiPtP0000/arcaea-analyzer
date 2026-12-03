@@ -4,7 +4,6 @@ import faulthandler
 from collections import Counter
 from datetime import datetime, timezone
 import gzip
-import json
 import os
 import math
 import multiprocessing
@@ -14,6 +13,7 @@ import time
 import resource
 import signal
 from arcaea.common.paths import ROOT
+from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.execution.representative_survey import normal_motion_audit, point_at
 from arcaea.execution.event_identity import event_rows, rule_events
@@ -65,7 +65,7 @@ def atomic_gzip(target, value):
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + f'.tmp.{os.getpid()}')
     try:
-        temporary.write_bytes(gzip.compress(json.dumps(value, separators=(',', ':')).encode(), compresslevel=1, mtime=0))
+        temporary.write_bytes(gzip.compress(json.dumps(value, separators=(',', ':'),allow_nan=False).encode(), compresslevel=1, mtime=0))
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
