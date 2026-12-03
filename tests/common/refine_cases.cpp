@@ -2,6 +2,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/roles.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <limits>
@@ -106,6 +107,39 @@ void trajectory_refinement_regressions(){
   auto chart=execution::prepare(source,false),mirror=execution::prepare(reflect(source),false);
   auto input=plan(contact("spike","L.index",{{0,{.2,y}},{250,{.2,y}},{400,{.2,y}},{410,{1.2,y}},{420,{.2,y}},{600,{.2,y}},{1000,{.2,y}}}));
   require(schedule::check(*chart.judgments,input)["status"]=="valid","Local spike fixture starts red-legal");
+  // A healthy three-down packet follows a yellow controller window. Moving
+  // one base down under a real phase probe changes derived occupancy counts,
+  // while the necessary thumb's exact input, Source and quota stay admitted.
+  auto quota_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.2,.2,s,1,1,0,none,false);(1100,1);(1100,2);(1100,3);\n");
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(quota_source):quota_source,false);
+    auto initial=plan(contact("quota-controller","L.index",{{0,{.2,y}},{680,{.2,y}},{690,{1.2,y}},{700,{.2,y}},{1000,{.2,y}}}));
+    for(auto [id,finger,point]:std::vector<std::tuple<std::string,std::string,Point>>{{"quota-left","L.index",{-.25,1./8.5}},{"quota-thumb","L.thumb",{.25,1./8.5}},{"quota-right","R.index",{.75,1./8.5}}})initial["contacts"].push_back(contact(id,finger,{{1100,point},{1108,point}}));
+    if(mirrored_case)initial=reflected(initial);
+    for(auto &c:initial["contacts"]){for(const auto &o:prepared.judgments->objects){
+      bool owns=c["id"]=="quota-controller"?o.kind=="arc":o.kind=="tap"&&o.point[0]==c["path"][0]["point"][0].get<double>();
+      if(owns){c["sources"].push_back(o.id);if(o.kind=="tap")c["pressSource"]=o.id;}
+    }}
+    initial["report"]=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(initial["report"]),"The three-down frozen-thumb fixture begins independently red clear");
+    auto boundary=schedule::freeze_extra_boundary(*prepared.judgments,initial);
+    require(boundary.supported&&boundary.hasExtras,"The real three-down packet independently certifies its frozen necessary thumb");
+    const auto &left=initial["contacts"][1];
+    auto stressed=schedule::coherent_local_perturb(initial,json::array({{{"contact",left["id"]},{"finger",left["finger"]},{"startMs",1100},{"endMs",1108}}}),{0,0,20});
+    stressed["report"]=schedule::check(*prepared.judgments,stressed);
+    auto checked_policy=schedule::finger_policy(*prepared.judgments,stressed,schedule::finger_necessity(*prepared.judgments));
+    require(checked_policy["accepted"]==true&&checked_policy["fingerScopeSupported"]==true,"Fresh Source applicability and actual quota accept the phase-shifted base packet");
+    require(checked_policy["extraEpisodes"]!=boundary.policy["extraEpisodes"],"Only base timing changed the frozen thumb's derived occupancy diagnostic");
+    require(schedule::preserves_extra_boundary(*prepared.judgments,boundary,stressed,stressed["report"]),"The shared frozen boundary accepts derived count changes with exact actual extra evidence");
+    auto moved_extra=initial;auto &thumb=moved_extra["contacts"][2];thumb["startMs"]=1101;thumb["endMs"]=1109;for(auto &k:thumb["path"])k["timeMs"]=k["timeMs"].get<double>()+1;
+    moved_extra["report"]=schedule::check(*prepared.judgments,moved_extra);
+    require(schedule::finger_policy(*prepared.judgments,moved_extra,schedule::finger_necessity(*prepared.judgments))["accepted"]==true,"The shifted thumb is otherwise Source-admitted, isolating the exact frozen-event rejection");
+    require(!schedule::preserves_extra_boundary(*prepared.judgments,boundary,moved_extra,moved_extra["report"]),"A real extra down/consumption clock change remains rejected by the frozen boundary");
+    auto refined=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
+    const auto report=schedule::check(*prepared.judgments,refined);
+    require(schedule::refinement_nominal_clean(report)&&schedule::review_route_motion(refined)["yellowLineClear"]==true,"A yellow controller next to frozen extra input can refine in both frames");
+    require(refined["contacts"][2]==initial["contacts"][2]&&schedule::preserves_extra_boundary(*prepared.judgments,boundary,refined,report),"Refinement preserves the thumb's complete physical record and independently checked boundary");
+  }
   auto stable_plan=plan(contact("stable","L.index",{{0,{.2,y}},{1000,{.2,y}}}));
   auto stable_report=schedule::check(*chart.judgments,stable_plan);
   auto edge_plan=stable_plan;for(auto &k:edge_plan["contacts"][0]["path"])k["point"][0]=.2+.9045*(1.9/8.5);

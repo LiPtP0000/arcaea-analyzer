@@ -268,6 +268,24 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         // Retain every relevant wrong-color acquisition in the cooldown
         // lookback, rather than only the latest (possibly already legal) one.
         const bool residual_window=constraints(old)<=3;
+        // A legal-hand discrete down can accidentally acquire the previous
+        // Arc at its group endpoint and start a new cooldown on its up.
+        // Re-center only that short, otherwise discrete-only input; preserve
+        // its real down/up clocks and let the normal replay gates decide.
+        if(residual_window&&!coarse_e007_only)for(const auto &e:old.at("issues"))if(e.at("rule")=="E006"){
+          double tick=e.value("startMs",0.);if(tick<cl||tick>ch)continue;
+          for(const auto &id:e.value("sources",json::array()))for(auto oi:s.arc_objects)if(s.objects[oi].id==id)
+            for(const auto &d:old.at("timelineAudit").at("dye"))if(d.at("kind")=="acquire"&&d.at("color")==s.objects[oi].arc.color&&d.at("timeMs").get<double>()<=tick&&tick-d.at("timeMs").get<double>()<=2500)
+              for(auto index:contacts){const auto &c=plan.at("contacts")[index];
+                if(c.at("id")!=d.at("contact")||c.at("pressSource").is_null()||c.at("endMs").get<double>()-c.at("startMs").get<double>()>8+phase)continue;
+                auto duties=intended_duties(s,c,old);
+                for(auto di:duties){const auto &press=s.objects[di];
+                  if((press.kind!="tap"&&press.kind!="sky")||press.id!=c.at("pressSource")||duties.size()!=1)continue;
+                  auto centered=c;for(auto &k:centered["path"])k["point"]=press.point;
+                  centered.erase("sourceWindowExclusive");propose(index,centered,"causal-press-center");
+                }
+              }
+        }
         json causal_errors=json::array();
         if(residual_window)for(const auto &e:old.at("issues"))if(e.at("rule")=="E006"){
           double tick=e.value("startMs",0.);if(tick<cl||tick>ch)continue;
@@ -1010,6 +1028,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         if(actionCounts["causal-directional-entry"]>0)order.insert(order.begin(),"causal-directional-entry");
         if(actionCounts["causal-clean-release"]>0)order.insert(order.begin(),"causal-clean-release");
         if(actionCounts["post-score-required-down"]>0)order.insert(order.begin(),"post-score-required-down");
+        if(actionCounts["causal-press-center"]>0)order.insert(order.begin(),"causal-press-center");
         auto priority=[&](const std::string &action){return std::find(order.begin(),order.end(),action)-order.begin();};
         // Within a class, prefer paths that clear the causal contact/Arc
         // geometry over the next few phases, rather than a cheap one-ms escape.

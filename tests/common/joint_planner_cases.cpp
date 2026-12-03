@@ -81,6 +81,32 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="same-color-common-box-controller";
     require(used,"Parallel sibling regression exercises actual common-box recovery in both frames");
   }
+  // A short lifted gap lets the future blue controller steal red. Recovering
+  // only nominal color exposes both handoff margins; close them atomically.
+  for(bool reflected:{false,true}){
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);(0,3);(100,2);";
+    for(int color=0;color<2;++color)for(int i=0;i<4;++i){int t=(color?200:400)+50*i;double x=1-.25*i;
+      text+="arc("+std::to_string(t)+","+std::to_string(t+50)+","+std::to_string(x)+","+std::to_string(x-.25)+",s,1,.99,"+std::to_string(color)+",none,false);";}
+    auto aff=parse_aff(text);if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    auto red=fixture_contact("red-down",reflected?"L.index":"R.index",0,260,{k(0,.75,0),k(8,.75,0),k(200,1,y),k(230,.75,y-.005),k(260,.75,y-.001)});
+    auto blue=fixture_contact("blue-down",reflected?"R.index":"L.index",100,460,{k(100,.25,0),k(108,.25,0),k(400,1,y),k(430,.75,y-.005),k(460,.75,y-.001)});
+    auto red_next=fixture_contact("red-next",reflected?"L.index":"R.index",280,400,{k(280,.5,y),k(300,.5,y),k(330,.25,y-.005),k(370,.25,y),k(400,0,y-.005)});
+    auto blue_next=fixture_contact("blue-next",reflected?"R.index":"L.index",480,600,{k(480,.5,y),k(500,.5,y),k(530,.25,y-.005),k(570,.25,y),k(600,0,y-.005)});
+    for(const auto &o:source.objects){if(o.kind=="tap"){auto &c=o.time==0?red:blue;c["pressSource"]=o.id;c["sources"].push_back(o.id);}
+      else if(o.kind=="arc"){bool is_red=schedule::arc_hand_allowed(o,red.at("finger"));auto &c=is_red?(o.time<300?red:red_next):(o.time<500?blue:blue_next);c["sources"].push_back(o.id);}}
+    auto input=plan(json::array({red,blue,red_next,blue_next}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Lifted handoff fixture reproduces actual wrong-color ingress");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Smooth ingress and real continuous handoffs close color and margin together");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Continuous handoffs preserve the original transfer peak");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Continuous handoffs preserve both actual downs");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="incidental-owner-smooth-continuation-corridor";
+    require(used,"Lifted handoff fixture exercises the atomic smooth continuation candidate");
+  }
   // Tight handoff and coincident diverging heads must replay in either frame.
   for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
     auto aff=parse_aff(shape==0?

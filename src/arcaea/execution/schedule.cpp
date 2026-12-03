@@ -162,6 +162,7 @@ struct State {
   std::size_t fixed_prefix_errors=0;
   std::size_t prefix_hand_events=0;
   std::size_t wrong_hand_touches=0,closed_wrong_hand_touches=0;
+  std::size_t closed_endpoint_down_risks=0;
   double future_risk=0,acquisition_risk=0;
   std::size_t closed_idle_repeats=0,idle_repeats=0;
   std::array<std::optional<std::size_t>,2> closed_discrete_sources;
@@ -512,6 +513,7 @@ using WorkKey=std::tuple<int,double,double,bool,Point,Point,std::vector<std::siz
 struct WorkCache {
   std::map<WorkKey,WorkMetric> entries;
   std::map<WorkKey,std::size_t> hand_touches;
+  std::map<WorkKey,std::size_t> endpoint_down_risks;
   std::map<std::pair<std::size_t,WorkKey>,std::size_t> causal_states;
   std::size_t next_causal_id=1;
   bool state_aware=false,joint=false,hand_safety_fallback=false;
@@ -535,6 +537,22 @@ std::size_t cached_hand_touches(const Source &s,WorkCache &cache,const Contact &
   auto it=cache.hand_touches.find(key);if(it!=cache.hand_touches.end())return it->second;
   auto count=cache.hand_safety_fallback?alternative_wrong_hand_touches(s,c):incidental_wrong_hand_touches(s,c);if(cache.hand_touches.size()>=16384)cache.hand_touches.clear();
   cache.hand_touches.emplace(std::move(key),count);return count;
+}
+std::size_t cached_endpoint_down_risk(const Source &s,WorkCache &cache,const Contact &c){
+  if(!c.press||!c.stationary||c.objects.size()!=1||!discrete(s.objects[*c.press])||c.end>c.start+8+eps)return 0;
+  WorkKey key{c.owner,c.start,c.end,c.stationary,c.point,c.offset,c.objects,c.ticks,c.press,c.entry_return,false,0,0,Point{}};
+  auto found=cache.endpoint_down_risks.find(key);if(found!=cache.endpoint_down_risks.end())return found->second;
+  std::size_t risk=0;
+  const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  for(const auto &group:s.color_groups)if(std::abs(group.end-c.start)<=eps){
+    bool touches=false;for(auto oi:group.members)if(s.present(s.objects[oi],c.start)&&s.accepts(s.objects[oi],c.point,c.start))touches=true;
+    if(!touches)continue;
+    for(auto oi:s.arc_objects){const auto &future=s.objects[oi];
+      if(!future.auxiliary&&future.arc.color==group.color&&future.time>c.end&&future.time<c.end+cooldown){++risk;break;}
+    }
+  }
+  if(cache.endpoint_down_risks.size()>=16384)cache.endpoint_down_risks.clear();
+  cache.endpoint_down_risks.emplace(std::move(key),risk);return risk;
 }
 std::size_t idle_index_repeat(const Source &s,const State &state,const Contact &c){
   if(c.owner>=2||!c.press)return 0;
@@ -565,7 +583,11 @@ void rank(const Source &s,WorkCache &cache,State &state) {
     prior+=proposal_parameter("fingerTieWeight")*preference_rank(cache.mirror?(f^1):f);
   }
   state.cost=state.physical_work+prior+20.*state.unsafe_lifts;
-  state.acquisition_risk=0;
+  // A short discrete-only down at a completed color group's endpoint can
+  // reacquire that color and cool it on up. Rank its untouched alternatives
+  // before it; this is a proposal prior, never a replacement for dye replay.
+  state.acquisition_risk=state.closed_endpoint_down_risks;
+  for(int f:cache.fingers)if(state.active[f])state.acquisition_risk+=cached_endpoint_down_risk(s,cache,*state.active[f]);
   if(cache.joint)for(int f:cache.fingers)if(state.active[f]){const auto &c=*state.active[f];
     for(auto oi:c.objects)for(auto peer:cache.coupled_peers[oi]){const auto &other=s.objects[peer];
       if(schedule_hand_allowed(other,owners[f])||!s.present(other,c.start)||!s.accepts(other,at(s,c,c.start),c.start))continue;
@@ -578,6 +600,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
   }
 }
 void append(const Source &s,WorkCache &cache,State &state,Contact c) {
+  state.closed_endpoint_down_risks+=cached_endpoint_down_risk(s,cache,c);
   state.closed_wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;
   auto work=cached_work(s,cache,c,state.finalized[c.owner]);state.closed_work+=work.work;state.closed_speed_excess+=work.speed_excess;
   if(cache.hand_safety_fallback)state.closed_idle_repeats+=idle_index_repeat(s,state,c);

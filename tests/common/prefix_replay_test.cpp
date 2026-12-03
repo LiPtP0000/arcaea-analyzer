@@ -23,6 +23,29 @@ void prefix_replay_regressions(){
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
     auto x=[&](double value){return mirrored?1-value:value;};
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,"+std::to_string(x(.75))+","+std::to_string(x(.75))+",s,.5,.5,"+std::to_string(mirrored?1:0)+",none,false);";
+    text+="arc(300,300,"+std::to_string(x(1))+","+std::to_string(x(1))+",s,1,1,3,none,true)[arctap(300)];";
+    text+="arc(500,600,"+std::to_string(x(.75))+","+std::to_string(x(.75))+",s,.5,.5,"+std::to_string(mirrored?1:0)+",none,false);";
+    auto chart=execution::prepare(parse_aff(text),false);const auto &s=*chart.judgments;
+    const judgment::Object *first=nullptr,*sky=nullptr,*next=nullptr;
+    for(const auto &o:s.objects){if(o.kind=="sky")sky=&o;else if(o.kind=="arc"&&o.time==200)first=&o;else if(o.kind=="arc"&&o.time==500)next=&o;}
+    require(first&&sky&&next,"Causal press fixture has all three actual Sources");
+    auto contact=[&](std::string id,double a,double b,judgment::Point point,const judgment::Object &source,bool press){return json{{"id",id},{"finger",mirrored?"R.index":"L.index"},{"startMs",a},{"endMs",b},{"pressSource",press?json(source.id):json(nullptr)},{"sources",json::array({source.id})},{"path",json::array({json{{"timeMs",a},{"point",point}},json{{"timeMs",b},{"point",point}}})}};};
+    json before={{"format","execution-plan/2"},{"contacts",json::array({contact("first",200,240,first->point,*first,false),contact("sky",300,308,{x(.8211764705882353),.411764705882353},*sky,true),contact("next",500,600,next->point,*next,false)})}};
+    before["report"]=schedule::check(s,before);
+    require(before.at("report").at("issues").size()==1&&before.at("report").at("issues")[0].at("rule")=="E006","A valid-hand sky margin placement can restart cooldown after a group endpoint");
+    schedule::RedRepairPhase repair_phase(before.at("report"));json audit;
+    auto after=schedule::plan_joint_conflict_windows(s,before,audit);
+    require(after.has_value()&&after->at("report").at("status")=="valid"&&after->at("report").at("coverage")==1,"Re-centering the actual sky input removes accidental color acquisition in both orientations");
+    require(audit.at("acceptedByAction").value("causal-press-center",0)>0,"Causal discrete placement uses the dedicated bounded proposal");
+    require(after->at("contacts")[1].at("startMs")==300&&after->at("contacts")[1].at("endMs")==308,"Causal placement preserves the real input clock and dwell");
+    require(schedule::continuous_red_repair_admitted(s,before,*after),"Causal re-centering passes actual transition motion admission");
+    auto fresh=schedule::solve(s,{{"nativeDraftOnly",true},{"beamWidth",12}});
+    require(fresh.at("report").at("status")=="valid"&&fresh.at("report").at("coverage")==1,"Fresh construction avoids the endpoint cooldown before auxiliary ledgers are frozen");
+  }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto x=[&](double value){return mirrored?1-value:value;};
     auto color=[&](int value){return mirrored?1-value:value;};
     auto name=[&](int hand,const char *digit){return std::string((hand^int(mirrored))?"R.":"L.")+digit;};
     std::string text="AudioOffset:0\n-\ntiming(0,200,4);";

@@ -181,6 +181,7 @@ json gate_same_hand_geometry(const json &plan){
 }
 struct Reference {
   json report,policy,geometry,extras=json::object();
+  FrozenExtraBoundary extra_boundary;
   std::set<std::string> extra_ids,hit_ids,risk_ids;
   EventRows rule_events,ambiguities,input_duties,eco_input_duties;
 };
@@ -195,7 +196,16 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   for(auto &row:inputs){row.erase("contact");row.erase("finger");}out.eco_input_duties=stable_event_rows(inputs);
   out.policy=finger_policy(s,checked,necessity);
   for(const auto &c:p.at("contacts"))if(!base(c)){out.extra_ids.insert(c.at("id"));out.extras[c.at("id").get<std::string>()]=c;}
-  if(!out.extra_ids.empty())out.geometry=gate_same_hand_geometry(checked);
+  if(!out.extra_ids.empty()){
+    out.geometry=gate_same_hand_geometry(checked);
+    // Reuse the established frozen-extra identity when a base-only probe
+    // changes derived occupancy counts. The fresh policy still checks quota.
+    auto &b=out.extra_boundary;b.hasExtras=true;b.supported=out.policy.at("fingerScopeSupported");
+    b.necessity=necessity;b.ids=out.extra_ids;b.contacts=out.extras;b.policy=out.policy;b.geometry=out.geometry;
+    b.consumption=selected_rows(out.report.at("judgmentHits"),b.ids);
+    b.physicalConsumption=selected_rows(out.report.at("timelineAudit").at("physicalInputConsumptions"),b.ids);
+    b.dye=selected_rows(out.report.at("timelineAudit").at("dye"),b.ids);
+  }
   return out;
 }
 bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason=nullptr,bool strict_eco=false){
@@ -224,7 +234,9 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   }
   if(!old.extra_ids.empty()){
     json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
-    if(extras!=old.extras||rows(policy.at("extraEpisodes"))!=rows(old.policy.at("extraEpisodes")))return fail("changed-extra-contact-or-policy");
+    if(extras!=old.extras)return fail("changed-extra-contact-or-policy");
+    if(rows(policy.at("extraEpisodes"))!=rows(old.policy.at("extraEpisodes"))&&
+       !preserves_extra_boundary(s,old.extra_boundary,checked_plan(),r,false))return fail("changed-extra-contact-or-policy");
     for(const char *key:{"judgmentHits","dye","physicalInputConsumptions"}){
       const auto &a=std::string(key)=="judgmentHits"?r.at(key):r.at("timelineAudit").at(key);
       const auto &b=std::string(key)=="judgmentHits"?old.report.at(key):old.report.at("timelineAudit").at(key);
@@ -347,6 +359,23 @@ bool local_physics_contract(const json &old,const json &next,const Recipe &recip
 }
 struct WindowNode {double time=0;Point low{-1e30,-1e30},high{1e30,1e30},point{};bool constrained=false,fixed=false;};
 void intersect(WindowNode &n,Point low,Point high){for(int d=0;d<2;++d){n.low[d]=std::max(n.low[d],low[d]);n.high[d]=std::min(n.high[d],high[d]);}n.constrained=true;}
+// Retain an actually occupied exterior half-plane of an opposing Arc box.
+// Its nominal center does not identify the safe side at an acquisition edge.
+void preserve_exclusive_side(WindowNode &n,Point original,Point target){
+  const double rx=1.9/8.5,ry=2.5/8.5;
+  Point low{target[0]-rx,target[1]-ry},high{target[0]+rx,target[1]+ry};
+  if(target[1]<=5.5/8.5&&target[1]+ry>=5.5/8.5)high[1]=1e30;
+  int axis=-1;bool below=false;double clearance=0;
+  for(int d=0;d<2;++d){
+    double gap=low[d]-original[d];if(gap>clearance){axis=d;below=true;clearance=gap;}
+    gap=original[d]-high[d];if(gap>clearance){axis=d;below=false;clearance=gap;}
+  }
+  if(axis>=0&&clearance>eps){const double guard=std::min(1e-5,clearance/2);
+    if(below)n.high[axis]=std::min(n.high[axis],low[axis]-guard);
+    else n.low[axis]=std::max(n.low[axis],high[axis]+guard);
+    n.constrained=true;
+  }
+}
 bool source_box(const Source &s,const judgment::Object &o,double t,double phase,WindowNode &node,bool stationary_box=true){
   const double rx=1.9/8.5,ry=2.5/8.5,sky=5.5/8.5;
   static const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
@@ -379,6 +408,8 @@ struct WindowCredits {
 std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen=nullptr,std::string *system_key=nullptr,bool tightened=false,const WindowCredits *shared_credits=nullptr){
   const bool safe=family.find("safe-box")!=std::string::npos;
   const bool all_present=family.find("all-present")!=std::string::npos;
+  const bool exclusive=family.find("original-exclusive")!=std::string::npos;
+  const bool keep_entries=exclusive||family.find("original-entry")!=std::string::npos;
   const bool transit=family.find("transit")!=std::string::npos;
   const bool y_escape=family.find("y-escape")!=std::string::npos;
   const bool relaxed=family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
@@ -412,7 +443,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       if(bound.high[d]-bound.low[d]<=2*inset)inset=std::max(0.,(bound.high[d]-bound.low[d])/4);
       bound.low[d]+=inset;bound.high[d]-=inset;
     }
-    if(o.kind=="arc"){
+    if(o.kind=="arc"&&!exclusive){
       // The proposal Source already uses the canonical mirrored frame.
       // Choose the side occupied by the original physical knot, never a hand.
       for(auto oi:local_arcs){const auto &other=src.objects[oi];if(other.auxiliary||other.arc.color==o.arc.color)continue;
@@ -486,11 +517,19 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
         for(double edge:{o.time,o.end})for(double dt:{-phase-5,-phase,0.,phase,phase+5}){double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end)node(t);}
       }
     }else if(transit&&relaxed){
+      if(exclusive)for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>a&&t<b)node(t);}
       for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||arc_hand_allowed(o,finger))continue;
-        for(double edge:{o.time,o.end})for(double dt:tightened?std::vector<double>{-phase-4,-phase,0.,phase,phase+4}:std::vector<double>{0.}){
+        for(double edge:{o.time,o.end})for(double dt:(tightened||exclusive)?std::vector<double>{-phase-4,-phase,0.,phase,phase+4}:std::vector<double>{0.}){
           double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!(release_source&&std::abs(t-release_source->end)<=eps))node(t);
         }
       }
+    }
+    if(keep_entries&&start>=a&&start<=b){
+      // Keep an already admitted physical entry out of the edited probe
+      // support. Smoothing a later transfer need not retime a healthy down.
+      const double stop=std::min({start+8,end,b});
+      node(stop);for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>start&&t<stop)node(t);}
+      for(auto &[t,n]:nodes)if(t>=start&&t<=stop){n.low=n.high=at(c,t);n.point=n.low;n.fixed=true;}
     }
     if(!c.at("pressSource").is_null()){
       double stop=std::min(start+8,end);if(stop>=a&&start<=b){dwells.push_back({std::max(a,start),std::min(b,stop)});node(std::clamp(stop,a,b));}
@@ -608,7 +647,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       const bool left_side=!finger.empty()&&finger[0]=='L';
       const double hx_lo=left_side?home_x-.005:home_x,hx_hi=left_side?home_x:home_x+.005;
       if(n.low[0]<=hx_hi&&n.high[0]>=hx_lo){n.low[0]=std::max(n.low[0],hx_lo);n.high[0]=std::min(n.high[0],hx_hi);}
-    }else box(s,o,chosen,phase,node(chosen),!moving);
+    }else box(s,o,chosen,phase,node(chosen),!moving||(exclusive&&ta_clock));
     if(safe&&!y_escape&&o.kind=="arc"&&(old-ci->second->at("startMs").get<double>()<=phase+5||ci->second->at("endMs").get<double>()-old<=phase+5)){
       auto &n=node(chosen);for(double dt:{-phase,phase}){
         const double probe=std::clamp(chosen+dt,o.time,o.end);
@@ -679,6 +718,14 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
           auto &n=node(t);if(n.fixed)continue;
           n.low[1]=std::max(n.low[1],in.y_min-ry*(1.-frac)+1.5e-3);
           n.low[0]=std::max(n.low[0],hx_lo);n.high[0]=std::min(n.high[0],hx_hi);
+        }
+      }
+    }else if(exclusive){
+      for(auto &[t,n]:nodes)if(!n.fixed)for(const auto &[id,c]:contacts){
+        if(t<c->at("startMs").get<double>()||t>c->at("endMs").get<double>())continue;
+        for(auto oi:local_arcs){const auto &other=s.objects[oi];
+          if(other.auxiliary||arc_hand_allowed(other,finger)||!s.present(other,t)||s.color_released(other,t))continue;
+          preserve_exclusive_side(n,at(route,t),s.target(other,t));
         }
       }
     }else for(auto &[t,n]:nodes)if(!n.fixed&&(tightened||!ta_clock||!n.constrained))for(const auto &[id,c]:contacts){
@@ -814,7 +861,7 @@ json apply_recipe(const json &p,const Recipe &r,const ContactIndex &index){
 }
 struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system_key;};
 using RecipeMemo=std::map<json,CachedRecipe>;
-std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false){
+std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
   std::vector<std::vector<Recipe>> alternatives;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
@@ -874,7 +921,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     const auto &route=routes.at(region.at("finger"));
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
-    for(const std::string family:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
+    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening"})for(int clock:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
       if(family.find("zigzag-clock-relaxation")!=std::string::npos){
         std::set<std::string> acute_contacts;
         for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.value("kind",std::string{})=="acute-reversal"&&e.at("startMs").get<double>()<=hi&&e.at("endMs").get<double>()>=lo)for(const auto &id:e.at("contacts"))acute_contacts.insert(id);
@@ -1402,19 +1449,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           // acquire the overlapping opposite color at that exact boundary.
           for(auto oi:s.arc_objects){const auto &other=s.objects[oi];
             if(other.auxiliary||arc_hand_allowed(other,c.at("finger"))||!s.present(other,t))continue;
-            const auto target=s.target(other,t);const double rx=1.9/8.5,ry=2.5/8.5;
-            Point low{target[0]-rx,target[1]-ry},high{target[0]+rx,target[1]+ry};
-            if(target[1]<=5.5/8.5&&target[1]+ry>=5.5/8.5)high[1]=1e30;
-            int axis=-1;bool below=false;double clearance=0;
-            for(int d=0;d<2;++d){
-              double gap=low[d]-q[d];if(gap>clearance){axis=d;below=true;clearance=gap;}
-              gap=q[d]-high[d];if(gap>clearance){axis=d;below=false;clearance=gap;}
-            }
-            if(axis>=0&&clearance>eps){const double guard=std::min(1e-5,clearance/2);
-              if(below)n.high[axis]=std::min(n.high[axis],low[axis]-guard);
-              else n.low[axis]=std::max(n.low[axis],high[axis]+guard);
-              n.constrained=true;
-            }
+            preserve_exclusive_side(n,q,s.target(other,t));
           }
           if((t==lo&&(lo>c.at("startMs").get<double>()||has_before))||(t==hi&&(hi<c.at("endMs").get<double>()||has_after))){n.low=n.high=q;n.fixed=true;}
           nodes.push_back(n);
@@ -1739,7 +1774,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     std::vector<Offset> offsets{{0,0,0}};auto probes=coherent_offsets();if(probes.size()>=2)std::swap(probes[0],probes[1]);offsets.insert(offsets.end(),probes.begin(),probes.end());
     auto offset=[&](int view,std::size_t i){auto d=offsets[i];if(view!=int(canonical_mirror))d[0]=-d[0];return d;};
     std::array<std::vector<Reference>,2> references;references[0].push_back(std::move(r0));references[1].push_back(std::move(r1));
-    RecipeMemo recipe_memo;bool probes_ready=false,eco_phase=false,fallback_phase=false,tightened_phase=false;std::set<std::string> tried,eco_attempted,checked_geometry;
+    RecipeMemo recipe_memo;bool probes_ready=false,eco_phase=false,fallback_phase=false,tightened_phase=false,exclusive_phase=false;std::set<std::string> tried,eco_attempted,checked_geometry;
     // A reconstruction region gets at most two independent proof rounds in
     // one invocation. TA-adjusted versions belong to their original round.
     // Keep failed regions across unrelated commits; a new call gets a fresh
@@ -1761,18 +1796,18 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
       }
       }
     };json replan_audit=json::array();search_started=true;
-    std::set<std::tuple<bool,bool,bool,std::size_t,int,int,std::size_t>> searched_states;
+    std::set<std::tuple<bool,bool,bool,bool,std::size_t,int,int,std::size_t>> searched_states;
     stage_seconds["setup"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
     try {while(proposals<(limits.at("maximumNominalProposals").get<int>()*std::clamp(options.value("workScale",1),1,16))){
       repair_checkpoint();
       // A failed phase may advance to another phase or another region, but
       // cannot spend the watchdog rebuilding an already exhausted state.
-      if(!searched_states.emplace(eco_phase,fallback_phase,tightened_phase,eco_attempted.size(),eco_rounds,window_rounds,tried.size()).second)break;
+      if(!searched_states.emplace(eco_phase,fallback_phase,tightened_phase,exclusive_phase,eco_attempted.size(),eco_rounds,window_rounds,tried.size()).second)break;
       std::optional<json> reconstruction_region;const int rounds_before=eco_rounds+window_rounds;auto proposal_report=canonical_mirror?mn:nominal;std::vector<Recipe> pool;
       const auto live_review=review_route_motion(canonical);
       bool extreme=false;for(const auto &e:live_review.at("yellowEvents"))extreme|=e.at("ratio").get<double>()>10;
       if(live_review.at("yellowLineClear").get<bool>()&&!idle_index_burst_windows(proposal_source,canonical).empty())eco_phase=true;
-      if(!eco_phase){pool=timed("localConstruction",[&]{return recipes(proposal_source,canonical,proposal_report,phase,local_scope,construction,recipe_memo,composition_excluded_targets,fallback_phase,tightened_phase);});
+      if(!eco_phase){pool=timed("localConstruction",[&]{return recipes(proposal_source,canonical,proposal_report,phase,local_scope,construction,recipe_memo,composition_excluded_targets,fallback_phase,tightened_phase,exclusive_phase);});
         if(extreme)pool.erase(std::remove_if(pool.begin(),pool.end(),[&](const Recipe &r){
           for(auto target:r.targets){const auto &w=local_scope.at(target-1);for(const auto &e:live_review.at("yellowEvents"))if(e.at("ratio").get<double>()>10&&e.at("finger")==w.at("finger")&&e.at("startMs").get<double>()<=w.at("endMs").get<double>()&&e.at("endMs").get<double>()>=w.at("startMs").get<double>())return false;}return true;
         }),pool.end());
@@ -2235,6 +2270,32 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           }
           pass=p0&&p1;if(!pass){
             witness["failedProbe"]={{"issues",(p0?yr:xr).at("issues")},{"offset",offset(0,i)},{"originalReason",why0},{"mirrorReason",why1},{"originalAdmissionReason",admission_reason0},{"mirrorAdmissionReason",admission_reason1},{"localNominalRedClear",p0&&p1}};
+            if(admission_reason0=="changed-extra-contact-or-policy"){
+              auto checked=x;checked["report"]=xr;const auto policy=finger_policy(s,checked,necessity);
+              std::map<std::string,json> old_episodes;
+              for(const auto &e:references[0][local_probes?0:i].policy.at("extraEpisodes"))old_episodes[e.at("contact")]=e;
+              json differences=json::array();
+              for(const auto &e:policy.at("extraEpisodes")){auto old=old_episodes.find(e.at("contact"));
+                if(old==old_episodes.end()||old->second!=e){differences.push_back({{"contact",e.at("contact")},{"before",old==old_episodes.end()?json():old->second},{"after",e}});if(differences.size()>=3)break;}
+              }
+              witness["failedProbe"]["extraPolicyDifferences"]=std::move(differences);
+              json contact_differences=json::array();
+              const auto &frozen_extras=references[0][local_probes?0:i].extras;
+              for(const auto &c:x.at("contacts"))if(!base(c)){
+                auto old=frozen_extras.find(c.at("id").get<std::string>());
+                if(old==frozen_extras.end()||*old==c)continue;
+                json changed={{"contact",c.at("id")},{"fields",json::array()}};
+                for(auto field=c.begin();field!=c.end();++field)if(!old->contains(field.key())||old->at(field.key())!=field.value()){
+                  changed["fields"].push_back(field.key());
+                  if(field.key()=="path"&&old->contains("path")){
+                    const auto &before=old->at("path");const auto &after=field.value();
+                    for(std::size_t k=0;k<std::min(before.size(),after.size());++k)if(before[k]!=after[k]){changed["firstPathDifference"]={{"index",k},{"before",before[k]},{"after",after[k]}};break;}
+                  }
+                }
+                contact_differences.push_back(std::move(changed));if(contact_differences.size()>=3)break;
+              }
+              witness["failedProbe"]["extraContactDifferences"]=std::move(contact_differences);
+            }
             if(!eco){const bool failed_mirror=(!p0&&!p1)?canonical_mirror:!p1;
               const auto &failed=failed_mirror?yr:xr;const auto &ref=references[failed_mirror?1:0][local_probes?0:i].report;auto retained=hits(failed);json failure=json::array();
               for(const auto &h:ref.at("judgmentHits"))if(!retained.count(h.at("judgment"))){const auto &nominal_report=failed_mirror?br:ar;const json *actual=&h;for(const auto &nh:nominal_report.at("judgmentHits"))if(nh.at("judgment")==h.at("judgment")){actual=&nh;break;}failure.push_back({{"contact",actual->at("contact")},{"sampleTimeMs",actual->at("timeMs")}});}
@@ -2243,6 +2304,56 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
               }
               if(!failure.empty()){witness["failedProbe"]["sourceWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=without_failed_region(recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
             }
+          }
+        }
+        if(!pass&&!eco&&witness.contains("failedProbe")&&
+           (witness.at("failedProbe").value("originalReason",std::string{})=="changed-extra-contact-or-policy"||witness.at("failedProbe").value("mirrorReason",std::string{})=="changed-extra-contact-or-policy")){
+          bool retried=false;for(const auto &e:recipe.edits)retried|=e.family.find("original-entry")!=std::string::npos;
+          if(!retried){
+            Recipe preserved=recipe;preserved.family="entry-preserving-composition";preserved.edits.clear();preserved.gain=0;preserved.last=0;
+            std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
+            std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
+            bool fitted=true;
+            for(auto target:recipe.targets){const auto &region=local_scope.at(target-1);std::string family;
+              for(const auto &e:recipe.edits)if(e.a>=region.at("startMs").get<double>()-eps&&e.b<=region.at("endMs").get<double>()+eps){family=e.family;break;}
+              if(family.empty()){fitted=false;break;}
+              const bool tighten=family.find("tightened-")==0;
+              if(tighten)family=family.substr(10);
+              family+="-original-entry";
+              construction.push_back({{"region",target},{"family",family},{"clockVariant",0},{"entryPolicyRepair",true}});
+              auto fit=window_recipe(proposal_source,canonical,proposal_report,region,target,family,0,phase,route_peak_speed_trigger(),finger_route(canonical,region.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tighten);
+              if(!fit){fitted=false;break;}
+              preserved.edits.insert(preserved.edits.end(),fit->edits.begin(),fit->edits.end());preserved.gain+=fit->gain;
+            }
+            if(fitted&&!preserved.edits.empty())pool.insert(pool.begin()+pi+1,std::move(preserved));
+          }
+        }
+        if(!pass&&!eco&&recipe.targets.size()==1&&witness.contains("failedProbe")&&
+           (witness.at("failedProbe").value("originalReason",std::string{})=="increased-extra-span-or-coordination"||witness.at("failedProbe").value("mirrorReason",std::string{})=="increased-extra-span-or-coordination")){
+          // A coherent up shift lengthens overlap with a frozen thumb. Spend
+          // genuine post-score tail time in a bounded ECO before attempting
+          // the same path; all real hits, TA and extra ledgers replay again.
+          auto released=canonical_mirror?reflection.plan(a):a;
+          // Reflection round trips must not create unrelated edits. Restore
+          // every frozen record in this exact proposal frame before diffing.
+          for(auto &c:released["contacts"])if((!base(c)||!moved.count(c.at("id")))&&index.count(c.at("id")))c=canonical.at("contacts").at(index.at(c.at("id")));
+          const auto &credited=canonical_mirror?br:ar;
+          std::map<std::string,double> last;
+          for(const auto &h:credited.at("judgmentHits"))last[h.at("contact")]=std::max(last[h.at("contact")],h.at("timeMs").get<double>());
+          bool trimmed=false;
+          for(auto &c:released["contacts"]){auto hit=last.find(c.at("id"));
+            if(!base(c)||!moved.count(c.at("id"))||hit==last.end())continue;
+            double end=std::max(c.at("startMs").get<double>()+8,hit->second+phase+4);
+            if(end<recipe.time||end>=c.at("endMs").get<double>()-8||c.at("endMs").get<double>()>recipe.end_time)continue;
+            auto point=at(c,end);json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<end)path.push_back(k);
+            path.push_back({{"timeMs",end},{"point",point}});c["endMs"]=end;c["path"]=std::move(path);trimmed=true;
+          }
+          if(trimmed){auto next=recipe;next.family="eco-task-replan";next.last=4;next.eco=std::move(released);next.edits.clear();json changed=json::array();
+            for(const auto &c:next.eco.at("contacts")){auto old=index.find(c.at("id"));if(old==index.end()||c==canonical.at("contacts").at(old->second))continue;
+              next.edits.push_back({c.at("id"),"post-score-tail-headroom",recipe.time,recipe.end_time,json::array()});changed.push_back(c.at("id"));
+            }
+            next.eco_window={{"startMs",recipe.time},{"endMs",recipe.end_time},{"finger",local_scope.at(recipe.first-1).at("finger")},{"region",local_scope.at(recipe.first-1)},{"contacts",changed},{"postScoreTailHeadroom",true}};
+            pool.insert(pool.begin()+pi+1,std::move(next));
           }
         }
         witness["metrics"]=summary(cm);
@@ -2297,14 +2408,18 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           if(!eco_phase){eco_phase=true;continue;}
           if((eco_rounds<8||(eco_moves.empty()&&window_rounds<2))&&(attempted||eco_rounds+window_rounds>rounds_before))continue;
           if(!fallback_phase){fallback_phase=true;eco_phase=false;continue;}
+          if(!exclusive_phase){exclusive_phase=true;tightened_phase=false;eco_phase=false;continue;}
           break;
         }
         if(!eco_phase&&!fallback_phase){fallback_phase=true;continue;}
         if(!eco_phase){eco_phase=true;continue;}
         if((eco_rounds<8||(eco_moves.empty()&&window_rounds<2))&&(attempted||eco_rounds+window_rounds>rounds_before))continue;
+        // Preserve the complete incumbent search before trying a new exterior
+        // corridor. Extra proposals must not spend an existing fit's credits.
+        if(!exclusive_phase){exclusive_phase=true;tightened_phase=false;eco_phase=false;continue;}
         break;
       }
-      searched_states.clear();eco_phase=false;fallback_phase=false;tightened_phase=false;
+      searched_states.clear();eco_phase=false;fallback_phase=false;tightened_phase=false;exclusive_phase=false;
     }
     }catch(const Exhausted &){
       if(!red_complete||!yellow_complete)throw;
