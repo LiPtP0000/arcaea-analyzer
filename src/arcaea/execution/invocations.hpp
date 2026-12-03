@@ -10,6 +10,7 @@ class SolveToolScope {
   const judgment::Source *previous_source;
   json previous_rows;
   std::map<const judgment::Object *,std::string> previous_fingers;
+  std::map<const judgment::Object *,std::vector<judgment::Interval>> previous_intervals;
 public:
   SolveToolScope(const judgment::Source &, const json &request);
   ~SolveToolScope();
@@ -17,6 +18,8 @@ public:
 };
 const json &solve_tool_invocations();
 std::string solve_tool_finger(const judgment::Object &);
+bool solve_tool_contact_allowed(const judgment::Object &,const std::string &finger,
+                                double begin,double end);
 // Explicit local execution constraints, never inferred from a song identity.
 json validated_technique_invocations(const judgment::Source &, const json &plan);
 json witnessed_technique_invocations(const judgment::Source &, const json &plan, const json &report);

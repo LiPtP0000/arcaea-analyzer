@@ -405,7 +405,8 @@ bool valid(const Source &s,const Contact &c) {
     }
     if(c.stationary&&moving_arc(s,c))return false;
   }
-  for(auto oi:c.objects)if(!schedule_hand_allowed(s.objects[oi],owners[c.owner]))return false;
+  for(auto oi:c.objects)if(!schedule_hand_allowed(s.objects[oi],owners[c.owner])||
+      !solve_tool_contact_allowed(s.objects[oi],owners[c.owner],c.start,c.end))return false;
   if(c.start>c.end||c.owner<0||c.owner>=int(finger_count))return false;
   if(c.press) {
     auto &o=s.objects[*c.press];if(std::abs(c.start-o.time)>judgment_parameter("bigPureMs")+eps||!s.accepts(o,at(s,c,c.start),c.start))return false;

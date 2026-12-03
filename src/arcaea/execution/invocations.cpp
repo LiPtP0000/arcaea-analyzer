@@ -11,6 +11,7 @@ namespace {
 thread_local const judgment::Source *tool_source=nullptr;
 thread_local json tool_rows=json::array();
 thread_local std::map<const judgment::Object *,std::string> tool_fingers;
+thread_local std::map<const judgment::Object *,std::vector<judgment::Interval>> tool_intervals;
 }
 json supplement_invocations(const json &request){
   json result=json::array();
@@ -32,13 +33,14 @@ json supplement_invocations(const json &request){
   return result;
 }
 SolveToolScope::SolveToolScope(const judgment::Source &s,const json &request)
-  :previous_source(tool_source),previous_rows(tool_rows),previous_fingers(tool_fingers){
+  :previous_source(tool_source),previous_rows(tool_rows),previous_fingers(tool_fingers),previous_intervals(tool_intervals){
   if(request.contains("techniqueInvocations"))throw std::invalid_argument("solve tools must be declared in supplement.tools");
   const auto rows=supplement_invocations(request);
   auto validated=validated_technique_invocations(s,{{"techniqueInvocations",rows}});
   // Generation currently places whole Sources. Never extend a local permission
   // across a Source boundary implicitly; split the source/episode explicitly.
   std::map<std::string,std::string> assigned;
+  std::map<std::string,std::vector<judgment::Interval>> intervals;
   for(const auto &r:validated)for(const auto &b:r.at("bindings"))for(const auto &id:invocation_sources(b)){
     const auto key=id.get<std::string>(),finger=b.at("finger").get<std::string>();
     const auto &o=*std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &v){return v.id==key;});
@@ -46,16 +48,32 @@ SolveToolScope::SolveToolScope(const judgment::Source &s,const json &request)
       throw std::invalid_argument("solve tool segment must contain each bound Source's whole authored interval");
     auto [it,inserted]=assigned.emplace(key,finger);
     if(!inserted&&it->second!=finger)throw std::invalid_argument("Conflicting solve tool finger bindings for one Source");
+    intervals[key].push_back({r.at("startMs").get<double>(),r.at("endMs").get<double>()});
   }
   std::map<const judgment::Object *,std::string> fingers;
-  for(const auto &o:s.objects)if(auto it=assigned.find(o.id);it!=assigned.end())fingers[&o]=it->second;
-  tool_rows=std::move(validated);tool_fingers=std::move(fingers);tool_source=&s;
+  std::map<const judgment::Object *,std::vector<judgment::Interval>> spans;
+  for(const auto &o:s.objects)if(auto it=assigned.find(o.id);it!=assigned.end()){
+    fingers[&o]=it->second;spans[&o]=std::move(intervals.at(o.id));
+  }
+  tool_rows=std::move(validated);tool_fingers=std::move(fingers);tool_intervals=std::move(spans);tool_source=&s;
 }
-SolveToolScope::~SolveToolScope(){tool_source=previous_source;tool_rows=std::move(previous_rows);tool_fingers=std::move(previous_fingers);}
+SolveToolScope::~SolveToolScope(){tool_source=previous_source;tool_rows=std::move(previous_rows);tool_fingers=std::move(previous_fingers);tool_intervals=std::move(previous_intervals);}
 const json &solve_tool_invocations(){return tool_rows;}
 std::string solve_tool_finger(const judgment::Object &o){
   // Source identity prevents permissions leaking into another chart/reflection.
   auto it=tool_fingers.find(&o);return it==tool_fingers.end()?std::string():it->second;
+}
+bool solve_tool_contact_allowed(const judgment::Object &o,const std::string &finger,double begin,double end){
+  const auto it=tool_fingers.find(&o);if(it==tool_fingers.end())return true;
+  if(it->second!=finger)return false;
+  // Auxiliary admission certifies a whole physical episode, not just its Arc
+  // judgments. Match finger_policy before beam pruning: borrowing an older
+  // down would otherwise delete the complete carrier during finalization.
+  // Base indices retain ordinary carries; their E007 exceptions are checked
+  // against actual Source/finger/time events by independent replay.
+  if(finger=="L.index"||finger=="R.index")return true;
+  for(const auto &span:tool_intervals.at(&o))if(begin>=span[0]&&end<=span[1])return true;
+  return false;
 }
 json invocation_sources(const json &binding){
   if(binding.contains("sources")){

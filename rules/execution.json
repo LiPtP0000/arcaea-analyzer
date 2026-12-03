@@ -597,7 +597,7 @@
       ]
     }
   ],
-  "implementationRevision": "scoped-solve-tools-and-aff-identification/1",
+  "implementationRevision": "scoped-solve-tool-contact-boundaries/1",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",

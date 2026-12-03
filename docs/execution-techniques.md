@@ -55,6 +55,12 @@ and segment intervals that do not contain whole bound Sources are rejected.
 The solver binds those Sources to the declared fingers, generates their paths
 and clocks, and includes the expanded invocations in independent replay.
 The optional candidate capacity does not create a Source necessity certificate.
+Auxiliary generation checks the same whole-contact interval as independent
+admission, including a proposed carry from an earlier discrete down. A carry
+that starts before its tool segment or ends after it is rejected before beam
+pruning. The earlier down remains a separate episode; an available fresh down
+at the Arc entry can start the bound controller and its connected continuations.
+Ordinary index carries retain event-scoped E007 checking.
 The returned plan retains the supplement; independent checks accept the
 supplement alone, or verify that it agrees with expanded invocations.
 

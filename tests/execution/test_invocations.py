@@ -73,6 +73,53 @@ class TechniqueInvocationTest(unittest.TestCase):
         self.assertFalse(default.get('techniqueInvocations'))
         self.assertEqual({c['finger'] for c in default['contacts']},{'L.index','R.index'})
 
+    def test_tool_boundary_keeps_prior_down_and_restarts_connected_arc(self):
+        from arcaea.execution.ruler_validation import mirrored_aff
+        notes=('(0,1);(0,2);arc(0,0,0,0,s,1,1,0,none,true)[arctap(0)];'
+               '(345,1);(345,4);arc(345,345,-.25,-.25,s,1,1,0,none,true)[arctap(345)];'
+               'arc(345,689,1.25,.75,si,0,0,0,none,false);'
+               'arc(345,689,1.25,.75,si,1,1,1,none,false)[arctap(345)];'
+               'arc(690,1724,.75,.75,s,0,0,0,none,false);'
+               'arc(1725,2414,.75,1,sisi,0,1,0,none,false);'
+               'arc(2415,2760,1,.75,soso,1,0,0,none,false);'
+               'arc(690,1034,.75,.75,s,1,1,1,none,false);'
+               'arc(1035,1379,.75,.25,si,1,1,1,none,false);'
+               'arc(1379,1724,.25,.25,soso,1,0,1,none,false);'
+               'arc(1725,2414,.25,.5,sisi,0,1,1,none,false);'
+               'arc(2415,2760,.5,.25,soso,1,0,1,none,false);'
+               'arc(690,690,0,0,s,1,1,0,none,true)[arctap(690)];(1035,2);'
+               'arc(1379,1379,.75,.75,s,1,1,0,none,true)[arctap(1379)];(1725,1);'
+               'arc(2070,2070,0,0,s,1,1,0,none,true)[arctap(2070)];(2415,3);(2587,2);'
+               'arc(2760,2760,0,0,s,1,1,0,none,true)[arctap(2760)];')
+        for mirror in (False,True):
+            with self.subTest(mirror=mirror):
+                text=mirrored_aff(chart(notes)) if mirror else chart(notes)
+                source=engine('judgment',text)
+                thumb='L.thumb' if mirror else 'R.thumb'
+                mapping=[(1,'L.thumb'),(0,'L.index')] if mirror else [(0,'R.thumb'),(1,'R.index')]
+                bindings=[dict(sources=[o['id'] for o in source['objects'] if o['kind']=='arc'
+                              and not o['auxiliary'] and o['geometry']['color']==color],finger=finger)
+                          for color,finger in mapping]
+                supplement=dict(tools=[dict(tool='single-hand-dual-arc',segments=[dict(
+                    id='bounded-entry',startMs=312,endMs=3052,bindings=bindings)])])
+                solved=engine('solve',text,settings=dict(beamWidth=12,nativeDraftOnly=True,supplement=supplement))
+                checked=engine('check',text,plan={k:solved[k] for k in ('format','contacts','supplement')})
+                self.assertEqual(checked['report']['coverage'],1)
+                self.assertFalse(checked['report']['issues'])
+                self.assertTrue(checked['fingerPolicy']['accepted'])
+                self.assertFalse(solved['search']['scopeSanitizer']['removedContacts'])
+                arc_ids=set(bindings[0]['sources'])
+                carriers=[c for c in solved['contacts'] if arc_ids.intersection(c['sources'])]
+                self.assertEqual(len(carriers),1)
+                carrier=carriers[0]
+                self.assertEqual(carrier['finger'],thumb)
+                self.assertLessEqual(arc_ids,set(carrier['sources']))
+                self.assertGreaterEqual(carrier['startMs'],312)
+                self.assertLessEqual(carrier['endMs'],3052)
+                fresh=next(o for o in source['objects'] if o['kind']=='tap' and o['timeMs']==345
+                           and o['point'][0]==(-.25 if mirror else 1.25))
+                self.assertEqual(carrier['pressSource'],fresh['id'])
+
     def test_cli_supplement_and_conflicting_replay_metadata(self):
         text,plan=self.fixture()
         root=Path(__file__).resolve().parents[2]
