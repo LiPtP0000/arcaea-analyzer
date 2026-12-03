@@ -2325,7 +2325,7 @@ static json solve_impl(const Source &s,const json &settings) {
   }
   const bool observe_mode0=native_draft.is_null();
   auto mode0_started=std::chrono::steady_clock::now();
-  const bool reserve_for_mode1=(has_necessary_extra||necessity.certificates.size()>2)&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
+  const bool reserve_for_mode1=!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
   auto base=[&]{
     std::optional<WorkSlice> work_slice;
     if(reserve_for_mode1)work_slice.emplace(.35);
