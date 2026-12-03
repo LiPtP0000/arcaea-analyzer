@@ -1,5 +1,6 @@
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/event_identity.hpp"
+#include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/joint_planner.hpp"
@@ -3472,13 +3473,13 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
         for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){
           auto point=placement_point(o,placement);
           if(!s.accepts(o,point,o.time))continue;
-          bool valid=true;std::set<std::string> active_extras;int active=1;
+          bool valid=true;int active=1;
           auto compatible=[&](const json &c){
             double lo=std::max(o.time,c.at("startMs").get<double>()),hi=std::min(o.time+dwell,c.at("endMs").get<double>());
             if(hi<=lo+eps)return;
             auto g=c.at("finger").get<std::string>();
             if(g==f){valid=false;return;}
-            if(c.at("startMs").get<double>()<=o.time&&c.at("endMs").get<double>()>o.time){++active;if(g.substr(2)!="index")active_extras.insert(g);}
+            if(c.at("startMs").get<double>()<=o.time&&c.at("endMs").get<double>()>o.time)++active;
             if(g[0]!=f[0]||(!extra&&g.substr(2)=="index"))return;
             // Defer the independent thumb-middle fallback until the complete
             // assignment knows whether an index is active. All calibrated
@@ -3489,10 +3490,9 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
           };
           for(const auto *c:overlaps[i])compatible(*c);
           for(const auto &c:additions)compatible(c);
-          if(extra)active_extras.insert(f);
           auto limit=necessity.extra_limit.find(oi);
-          if(!valid||active>maximum||active_extras.size()>proof.at("extraBeyondTwo").get<std::size_t>()||
-            (extra&&(limit==necessity.extra_limit.end()||active_extras.size()>limit->second)))continue;
+          if(!valid||active>maximum||contacts_beyond_base(active)>proof.at("extraBeyondTwo").get<std::size_t>()||
+            (extra&&(limit==necessity.extra_limit.end()||contacts_beyond_base(active)>limit->second)))continue;
           // Rank the actual free interval on both sides of the inserted down.
           // A finger free at the down clock can still be on another lane a
           // few milliseconds later. Screen that transfer before full replay.
@@ -3653,7 +3653,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       if(mode)bases.insert(bases.end(),excursion_base.begin(),excursion_base.end());
       bases.resize(std::min(missing.size(),bases.size()));
       std::size_t needed=missing.size()-bases.size();
-      if(needed>proof.at("extraBeyondTwo").get<std::size_t>()||needed>extras.size())continue;
+      if(needed>extras.size())continue;
       std::vector<std::vector<std::string>> choices;std::vector<std::string> choice;
       std::function<void(std::size_t)> choose=[&](std::size_t first){
         if(choice.size()==needed){choices.push_back(choice);return;}

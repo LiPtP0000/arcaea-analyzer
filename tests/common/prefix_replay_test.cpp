@@ -1,0 +1,135 @@
+#include "arcaea/aff/parse.hpp"
+#include "arcaea/execution/planner.hpp"
+#include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/policy.hpp"
+#include "arcaea/execution/repair_budget.hpp"
+#include "arcaea/execution/timeline.hpp"
+#include "arcaea/execution/prefix_replay.hpp"
+#include "arcaea/execution/contact_scope.hpp"
+#include <stdexcept>
+
+namespace arcaea::schedule {
+json search(const judgment::Source &,const json &,int,const Necessity &,json *,double *);
+}
+
+void prefix_replay_regressions(){
+  using namespace arcaea;
+  auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  {
+    json report={{"issues",{{{"rule","E001"},{"endMs",100.}},{{"rule","E006"},{"endMs",300.}},{{"rule","J007"},{"endMs",50.}}}},
+      {"ambiguities",{{{"timeMs",150.}},{{"timeMs",350.}}}}};
+    require(schedule::fixed_prefix_errors(report,100.)==0,"An obligation at the mutable boundary is not irreversibly lost");
+    require(schedule::fixed_prefix_errors(report,200.)==2,"Only expired fixed coverage and past ambiguities rank as settled errors");
+    require(schedule::fixed_prefix_errors(report,400.)==4,"Consumption hint mismatches never become game-law coverage failures");
+    std::vector<int> candidates{10,20,30,40,50,60};int calls=0;
+    try{schedule::replay_prefix_cohort(candidates,123.,[&](int &v,double horizon){
+      require(horizon==123.,"All cohort members share one horizon");v=0;
+      if(++calls==3)throw schedule::RepairDeadlineReached{};
+    });}catch(const schedule::RepairDeadlineReached &){}
+    require(candidates==std::vector<int>({10,20,30,40,50,60}),"An interrupted third replay cannot overwrite the first two candidates' old evidence");
+    calls=0;schedule::replay_prefix_cohort(candidates,456.,[&](int &v,double horizon){require(horizon==456.,"A fresh cohort uses its new horizon");v=++calls;});
+    require(candidates==std::vector<int>({1,2,3,4,5,6}),"All six checked candidates commit together beyond the former four-candidate cap");
+  }
+  auto pointers=[](const json &contacts){std::vector<const json*> out;for(const auto &c:contacts)out.push_back(&c);return out;};
+  auto contact=[](std::string id,std::string finger,double a,double b,judgment::Point p,judgment::Point q,json source=nullptr){
+    return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",source},{"sources",json::array()},
+      {"path",{{{"timeMs",a},{"point",p}},{{"timeMs",b},{"point",q}}}}};
+  };
+  {
+    using Span=schedule::ContactQuotaSpan;
+    require(schedule::contact_quota_allows({Span{0,100,6,1},Span{0,100,7,1},Span{20,30,0,{}}}),"Two thumbs plus one index use one additional physical contact");
+    require(!schedule::contact_quota_allows({Span{0,100,6,1},Span{0,100,7,1},Span{20,30,0,{}},Span{20,30,1,{}}}),"A three-contact certificate cannot admit four simultaneous contacts");
+    require(schedule::contact_quota_allows({Span{0,100,6,1},Span{0,100,7,1},Span{20,30,0,{}},Span{30,40,1,{}}}),"Alternating indexes do not overlap at a common up/down boundary");
+    std::string text="AudioOffset:0\n-\ntiming(0,180,4);arc(0,2000,.2,.2,s,0,0,0,none,false);arc(0,2000,.8,.8,s,0,0,1,none,false);";
+    for(int i=0;i<13;++i){int t=400+83*i;std::string x=i%2?".75":".25";
+      text+="arc("+std::to_string(t)+","+std::to_string(t+1)+","+x+","+x+",s,1,1,0,none,true)[arctap("+std::to_string(t)+")];";}
+    auto prepared=execution::prepare(parse_aff(text));const auto &source=*prepared.judgments;json contacts=json::array();
+    for(const auto &o:source.objects){if(o.auxiliary)continue;
+      const bool arc=o.kind=="arc";std::string finger=(arc?(o.arc.color==0?"L":"R"):(o.point[0]<.5?"L":"R"))+std::string(arc?".thumb":".index");
+      contacts.push_back(contact(o.id,finger,o.time,arc?o.end:o.time+8,o.point,o.point,arc?json(nullptr):json(o.id)));
+    }
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(source,plan);
+    const auto necessity=schedule::finger_necessity(source);auto policy=schedule::finger_policy(source,plan,necessity);
+    require(plan.at("report").at("status")=="valid"&&plan.at("report").at("physicalContactPeak")==3,"The elicited two-thumb/alternating-index recipe has an independently legal three-contact witness");
+    require(policy.at("sameHandGeometryCompliant")==true&&policy.at("fingerScopeSupported")==true&&policy.at("accepted")==true,"Digit names cannot disqualify a legal certified three-contact recipe");
+    auto frozen=schedule::freeze_extra_boundary(source,plan);
+    auto preparation=plan;preparation["contacts"].push_back(contact("base-preparation","R.index",0,8,{.75,.6470588235294118},{.75,.6470588235294118}));
+    preparation["report"]=schedule::check(source,preparation);
+    require(schedule::preserves_extra_boundary(source,frozen,preparation,preparation.at("report"),false),"Recomputed physical quota counters cannot invalidate unchanged certified auxiliary contacts during a legal base-only repair");
+    auto over=plan;over["contacts"].push_back(contact("unneeded-fourth","R.index",400,408,{1.25,0},{1.25,0}));
+    over["report"]=schedule::check(source,over);auto over_policy=schedule::finger_policy(source,over,necessity);
+    require(over.at("report").at("status")=="valid"&&over.at("report").at("physicalContactPeak")==4,"The extra-contact counterexample is game-legal before scope admission");
+    require(over_policy.at("fingerScopeSupported")==false,"The same certificates must still reject a gratuitous fourth physical contact");
+  }
+  // Exercise the real engine's color ownership, gray release, cooling,
+  // protection, holds and simultaneous discrete consumption in combinations.
+  for(int variant=0;variant<8;++variant){
+    double offset=variant*.013;
+    auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(0,400,.2,.6,s,1,.6,0,none,false);arc(500,1400,.6,.2,s,.6,1,0,none,false);"
+      "arc(0,1400,.8,.8,s,1,1,1,none,false);arc(200,260,.2,.8,s,1,1,0,none,true);"
+      "(100,1);(100,4);hold(650,1250,2);arc(700,701,.5,.5,s,1,1,0,none,true)[arctap(700)];"));
+    const auto &s=*prepared.judgments;json contacts=json::array();
+    contacts.push_back(contact("left","L.index",0,variant%2?380:700,{.2+offset,.6470588235294118},{.6,.43529411764705883}));
+    contacts.push_back(contact("right","R.index",0,1500,{.8,.6470588235294118},{.8,.6470588235294118}));
+    contacts.push_back(contact("reentry","L.index",500,1500,{.6,.43529411764705883},{.2,.6470588235294118}));
+    for(const auto &o:s.objects)if(o.kind=="tap"||o.kind=="sky")
+      contacts.push_back(contact("down-"+o.id,o.point[0]<.5?"L.thumb":"R.thumb",o.time,o.time+8,o.point,o.point,o.id));
+    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs").template get<double>()<b.at("startMs").template get<double>();});
+    auto actual=pointers(contacts);std::shared_ptr<const schedule::TimelineReplayState> state;
+    std::size_t reused=0;
+    for(double horizon:{-1.,0.,19.123,99.75,100.,201.123,259.999,380.,499.9,500.,702.33,1000.,1490.}){
+      auto next=schedule::replay_timeline_incremental(s,actual,horizon,state);
+      require(next.report==schedule::replay_timeline(s,actual,horizon),"Resumed native prefix must exactly equal fresh canonical replay");
+      reused+=next.reusedSteps;state=next.checkpoint;
+    }
+    require(reused>0,"Unchanged prefixes actually reuse native state");
+    auto complete=schedule::replay_timeline_incremental(s,actual,std::nullopt,state);
+    require(complete.report==schedule::replay_timeline(s,actual),"Segment composition equals independent full replay including expired obligations");
+    auto rewind=schedule::replay_timeline_incremental(s,actual,100.,state);
+    require(rewind.reusedSteps==0&&rewind.report==schedule::replay_timeline(s,actual,100.),"A rewound horizon restarts the engine");
+  }
+  auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.2,.2,s,1,1,0,none,false);(1500,4);"));
+  const auto &s=*prepared.judgments;
+  json contacts=json::array({contact("carrier","L.index",0,1000,{.2,.6470588235294118},{.2,.6470588235294118}),
+    contact("future","R.index",1500,1508,{1.25,0},{1.25,0},s.objects.back().id)});
+  auto seed=schedule::replay_timeline_incremental(s,pointers(contacts),200.);
+  for(int mutation=0;mutation<5;++mutation){
+    auto changed=contacts;
+    if(mutation==0)changed[0]["path"][0]["point"][0]=.25;
+    if(mutation==1)changed[0]["path"].back()["point"][0]=.5;
+    if(mutation==2)changed[0]["endMs"]=100.;
+    if(mutation==3)changed[0]["sources"]={s.objects.front().id};
+    if(mutation==4)changed[0]["startMs"]=1.;
+    auto actual=pointers(changed);auto result=schedule::replay_timeline_incremental(s,actual,500.,seed.checkpoint);
+    require(result.reusedSteps==0&&result.report==schedule::replay_timeline(s,actual,500.),"Any changed historical input, interpolation, release or declaration invalidates reuse");
+  }
+  auto changed=contacts;changed[1]["startMs"]=1600.;changed[1]["endMs"]=1608.;
+  changed[1]["path"][0]["timeMs"]=1600.;changed[1]["path"][1]["timeMs"]=1608.;
+  auto extended=schedule::replay_timeline_incremental(s,pointers(changed),800.,seed.checkpoint);
+  require(extended.reusedSteps>0&&extended.report==schedule::replay_timeline(s,pointers(changed),800.),"Future-only edits reuse the identical prefix and recompute the next canonical clock");
+  json prefix=json::array({contacts[0]});
+  auto ended=schedule::replay_timeline_incremental(s,pointers(prefix),1200.);
+  auto appended=schedule::replay_timeline_incremental(s,pointers(contacts),std::nullopt,ended.checkpoint);
+  require(appended.reusedSteps>0&&appended.report==schedule::replay_timeline(s,pointers(contacts)),"A completed contact prefix can continue after a gap when later inputs are appended");
+  auto unchanged=schedule::replay_timeline_incremental(s,pointers(prefix),std::nullopt,ended.checkpoint);
+  require(unchanged.steps==0&&unchanged.report==schedule::replay_timeline(s,pointers(prefix)),"Reusing an ended timeline must not process its final clock twice");
+
+  // More than four separated certified segments must receive atomic feedback.
+  std::string text="AudioOffset:0\n-\ntiming(0,150,4);";
+  for(int i=0;i<6;++i){int a=i*2500;text+="arc("+std::to_string(a)+","+std::to_string(a+500)+",.1,.1,s,1,1,0,none,false);";
+    text+="arc("+std::to_string(a)+","+std::to_string(a+500)+",.9,.9,s,1,1,1,none,false);("+std::to_string(a+250)+",1);";}
+  auto segmented=execution::prepare(parse_aff(text));auto necessity=schedule::finger_necessity(*segmented.judgments);
+  // solve() already reserves its outer finishing slice. A five-second search
+  // must not be completely blinded by a second hard-coded six-second reserve.
+  schedule::SolveBudget budget(5.);json draft;
+  auto plan=schedule::search(*segmented.judgments,{{"beamWidth",2},{"nativeDraftOnly",true}},1,necessity,&draft,nullptr);
+  const auto &audit=plan.at("search").at("prefixReplay").at("audit");
+  require(audit.size()>4,"Native feedback is distributed across all certified segments, beyond the former first four");
+  for(const auto &entry:audit){
+    require(entry.at("committed")==true&&entry.at("replayCalls")==entry.at("candidates"),"A committed checkpoint checks every surviving candidate at one horizon");
+    auto errors=entry.at("candidateFixedErrors").get<std::vector<std::size_t>>(),selected=entry.at("selectedFixedErrors").get<std::vector<std::size_t>>();
+    require(!selected.empty()&&selected.front()==*std::min_element(errors.begin(),errors.end()),"Native prefix legality ranks before proposal work");
+  }
+}

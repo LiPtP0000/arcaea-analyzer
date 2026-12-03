@@ -142,7 +142,18 @@ bool same_boundary_rows(json a,json b){
 // Segment summaries describe all base contacts as well as extras. They are
 // exported diagnostics; frozen-extra admission compares the unchanged policy
 // fields and the separate exact extra-contact/input/dye/geometry ledgers.
-bool same_admission_policy(json a,json b){a.erase("multiFingerSegments");b.erase("multiFingerSegments");return a==b;}
+json extra_episode_identity(json episodes){
+  for(auto &episode:episodes){
+    // These counters depend on base contacts, whose timing a base-only repair
+    // is allowed to change. Fresh finger_policy still enforces the quota.
+    episode.erase("activeContactsBeyondTwoAtEntry");episode.erase("peakContactsBeyondTwo");
+  }
+  return episodes;
+}
+bool same_admission_policy(json a,json b){
+  a.erase("multiFingerSegments");b.erase("multiFingerSegments");
+  a["extraEpisodes"]=extra_episode_identity(a.at("extraEpisodes"));b["extraEpisodes"]=extra_episode_identity(b.at("extraEpisodes"));return a==b;
+}
 bool preserves_extra_boundary(const judgment::Source &s,const FrozenExtraBoundary &b,const json &plan,const json &report,bool require_nonincreasing_geometry){
   if(!b.hasExtras)return true;if(!b.supported)return false;
   for(const auto &e:report.at("issues"))if(e.at("rule")=="E002"||e.at("rule")=="E003"||e.at("rule")=="E004"||e.at("rule")=="E005")return false;
@@ -152,7 +163,7 @@ bool preserves_extra_boundary(const judgment::Source &s,const FrozenExtraBoundar
   if(!same_boundary_rows(physical,b.physicalConsumption))return false;
   auto checked=plan;checked["report"]=report;auto policy=finger_policy(s,checked,b.necessity);
   if(b.diagnosticOnly){if(!same_admission_policy(policy,b.policy))return false;}
-  else if(!policy.at("fingerScopeSupported").get<bool>()||!same_boundary_rows(policy.at("extraEpisodes"),b.policy.at("extraEpisodes")))return false;
+  else if(!policy.at("fingerScopeSupported").get<bool>()||!same_boundary_rows(extra_episode_identity(policy.at("extraEpisodes")),extra_episode_identity(b.policy.at("extraEpisodes"))))return false;
   if(require_nonincreasing_geometry){const auto g=geometry_json(hand_geometry(checked));for(auto it=g.begin();it!=g.end();++it)if(it.value().get<double>()>b.geometry.at(it.key()).get<double>()+eps)return false;}
   return true;
 }
@@ -162,7 +173,7 @@ json extra_boundary_comparison(const judgment::Source &s,const FrozenExtraBounda
   for(const auto &c:plan.at("contacts"))if(!index_contact(c))contacts[c.at("id").get<std::string>()]=c;
   for(const auto &p:report.at("timelineAudit").at("physicalInputConsumptions"))if(b.ids.count(p.at("contact")))physical.push_back(p);
   auto checked=plan;checked["report"]=report;auto policy=finger_policy(s,checked,b.necessity);
-  json result={{"contacts",contacts==b.contacts},{"consumption",same_boundary_rows(extra_consumption(report,b.ids),b.consumption)},{"physical",same_boundary_rows(physical,b.physicalConsumption)},{"dye",extra_dye_events(report,b.ids)==b.dye},{"policy",same_admission_policy(policy,b.policy)},{"scope",policy.at("fingerScopeSupported")},{"extraEpisodes",same_boundary_rows(policy.at("extraEpisodes"),b.policy.at("extraEpisodes"))}};
+  json result={{"contacts",contacts==b.contacts},{"consumption",same_boundary_rows(extra_consumption(report,b.ids),b.consumption)},{"physical",same_boundary_rows(physical,b.physicalConsumption)},{"dye",extra_dye_events(report,b.ids)==b.dye},{"policy",same_admission_policy(policy,b.policy)},{"scope",policy.at("fingerScopeSupported")},{"extraEpisodes",same_boundary_rows(extra_episode_identity(policy.at("extraEpisodes")),extra_episode_identity(b.policy.at("extraEpisodes")))}};
   if(!result.at("extraEpisodes").get<bool>()){result["episodesBefore"]=b.policy.at("extraEpisodes");result["episodesAfter"]=policy.at("extraEpisodes");}
   return result;
 }

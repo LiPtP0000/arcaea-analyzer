@@ -18,6 +18,7 @@
       "R.ring"
     ],
     "maximumSimultaneousContacts": 5,
+    "certificateBudgetUnit": "Actual simultaneous physical contacts beyond the baseFingers count, independent of which digit names fill those contacts; baseline index fingers are not permanently reserved slots.",
     "scope": "current-normal-corpus",
     "defaultAuxiliaryFinger": "thumb",
     "preferenceSemantics": "tablet-two-index-thumb-first/1",
@@ -184,7 +185,7 @@
       "horizon": "current nominal time minus early-Lost window and phase margin",
       "meaning": "search ranking only; future contacts can still rewrite prefix; never a necessity certificate",
       "ignore": "proposal pressSource mismatch J007; actual consumption rebound before final independent replay",
-      "status": "active-e007-ranking: bounded checkpoints rank by irreversible actualWrongHandEvents without letting tentative coverage errors drop states"
+      "status": "atomic-common-horizon-native-prefix-ranking: every cohort candidate completes the same canonical clock; failures before all mutable contacts and future down windows rank first; tentative coverage only breaks proposal ties; parent hand events remain a risk heuristic; incomplete batches retain original evidence; no impossibility claim"
     },
     "contiguousOwnership": "Source-proved no-release locks retain one proposed owner; every finalized lift checks future connected obligations, including ticks at the same nominal boundary that were not in this contact.",
     "gapTransfer": "When no declared continuous source is geometrically present, interpolate from the most recent completed source endpoint (after an8ms real discrete down) to the next control head; full actual-input replay checks unintended dye and consumption.",

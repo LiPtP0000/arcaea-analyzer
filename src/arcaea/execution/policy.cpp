@@ -1,5 +1,6 @@
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/event_identity.hpp"
+#include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -743,7 +744,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     if(!missing||chains.empty())continue;
     const auto all_chains=chains;std::vector<std::vector<std::vector<std::size_t>>> portfolios;
     for(const auto &chain:all_chains)portfolios.push_back({chain});
-    if(all_chains.size()==2&&proof.at("extraBeyondTwo").get<int>()>=2)portfolios.push_back(all_chains);
+    if(all_chains.size()==2)portfolios.push_back(all_chains);
     bool portfolio_completed=false;
     for(const auto &portfolio:portfolios){
     std::vector<std::vector<std::string>> suffix_choices{{}};
@@ -1554,14 +1555,17 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &n
     return end;
   };
   std::map<double,std::map<std::string,int>> extra_events;
-  if(has_extras)for(const auto &c:plan.at("contacts"))if(c.at("finger")!="L.index"&&c.at("finger")!="R.index"){
+  if(has_extras)for(const auto &c:plan.at("contacts")){
     ++extra_events[c.at("startMs")][c.at("finger")];--extra_events[c.at("endMs")][c.at("finger")];
   }
-  std::vector<std::pair<double,std::size_t>> extra_activity;std::map<std::string,int> active_extra_counts;
+  std::vector<std::pair<double,std::size_t>> extra_activity,auxiliary_activity;std::map<std::string,int> active_extra_counts;
   for(const auto &[t,deltas]:extra_events){for(const auto &[finger,delta]:deltas){auto &count=active_extra_counts[finger];count+=delta;if(count<=0)active_extra_counts.erase(finger);}
-    extra_activity.push_back({t,active_extra_counts.size()});}
+    std::size_t auxiliary=0;for(const auto &[finger,count]:active_extra_counts){(void)count;if(finger!="L.index"&&finger!="R.index")++auxiliary;}
+    extra_activity.push_back({t,contacts_beyond_base(active_extra_counts.size())});auxiliary_activity.push_back({t,auxiliary});}
   auto active_at=[&](double t){auto it=std::upper_bound(extra_activity.begin(),extra_activity.end(),t,[](double clock,const auto &state){return clock<state.first;});
     return it==extra_activity.begin()?std::size_t(0):std::prev(it)->second;};
+  auto auxiliary_at=[&](double t){auto it=std::upper_bound(auxiliary_activity.begin(),auxiliary_activity.end(),t,[](double clock,const auto &state){return clock<state.first;});
+    return it==auxiliary_activity.begin()?std::size_t(0):std::prev(it)->second;};
   // A down may consume a necessary physical Source while missing its target
   // score window. It remains an execution error, not an absent physical input.
   for(const auto &p:plan.at("report").at("timelineAudit").at("physicalInputConsumptions"))
@@ -1726,10 +1730,10 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &n
       return limit?limit:common_limit;
     };
     entry_limit=limit_at(start);bool within_quota=entry_extras<=std::size_t(entry_limit);
-    std::size_t peak_extras=entry_extras;
+    std::size_t peak_extras=entry_extras,peak_auxiliary=auxiliary_at(start+eps);
     for(const auto &[t,count]:extra_activity){(void)count;
       if(t<start)continue;if(t>=c.at("endMs").get<double>())break;
-      const auto active=active_at(t+eps);peak_extras=std::max(peak_extras,active);within_quota&=active<=std::size_t(limit_at(t));
+      const auto active=active_at(t+eps);peak_extras=std::max(peak_extras,active);peak_auxiliary=std::max(peak_auxiliary,auxiliary_at(t+eps));within_quota&=active<=std::size_t(limit_at(t));
     }
     // Quotas can decrease while all contacts remain down. Inspect those
     // certificate edges too, not only the clocks of new contact entries.
@@ -1742,7 +1746,8 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &n
     episodes.push_back({{"contact",c.at("id")},{"finger",name},{"sources",sources},{"certificates",evidence},
       {"admissionSources",unique},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
       {"necessaryCarrierSourceEndMs",std::isfinite(necessary_carrier_end)?json(necessary_carrier_end):json(nullptr)},
-      {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",entry_extras},{"peakActiveExtraFingers",peak_extras},
+      {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",auxiliary_at(start+eps)},{"peakActiveExtraFingers",peak_auxiliary},
+      {"activeContactsBeyondTwoAtEntry",entry_extras},{"peakContactsBeyondTwo",peak_extras},
       {"status",certified?"necessary-chord-certified":"two-index-search-unresolved"}});
   }
   const bool geometry_compliant=episodes.empty()||(same_hand_geometry(plan)&&same_hand_techniques_compliant(s,plan));
@@ -1750,19 +1755,9 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &n
   if(ergonomic_extras)all=all&&geometry_compliant;
   auto hand_violations=arc_hand_violations(s,plan,plan.at("report"));
   bool legal=plan.at("report").at("status")=="valid"&&hand_violations.empty()&&geometry_compliant;
-  for(const auto &proof:necessity.certificates){if(!applied.count(proof.at("id")))continue;std::size_t count=0;
-    for(const auto &episode:episodes)if(std::find(episode.at("certificates").begin(),episode.at("certificates").end(),proof.at("id"))!=episode.at("certificates").end())++count;
-    if(protection_budget(proof)||continuous_certificate(proof)||proof.value("basis","")=="ergonomic"){
-      std::set<std::string> ids;for(const auto &e:episodes)if(std::find(e.at("certificates").begin(),e.at("certificates").end(),proof.at("id"))!=e.at("certificates").end())ids.insert(e.at("contact"));
-      count=0;for(const auto &c:plan.at("contacts"))if(ids.count(c.at("id"))){double t=c.at("startMs");std::set<std::string> fingers;
-        for(const auto &d:plan.at("contacts"))if(ids.count(d.at("id"))&&d.at("startMs").get<double>()<=t&&d.at("endMs").get<double>()>t)fingers.insert(d.at("finger"));
-        count=std::max(count,fingers.size());
-      }
-    }
-    if(count>proof.at("extraBeyondTwo").get<std::size_t>()){
-      all=false;for(auto &episode:episodes)if(std::find(episode.at("certificates").begin(),episode.at("certificates").end(),proof.at("id"))!=episode.at("certificates").end())episode["status"]="two-index-search-unresolved";
-    }
-  }
+  // Every episode above checks the complete physical contact timeline against
+  // its certificate budget. Counting named auxiliary episodes again would
+  // reject two thumbs plus one index even though its physical peak is three.
   std::string status=legal&&episodes.empty()?"two-index-witness":legal&&all?"necessary-chord-certified":"two-index-search-unresolved";
   int local_lower_bound=0;json outside_profile=json::array();
   for(const auto &proof:necessity.certificates){int lower=proof.at("minimumDistinctFingers");if(proof.value("basis","")=="necessary")local_lower_bound=std::max(local_lower_bound,lower);
@@ -1792,7 +1787,7 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &n
       }
     segments.push_back(std::move(segment));
   }
-  return {{"sameHandGeometryCompliant",geometry_compliant},{"shikiMacroCells",necessity.shiki_macro_cells},{"multiFingerSegments",segments},{"status",status},{"accepted",status!="two-index-search-unresolved"},{"arcHandAssignment",{{"rule","E007"},{"accepted",hand_violations.empty()},{"violations",hand_violations}}},{"certificates",necessity.certificates},{"extraEpisodes",episodes},
+  return {{"quotaUnit","simultaneous-physical-contacts-beyond-base-count"},{"sameHandGeometryCompliant",geometry_compliant},{"shikiMacroCells",necessity.shiki_macro_cells},{"multiFingerSegments",segments},{"status",status},{"accepted",status!="two-index-search-unresolved"},{"arcHandAssignment",{{"rule","E007"},{"accepted",hand_violations.empty()},{"violations",hand_violations}}},{"certificates",necessity.certificates},{"extraEpisodes",episodes},
     {"fingerScopeSupported",episodes.empty()||all},{"appliedCertificates",applied},
     {"registeredRequirementScope",{{"method","source-registered-family-scope/1"},{"maximumSupportedPhysicalContacts",maximum},
       {"maximumRegisteredLocalLowerBound",local_lower_bound?json(local_lower_bound):json(nullptr)},

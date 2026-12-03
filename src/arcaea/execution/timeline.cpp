@@ -94,8 +94,58 @@ std::vector<int> match_discrete(const judgment::Source &s,
   return result;
 }
 }
-json replay_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
-                     std::optional<double> through_ms,bool capture_boundary_state) {
+struct TimelineReplayState {
+  const judgment::Source *source=nullptr;
+  double time=0,finish=0;
+  std::size_t steps=0;
+  json contacts=json::array(),hits,physical,issues,dye,ambiguities;
+  std::vector<bool> done,consumed,hold_started,spatial_seen;
+  std::set<std::size_t> active_objects,active_inputs,pending;
+  std::map<int,int> owner;
+  std::map<int,double> cooling;
+  std::map<int,bool> protection;
+  std::map<int,std::size_t> protection_origin;
+  std::vector<int> colors;
+};
+namespace {
+bool identical_prefix(const TimelineReplayState &previous,
+                      const std::vector<const json*> &contacts,double through){
+  if(through<previous.time)return false;
+  std::size_t index=0;
+  for(const auto *c:contacts){
+    if(c->at("startMs").get<double>()>previous.time+eps)break;
+    if(index>=previous.contacts.size())return false;
+    const auto &old=previous.contacts[index++];
+    for(const char *key:{"id","finger","startMs","pressSource","sources"})
+      if(old.value(key,json())!=c->value(key,json()))return false;
+    const double end=c->at("endMs"),old_end=old.at("endMs");
+    if(std::min(end,previous.time)!=std::min(old_end,previous.time))return false;
+    const auto &a=old.at("path"),&b=c->at("path");std::size_t k=0;
+    while(k<a.size()&&a[k].at("timeMs").get<double>()<=previous.time){
+      if(k>=b.size()||a[k]!=b[k])return false;
+      ++k;
+    }
+    if(k<b.size()&&b[k].at("timeMs").get<double>()<=previous.time)return false;
+    // Preserve the interpolation operands too. Equal endpoint values at the
+    // cut alone do not guarantee bit-identical rounding at earlier clocks.
+    if(k>0&&k<a.size()&&a[k-1].at("timeMs").get<double>()<previous.time&&
+       (k>=b.size()||a[k]!=b[k]))return false;
+    // A future endpoint can change interpolation before the checkpoint.
+    auto point=[&](const json &path){
+      auto it=std::upper_bound(path.begin(),path.end(),previous.time,[](double t,const json &v){return t<v.at("timeMs").get<double>();});
+      if(it==path.begin())return path.front().at("point").get<Point>();
+      if(it==path.end())return path.back().at("point").get<Point>();
+      const auto &x=*std::prev(it);double u=(previous.time-x.at("timeMs").get<double>())/std::max(eps,it->at("timeMs").get<double>()-x.at("timeMs").get<double>());
+      auto p=x.at("point").get<Point>(),q=it->at("point").get<Point>();return Point{p[0]+u*(q[0]-p[0]),p[1]+u*(q[1]-p[1])};
+    };
+    if(point(a)!=point(b))return false;
+  }
+  return index==previous.contacts.size();
+}
+json run_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
+                  std::optional<double> through_ms,bool capture_boundary_state,
+                  const std::shared_ptr<const TimelineReplayState> &previous,
+                  TimelineReplayResult *incremental) {
   json hits=json::array(),physical_consumptions=json::array(),issues=json::array(),dye=json::array(),ambiguities=json::array();
   json observed=nullptr;
   auto emit=[&](const char *rule,const char *reason,double a,double b,json ids){
@@ -126,7 +176,9 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
   }
   const double begin=*std::min_element(events.begin(),events.end());
   const double full_finish=*std::max_element(events.begin(),events.end());
-  const double finish=!capture_boundary_state&&through_ms?std::min(*through_ms,full_finish):full_finish;
+  // A prefix stops before the next canonical tick. Never insert its horizon
+  // into the clock: doing so changes release/acquisition events after resume.
+  const double finish=full_finish;
   if(capture_boundary_state&&(!through_ms||*through_ms<begin-eps||*through_ms>finish+eps)){
     observed={{"status","outside-full-contact-timeline"},{"planningBoundaryComplete",false}};return summary();
   }
@@ -182,9 +234,30 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
   std::vector<std::vector<int>> acquisition_candidates(s.objects.size());
   std::size_t discrete_cursor=0;
   double time=begin;
-  while(time<=finish+eps){
+  double processed=-std::numeric_limits<double>::infinity();std::size_t steps=0;
+  bool initial_geometry=true;
+  if(incremental&&previous&&previous->source==&s&&
+      identical_prefix(*previous,contacts,through_ms.value_or(finish))){
+    const auto &p=*previous;
+    hits=p.hits;physical_consumptions=p.physical;issues=p.issues;dye=p.dye;ambiguities=p.ambiguities;
+    done=p.done;consumed=p.consumed;hold_started=p.hold_started;spatial_seen=p.spatial_seen;
+    active_objects=p.active_objects;active_inputs=p.active_inputs;pending=p.pending;
+    owner=p.owner;cooling=p.cooling;protection=p.protection;protection_origin=p.protection_origin;
+    for(std::size_t i=0;i<p.colors.size();++i)inputs[i].color=p.colors[i];
+    processed=p.time;incremental->reusedSteps=p.steps;
+    while(pi<presence.size()&&presence[pi].time<=processed+eps)++pi;
+    while(ti<ticks.size()&&s.ticks[ticks[ti]].time<=processed+eps)++ti;
+    while(ci<inputs.size()&&inputs[ci].start<=processed+eps)++ci;
+    while(ei<events.size()&&events[ei]<=processed+eps)++ei;
+    while(ending!=endings.end()&&ending->first<=processed+eps)++ending;
+    const double boundary=ei<events.size()?std::min(finish,events[ei]):finish;
+    time=finish<=processed+eps?std::numeric_limits<double>::infinity():
+      mechanism.value("skipEmptyGeometry",false)&&active_objects.empty()?boundary:std::min(boundary,processed+quantum);
+  }
+  while(time<=finish+eps&&(!through_ms||capture_boundary_state||time<=*through_ms+eps)){
     repair_checkpoint();
-    bool geometry_changed=pi==0;
+    ++steps;processed=time;
+    bool geometry_changed=initial_geometry||pi==0;initial_geometry=false;
     while(pi<presence.size()&&presence[pi].time<=time+eps){auto p=presence[pi++];geometry_changed=true;if(p.delta>0)active_objects.insert(p.object);else active_objects.erase(p.object);}
     // Release ownership before new downs; cooldown is global per color.
     for(auto it=active_inputs.begin();it!=active_inputs.end();){
@@ -387,6 +460,21 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
     if(next<=time)throw std::logic_error("Replay clock did not advance");
     time=next;
   }
+  if(incremental){
+    incremental->steps=steps;
+    if(std::isfinite(processed)){
+      auto checkpoint=std::make_shared<TimelineReplayState>();
+      checkpoint->source=&s;checkpoint->time=processed;checkpoint->finish=finish;
+      checkpoint->steps=steps+incremental->reusedSteps;
+      checkpoint->hits=hits;checkpoint->physical=physical_consumptions;checkpoint->issues=issues;
+      checkpoint->dye=dye;checkpoint->ambiguities=ambiguities;
+      checkpoint->done=done;checkpoint->consumed=consumed;checkpoint->hold_started=hold_started;checkpoint->spatial_seen=spatial_seen;
+      checkpoint->active_objects=active_objects;checkpoint->active_inputs=active_inputs;checkpoint->pending=pending;
+      checkpoint->owner=owner;checkpoint->cooling=cooling;checkpoint->protection=protection;checkpoint->protection_origin=protection_origin;
+      for(const auto &input:inputs){if(input.start>processed+eps)break;checkpoint->contacts.push_back(*input.record);checkpoint->colors.push_back(input.color);}
+      incremental->checkpoint=std::move(checkpoint);
+    }
+  }
   if(capture_boundary_state&&observed.is_null())observed={{"status","requested-event-not-observed"},{"planningBoundaryComplete",false}};
   for(std::size_t i=0;i<s.ticks.size();++i)if(!done[i]){const auto &t=s.ticks[i];const auto &o=s.objects[t.object];
     // Prefix replay ranks search proposals only. A future obligation is never
@@ -397,5 +485,16 @@ json replay_timeline(const judgment::Source &s,const std::vector<const json*> &c
   }
   if(capture_boundary_state&&observed.contains("history"))observed["history"]["prefixIssues"]=issues;
   return summary();
+}
+}
+json replay_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
+                     std::optional<double> through_ms,bool capture_boundary_state){
+  return run_timeline(s,contacts,through_ms,capture_boundary_state,{},nullptr);
+}
+TimelineReplayResult replay_timeline_incremental(const judgment::Source &s,
+    const std::vector<const json*> &contacts,std::optional<double> through_ms,
+    std::shared_ptr<const TimelineReplayState> previous){
+  TimelineReplayResult result;
+  result.report=run_timeline(s,contacts,through_ms,false,previous,&result);return result;
 }
 }

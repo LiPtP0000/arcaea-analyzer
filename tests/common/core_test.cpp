@@ -42,6 +42,7 @@ template <class F> static void rejects(F f) {
 namespace arcaea::schedule {
 json search(const judgment::Source &,const json &,int,const Necessity &,json *,double *);
 }
+void prefix_replay_regressions();
 static void sprint2c_regressions(){
   {
     auto pure=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(100,1);(200,4);"));
@@ -312,6 +313,12 @@ static void frozen_extra_boundary_regressions() {
   auto all_other_gates=shadow_boundary;all_other_gates.dye=json::array();
   for(const auto &e:changed_report.at("timelineAudit").at("dye"))if(e.contains("contact")&&all_other_gates.ids.count(e.at("contact")))all_other_gates.dye.push_back(e);
   check(!all_other_gates.dye.empty()&&all_other_gates.dye!=shadow_boundary.dye,"Protected basic release changes the fixed extra color events between score ticks");
+  auto updated=changed;updated["report"]=changed_report;
+  auto updated_policy=schedule::finger_policy(shadow,updated,shadow_boundary.necessity);
+  check(shadow_boundary.policy.at("fingerScopeSupported")==false&&updated_policy.at("fingerScopeSupported")==true,"Releasing a base contact reduces actual peak from four to three without changing auxiliary digit names");
+  // Isolate the dye ledger: physical quota admission now genuinely changes
+  // after the base release, so align that independent gate in this mock.
+  all_other_gates.policy=updated_policy;
   check(schedule::preserves_extra_boundary(shadow,all_other_gates,changed,changed_report),"Contacts,actual extra hits,policy and geometry alone would admit this color-state regression");
 }
 static void route_margin_identity_regressions() {
@@ -474,6 +481,7 @@ static void planning_budget_regressions(){
 static bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
+    prefix_replay_regressions();
     sprint3_multi_finger_regressions();
     if(argc==2&&std::string(argv[1])=="--joint-planner"){
       joint_planner_regressions();
