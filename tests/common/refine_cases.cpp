@@ -471,6 +471,32 @@ void trajectory_refinement_regressions(){
     std::size_t repaired=0;for(const auto &move:result["trajectoryRefinement"]["appliedEcoMoves"])repaired+=move.value("transferPhaseHeadroom",false);
     require(repaired==2,"An earlier strict ECO proof does not hide the next real entry/transfer witness");
   }
+  // Three adjacent tight transfers share one connected bounded proof,
+  // retaining the ordinary opposite controller throughout the long block.
+  std::string connected_aff="AudioOffset:0\n-\ntiming(0,600,4);arc(0,5000,-1,-1,s,1,1,0,none,false);";
+  json connected_plan={{"format","execution-plan/2"},{"contacts",json::array()}};
+  for(int shift:{0,500,1000}){
+    connected_aff+="arc("+std::to_string(shift)+","+std::to_string(shift+143)+",.75,1.25,s,1,1,1,none,false);arc("+std::to_string(shift)+","+std::to_string(shift+1)+",.75,.75,s,1,1,0,none,true)[arctap("+std::to_string(shift)+")];arc("+std::to_string(shift+286)+","+std::to_string(shift+287)+",.955,.955,s,.289,.289,0,none,true)[arctap("+std::to_string(shift+286)+")];";
+    const double clock=shift;
+    connected_plan["contacts"].push_back(contact("connected-controller-"+std::to_string(shift),"R.index",{{clock,{.75,y}},{clock+8,{.75,y}},{clock+143,{1.25,y}},{clock+286,{1.25,y}}}));
+    connected_plan["contacts"].push_back(contact("connected-down-"+std::to_string(shift),"R.index",{{clock+306,{.955,next_y}},{clock+314,{.955,next_y}}}));
+  }
+  connected_plan["contacts"].push_back(contact("connected-normal","L.index",{{0,{-1,y}},{5000,{-1,y}}}));
+  const auto connected_source=parse_aff(connected_aff+"\n");
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(connected_source):connected_source,false);
+    auto initial=mirrored_case?reflected(connected_plan):connected_plan;
+    for(const auto &o:prepared.judgments->objects){
+      if(o.kind=="arc"&&o.arc.color==(mirrored_case?1:0)){initial["contacts"][6]["sources"].push_back(o.id);continue;}
+      const auto packet=std::size_t(o.time/500);const auto target=2*packet+(o.kind=="sky"&&o.time>500*packet?1:0);initial["contacts"][target]["sources"].push_back(o.id);if(o.kind=="sky")initial["contacts"][target]["pressSource"]=o.id;
+    }
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowRegionCount"]==3,"Connected packets begin independently legal with three real transfer defects");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"One connected transaction clears all three transfers under complete mirrored admission");
+    require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==1&&result["contacts"][6]==initial["contacts"][6],"Combining actual packet edits saves real ECO proofs and preserves the normal opposite path exactly");
+    const auto &move=result["trajectoryRefinement"]["appliedEcoMoves"].front();
+    require(move["region"]["connectedSeedTargets"].size()==3&&move["endMs"].get<double>()-move["startMs"].get<double>()<=judgment::definition("execution")["search"]["trajectoryRelaxation"]["windowHeuristic"]["maximumSpanMs"].get<double>(),"The combined proof records all seeds within the unchanged physical-window budget");
+  }
   // Separate Source clocks recover two local Arc/Hold transitions while a
   // healthy opposite controller occupies the long surrounding block.
   auto interleaved_source=parse_aff("AudioOffset:0\n-\ntiming(0,204,4);hold(0,1471,4);arc(0,294,0,1,si,1,1,0,none,false);arc(294,1765,1,-.5,soso,1,0,0,none,false);arc(200,5000,-1,-1,s,1,1,1,none,false);\n");
