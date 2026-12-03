@@ -11,6 +11,7 @@
 #include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/alternatives.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/legalize.hpp"
@@ -39,7 +40,7 @@ int main(int argc,char **argv) {
                       {"reading",reading::analyze(chart)},{"executionSearchUsed",false}}).dump()<<'\n';
       return 0;
     }
-    if(command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
+    if(command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
       const auto scale=request.value("workScale",1u);
@@ -53,7 +54,7 @@ int main(int argc,char **argv) {
       schedule::WorkOperation work_operation(limits);
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
-        plan=request;if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
+        plan=request;if(command=="invoke")plan=schedule::invoke_techniques(*chart.judgments,plan);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
         if(command!="check"&&command!="boundary-state"&&command!="refine"&&judgment::definition("execution").at("search").at("roleOptimization").value("freshInputBudget",json::object()).value("enabled",false)&&
            plan.contains("search")&&plan.at("search").contains("objective")&&plan.at("search").at("objective").contains("minimumCandidateBurden")){
           auto current=schedule::demands(*chart.judgments,plan);auto claimed=plan.at("search").at("objective").at("minimumCandidateBurden");

@@ -21,7 +21,8 @@
     "actual-protected-owner-same-path-refresh",
     "ergonomic-sustained-overlap",
     "ergonomic-chord-alternation",
-    "ergonomic-fast-roll"
+    "ergonomic-fast-roll",
+    "single-hand-dual-arc"
   ],
   "rules": [
     {
@@ -72,8 +73,8 @@
     {
       "id": "T005",
       "level": "policy",
-      "name": "Necessary additional fingers",
-      "detector": "Prefer a complete two-index witness. An extra episode needs a registered-family necessity certificate; failed search alone is unresolved.",
+      "name": "Additional-finger admission",
+      "detector": "Prefer a complete two-index witness. An extra episode requires applicable registered-family evidence or an explicit local optional-technique invocation. An invoked Arc continuation cannot authorize its opening discrete down; that input needs independent evidence. Failed search alone is unresolved.",
       "witnesses": [
         "two-index-witness",
         "necessary-chord",
@@ -129,7 +130,7 @@
     ],
     "failureOfSearchIsProof": false
   },
-  "implementationRevision": "whole-comparison-method-and-control-composition/1",
+  "implementationRevision": "connected-sustained-controls-and-bound-opening-down/3",
   "featureAdmission": "Direct demands extraction independently recomputes source replay, finger admission and dye order, ignoring claimed reports and policies. Reject unadmitted extra fingers and ambiguous dye acquisition even when nominal game replay is valid.",
   "necessaryPress": {
     "maximumEpisodeMs": 8,
@@ -172,5 +173,21 @@
     "trigger": "(C>=1 && D>=2 && C+D>2) || (C>=2 && D>=1)",
     "extraBeyondTwo": "min(3,C+D-2)",
     "admission": "actual consumption, concurrent quota, owner and successor closure remain mandatory"
+  },
+  "ergonomicSustainedOverlap": {
+    "minimumSpanMs": 150,
+    "partitionStepMs": 10,
+    "maximumHoldCompletionProposals": 24,
+    "semantics": "Track linear connected same-color controls across source boundaries; require conservative whole-cell separation and accumulate complete prefix, interior and suffix spans. Evidence is ergonomic, never a two-index impossibility proof. Missing certified Holds receive independently replayed thumb candidates before broad control replacement.",
+    "maximumActivationRepressProposals": 24
+  },
+  "explicitInvocations": {
+    "method": "explicit-local-dual-arc/1",
+    "field": "techniqueInvocations",
+    "technique": "single-hand-dual-arc",
+    "basis": "optional",
+    "exemptRule": "E007",
+    "automaticallyInvoked": false,
+    "contract": "Finite normalized interval, exact blue/red Source sets, same-hand index/thumb bindings and actual overlapping controller witnesses. Does not authorize discrete inputs or a necessity claim."
   }
 }

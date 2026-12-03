@@ -10,6 +10,7 @@ Generated from the executable rule definitions. Do not edit this table manually.
 | E004 | execution | hard | Physical capacity after reduction | Count actual simultaneous contacts after certified sharing; search six source obligations without dropping any input. |
 | E005 | execution | hard | Exclusive finger timeline | Each physical finger has one non-overlapping sequence of contact episodes; merged entries cannot rewind across already finalized episodes. |
 | E006 | execution | hard | Actual global color ownership and cooldown | Replay actual spatial contact, unique color ownership, proximity release, group completion and touch-up cooldown; declared source ownership cannot replace the common timeline. |
+| E007 | execution | hard | Fixed Arc color hand assignment | Blue Arc color 0 belongs to the left hand; red Arc color 1 belongs to the right hand. Check actual dye acquisitions and Arc hits. Explicit single-hand-dual-arc invocations may exempt only matching Source/finger/time events; supplied reports and inferred certificates never grant exemptions. |
 | J001 | judgment | hard | Source judgment conservation | Reconstruct all scoring ticks and required physical inputs independently of hand ownership. |
 | J002 | judgment | hard | Timing-density boundary | Use onset absolute BPM; halve at 256; multiply by positive timing density. |
 | J003 | judgment | hard | Long-note count and tick times | Use beat-count branches, quarter-beat first ticks and connection adjustments from the single judgment module. |
@@ -24,7 +25,7 @@ Generated from the executable rule definitions. Do not edit this table manually.
 | T002 | techniques | risk | Absolute execution margin | Recompute continuous hit witnesses under perturbation; check discrete down timing directly. Ordinary difficult actions retain their precision risk. |
 | T003 | techniques | hard | Stable simplification | Require stable concurrent shared/simplified control at each actual hit. Earlier shared prefixes do not turn later ordinary single-source suffixes into shortcuts. Broad-window partial sharing that relies on insufficient margin is unregistered. Ordinary following and intrinsically short windows retain their precision risk. |
 | T004 | techniques | cost | Execution effort | Report repeat, movement, extra-control and continuous-travel costs independently of legality. |
-| T005 | techniques | policy | Necessary additional fingers | Prefer a complete two-index witness. An extra episode needs a registered-family necessity certificate; failed search alone is unresolved. |
+| T005 | techniques | policy | Additional-finger admission | Prefer a complete two-index witness. An extra episode requires applicable registered-family evidence or an explicit local optional-technique invocation. An invoked Arc continuation cannot authorize its opening discrete down; that input needs independent evidence. Failed search alone is unresolved. |
 | T006 | techniques | acceptance | Traceable technique explanation | Explain actual sources, hands, contacts, paths, timing and constraints. A complete native-reverified alternating counterexample may resolve exactly one three-event repetition; retain all remaining force and reference uncertainty. |
 
 

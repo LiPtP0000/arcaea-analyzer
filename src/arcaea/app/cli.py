@@ -57,7 +57,7 @@ def parser():
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
-    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
+    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','invoke','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
         sub = commands.add_parser(stage, help=f'Run the {stage} stage.').add_subparsers(dest='action', required=True)
         for action in actions:
             q = sub.add_parser(action)
@@ -95,11 +95,13 @@ def parser():
                 q.add_argument('--references',type=Path,required=True)
                 q.add_argument('--output',type=Path)
                 continue
+            if stage=='execution' and action=='invoke':
+                q.add_argument('--invocations',type=Path,required=True,help='Explicit local technique invocation array; normalized ExecutionPlan milliseconds.')
             if stage=='execution' and action=='refine':
                 q.add_argument('--strength',choices=('small','normal','deep'),default='normal')
             if stage=='execution' and action=='boundary-state':
                 q.add_argument('--time-ms',type=float,required=True,help='Observe an existing full-clock event in normalized ExecutionPlan milliseconds.')
-            q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
+            q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
             q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=0)
             q.add_argument('--beam-width', type=int, default=12)
             if stage=='execution' and action=='hand-standard':
@@ -187,9 +189,10 @@ def main():
             elif args.command=='execution':
                 prepared_plan=load(args.plan) if args.plan else None
                 if prepared_plan is not None:prepared_plan["workScale"]=args.work_scale
+                if args.action=='invoke':prepared_plan['techniqueInvocations']=load(args.invocations)
                 if args.action=='refine':prepared_plan['refinementOptions']=dict(strength=args.strength)
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
-                value = native(args.action if args.action in ('check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
+                value = native(args.action if args.action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
                                plan=prepared_plan,
                                settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings) if args.action=='solve' else None, timeout=args.timeout)
             else:

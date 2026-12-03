@@ -1,0 +1,208 @@
+"""Explicit local dual-Arc contracts against independent physical replay."""
+import copy
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.execution.test_schedule import contact
+from tests.judgment.test_source import chart, engine
+
+
+class TechniqueInvocationTest(unittest.TestCase):
+    def test_stationary_hold_arc_cover_needs_no_e007_exemption(self):
+        text=chart('hold(0,3449,2);hold(0,3449,3);'
+                   'arc(0,3449,.5,.38,s,0,0,0,none,false);'
+                   'arc(0,3449,.5,.63,s,0,0,1,none,false);')
+        source=engine('judgment',text)
+        cs=[contact(0,'L.index',0,3449,[.35,0]),contact(1,'R.index',1,3449,[.65,0])]
+        for c,color in zip(cs,(0,1)):
+            c['sources']=[o['id'] for o in source['objects'] if
+                (o['kind']=='hold' and (o['point'][0]<.5)==(color==0)) or
+                (o['kind']=='arc' and o['geometry']['color']==color)]
+        checked=engine('check',text,plan=dict(format='execution-plan/2',contacts=cs))
+        self.assertEqual(checked['report']['status'],'valid')
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertFalse(checked['report']['timelineAudit']['ambiguities'])
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        self.assertEqual(checked['fingerPolicy']['status'],'two-index-witness')
+        self.assertTrue(checked['executionQualityMeasurements']['motionReview']['yellowLineClear'])
+
+    def fixture(self, hand='L', wide=False):
+        x, y = (-.25, 1.25) if wide else (.15, .75)
+        text = chart(f'arc(0,1000,{x},{x},s,1,1,0,none,false);'
+                     f'arc(0,1000,{y},{y},s,1,1,1,none,false);')
+        source = engine('judgment', text)
+        ids = [o['id'] for o in source['objects'] if o['kind'] == 'arc']
+        cs = [contact(0, 'L.index', -20, 1020, [x, 5.5/8.5]),
+              contact(1, 'R.index', -20, 1020, [y, 5.5/8.5])]
+        invocation = dict(id='local-dual', technique='single-hand-dual-arc', startMs=-20, endMs=1020,
+                          bindings=[dict(source=ids[0], finger=hand+'.index'),
+                                    dict(source=ids[1], finger=hand+'.thumb')])
+        return text, dict(format='execution-plan/2', contacts=cs, techniqueInvocations=[invocation])
+
+    def test_invoke_preserves_paths_and_replays_both_hand_choices(self):
+        for hand in ('L', 'R'):
+            with self.subTest(hand=hand):
+                text, plan = self.fixture(hand)
+                result = engine('invoke', text, plan=plan)
+                self.assertEqual(result['report']['status'], 'valid')
+                self.assertEqual(result['report']['coverage'], 1)
+                self.assertTrue(result['fingerPolicy']['accepted'])
+                self.assertEqual(result['fingerPolicy']['status'], 'optional-technique-certified')
+                self.assertFalse(result['report']['arcHandExemptions']['necessityClaim'])
+                self.assertTrue(result['report']['arcHandExemptions']['exemptedEvents'])
+                for before, after in zip(plan['contacts'], result['contacts']):
+                    self.assertEqual(before['path'], after['path'])
+                    self.assertEqual(before['startMs'], after['startMs'])
+                    self.assertEqual(before['endMs'], after['endMs'])
+                # Drop supplied success/cost claims; replay only the actual contract and contacts.
+                checked = engine('check', text, plan={k: result[k] for k in ('format','contacts','techniqueInvocations')})
+                self.assertTrue(checked['fingerPolicy']['accepted'])
+                self.assertEqual(checked['report']['arcHandExemptions'], result['report']['arcHandExemptions'])
+
+    def test_removing_invocation_restores_e007_and_auxiliary_rejection(self):
+        text, plan = self.fixture()
+        result = engine('invoke', text, plan=plan)
+        del result['techniqueInvocations']
+        checked = engine('check', text, plan=result)
+        self.assertTrue(any(e['rule']=='E007' for e in checked['report']['issues']))
+        self.assertFalse(checked['fingerPolicy']['accepted'])
+
+    def test_scope_does_not_leak_to_other_time_source_or_finger(self):
+        text, plan = self.fixture()
+        result = engine('invoke', text, plan=plan)
+        for change in ('time', 'finger', 'source'):
+            with self.subTest(change=change):
+                p = copy.deepcopy(result)
+                if change == 'time':
+                    p['techniqueInvocations'][0]['startMs'] = 500
+                elif change == 'finger':
+                    p['contacts'][1]['finger'] = 'L.middle'
+                else:
+                    # An unlisted red Source is never covered by the named red binding.
+                    extra = 'arc(1200,1600,.75,.75,s,1,1,1,none,false);'
+                    t = text + extra
+                    p['contacts'].append(contact(2,'L.thumb',1180,1620,[.75,5.5/8.5]))
+                    p['techniqueInvocations'][0]['endMs'] = 1700
+                checked = engine('check', t if change=='source' else text, plan=p)
+                self.assertTrue(any(e['rule']=='E007' for e in checked['report']['issues']))
+                self.assertFalse(checked['fingerPolicy']['accepted'])
+
+    def test_fake_certificate_and_absent_partner_do_not_grant_exemptions(self):
+        text, plan = self.fixture()
+        plan['contacts'][1]['finger'] = 'L.thumb'
+        r = copy.deepcopy(plan['techniqueInvocations'][0])
+        del plan['techniqueInvocations']
+        plan['fingerPolicy'] = dict(accepted=True, certificates=[dict(r, e007LocalExemption=True)])
+        checked = engine('check', text, plan=plan)
+        self.assertTrue(any(e['rule']=='E007' for e in checked['report']['issues']))
+        plan['techniqueInvocations'] = [r]
+        plan['contacts'] = plan['contacts'][1:]
+        checked = engine('check', text, plan=plan)
+        self.assertTrue(any(e['rule']=='E007' for e in checked['report']['issues']))
+
+    def test_geometry_and_missing_score_are_not_exempt(self):
+        text, plan = self.fixture(wide=True)
+        checked = engine('invoke', text, plan=plan)
+        self.assertFalse(checked['fingerPolicy']['accepted'])
+        self.assertFalse(checked['fingerPolicy']['sameHandGeometryCompliant'])
+        text, plan = self.fixture()
+        checked = engine('invoke', text, plan=plan)
+        # Add an uncovered ground input without changing the Arc invocation.
+        checked = engine('check', text+'(500,4);', plan=checked)
+        self.assertTrue(any(e['rule']=='E001' for e in checked['report']['issues']))
+        self.assertEqual(checked['report']['arcHandExemptions']['otherRulesExempted'], False)
+
+    def test_invalid_contracts_and_crossing_episodes_fail_closed(self):
+        text, plan = self.fixture()
+        for field, value in [('endMs',-21), ('technique','set_false_path'), ('bindings',[])]:
+            with self.subTest(field=field):
+                p = copy.deepcopy(plan)
+                p['techniqueInvocations'][0][field] = value
+                with self.assertRaises(ValueError):
+                    engine('check', text, plan=p)
+        plan['techniqueInvocations'][0]['startMs'] = 0
+        with self.assertRaises(ValueError):
+            engine('invoke', text, plan=plan)
+
+    def test_cli_invocation_file(self):
+        text, plan = self.fixture()
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder/'chart.aff').write_text(text)
+            (folder/'plan.json').write_text(json.dumps(plan))
+            (folder/'invocations.json').write_text(json.dumps(plan['techniqueInvocations']))
+            result = subprocess.run([str(root/'analyzer'),'execution','invoke','--file',str(folder/'chart.aff'),
+                '--plan',str(folder/'plan.json'),'--invocations',str(folder/'invocations.json'),
+                '--output',str(folder/'result.json')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertTrue(json.loads((folder/'result.json').read_text())['fingerPolicy']['accepted'])
+
+    def test_connected_sources_and_optional_explanation(self):
+        from arcaea.execution.explain import explain
+        text, plan = self.fixture()
+        text = chart('arc(0,500,.15,.15,s,1,1,0,none,false);'
+                     'arc(500,1000,.15,.15,s,1,1,0,none,false);'
+                     'arc(0,1000,.75,.75,s,1,1,1,none,false);')
+        source = engine('judgment', text)
+        blue = [o['id'] for o in source['objects'] if o['geometry']['color']==0]
+        red = [o['id'] for o in source['objects'] if o['geometry']['color']==1]
+        plan['techniqueInvocations'][0]['bindings'] = [
+            dict(sources=blue,finger='L.index'),dict(sources=red,finger='L.thumb')]
+        checked = engine('invoke', text, plan=plan)
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        rules = json.loads((Path(__file__).resolve().parents[2]/'rules/techniques.json').read_text())
+        result = explain(source, checked, checked['report'], rules)
+        self.assertEqual(result['handPolicy'],'optional-technique-certified')
+        self.assertEqual(result['arcHandExemptions'],checked['report']['arcHandExemptions'])
+        self.assertTrue(all(e['explanationStatus']!='unresolved-necessity' for e in result['sourceSegments']))
+
+    def test_optional_arc_thumb_composes_with_independently_certified_four_downs(self):
+        text, plan = self.fixture()
+        text += '(500,2);(500,3);'
+        taps = [o for o in engine('judgment',text)['objects'] if o['kind']=='tap']
+        plan['contacts'] += [contact(2,'R.index',500,508,[.25,0],taps[0]['id']),
+                             contact(3,'R.thumb',500,508,[.75,0],taps[1]['id'])]
+        checked = engine('invoke', text, plan=plan)
+        self.assertEqual(checked['report']['physicalContactPeak'],4)
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        peer = next(e for e in checked['fingerPolicy']['extraEpisodes'] if e['contact']=='c3')
+        self.assertNotIn('invocation/local-dual',peer['certificates'])
+
+    def test_bound_arc_can_follow_a_separately_certified_opening_down(self):
+        text, plan = self.fixture()
+        text = text.replace('1,none,false);','1,none,false)[arctap(0)];')+'(0,2);(0,3);'
+        source = engine('judgment',text)
+        sky = next(o for o in source['objects'] if o['kind']=='sky')
+        taps = [o for o in source['objects'] if o['kind']=='tap']
+        arcs = [o for o in source['objects'] if o['kind']=='arc' and not o['auxiliary']]
+        plan['techniqueInvocations'][0]['bindings'] = [
+            dict(source=next(o['id'] for o in arcs if o['geometry']['color']==0),finger='L.index'),
+            dict(source=next(o['id'] for o in arcs if o['geometry']['color']==1),finger='L.thumb')]
+        c=plan['contacts'][1]
+        c.update(startMs=0,pressSource=sky['id'])
+        c['path'][0]['timeMs']=0
+        plan['contacts'] += [contact(2,'R.index',0,8,[.25,0],taps[0]['id']),
+                             contact(3,'R.thumb',0,8,[.75,0],taps[1]['id'])]
+        checked=engine('invoke',text,plan=plan)
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        episode=next(e for e in checked['fingerPolicy']['extraEpisodes'] if e['contact']=='c1')
+        self.assertIn('invocation/local-dual',episode['certificates'])
+        self.assertTrue(any(k!='invocation/local-dual' for k in episode['certificates']))
+
+    def test_refinement_preserves_invocations_in_mirrored_replay(self):
+        text, plan = self.fixture()
+        text += '(1300,1);(1310,4);'
+        taps = [o for o in engine('judgment',text)['objects'] if o['kind']=='tap']
+        plan['contacts'] += [contact(2,'L.index',1300,1308,[-.25,0],taps[0]['id']),
+                             contact(3,'L.index',1310,1318,[1.25,0],taps[1]['id'])]
+        checked=engine('invoke',text,plan=plan)
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        checked['refinementOptions']=dict(strength='small')
+        refined=engine('refine',text,plan=checked)
+        self.assertEqual(refined['techniqueInvocations'],checked['techniqueInvocations'])
+        self.assertTrue(refined['trajectoryRefinement']['baselineMirrorChecked'])
+        self.assertEqual(refined['report']['status'],'valid')

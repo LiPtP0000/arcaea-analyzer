@@ -1,5 +1,80 @@
 # Executable technique definitions (B acceptance draft)
 
+## Explicit local single-hand dual Arc
+
+`single-hand-dual-arc` is an optional execution technique. It is invoked explicitly,
+never enabled by a chart identity or by an inferred ergonomic certificate. Like a
+scoped EDA exception, it changes only one named constraint: E007. Game color
+ownership, release/cooldown, physical capacity, same-hand geometry, input
+consumption, score coverage and T002/T003 remain checked by full replay.
+
+Use `execution invoke --file chart.aff --plan plan.json --invocations local.json
+--output invoked.json`. `local.json` is an array, for example:
+
+```json
+[
+  {
+    "id": "dual-arc-local-1",
+    "technique": "single-hand-dual-arc",
+    "startMs": 1000,
+    "endMs": 2000,
+    "bindings": [
+      {"source": "object-12", "finger": "L.index"},
+      {"source": "object-13", "finger": "L.thumb"}
+    ]
+  }
+]
+```
+
+These are illustrative times and Source IDs. Use `judgment inspect` and the
+actual plan to select them. Times use the normalized ExecutionPlan clock; subtract
+`timeOriginMs` from AFF times. Bind exactly one blue and one red scoring Source
+to an index and a distinct thumb on the same hand. A binding can instead use
+`"sources": ["object-12", "object-14"]` for multiple same-color pieces inside
+the interval; list the actual connected pieces explicitly. Declarations are stored in
+`techniqueInvocations` and persist when the full plan is saved or independently
+checked. Removing them restores ordinary E007. Merely supplying a report,
+`e007LocalExemption`, or an inferred `single-hand-dual-arc` certificate never
+activates the exception.
+
+`invoke` generates the named hand alternative from actual replay controllers,
+preserving every path and clock. Each affected episode must be wholly inside the
+explicit interval; split a longer episode before invoking it. A single contact
+cannot fill both bindings. No missing input is silently added. Rejected physical
+plans remain unresolved. This command does not prove Pragmatism or any entire
+chart solved, search an optimal split, or automatically enable exceptions during
+ordinary `solve`.
+
+Independent replay revalidates Source IDs, colors, fingers and intervals, and
+requires actual overlapping controller witnesses for both bindings. Only matching
+Source/finger/time acquisitions and Arc judgments are exempt. Another Source of
+the same color, another finger, and events outside the interval still receive
+E007. `report.arcHandExemptions` retains declarations, witnessed invocations and
+each actual exempt event, including its Source/contact/time. Auxiliary admission
+is limited to the bound Arc-only episode and one extra contact beyond two; it
+does not authorize a discrete down, an arbitrary carrier extension or a claim of
+two-index impossibility. Accepted plans use `optional-technique-certified`, with
+`basis=optional` rather than a necessity proof. Pure role optimization preserves
+explicitly named invocation fingers.
+
+An invoked Arc controller may also retain an actual opening discrete down when
+that down has its own independently applicable input certificate. The invocation
+authorizes the bound Arc continuation only; it never supplies the discrete
+certificate. Independent refinement preserves invocation metadata and reflects
+both Source bindings and physical finger names for mirror replay.
+
+The chart-local Pragmatism BYD (白魔王) repair is recorded in
+`runs/pragmatism-local-repair-20261203/summary.json`, with the replayable full plan
+in `final-plan.json`. The main quartet passage uses explicit dual-Arc invocation
+intervals. Its terminal Hold/low-Arc passage instead uses two stationary index
+contacts at analyzer x=.35/.65, with actual blue/left and red/right control
+assignments; it needs no E007 exception or extra finger. Both positions cover the
+complete required judgment regions with margin. The regression fixture tests
+this two-index cover directly. This is a manually constructed local alternative,
+not evidence that ordinary `solve` independently discovers the cover. Its current
+moving-Arc merge path does not enumerate whole-contact stationary shared-cover
+candidates, while the later trajectory stage requires an already legal plan.
+
 Technique labels describe the selected physical execution and are kept separate from source layout. Neither a high predicted constant nor a high movement cost establishes a technique or necessity.
 
 | Term | Positive witness | Boundary / counterexample | Required evidence |
@@ -96,3 +171,11 @@ Each candidate must recover its target while retaining every old actual judgment
 The additional default-OFF `balancedCutPairs` option traverses the same finite cut-pair set diagonally, covering both start/rejoin axes before exhausting a failed requirement's allocation. Nominal/replay ceilings stay24/216. Detailed rejection evidence separates lost judgments, new risk/structural/color signatures, ambiguity, peak and frozen-extra boundary failures; a bounded set of improving rejected trajectories is retained as contact modifications. This is search feedback, not a hand/reference lookup.
 
 Default-OFF `identityInvariantMargins` compares an existing T003 by its actual Source/judgment, reason, hit time and complete phase-expanded Source-window presence/path trace instead of the opaque contact identifier. Source geometry is bound explicitly. The old issue and T002 risk remain in the report. This optional boundary is conservative: it also rejects a changed effective trace in a perturbation even when the Boolean T002 label is unchanged. It is an operator-quality ablation, not a new game illegality or a removal of insufficient-margin uncertainty. Independent Python trace reconstruction is available in `execution.margin_boundary`; it consumes fresh Source/reports, not declared contact ownership.
+
+
+Sustained ergonomic overlap is derived from linear connected same-color control tracks. A non-branching Arc continuation remains one track across source boundaries; concurrent branches remain separate. The detector partitions track/hold support at geometry cells, conservatively verifies complete-cell separation, and accumulates eligible prefixes, interior intervals and suffixes. The minimum accumulated span and partition step come from `techniques.ergonomicSustainedOverlap`; short Arc pieces do not individually have to meet the span threshold. Stable shared macro-cells still reduce control count. Three- and four-control intervals retain separate ergonomic evidence, without asserting global two-index impossibility.
+
+Before broad ergonomic carrier replacement, a bounded completion pass offers missing Hold objects that already have sustained-overlap evidence to the thumbs. Existing downs remain intact. A preceding contact may surrender only a completed-source tail, or the new down may move into the next actual free gap. Every changed calendar is independently replayed. The real down starts within the Hold's presence rather than before onset. Each accepted contact preserves all prior judgments, physical input consumption, hard constraints and precision risk, and passes full Source finger admission and same-hand geometry. Configured opening/closing diagnostics preserve the nominal recovered hits: nominal-only by default, with independent endpoint combinations when legacyEndpointDiagnostics is explicitly enabled. This pass cannot create an extra-finger entitlement from failed search; its proposals require evidence from the detector and remain within the shared work budget. `certifiedHoldCompletionAudit` records proposals, rejections and phase checks separately from final whole-chart acceptance.
+
+
+Untouched Hold activation recovery is separate from auxiliary-finger admission. A carried base index already inside the Hold box can offer a genuine up/down split after the Hold appears. The complete original paths and discrete consumption remain, and an unsafe color cooldown rejects the proposal. Prefix/suffix aliases normalize only the comparison identity of the same physical controller: fresh reports retain all actual E007 acquisitions/judgments and their multiplicity. No exemption or technique invocation is created. Existing certified extra contacts and their actual contributions stay frozen. This bounded activation pass runs before the selected-plan repair portfolio so an expired early judgment is not left to a tail-only coverage repair.

@@ -47,7 +47,11 @@ ContactIndex contact_index(const json &p){ContactIndex out;for(std::size_t i=0;i
 void splice_knot(std::map<double,Point> &knots,double t,Point q){
   auto i=knots.lower_bound(t-1e-5);while(i!=knots.end()&&i->first<=t+1e-5)i=knots.erase(i);knots[t]=q;
 }
-json bare(const json &p){return {{"format","execution-plan/2"},{"contacts",p.at("contacts")}};}
+json bare(const json &p){
+  json out={{"format","execution-plan/2"},{"contacts",p.at("contacts")}};
+  if(p.contains("techniqueInvocations"))out["techniqueInvocations"]=p.at("techniqueInvocations");
+  return out;
+}
 std::multiset<std::string> rows(const json &values){std::multiset<std::string> out;for(const auto &v:values)out.insert(v.dump());return out;}
 template<class T> bool includes(const T &whole,const T &part){return std::includes(whole.begin(),whole.end(),part.begin(),part.end());}
 std::set<std::string> hits(const json &r){std::set<std::string> v;for(const auto &h:r.at("judgmentHits"))v.insert(h.at("judgment"));return v;}
@@ -103,6 +107,11 @@ struct Reflection {
       for(auto &id:c["sources"])if(auto it=om.find(id.get<std::string>());it!=om.end())id=it->second;
       if(!c.at("pressSource").is_null())if(auto it=om.find(c.at("pressSource").get<std::string>());it!=om.end())c["pressSource"]=it->second;
       if(c.contains("judgmentHits"))for(auto &h:c["judgmentHits"])if(auto it=jm.find(h.at("judgment").get<std::string>());it!=jm.end())h["judgment"]=it->second;
+    }
+    if(out.contains("techniqueInvocations"))for(auto &r:out["techniqueInvocations"])for(auto &binding:r["bindings"]){
+      auto name=binding.at("finger").get<std::string>();name[0]=name[0]=='L'?'R':'L';binding["finger"]=name;
+      if(binding.contains("source"))binding["source"]=om.at(binding.at("source").get<std::string>());
+      if(binding.contains("sources"))for(auto &id:binding["sources"])id=om.at(id.get<std::string>());
     }
     return out;
   }

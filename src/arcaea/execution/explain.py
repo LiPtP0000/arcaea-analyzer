@@ -271,7 +271,7 @@ def explain(source,plan,report,definition):
             admittedRequiredSource=key in e.get('admissionSources',[])) for e in applicable_extras]
         expected_score=sum(t['scoreWeight'] for t in ticks);actual_score=sum(weights[k] for k in hit_ids)
         windows=[w for t in ticks for w in t['contactWindows']]
-        status='auxiliary-geometry' if o['auxiliary'] else ('unresolved-input' if o['kind'] in ('tap','sky') and key not in actual_downs else 'unresolved-judgment') if missing_ids else 'unresolved-technique' if unknown_by_source[key] else 'unresolved-necessity' if any(e['status']!='necessary-chord-certified' for e in applicable_extras) else 'traceable-source-consumption'
+        status='auxiliary-geometry' if o['auxiliary'] else ('unresolved-input' if o['kind'] in ('tap','sky') and key not in actual_downs else 'unresolved-judgment') if missing_ids else 'unresolved-technique' if unknown_by_source[key] else 'unresolved-necessity' if any(e['status'] not in ('necessary-chord-certified','optional-technique-certified') for e in applicable_extras) else 'traceable-source-consumption'
         source_segments.append(dict(format='execution-source-quality/1',source=key,kind=o['kind'],auxiliary=o['auxiliary'],
             nominalSpanMs=[o['timeMs'],o['endMs']],availableWindowSpanMs=[min(w[0] for w in windows),max(w[1] for w in windows)] if windows else None,
             judgments=[t['id'] for t in ticks],actualHits=hit_list,missingJudgments=missing_ids,
@@ -311,10 +311,11 @@ def explain(source,plan,report,definition):
         ledger=dict(sourceJudgments=len(source_ids),replayedJudgments=len(actual_ids),scoreCount=source['scoreCount'],
             physicalDiscreteInputs=len(discrete),scoreZeroPhysicalInputs=sum(o['scorePerJudgment']==0 for o in discrete),
             auxiliaryObjects=sum(o['auxiliary'] for o in source['objects']),missingJudgments=missing),
-        traceLedgerStatus='complete' if not missing and expected_downs<=actual_downs and report['status']=='valid' and not report.get('issues') and audit is not None and not audit.get('ambiguities') and policy in ('two-index-witness','necessary-chord-certified') else 'incomplete',
+        traceLedgerStatus='complete' if not missing and expected_downs<=actual_downs and report['status']=='valid' and not report.get('issues') and audit is not None and not audit.get('ambiguities') and policy in ('two-index-witness','necessary-chord-certified','optional-technique-certified') else 'incomplete',
         techniqueProofStatus='unresolved' if unknown else 'registered-motifs-accounted',
         traceLedgerMeaning='Replay and physical-input accounting only; does not assert technique necessity or optimality',
         explanationStatus='unresolved' if missing or unknown or policy=='two-index-search-unresolved' else 'trace-complete',
+        techniqueInvocations=plan.get('techniqueInvocations',[]),arcHandExemptions=report.get('arcHandExemptions'),
         unresolvedMotifs=unknown,referenceStatus='not-evaluated',globalDyeAudit=dye_status,
         mechanismUncertainty=audit.get('remainingMechanismUncertainty',[]) if audit else ['global-dye-not-replayed'],
         dyeAmbiguities=audit.get('ambiguities',[]) if audit else [],bAccepted=False,

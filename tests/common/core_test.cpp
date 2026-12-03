@@ -229,6 +229,65 @@ static void multi_contact_regressions() {
 }
 static void multi_finger_certificate_regressions() {
   auto necessity=[](const std::string &notes){auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"+notes));return schedule::finger_necessity(*prepared.judgments);};
+  for(bool mirror:{false,true}){
+    auto high=[&](int a,int b,double x,int color){return "arc("+std::to_string(a)+","+std::to_string(b)+","+std::to_string(x)+","+std::to_string(x)+",s,1,1,"+std::to_string(color)+",none,false);";};
+    const double left=mirror?1.:0.,right=mirror?0.:1.;
+    std::string split="hold(0,480,"+std::string(mirror?"4":"1")+");";
+    for(int t=0;t<480;t+=30)split+=high(t,t+30,left,mirror?1:0)+high(t,t+30,right,mirror?0:1);
+    auto chain=necessity(split),whole=necessity("hold(0,480,"+std::string(mirror?"4":"1")+");"+high(0,480,left,mirror?1:0)+high(0,480,right,mirror?0:1));
+    auto peak=[](const schedule::Necessity &n){int v=0;for(const auto &p:n.certificates)if(p.at("kind")=="ergonomic-sustained-overlap")v=std::max(v,p.at("minimumDistinctFingers").get<int>());return v;};
+    check(peak(chain)==3&&peak(whole)==3,"Splitting connected snakes into short Arcs preserves sustained three-control evidence under mirror");
+    bool full=false;for(const auto &p:chain.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"&&p.at("startMs")==0&&p.at("endMs")==480)full=true;
+    check(full,"Short connected Arc pieces retain a complete sustained interval");
+  }
+  auto prefix=necessity("hold(0,663,1);arc(0,994,.5,0,sisi,0,1,1,none,false);arc(0,1658,.5,.5,s,1,1,0,none,false);");
+  bool prefix_found=false;for(const auto &p:prefix.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"&&p.at("startMs")==0&&p.at("endMs").get<double>()<663)prefix_found=true;
+  check(prefix_found,"A separated prefix remains eligible when a moving Arc approaches the Hold near the tail");
+  auto islands=necessity("hold(0,1000,1);arc(0,500,.5,0,s,0,0,1,none,false);arc(500,1000,0,.5,s,0,0,1,none,false);arc(0,1000,.5,.5,s,1,1,0,none,false);");
+  int island_count=0;for(const auto &p:islands.certificates)if(p.at("kind")=="ergonomic-sustained-overlap")++island_count;
+  check(island_count==2,"A shared middle interval separates independent eligible prefix and suffix evidence");
+  {
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,0,s,1,1,0,none,false);arc(0,1000,1,1,s,1,1,1,none,false);hold(200,700,4);hold(400,900,1);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);bool three=false,four=false;
+    for(const auto &p:n.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"){three|=p.at("minimumDistinctFingers")==3;four|=p.at("minimumDistinctFingers")==4;}
+    check(three&&four,"Adjacent three- and four-control phases retain separate evidence");
+    json contacts=json::array();for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",1000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",1000},{"point",o.point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
+    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"Certified missing ground controllers complete without replacing either Arc carrier");
+    check(fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Completed Hold contacts keep independently reconstructed finger admission");
+    const auto variants=judgment::definition("execution").at("search").at("robustnessAcceptance").value("legacyEndpointDiagnostics",false)?9u:1u;
+    for(const auto &a:fixed.at("certifiedHoldCompletionAudit"))if(a.value("applied",false))check(a.at("phaseVariants").size()==variants,"Each Hold completion follows the configured endpoint diagnostic policy");
+  }
+  {
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);arc(0,2000,1,1,s,1,1,1,none,false);hold(200,700,4);hold(900,1400,4);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);json contacts=json::array();
+    for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",2000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",2000},{"point",o.point}}}}});
+    auto old=std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="hold"&&o.time==200;});
+    contacts.push_back({{"id","completed-thumb-tail"},{"finger","R.thumb"},{"startMs",220},{"endMs",1600},{"pressSource",nullptr},{"sources",{old->id}},
+      {"path",{{{"timeMs",220},{"point",old->point}},{{"timeMs",1600},{"point",old->point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
+    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"A completed thumb tail cannot strand the next certified Hold activation");
+    auto prior=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const auto &c){return c.at("id")=="completed-thumb-tail";});
+    check(prior!=fixed.at("contacts").end()&&prior->at("startMs")==220&&prior->at("endMs").get<double>()<900,"Calendar reclamation preserves the actual down and trims only its completed tail");
+  }
+  for(bool released:{false,true}){
+    schedule::WorkOperation operation;
+    const std::string red=released?".25":".75";
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,.25,.25,s,0,0,0,none,false);arc(0,2000,"+red+","+red+",s,0,0,1,none,false);hold(500,1500,2);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);json contacts=json::array();
+    for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",2000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",2000},{"point",o.point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::recover_hold_activations(s,plan,n);
+    if(released){
+      check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"A real index repress activates the untouched Hold without adding any finger");
+      for(const auto &c:fixed.at("contacts"))check(c.at("finger")=="L.index"||c.at("finger")=="R.index","Hold activation repair retains the two-index scope");
+    }else check(fixed.at("contacts")==plan.at("contacts"),"An activation repress cannot discard the existing Arc's cooldown obligations");
+  }
   auto shared=necessity("hold(0,1000,2);arc(0,1000,.25,.25,s,0,0,0,none,false);(500,4);");
   check(!shared.shiki_macro_cells.empty(),"Inset shared Hold/Arc controls leave an explicit shiki audit");
   for(const auto &proof:shared.certificates)check(proof.at("kind")!="ergonomic-concurrent-occupancy"&&proof.at("kind")!="ergonomic-sustained-overlap","A shared macro-cell and one down do not certify three controls");

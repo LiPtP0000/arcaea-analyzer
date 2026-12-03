@@ -11,6 +11,7 @@ bool arc_hand_allowed(const judgment::Object &,const std::string &finger);
 bool source_search_mirror(const judgment::Source &);
 json source_search_key(const judgment::Object &,bool mirror);
 json arc_hand_violations(const judgment::Source &,const json &plan,const json &report);
+json arc_hand_exemption_audit(const judgment::Source &,const json &plan,const json &report);
 std::size_t actual_arc_hand_event_count(const judgment::Source &,const json &plan,const json &report);
 json actual_arc_hand_events(const judgment::Source &,const json &plan,const json &report);
 bool preserves_actual_arc_hand_events(const judgment::Source &,const json &before,

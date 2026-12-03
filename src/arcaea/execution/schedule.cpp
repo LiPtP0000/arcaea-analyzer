@@ -908,6 +908,7 @@ json check(const Source &s,const json &plan) {
     {"coverage",s.ticks.empty()?1.:double(count)/s.ticks.size()},{"physicalContactPeak",peak},
     {"counts",{{"error",issues.size()},{"risk",fragile}}},{"judgmentSemantics",judgment::version},{"executionSemantics",version},{"timelineAudit",timeline}};
   report["arcHandActualEvents"]=actual_arc_hand_events(s,plan,report);
+  if(plan.contains("techniqueInvocations"))report["arcHandExemptions"]=arc_hand_exemption_audit(s,plan,report);
   return report;
 }
 // Repair actual policy violations locally. Each contact can be reassigned once;
@@ -1884,12 +1885,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     bool declared=true;
     for(const auto &c:raw.at("contacts"))for(const auto &id:c.at("sources"))for(auto oi:s.arc_objects){
       const auto &o=s.objects[oi];if(o.kind!="arc"||o.id!=id||schedule_hand_allowed(o,c.at("finger")))continue;
-      bool exempt=false;
-      for(const auto &proof:necessity.certificates)if(proof.value("kind","")=="single-hand-dual-arc"&&proof.value("e007LocalExemption",false)&&
-          std::find(proof.at("arcSources").begin(),proof.at("arcSources").end(),id)!=proof.at("arcSources").end()&&
-          std::max(o.time,c.at("startMs").get<double>())>=proof.at("startMs").get<double>()&&
-          std::min(o.end,c.at("endMs").get<double>())<=proof.at("endMs").get<double>())exempt=true;
-      if(!exempt)declared=false;
+      declared=false;
     }
     bool assigned=raw.at("search").value("generationCompleted",false)&&raw.at("search").value("unresolvedObjects",1u)==0;
     bool overlap=false;for(const auto &e:r.at("issues"))if(e.at("rule")=="E005")overlap=true;
@@ -2249,6 +2245,10 @@ static json solve_impl(const Source &s,const json &settings) {
   };
   auto finish=[&](json plan){
     if(!native_draft.is_null()){plan["nativeInitialDraft"]=native_draft;plan["search"]["coarseDrcSignoff"]=native_draft.at("coarseDrcSignoff");}
+    if(!solve_expired(2)){
+      WorkSlice activation_work(.06);RepairBudget activation_budget(2.);
+      plan=recover_hold_activations(s,plan,necessity);
+    }
     if(!solve_expired(2)&&constraint_errors(plan.at("report"))){
       // Legacy winner repair can consume its complete caller slice. Give the
       // selected physical plan the reserved bounded Stage-2 pass, rather than

@@ -12,7 +12,8 @@
     "tests/app/test_pipeline.py",
     "tests/app/test_reviews.py",
     "tests/judgment/test_source.py",
-    "tests/execution/test_schedule.py"
+    "tests/execution/test_schedule.py",
+    "tests/execution/test_invocations.py"
   ],
   "product-pytest": [
     "tests/execution/test_corpus_runner_parallel.py"

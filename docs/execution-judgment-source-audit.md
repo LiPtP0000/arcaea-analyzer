@@ -127,3 +127,18 @@ The frozen baseline completed all 732 charts: 616 red-line clean, 536 yellow-lin
 | magnolia:future | 0 | yes |
 
 All five fresh outputs were checked by a separate native replay. Loschen is a search-quality regression candidate: its fresh output is worse than the frozen plan, whose contacts still replay under the current rules with full coverage and just one E007. This comparison diagnoses selection/proposal quality; frozen contacts were not supplied to fresh generation or substituted for its output. The next implementation work should address paired-controller clearance and investigate why Loschen's search selects the dye/cooldown cascade. No second-round production algorithm change has been made yet.
+
+
+### Connected-control validation, 2026-12-03
+
+The detector now preserves linear same-color control chains across short Arc boundaries and accumulates conservatively separated prefix/interior/suffix support. Missing Holds with sustained ergonomic evidence receive bounded thumb proposals before broad carrier replacement. The proposals retain all old contacts and independently reconstruct coverage, input consumption, hard constraints, margins, finger applicability and same-hand geometry. Endpoint diagnostics follow the existing configured policy; default nominal admission is unchanged.
+
+Serial build and `npm test` passed, including new mirrored source-splitting, separated-prefix, interrupted-support and adjacent three/four-control regressions. The existing GCC13 RTL block-reordering crash required a policy-translation-unit-only compiler workaround.
+
+Fresh AFF-only validation covered the 29 unresolved charts that used auxiliary fingers in the preceding Hold rerun. Original green charts were excluded. The three pilot charts, three specifically requested complex charts and 23 remaining charts shared a maximum of twelve single-threaded workers, with no duplicate generation. Raw issue counts fell from 599 to 506; runtime errors were zero. Thirteen improved admitted outputs were selected into the mixed baseline, now 651 red-line clean and 549 software accepted. This is not a complete 732-chart rerun.
+
+#1f1e33 and II are red-line clean under independent replay; their motion screen remains unresolved. CHAOS also becomes red-line clean and passes software acceptance. Tempestissimo BYD improves from ten missing judgments to three. Its remaining Holds have sustained evidence, but both thumb alternatives are rejected by the combined same-hand geometry/technique guard against the current contact calendar; detecting the segment does not itself complete its execution.
+
+Cataclysm Cry INS improves from 32 issues to 16, with ten Arc misses and six dye/hand issues remaining. Pragmatism BYD retains 67 issues: registered four-down packets are present, but some complete packet assignments remain stalled; its first incomplete four-down packet has only two active indices. Axium Divergence BYD produces 95 issues versus the selected baseline's 92 and is not promoted. Its 84 Hold misses belong to two long Holds without applicable certificates amid overlapping low Arcs of both colors and multiple timing groups. This remains a sharing/activation/admission investigation, not a proven multi-finger lower bound.
+
+All comparison rows, selected origins and remaining failures are preserved in `runs/multifinger-connected-controls-20261203/`. The active execution baseline reference is `runs/baselines/execution-current.json`.

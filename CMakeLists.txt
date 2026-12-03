@@ -40,7 +40,8 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_G
   set_property(SOURCE src/arcaea/execution/repair.cpp APPEND PROPERTY COMPILE_OPTIONS "-O1;-fno-thread-jumps")
   # The bounded joint planner hits the same GCC13 try_forward_edges defect.
   set_property(SOURCE src/arcaea/execution/joint_planner.cpp APPEND PROPERTY COMPILE_OPTIONS "-O0;-fno-thread-jumps")
-  set_property(SOURCE src/arcaea/execution/policy.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
+  # The policy's JSON rotate instantiation also triggers the RTL bbro pass.
+  set_property(SOURCE src/arcaea/execution/policy.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps;-fno-reorder-blocks;-fno-reorder-blocks-and-partition")
   set_property(SOURCE src/arcaea/execution/schedule.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
 endif()
 if(ARCAEA_ENABLE_TCMALLOC)

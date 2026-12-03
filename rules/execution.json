@@ -577,7 +577,7 @@
       "id": "E007",
       "level": "hard",
       "name": "Fixed Arc color hand assignment",
-      "detector": "Blue Arc color 0 belongs to the left hand; red Arc color 1 belongs to the right hand. Check actual dye acquisitions and Arc hits against current physical finger names; source annotations and supplied reports cannot exempt a violation.",
+      "detector": "Blue Arc color 0 belongs to the left hand; red Arc color 1 belongs to the right hand. Check actual dye acquisitions and Arc hits. Explicit single-hand-dual-arc invocations may exempt only matching Source/finger/time events; supplied reports and inferred certificates never grant exemptions.",
       "witnesses": [
         "blue-left",
         "red-right",
@@ -587,7 +587,7 @@
       ]
     }
   ],
-  "implementationRevision": "hold-retained-down-state-bounded-motion/4",
+  "implementationRevision": "explicit-dual-invocations-and-refinement-reflection/2",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",
@@ -661,8 +661,17 @@
       "1": "red"
     },
     "scope": "Every actual colored Arc acquisition and consumed Arc judgment, including incidental and auxiliary dye; every finger of the assigned hand. Independent of x position, chart ID, difficulty or work objective.",
-    "admission": "Hard execution constraint. No cost, motion, coverage, protection token, repair or extra-finger certificate permits the opposite hand.",
-    "unmappedColors": "No additional hand assignment"
+    "admission": "Hard execution constraint except explicit single-hand-dual-arc techniqueInvocations, scoped to exact normalized interval, Source and named finger. Only E007 is exempt; full physical, dye, cooldown, geometry and judgment checks remain mandatory.",
+    "unmappedColors": "No additional hand assignment",
+    "optionalTechnique": {
+      "name": "single-hand-dual-arc",
+      "invocationField": "techniqueInvocations",
+      "method": "explicit-local-dual-arc/1",
+      "onlyExemptRule": "E007",
+      "clock": "normalized ExecutionPlan milliseconds",
+      "fingers": "One index and one same-hand thumb; exact Source/finger bindings",
+      "necessityClaim": false
+    }
   },
   "motionReview": {
     "method": "continuous-time-physical-yellow-line/1",

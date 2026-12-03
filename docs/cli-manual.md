@@ -83,6 +83,12 @@ analyzer_work='runs/manual-example'
 
 ## 4 B 的修复、优化和批处理
 
+`execution invoke --file chart.aff --plan plan.json --invocations local.json --output invoked.json`
+显式调用局部 `single-hand-dual-arc` 打法。声明绑定归一化时间段、蓝红 Source 和同手食指／拇指，
+仅豁免匹配事件的 E007；完整判定、染色、冷却、容量与同手几何仍须通过。
+命令复用实际控制触点的路径和时钟，只生成声明中的手指分配；跨出声明窗口的触点需先拆段。
+普通 `solve` 不自动调用此打法。声明格式和验收边界见 [打法说明](execution-techniques.md#explicit-local-single-hand-dual-arc)。
+
 下面每条变换命令都接收 `--file AFF --plan PLAN --output RESULT`。计划输入支持普通 JSON 和 `.json.gz`。需要的实验开关由所用规则配置控制；部分操作默认关闭。
 
 | 命令 | 用途 |
