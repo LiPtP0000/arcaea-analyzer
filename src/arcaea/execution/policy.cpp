@@ -1801,16 +1801,23 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
   std::map<std::string,std::set<std::string>> hold_activations;
   if(has_extras){
     const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
-    for(auto oi:s.hold_objects){const auto &o=s.objects[oi];double first_hit=std::numeric_limits<double>::infinity();
-      for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("source")==o.id)first_hit=std::min(first_hit,h.at("timeMs").get<double>());
-      if(!std::isfinite(first_hit))continue;
+    std::vector<const json*> short_extras;
+    for(const auto &c:plan.at("contacts"))if(c.at("finger")!="L.index"&&c.at("finger")!="R.index"&&
+        c.at("endMs").get<double>()-c.at("startMs").get<double>()<=short_press+eps)short_extras.push_back(&c);
+    for(auto oi:s.hold_objects){if(short_extras.empty())break;const auto &o=s.objects[oi];
       const json *first=nullptr;double earliest=std::numeric_limits<double>::infinity();bool tied=false;
-      for(const auto &c:plan.at("contacts")){double t=c.at("startMs");
-        if(t<o.time||t>o.end||t>first_hit||c.at("path").empty()||!s.accepts(o,c.at("path").front().at("point").get<judgment::Point>(),t))continue;
-        if(t<earliest-eps){earliest=t;first=&c;tied=false;}else if(std::abs(t-earliest)<=eps)tied=true;
+      for(const auto *c:short_extras){double t=c->at("startMs");
+        if(t<o.time||t>o.end||c->at("path").empty()||!s.accepts(o,c->at("path").front().at("point").get<judgment::Point>(),t))continue;
+        if(t<earliest-eps){earliest=t;first=c;tied=false;}else if(std::abs(t-earliest)<=eps)tied=true;
       }
-      if(!first||tied||first->at("endMs").get<double>()-earliest>short_press+eps)continue;
-      const auto name=first->at("finger").get<std::string>();if(name=="L.index"||name=="R.index")continue;
+      if(!first||tied)continue;
+      bool redundant=false;
+      for(const auto &c:plan.at("contacts")){double t=c.at("startMs");if(&c==first||t<o.time||t>earliest+eps||c.at("path").empty())continue;
+        if(s.accepts(o,c.at("path").front().at("point").get<judgment::Point>(),t)){redundant=true;break;}}
+      if(redundant)continue;
+      double first_hit=std::numeric_limits<double>::infinity();
+      for(const auto &h:plan.at("report").at("judgmentHits"))if(h.at("source")==o.id)first_hit=std::min(first_hit,h.at("timeMs").get<double>());
+      if(earliest>first_hit||!std::isfinite(first_hit))continue;
       const auto cid=first->at("id").get<std::string>();hold_activations[cid].insert(o.id);
       if(std::find(actual[cid].begin(),actual[cid].end(),o.id)==actual[cid].end())actual[cid].push_back(o.id);
     }
