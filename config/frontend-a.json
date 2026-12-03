@@ -11,7 +11,7 @@
     "--port",
     "18796"
   ],
-  "previewInputs": "runs/p14-sprint3-release/frontend/preview-inputs.json",
+  "previewInputs": "runs/p15-sprint42-release/frontend/preview-inputs.json",
   "optionalInputCharts": [
     "designant:future",
     "designant:beyond",
