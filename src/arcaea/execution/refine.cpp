@@ -1691,7 +1691,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     };json replan_audit=json::array();search_started=true;
     std::set<std::tuple<bool,bool,bool,std::size_t,int,int,std::size_t>> searched_states;
     stage_seconds["setup"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
-    try {while(proposals<limits.at("maximumNominalProposals").get<int>()){
+    try {while(proposals<(limits.at("maximumNominalProposals").get<int>()*std::clamp(options.value("workScale",1),1,16))){
       repair_checkpoint();
       // A failed phase may advance to another phase or another region, but
       // cannot spend the watchdog rebuilding an already exhausted state.
@@ -1843,7 +1843,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         if(tried.count(signature))continue;
         // Exhaust the original ordered families before entering fallback.
         tried.insert(signature);
-        if(proposals>=limits.at("maximumNominalProposals").get<int>()||budget.replays>=budget.limit)throw Exhausted{};
+        if(proposals>=(limits.at("maximumNominalProposals").get<int>()*std::clamp(options.value("workScale",1),1,16))||budget.replays>=budget.limit)throw Exhausted{};
         if(eco||seam_reconstruction){
           if(eco_rounds>=8)continue;
           auto region=recipe.eco_window.at("region");region["finger"]=canonical_finger(region);
