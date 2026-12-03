@@ -3259,6 +3259,22 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
   // Ergonomic candidates can reconstruct a plan; retain the repair diagnostics.
   if(best.contains("multiFingerRepairBypass"))ergonomic["multiFingerRepairBypass"]=best.at("multiFingerRepairBypass");
   ergonomic["jointPlannerAudit"]=joint_audit;ergonomic["legacyOperatorHits"]=legacy_hits;
+  // A locally stuck visit search does not exhaust the old whole-plan closure.
+  // Preserve every accepted old path change, including setup for the next
+  // repair round. Only a completely unchanged explicit repair may use gray
+  // reentry, under the original remaining proposal allowance.
+  if(input.contains("repairOptions")&&ergonomic.at("contacts")==input.at("contacts")&&!is_clean_plan(ergonomic)&&!repair_work_exhausted()){
+    struct DeferredProposalScope {
+      std::chrono::steady_clock::time_point saved=repair_deadline;
+      explicit DeferredProposalScope(std::chrono::steady_clock::time_point deadline){repair_deadline=deadline;}
+      ~DeferredProposalScope(){repair_deadline=saved;}
+    } proposal_scope(finalize.previous);
+    try{auto seed=ergonomic;seed["deferredGrayReentryOnly"]=true;auto candidate=repair_arc_hand_controls(s,seed);candidate.erase("deferredGrayReentryOnly");
+      if(candidate.at("contacts")!=ergonomic.at("contacts")&&(!red_repair_phase||continuous_red_repair_admitted(s,ergonomic,candidate))){
+        candidate["replayRepairs"].push_back({{"method","deferred-paired-gray-reentry"}});ergonomic=std::move(candidate);
+      }
+    }catch(const RepairDeadlineReached &){}
+  }
   return ergonomic;
 }
 json preserve_unsupported_six_packet_inputs(const judgment::Source &s,const json &input,const Necessity &necessity){

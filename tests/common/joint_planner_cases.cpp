@@ -266,7 +266,7 @@ void joint_planner_regressions(){
     add(left,301,left.back().at("point").get<judgment::Point>());add(right,301,right.back().at("point").get<judgment::Point>());
     auto l=fixture_contact("gray-blue",reflected?"R.index":"L.index",1000,2301,left),r=fixture_contact("gray-red",reflected?"L.index":"R.index",1000,2301,right);
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,l.at("finger"))?l:r)["sources"].push_back(o.id);
-    auto input=plan(json::array({r,l}));input["repairOptions"]=json::object();input["report"]=schedule::check(source,input);
+    auto input=plan(json::array({r,l}));input["repairOptions"]=json::object();input["deferredGrayReentryOnly"]=true;input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Gray crossing fixture exposes real ownership reentry");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     if(!replay.at("issues").empty())std::cerr<<json{{"pairedGrayReflected",reflected},{"issues",replay.at("issues")},{"dye",input.at("report").at("timelineAudit").at("dye")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;

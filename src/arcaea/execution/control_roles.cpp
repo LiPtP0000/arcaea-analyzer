@@ -192,9 +192,10 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   // repair first closes composite input/margin obligations, then separates
   // the remaining physical acquisition packets.
   auto best=input;
+  const bool deferred_gray_only=input.value("deferredGrayReentryOnly",false);
   const bool has_extras=std::any_of(input.at("contacts").begin(),input.at("contacts").end(),[](const json &c){return c.at("finger")!="L.index"&&c.at("finger")!="R.index";});
   RepairBudget deadline(2.);
-  if(input.contains("repairOptions")&&std::any_of(input.at("report").at("issues").begin(),input.at("report").at("issues").end(),[](const json &e){return e.at("rule")!="E007";})){
+  if(!deferred_gray_only&&input.contains("repairOptions")&&std::any_of(input.at("report").at("issues").begin(),input.at("report").at("issues").end(),[](const json &e){return e.at("rule")!="E007";})){
     const auto &pending=input.at("report").at("issues");
     bool composite=pending.size()>8&&std::any_of(pending.begin(),pending.end(),[](const json &e){return e.at("rule")=="E001"||e.at("rule")=="T003";});
     if(composite){json history=json::array(),prelude=json::array();stage2_transactions_pass(s,best,history,prelude,repair_deadline);if(!prelude.empty())best["acquisitionPreludeAudit"]=prelude;}
@@ -258,6 +259,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
+      if(!deferred_gray_only){
       // Two separated columns can each contain coincident opposite colors.
       // A fixed one-column-per-hand route then consumes the other color's
       // ticks. Visit both real Source windows with both existing indices,
@@ -664,10 +666,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         }
         if(progress)break;
       }
+      }
       // Preserve the existing visit/entry closure before considering paired
       // gray reentry. Native draft repair must leave that closure available
       // to joint planning; explicit whole-plan repair supplies the fallback.
-      if(!progress&&input.contains("repairOptions")&&entry_proposals<4)for(const auto &v:bad){
+      if(!progress&&deferred_gray_only&&input.contains("repairOptions")&&entry_proposals<4)for(const auto &v:bad){
         if(progress||entry_proposals>=4||v.at("source").is_null())continue;
         auto oi=objects.find(v.at("source").get<std::string>());if(oi==objects.end()||oi->second->kind!="arc")continue;const auto &o=*oi->second;
         auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(ci==best.at("contacts").end())continue;
