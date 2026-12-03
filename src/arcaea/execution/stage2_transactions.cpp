@@ -1930,6 +1930,103 @@ static void residual_shared_tail_pass(const judgment::Source &s,const Necessity 
   }
 }
 
+// Residual-only portfolio. Each proposal is reconstructed from the current
+// replay, including auxiliary fingers, and commits through the full ledger.
+static void residual_cooldown_batch_pass(const judgment::Source &s,const Necessity &nec,
+                                        json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  struct Seam {std::string prefix,suffix;double release;};
+  while(true){
+    repair_checkpoint();
+    std::vector<Seam> seams;
+    const auto dye=best.at("report").at("timelineAudit").at("dye");
+    for(const auto &event:dye){
+      if(event.value("kind","")!="cooldown-start")continue;
+      const double up=event.at("timeMs");const int color=event.at("color");
+      bool causal=false;
+      for(const auto &e:best.at("report").at("issues")){
+        if(e.at("rule")!="E006"||e.at("sources").empty()||e.at("endMs").get<double>()<up||e.at("startMs").get<double>()>up+cooldown)continue;
+        for(auto ai:s.arc_objects)if(s.objects[ai].id==e.at("sources")[0]&&int(s.objects[ai].arc.color)==color)causal=true;
+      }
+      if(!causal)continue;
+      const auto prefix=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==event.at("contact");});
+      if(prefix==best.at("contacts").end()||std::abs(prefix->at("endMs").get<double>()-up)>kEps)continue;
+      const json *next=nullptr;
+      for(const auto &c:best.at("contacts"))if(c.at("finger")==prefix->at("finger")&&c.at("startMs").get<double>()>=up-kEps&&c.at("id")!=prefix->at("id")&&(!next||c.at("startMs").get<double>()<next->at("startMs").get<double>()))next=&c;
+      double release=std::numeric_limits<double>::infinity();
+      for(const auto &e:dye)if((e.value("kind","")=="colorless-group-end"||e.value("kind","")=="group-cooldown-clear")&&e.value("color",-1)==color&&e.at("timeMs").get<double>()>=up)release=std::min(release,e.at("timeMs").get<double>());
+      if(next&&next->at("startMs").get<double>()<=up+cooldown&&next->at("pressSource").is_null())seams.push_back({prefix->at("id"),next->at("id"),release});
+      else if(std::isfinite(release)&&release+2*phase<(next?next->at("startMs").get<double>():std::numeric_limits<double>::infinity()))seams.push_back({prefix->at("id"),"",release});
+    }
+    if(seams.empty())return;
+    bool applied=false;
+    // Try independent windows first, then the complete causal component.
+    for(std::size_t k=0;k<=seams.size()&&!applied;++k)for(int mode:{0,1}){
+      if(certify_and_apply(s,nec,best,history,audit,"ResidualMultiFingerCooldownSeams",[&](double a,double)->std::optional<json>{
+        auto candidate=best;bool changed=false;
+        for(std::size_t j=0;j<seams.size();++j){
+          if(k<seams.size()&&j!=k)continue;
+          const auto &seam=seams[j];
+          auto first=std::find_if(candidate["contacts"].begin(),candidate["contacts"].end(),[&](const json &c){return c.at("id")==seam.prefix;});
+          if(first==candidate["contacts"].end())continue;
+          if(!seam.suffix.empty()){
+            auto next=std::find_if(candidate["contacts"].begin(),candidate["contacts"].end(),[&](const json &c){return c.at("id")==seam.suffix;});
+            if(next==candidate["contacts"].end())continue;
+            if(mode==0){fuse_by_ids(candidate,{seam.prefix,seam.suffix});changed=true;}
+            else if(auto joined=source_window_stitch(s,*first,*next)){
+              *first=std::move(*joined);
+              auto &contacts=candidate["contacts"];
+              contacts.erase(std::remove_if(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==seam.suffix;}),contacts.end());changed=true;
+            }
+          }else{
+            const double up=first->at("endMs"),until=seam.release+2*phase+a;
+            const auto point=path_at(*first,up);first->at("endMs")=until;push_knot((*first)["path"],until,point);changed=true;
+          }
+        }
+        if(!changed)return std::nullopt;
+        const auto fp=finger_policy(s,candidate,nec);
+        if(!fp.at("fingerScopeSupported").get<bool>()||!fp.at("sameHandGeometryCompliant").get<bool>()||!continuous_red_repair_admitted(s,best,candidate))return std::nullopt;
+        return candidate;
+      },false)){applied=true;break;}
+    }
+    if(!applied)return;
+  }
+}
+
+// Separate both controllers before a colorless crossing. The envelope is
+// built from the failure clock; real downs and unrelated knots stay fixed.
+static void residual_paired_acquisition_pass(const judgment::Source &s,const Necessity &nec,
+                                            json &best,json &history,json &audit){
+  using namespace stage2_util;
+  const auto events=best.at("report").at("issues");
+  for(const auto &e:events){
+    if(e.at("rule")!="E007"||e.at("sources").size()!=2)continue;
+    const double at=e.at("startMs");
+    for(double amplitude:{.30,.24,.18})for(double direction:{1.,-1.}){
+      if(certify_and_apply(s,nec,best,history,audit,"ResidualPairedAcquisitionEnvelope",[&](double arrival,double departure)->std::optional<json>{
+        auto candidate=best;
+        for(std::size_t i=0;i<best.at("contacts").size();++i){
+          const auto &c=best.at("contacts")[i];
+          if(!is_index(c.at("finger"))||c.at("startMs").get<double>()>=at||c.at("endMs").get<double>()<=at)continue;
+          const double sign=(c.at("finger")=="L.index"?1.:-1.)*direction;
+          const double lo=std::max(c.at("startMs").get<double>()+8.,at-240+arrival),hi=std::min(c.at("endMs").get<double>(),at+120+departure);
+          std::set<double> times{lo,hi,at-120,at};
+          for(const auto &k:c.at("path"))times.insert(k.at("timeMs").get<double>());
+          json path=json::array();
+          for(double t:times){
+            if(t<c.at("startMs").get<double>()||t>c.at("endMs").get<double>())continue;
+            auto p=path_at(c,t);double weight=std::clamp(std::min((t-lo)/120.,(hi-t)/120.),0.,1.);p[0]+=sign*amplitude*weight;push_knot(path,t,p);
+          }
+          candidate["contacts"][i]["path"]=std::move(path);
+        }
+        return candidate;
+      },true))return;
+    }
+  }
+}
+
 void stage2_transactions_pass(
     const judgment::Source &s,
     json &best,
@@ -1997,7 +2094,10 @@ void stage2_residual_transactions_pass(
   if (is_clean(best)||std::chrono::steady_clock::now()>=outer_deadline) return;
 
   const auto nec = finger_necessity(s);
-  const auto safety_deadline=std::min(outer_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(3000));
+  // Leave a bounded tail inside the caller's existing reserve, so a slow
+  // legacy family cannot starve all later causal closures under contention.
+  const auto now=std::chrono::steady_clock::now();
+  const auto safety_deadline=std::max(now,std::min(outer_deadline-std::chrono::milliseconds(1250),now+std::chrono::milliseconds(3000)));
   auto run_slice = [&](int ms, auto fn,int proposal_limit=8) {
     if (is_clean(best)) return;
     stage2_util::ProposalBudget proposals(proposal_limit);
@@ -2051,6 +2151,22 @@ void stage2_residual_transactions_pass(
   },96);
     if(best.at("contacts")==contacts)break;
   }
+  // Preserve the legacy portfolio above, then give stalled causal families
+  // independent bounded allowances. Passed charts never reach these slices.
+  const auto residual_deadline=std::min(outer_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(2500));
+  auto run_residual=[&](int ms,int count,auto fn){
+    if(is_clean(best)||std::chrono::steady_clock::now()>=residual_deadline)return;
+    ProposalBudget proposals(count);
+    repair_deadline=std::min(residual_deadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(ms));
+    try{fn();}catch(const ProposalLimitReached &){}catch(const RepairDeadlineReached &){}
+  };
+  if(has_rule("E006")&&best.at("report").at("issues").size()>8)
+    run_residual(750,24,[&]{residual_cooldown_batch_pass(s,nec,best,history,audit);});
+  if(!best.at("report").at("timelineAudit").at("ambiguities").empty())
+    run_residual(1000,40,[&]{run_residual_j010_closure(s,nec,best,history,audit);});
+  if(has_rule("E007"))run_residual(750,12,[&]{residual_paired_acquisition_pass(s,nec,best,history,audit);});
+  if(has_rule("E007"))run_residual(500,8,[&]{best=repair_acquisition_packets_with_windows(s,best,true);});
+  if(has_rule("E006"))run_residual(1000,32,[&]{residual_cooldown_batch_pass(s,nec,best,history,audit);});
   repair_deadline=outer_deadline;
 }
 
