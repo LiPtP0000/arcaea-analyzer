@@ -755,3 +755,45 @@ def test_partial_ta_progress_requires_native_proof_and_independent_counts():
     assert not runner.ta_refinement_progress(before,sample(1,.1),proof)
     assert not runner.ta_refinement_progress(before,sample(3,.3),proof)
     assert runner.ta_refinement_progress(before,sample(0,1),{})
+
+
+@pytest.mark.parametrize('proved', [False, True])
+def test_partial_ta_rounds_keep_progress_without_premature_acceptance(tmp_path,monkeypatch,proved):
+    import copy
+    calls=[]
+    def polishing(command,aff,**kwargs):
+        value=fake_native(command,aff,**kwargs)
+        if command=='judgment':
+            return value
+        contacts=copy.deepcopy(kwargs.get('plan',{}).get('contacts',[dict(
+            id='arc',finger='L.index',startMs=0,endMs=100,pressSource=None,sources=[],
+            path=[dict(timeMs=0,point=[0,0]),dict(timeMs=100,point=[0,0])])]))
+        if command=='refine':
+            calls.append(command)
+            prior=contacts[0].get('round',0)
+            contacts[0]['round']=prior+1
+            value['trajectoryRefinement']=dict(status='refined',completed=True,searchCompleted=True,
+                appliedEcoMoves=[],taPolishWindows=[dict(contact='arc',finger='L.index',
+                    startMs=40,endMs=60,hitTimeMs=50)],
+                taProgress=dict(partial=True,beforeBelowThresholdCount=3-prior,
+                    afterBelowThresholdCount=2-prior),
+                audit=[dict(family='ta-polish',status='accepted' if proved else 'rejected')])
+        step=contacts[0].get('round',0)
+        value['contacts']=contacts
+        value['report']['judgmentHits']=[dict(contact='arc',timeMs=50)]
+        value['measurements']=dict(cost=dict(total=10+step),tail2s=10+step,
+            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
+        quality=value['executionQualityMeasurements']
+        quality['touchAreaStability']=dict(minimumStability=1 if step==3 else 0,
+            belowThresholdCount=3-step)
+        quality['motionReview'].update(yellowRegionCount=0,yellowRegions=[],peakSpeedThreshold=10,
+            route=dict(peakSpeed=1,motionDemand=1,untimedDisplacements=0))
+        return value
+    monkeypatch.setattr(runner,'native',polishing)
+    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':dict(
+        cost=dict(nearTieFraction=.001),search=dict(trajectoryRelaxation=dict(windowHeuristic={})))})
+    row=runner.process_chart(dict(id='partial:future',path='partial:future.aff'),tmp_path,refine_rounds=3)
+    assert 'error' not in row,row
+    assert len(calls)==(3 if proved else 1)
+    assert row['softwareAccepted'] is proved
+    assert row['minTouchAreaStability']==(1 if proved else 0)
