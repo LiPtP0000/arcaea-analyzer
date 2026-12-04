@@ -82,7 +82,9 @@ class ScheduleRulesTest(unittest.TestCase):
         from arcaea.app.pipeline import configuration
         from arcaea.common.paths import ROOT
         from arcaea.execution.ruler_validation import mirrored_aff,source_mapping,mirror_plan,bare,path_difference
-        text=chart('arc(0,1200,.4,.5,s,.5,.5,0,none,false);arc(0,1200,.5,.6,s,.5,.5,1,none,false);')
+        # Diagonal separation exceeds the color-release radius, while the
+        # rectangular touch boxes overlap and need separate acquisitions.
+        text=chart('arc(0,1200,.4,.5,s,.3,.3,0,none,false);arc(0,1200,.57,.67,s,.621111111111111,.621111111111111,1,none,false);')
         with tempfile.TemporaryDirectory() as folder:
             folder=Path(folder);config=configuration();rules=folder/'rules'
             shutil.copytree(ROOT/config['rules'],rules)
@@ -107,19 +109,8 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(sum(r['states'] for r in windows[0]['sourceStates']),windows[0]['states'])
         self.assertTrue(all(r['states']<=32 for r in windows[0]['sourceStates']))
         self.assertLessEqual(a['search']['upstreamPlanning']['jointSeconds'],.250+0.002)
-        # These two Arcs release both colors throughout their shared span.
-        # A single faithful moving controller is now a legal, cheaper choice;
-        # the old fixed-color rule needed two translated controllers here.
-        self.assertEqual(len(a['contacts']),1)
-        shared=a['contacts'][0]
-        self.assertEqual(len(shared['sources']),2)
-        self.assertIsNone(shared['pressSource'])
-        self.assertGreater(shared['endMs']-shared['startMs'],0)
-        self.assertGreater(shared['path'][-1]['point'][0]-shared['path'][0]['point'][0],.05)
-        for p,q in zip(shared['path'],shared['path'][1:]):
-            self.assertAlmostEqual(q['point'][0]-p['point'][0],(q['timeMs']-p['timeMs'])*.1/1200,places=12)
-            self.assertAlmostEqual(q['point'][1],p['point'][1],places=12)
         witnesses=a['nativeInitialDraft']['shapeWitnesses']
+        self.assertTrue(witnesses)
         for contact in witnesses:
             witness=contact['upstreamShapeWitness']
             self.assertFalse(witness['flattened']);self.assertFalse(witness['amplitudeReduced'])
@@ -133,6 +124,21 @@ class ScheduleRulesTest(unittest.TestCase):
             return p
         difference=path_difference(physical(mirror_plan(bare(a),source_mapping(sa,sb))),physical(bare(b)))
         self.assertTrue(difference['withinMachineRoundoff'],difference)
+
+    def test_released_shared_arcs_keep_a_faithful_moving_controller(self):
+        text=chart('arc(0,1200,.4,.5,s,.5,.5,0,none,false);arc(0,1200,.5,.6,s,.5,.5,1,none,false);')
+        a=engine('solve',text,settings=dict(nativeDraftOnly=True,maximumSeconds=10))
+        self.assertEqual(a['nativeInitialDraft']['actualWrongHandEvents'],0)
+        self.assertEqual(a['nativeInitialDraft']['missedJudgments'],0)
+        self.assertEqual(len(a['contacts']),1)
+        shared=a['contacts'][0]
+        self.assertEqual(len(shared['sources']),2)
+        self.assertIsNone(shared['pressSource'])
+        self.assertGreater(shared['endMs']-shared['startMs'],0)
+        self.assertGreater(shared['path'][-1]['point'][0]-shared['path'][0]['point'][0],.05)
+        for p,q in zip(shared['path'],shared['path'][1:]):
+            self.assertAlmostEqual(q['point'][0]-p['point'][0],(q['timeMs']-p['timeMs'])*.1/1200,places=12)
+            self.assertAlmostEqual(q['point'][1],p['point'][1],places=12)
 
     def test_arc_color_hands_are_hard_even_when_coordinates_cross(self):
         text=chart('arc(0,1000,.8,.8,s,1,1,0,none,false);arc(0,1000,.2,.2,s,1,1,1,none,false);')
