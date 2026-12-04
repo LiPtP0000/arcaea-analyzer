@@ -123,6 +123,22 @@ A necessary AFF certificate with a local lower bound above two selects the scope
 
 The first pass is recorded in `nativeInitialDraft.search.firstStrategy`. For a required region, `search.segmentedCoarse.windows` reports its bounds, certificate IDs and prefix replay status. Candidates carry their physical history even when a boundary is unchecked. An incomplete checkpoint contributes no new ranking evidence. A failed segmented result retains its physical report. The earliest necessary certificate with a missing physical down or a source-matched replay issue in its interval is recorded in `unresolvedSelection.firstUnmetCertificate`. This field can be null when the remaining errors have no such match. Use `execution solve --compare-two-index` for a separate index-only coarse comparison under the remaining work budget. `twoIndexSearch` and `twoIndexCandidate` are optional. A clean comparison witness lists the local certificates for review. The comparison is skipped when an explicit tool binds the fingers or the work budget is exhausted.
 
+In a search routed by necessary multi-finger evidence or explicit tool
+bindings, the role-exchange and conservative pools extend their own contact
+histories through the same Source timeline from the first certified window.
+The conservative pool gets an allowance of one quarter of the motion-first
+width, with a minimum of one slot for beams wider than one.
+This pool favors low acquisition risk, index control and sustained separation
+of ground and aerial duties. The role-exchange pool ranks projected motion
+first in scoped multi-finger windows. Both pools group episodes by physical
+digit, assigned Source judgments, down and up order relative to AFF and
+judgment boundaries, and prefix dye history. Each group keeps at most two
+proposals. If the same topology fills the current slots,
+both pools can extend it from one shared parent at the next Source.
+Each retained state carries its own clocks and replay checkpoint across
+boundaries. Both pools use the same scope checks, authorization and full replay.
+`search.beamRetention` reports the selected pool and retention counts.
+
 **Undying Macula ETR, 2026-12-04.** A fresh AFF solve at beam width 12 visited all 1,265 objects on the segmented first pass. The 21 necessary three-finger packets cover 63 distinct downs; the physical consumption ledger contains all 63. The two padded search windows span 109,976–125,897 ms and 138,522–141,451 ms on the normalized clock. Both boundary replay cohorts completed. Rechecking just the format and contacts reproduced the complete report: 1,432 of 1,438 judgments hit, six E001 misses, one T003 margin issue and zero dye ambiguities. The plan remains unresolved. The earliest issue is T003 at 17,194 ms on `object-140` and `contact-35`. The default solve produced no index-only comparison. Use the individual replay issues for the next placement or repair investigation. Route and failure regressions are in `tests/execution/test_schedule.py`.
 
 Direct no-roll packets and conservative contiguous-color bounds are implemented in `execution/policy.cpp`; scope and unmodeled families are serialized with every certificate. The contiguous-color family keeps one physical episode through a connected obligation, allowing continuous detours and stable sharing; stored end-protection swaps are outside this family. A source-bound lower limit and an actual episode witness are both required. `execution audit` retains unknown force/reference evidence and every corpus row.

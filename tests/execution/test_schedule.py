@@ -52,6 +52,10 @@ class ScheduleRulesTest(unittest.TestCase):
         window,=regions['windows']
         self.assertEqual((window['startMs'],window['endMs']),(100,2900))
         self.assertEqual(window['boundaryReplay'],'replayed')
+        retention=plan['nativeInitialDraft']['search']['beamRetention']
+        self.assertGreater(retention['conservativeSelections'],0)
+        self.assertGreater(retention['exchangeSelections'],0)
+        self.assertEqual(retention['maximumVariantsPerTopology'],2)
         self.assertTrue(any(c['finger']=='L.index' and c['startMs']<100 and c['endMs']>=2400
                             for c in plan['contacts']))
         self.assertTrue(all(100<=c['startMs']<=c['endMs']<=2900 for c in plan['contacts']

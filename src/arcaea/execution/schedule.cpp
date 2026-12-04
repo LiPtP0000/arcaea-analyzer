@@ -146,10 +146,36 @@ struct Contact {
   mutable std::shared_ptr<const ControlCache> control_cache;
   mutable std::optional<EntryCache> entry_cache;
 };
+// One physical down/up episode and its assigned obligations. Clock and
+// placement variants share this key but keep their own causal replay state.
+using EpisodeTopology=std::tuple<int,std::optional<std::size_t>,bool,
+                                 std::array<std::size_t,3>,std::vector<std::size_t>,
+                                 std::vector<std::size_t>>;
+unsigned duty_layers(const Source &s,const Contact &c) {
+  unsigned layers=0;
+  for(auto oi:c.objects){
+    const auto &kind=s.objects[oi].kind;
+    layers|=(kind=="arc"||kind=="sky")?2u:1u;
+  }
+  return layers;
+}
+std::size_t duty_exchanges(const Source &s,const Contact &c) {
+  const auto layers=duty_layers(s,c);
+  // An index can carry a stable Arc, and an auxiliary digit can stay on
+  // ground duty. Mixed episodes and auxiliary aerial control need a swap.
+  return (layers==3u)+(c.owner>=2&&(layers&2u));
+}
 bool moving_arc(const Source &s,const Contact &c){
   for(auto oi:c.objects){const auto &o=s.objects[oi];if(o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1))return true;}return false;
 }
-struct Trace {Contact contact;std::shared_ptr<Trace> previous;double max_end=0;std::size_t causal_id=0;std::array<int,3> extra_counts{};};
+struct Trace {
+  Contact contact;
+  std::shared_ptr<Trace> previous;
+  double max_end=0;
+  std::size_t causal_id=0,topology_id=0,duty_exchanges=0;
+  std::array<int,3> extra_counts{};
+};
+enum class BeamPool { Shared, Conservative, Exchange };
 struct Finalized {double start,end;Point point;};
 struct State {
   std::array<std::optional<Contact>,finger_count> active;
@@ -170,6 +196,8 @@ struct State {
   std::array<std::optional<std::size_t>,2> closed_discrete_sources;
   std::shared_ptr<const std::string> actual_state_key;
   std::shared_ptr<const TimelineReplayState> replay_checkpoint;
+  std::size_t dye_history=0;
+  BeamPool pool=BeamPool::Shared;
   std::set<std::size_t> covered_press;
   std::map<std::size_t,double> started_hold_times;
 };
@@ -527,13 +555,22 @@ struct WorkCache {
   std::map<WorkKey,std::size_t> hand_touches;
   std::map<WorkKey,std::size_t> endpoint_down_risks;
   std::map<std::pair<std::size_t,WorkKey>,std::size_t> causal_states;
-  std::size_t next_causal_id=1;
-  bool state_aware=false,joint=false,hand_safety_fallback=false;
+  std::map<std::pair<std::size_t,EpisodeTopology>,std::size_t> topologies;
+  std::vector<double> topology_events;
+  std::size_t next_causal_id=1,next_topology_id=1;
+  bool state_aware=false,joint=false,hand_safety_fallback=false,diverse_beam=false;
   std::vector<std::vector<std::size_t>> coupled_peers;
   bool mirror;
   std::vector<int> fingers;
   explicit WorkCache(const Source &s):mirror(source_search_mirror(s)),fingers(generation_order()){
     if(mirror)for(auto &f:fingers)f^=1;
+  }
+  std::array<std::size_t,3> episode_phase(const Contact &c) const {
+    auto clock=[&](double time){
+      auto it=std::lower_bound(topology_events.begin(),topology_events.end(),time-eps);
+      return 2*std::size_t(it-topology_events.begin())+(it!=topology_events.end()&&*it<=time+eps);
+    };
+    return {clock(c.start),clock(c.end),clock(c.entry_return)};
   }
 };
 WorkMetric cached_work(const Source &s,WorkCache &cache,const Contact &c,const std::optional<Finalized> &before){
@@ -637,6 +674,17 @@ void append(const Source &s,WorkCache &cache,State &state,Contact c) {
     auto [it,inserted]=cache.causal_states.emplace(std::move(causal_key),cache.next_causal_id);
     if(inserted)++cache.next_causal_id;
     node->causal_id=it->second;
+  }
+  if(cache.diverse_beam){
+    if(cache.topologies.size()>=16384)cache.topologies.clear();
+    auto key=std::pair{
+      node->previous?node->previous->topology_id:0,
+      EpisodeTopology{c.owner,c.press,c.stationary,cache.episode_phase(c),c.objects,c.ticks}
+    };
+    auto [it,inserted]=cache.topologies.emplace(std::move(key),cache.next_topology_id);
+    if(inserted)++cache.next_topology_id;
+    node->topology_id=it->second;
+    node->duty_exchanges=(node->previous?node->previous->duty_exchanges:0)+duty_exchanges(s,c);
   }
   if(node->previous)node->extra_counts=node->previous->extra_counts;
   if(c.owner>=2)++node->extra_counts[c.owner/2==2?0:c.owner/2==1?1:2];
@@ -1307,12 +1355,28 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::size_t width=std::clamp(settings.value("beamWidth",judgment::definition("execution").at("search").at("beamWidth").get<int>()),1,judgment::definition("execution").at("search").at("maximumBeamWidth").get<int>());
   const std::size_t base_width=width;
   std::size_t identified_cover_proposals=0;
-  std::vector<Interval> mf_segments;
-  if(mode==1){
-    mf_segments=coarse_windows(s,necessity,source_lookup,work_cache.coupled_peers);
+  const auto mf_segments=mode==1?coarse_windows(s,necessity,source_lookup,work_cache.coupled_peers):
+    std::vector<Interval>{};
+  const bool required=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
+  work_cache.diverse_beam=!mf_segments.empty()&&base_width>1&&
+    (required||!solve_tool_invocations().empty());
+  if(work_cache.diverse_beam){
+    auto &events=work_cache.topology_events;
+    for(const auto &o:s.objects)if(!o.auxiliary){events.push_back(o.time);events.push_back(o.end);}
+    for(const auto &tick:s.ticks)for(auto window:s.windows(tick)){
+      events.push_back(window[0]);events.push_back(window[1]);
+    }
+    const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+    for(const auto &group:s.color_groups){events.push_back(group.end);events.push_back(group.end+cooldown);}
+    std::sort(events.begin(),events.end());
+    events.erase(std::unique(events.begin(),events.end()),events.end());
   }
-  auto segment_at=[&](double t){auto it=std::upper_bound(mf_segments.begin(),mf_segments.end(),t,[](double t,const Interval &v){return t<v[0];});
-    if(it==mf_segments.begin())return -1;--it;return t<=(*it)[1]+eps?int(it-mf_segments.begin()):-1;};
+  auto segment_at=[&](double t){
+    auto it=std::upper_bound(mf_segments.begin(),mf_segments.end(),t,[](double t,const Interval &v){return t<v[0];});
+    if(it==mf_segments.begin())return -1;
+    --it;
+    return t<=(*it)[1]+eps?int(it-mf_segments.begin()):-1;
+  };
   std::size_t two_segments=0;
   if(mode==1&&!order.empty()){double lo=s.objects[order.front()].time,hi=s.objects[order.back()].time;
     for(auto span:mf_segments){if(span[0]>lo)++two_segments;lo=std::max(lo,span[1]);}if(lo<hi||mf_segments.empty())++two_segments;
@@ -1374,7 +1438,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     for(const auto &state:states)if(state.active[f]){++count;minimum_cost=std::min(minimum_cost,state.cost);}
     rows.push_back({{"finger",owners[f]},{"activeStates",count},{"minimumCost",std::isfinite(minimum_cost)?json(minimum_cost):json(nullptr)}});
   }return rows;};
-  bool in_multi_region=false;
+  bool in_multi_region=false,retain_pools=false;
+  std::size_t conservative_kept=0,exchange_kept=0,shared_kept=0,clock_variants_skipped=0,next_dye_history=1;
   auto prefer=[&](const State &a,const State &b){
     // Only history before every still-mutable contact and future down window
     // is settled. Tentative coverage must not eliminate a viable continuation.
@@ -1454,6 +1519,31 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         if(c.press)key+="p"+std::to_string(*c.press);
       }
       key+=";";
+    }
+    return key;
+  };
+  auto topology_signature=[&](const State &state){
+    std::string key;
+    auto field=[&](std::size_t n){key+=std::to_string(n);key+=':';};
+    auto sequence=[&](const auto &values){field(values.size());for(auto n:values)field(n);};
+    field(state.trace?state.trace->topology_id:0);
+    field(state.dye_history);
+    sequence(state.missing);
+    sequence(state.covered_press);
+    field(state.started_hold_times.size());
+    for(const auto &entry:state.started_hold_times)field(entry.first);
+    std::vector<const Contact*> active;
+    for(const auto &c:state.active)if(c)active.push_back(&*c);
+    std::stable_sort(active.begin(),active.end(),[](auto a,auto b){return a->start<b->start;});
+    for(std::size_t i=0;i<active.size();++i){
+      const auto &c=*active[i];
+      field(i>0&&std::abs(c.start-active[i-1]->start)<=eps);
+      field(c.owner);
+      field(c.stationary);
+      field(c.press?*c.press+1:0);
+      for(auto phase:work_cache.episode_phase(c))field(phase);
+      sequence(c.objects);
+      sequence(c.ticks);
     }
     return key;
   };
@@ -1554,43 +1644,117 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }
     ++reservation_evaluations;return risk;
   };
-  auto prune=[&](std::vector<State> next,std::size_t limit){
-    for(auto &state:next)state.future_risk=0;
-    std::stable_sort(next.begin(),next.end(),prefer);
+  auto rank_pool=[&](std::vector<State> &pool,std::size_t limit){
+    for(auto &state:pool)state.future_risk=0;
+    std::stable_sort(pool.begin(),pool.end(),prefer);
     if(reserve_future&&!future_duties.empty()){
-      auto pool=std::min(next.size(),std::max<std::size_t>(limit,4*width));
-      for(std::size_t i=0;i<pool;++i)next[i].future_risk=reservation_risk(next[i]);
-      // Unexamined states retain their physical order behind this fixed pool.
-      std::stable_sort(next.begin(),next.begin()+pool,prefer);
+      auto count=std::min(pool.size(),std::max<std::size_t>(limit,4*width));
+      for(std::size_t i=0;i<count;++i)pool[i].future_risk=reservation_risk(pool[i]);
+      std::stable_sort(pool.begin(),pool.begin()+count,prefer);
     }
-    // Routing diversity is a separate quota, not equality of planning states.
-    // Preserve the original distinct routes before filling their clock/state
-    // siblings. A finite beam may prune a state; it never calls it equivalent
-    // merely because its drawn endpoint resembles another candidate.
-    std::set<std::string> routes,states;std::vector<State> diverse;std::vector<bool> used(next.size());
-    auto best_prefix=next.front().prefix_hand_events,best_fixed=next.front().fixed_prefix_errors;auto best_touches=next.front().wrong_hand_touches;int minimum_unresolved=next.front().unresolved;
-    if(in_multi_region){
-      std::set<std::string> layers;
-      for(std::size_t i=0;i<next.size()&&diverse.size()<std::max<std::size_t>(1,limit/2);++i){
-        if(next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
-        std::string key;
-        for(const auto &c:next[i].active){
-          char layer='-';if(c){layer='g';for(auto oi:c->objects)if(s.objects[oi].kind=="arc"||s.objects[oi].kind=="sky")layer='s';}
-          key+=layer;
+  };
+  constexpr std::size_t maximum_variants=2;
+  auto prune=[&](std::vector<State> next,std::size_t limit){
+    std::vector<State> stable;
+    if(retain_pools){
+      std::vector<State> exchange;
+      exchange.reserve(next.size());
+      for(auto &state:next){
+        if(state.pool==BeamPool::Shared)stable.push_back(state);
+        if(state.pool==BeamPool::Conservative)stable.push_back(std::move(state));
+        else exchange.push_back(std::move(state));
+      }
+      next=std::move(exchange);
+    }
+    rank_pool(next,limit);
+    std::set<std::string> routes,states;
+    std::vector<State> diverse;
+    std::vector<bool> used(next.size());
+    std::map<std::string,std::size_t> variants;
+    auto admit=[&](State &state,BeamPool pool){
+      if(retain_pools){
+        auto &count=variants[topology_signature(state)];
+        if(count>=maximum_variants){++clock_variants_skipped;return false;}
+        ++count;
+        state.pool=pool;
+        if(pool==BeamPool::Conservative)++conservative_kept;
+        else ++exchange_kept;
+      }
+      diverse.push_back(std::move(state));
+      return true;
+    };
+    if(!next.empty()){
+      auto take=[&](std::size_t i){
+        if(used[i])return;
+        used[i]=true;
+        admit(next[i],BeamPool::Exchange);
+      };
+      const auto &best=next.front();
+      const auto best_prefix=best.prefix_hand_events,best_fixed=best.fixed_prefix_errors;
+      const auto best_touches=best.wrong_hand_touches;
+      const int minimum_unresolved=best.unresolved;
+      if(in_multi_region){
+        std::set<std::string> layers;
+        for(std::size_t i=0;i<next.size()&&diverse.size()<std::max<std::size_t>(1,limit/2);++i){
+          if(next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
+          std::string key;
+          for(const auto &c:next[i].active)
+            key+=!c?'-':(duty_layers(s,*c)&2u)?'s':'g';
+          if(layers.insert(key).second){
+            states.insert(signature(next[i]));
+            routes.insert(allocation_signature(next[i]));
+            take(i);
+          }
         }
-        if(layers.insert(key).second){states.insert(signature(next[i]));routes.insert(allocation_signature(next[i]));used[i]=true;diverse.push_back(std::move(next[i]));}
+      }
+      for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i){
+        if(used[i]||next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
+        if(!in_multi_region&&(next[i].prefix_hand_events!=best_prefix||next[i].wrong_hand_touches!=best_touches))break;
+        if(routes.insert(in_multi_region?allocation_signature(next[i]):signature(next[i],false)).second){
+          states.insert(signature(next[i]));
+          take(i);
+        }
+      }
+      if(state_aware)for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i)
+        if(!used[i]&&states.insert(signature(next[i])).second)take(i);
+      for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i)take(i);
+    }
+    if(!stable.empty()){
+      const auto stable_limit=std::max<std::size_t>(1,limit/4);
+      rank_pool(stable,stable_limit);
+      auto stability=[&](const State &v){
+        auto exchanges=v.trace?v.trace->duty_exchanges:0;
+        auto extras=v.trace?v.trace->extra_counts:std::array<int,3>{};
+        for(const auto &c:v.active)if(c){
+          exchanges+=duty_exchanges(s,*c);
+          if(c->owner>=2)++extras[c->owner/2==2?0:c->owner/2==1?1:2];
+        }
+        return std::tuple{v.fixed_prefix_errors,v.unresolved,v.prefix_hand_events,
+                          v.wrong_hand_touches,v.acquisition_risk,extras,exchanges,v.unsafe_lifts};
+      };
+      std::vector<decltype(stability(stable.front()))> ranks;
+      ranks.reserve(stable.size());
+      for(const auto &state:stable)ranks.push_back(stability(state));
+      std::vector<std::size_t> order(stable.size());
+      std::iota(order.begin(),order.end(),0);
+      std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return ranks[a]<ranks[b];});
+      const auto exchange_size=diverse.size();
+      const auto max_size=limit+stable_limit;
+      for(auto i:order){
+        if(diverse.size()>=max_size)break;
+        admit(stable[i],BeamPool::Conservative);
+      }
+      if(diverse.size()==exchange_size){
+        // At a forced prefix both pools can want the same topology. Reuse
+        // its existing state as a parent for both pools at the next Source.
+        // This consumes neither another slot nor another clock variant.
+        const auto preferred=topology_signature(stable[order.front()]);
+        auto it=std::find_if(diverse.begin(),diverse.end(),[&](const auto &state){
+          return topology_signature(state)==preferred;
+        });
+        if(it!=diverse.end()){it->pool=BeamPool::Shared;++shared_kept;}
       }
     }
-    for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i){
-      if(used[i]||next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
-      if(!in_multi_region&&(next[i].prefix_hand_events!=best_prefix||next[i].wrong_hand_touches!=best_touches))break;
-      // In certified segments, one allocation gets one first-pass slot.
-      // Alternate points/offsets/clocks must not crowd out the first thumb or
-      // a different continuous controller before real feasibility is known.
-      if(routes.insert(in_multi_region?allocation_signature(next[i]):signature(next[i],false)).second){states.insert(signature(next[i]));used[i]=true;diverse.push_back(std::move(next[i]));}
-    }
-    if(state_aware)for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i)if(!used[i]&&states.insert(signature(next[i])).second){used[i]=true;diverse.push_back(std::move(next[i]));}
-    for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i)if(!used[i])diverse.push_back(std::move(next[i]));
     return diverse;
   };
   std::size_t visited_objects=0,probe_limit_stops=0,maximum_source_probes=0,hand_swap_states=0;
@@ -1602,6 +1766,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     const auto &o=s.objects[oi];std::vector<State> next;
     const int mf_segment=mode==1?segment_at(o.time):-1;
     in_multi_region=mf_segment>=0;
+    retain_pools|=in_multi_region&&work_cache.diverse_beam;
     if(mode==1)width=in_multi_region?std::min<std::size_t>(base_width,10):base_width;
     {
     ScheduleProbeBudget probes;
@@ -1657,6 +1822,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         }catch(const PlanningBudgetExpired &){++joint_timeouts;}
       };
       for(const auto &state:beam)for(auto offset:conflict_offsets[oi])for(double start:arrivals){
+        if(state.pool==BeamPool::Conservative)continue;
         auto &budget=window_budgets[window_roots[oi]];
         if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
         offer(state,offset,start,std::nullopt);
@@ -1951,14 +2117,19 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       next=prune(std::move(next),width*prefix_rules.at("candidateMultiplier").get<std::size_t>());
       if(mode==1)std::stable_sort(next.begin(),next.end(),prefer);
       const double horizon=mode==1?mf_segments[mf_segment][1]:o.time-judgment_parameter("earlyLostMs")-margin_ms();
-      double fixed_before=std::min(horizon,o.time-judgment_parameter("earlyLostMs")-margin_ms());
-      for(const auto &v:next)for(const auto &active:v.active)if(active)fixed_before=std::min(fixed_before,active->start);
+      const auto safe_before=std::min(horizon,o.time-judgment_parameter("earlyLostMs")-margin_ms());
+      double fixed_before=safe_before,stable_fixed_before=safe_before;
+      for(const auto &v:next){
+        auto &before=v.pool==BeamPool::Conservative?stable_fixed_before:fixed_before;
+        for(const auto &active:v.active)if(active)before=std::min(before,active->start);
+      }
       // Commit a checkpoint atomically: comparing different replay horizons
       // would favor states that happened to escape the shared deadline.
       auto prefix_started=std::chrono::steady_clock::now();bool complete=true;
       std::size_t calls_before=prefix_calls,steps_before=prefix_steps,reused_before=prefix_reused_steps;
       const double remaining=std::max(0.,64.-schedule_solve_reserve);
       const double slice=mode==1?std::min(remaining,std::max(.75,remaining/std::max(1,prefix_limit-int(checkpoints)))):remaining;
+      std::map<std::string,std::size_t> dye_histories;
       try{RepairBudget budget(slice);
       replay_prefix_cohort(next,horizon,[&](State &state,double horizon){
         repair_checkpoint();
@@ -1968,7 +2139,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         auto &replay=result.report;state.replay_checkpoint=std::move(result.checkpoint);
         prefix_steps+=result.steps;prefix_reused_steps+=result.reusedSteps;
         state.prefix_errors=replay.at("ambiguities").size();
-        state.fixed_prefix_errors=schedule::fixed_prefix_errors(replay,fixed_before);
+        const auto before=state.pool==BeamPool::Conservative?stable_fixed_before:fixed_before;
+        state.fixed_prefix_errors=schedule::fixed_prefix_errors(replay,before);
+        if(retain_pools){
+          auto dye=replay.at("dye");
+          for(auto &event:dye)event.erase("timeMs");
+          auto [it,inserted]=dye_histories.emplace(dye.dump(),next_dye_history);
+          if(inserted)++next_dye_history;
+          state.dye_history=it->second;
+        }
         if(state_aware){
           // The real simulator's acquisition/up/release/group ledger carries
           // owner, protection and cooldown transitions. Exact causal contact
@@ -1982,7 +2161,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         auto &prefix_dye=prefix_report["timelineAudit"]["dye"];prefix_dye.erase(std::remove_if(prefix_dye.begin(),prefix_dye.end(),[&](const json &e){return e.at("timeMs").get<double>()>=horizon;}),prefix_dye.end());
         const auto hand_violations=arc_hand_violations(s,prefix_plan,prefix_report);
         state.prefix_errors+=hand_violations.size();
-        for(const auto &v:hand_violations)if(v.at("timeMs").get<double>()<fixed_before-eps)++state.fixed_prefix_errors;
+        for(const auto &v:hand_violations)if(v.at("timeMs").get<double>()<before-eps)++state.fixed_prefix_errors;
         state.prefix_hand_events=actual_arc_hand_event_count(s,prefix_plan,prefix_report);
       });
       }catch(const RepairDeadlineReached &){complete=false;}
@@ -2050,6 +2229,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           {"fixedErrors",state.fixed_prefix_errors},{"steps",prefix_steps},{"reusedSteps",prefix_reused_steps},{"abortedCheckpoints",aborted_checkpoints},{"audit",prefix_audit},
           {"method","atomic-common-horizon-native-prefix-ranking"},{"proofOfIrreversibility",false}}}}}};
     if(mode==1)plan["search"]["segmentedCoarse"]={{"segmentCount",two_segments+mf_segments.size()},{"twoIndexSegments",two_segments},{"certifiedMultiFingerSegments",mf_segments.size()},{"prefixReplayCalls",prefix_calls},{"windows",regions}};
+    if(retain_pools)plan["search"]["beamRetention"]={
+      {"pool",state.pool==BeamPool::Conservative?"conservative":state.pool==BeamPool::Exchange?"role-exchange":"shared"},
+      {"conservativeSelections",conservative_kept},{"exchangeSelections",exchange_kept},
+      {"sharedSelections",shared_kept},{"clockVariantsSkipped",clock_variants_skipped},{"maximumVariantsPerTopology",maximum_variants}};
     if(hand_safety_fallback)plan["search"]["handSafetyProposals"]={{"wrongHandSoftPenalty",wrong_hand_proposal_penalty},
       {"idleIndexRepeatSoftPenalty",idle_repeat_proposal_penalty},{"wrongHandTouchContacts",state.wrong_hand_touches},
       {"idleIndexRepeats",state.idle_repeats},{"handSwapAddedStates",hand_swap_states},{"geometryHardPruning",false}};
@@ -2143,8 +2326,19 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   int repair_attempts=0;
   if(mode==2)repair_limit=1;
   if(hand_safety_fallback)repair_limit=0;
-  for(std::size_t i=0;i<repair_order.size()&&int(i)<repair_limit;++i){
-    const auto &original=finalists[repair_order[i]];if(original.errors==0||solve_expired(hand_safety_fallback?1.:2.)||optional_work_exhausted())break;
+  // Keep the motion-first path's repair opportunity when both pools still
+  // have conflicts. A conservative raw draft may need fewer early edits
+  // while leaving a harder downstream recovery for the same chart.
+  auto retry_order=repair_order;
+  if(retain_pools&&!retry_order.empty()&&finalists[retry_order.front()].errors!=0){
+    auto motion=std::find_if(retry_order.begin(),retry_order.end(),[&](auto i){
+      return finalists[i].plan.at("search").at("beamRetention").at("pool")!="conservative";
+    });
+    if(motion!=retry_order.end())std::rotate(retry_order.begin(),motion,std::next(motion));
+  }
+  for(std::size_t i=0;i<retry_order.size()&&int(i)<repair_limit;++i){
+    const auto slot=retry_order[i];
+    const auto &original=finalists[slot];if(original.errors==0||solve_expired(hand_safety_fallback?1.:2.)||optional_work_exhausted())break;
     ++repair_attempts;
     auto repair_started=std::chrono::steady_clock::now();
     auto fixed=[&]{
@@ -2158,17 +2352,17 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       return repair_dye_tracks(s,original.plan,i==0);
     }();
     if(repair_seconds)*repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-repair_started).count();
-    finalists[repair_order[i]].expensive=i==0;
+    finalists[slot].expensive=i==0;
     // Legacy operator logs do not describe every repair family. In particular,
     // actual hand-event repair can change the physical plan and clear E007
     // while leaving replayRepairs empty. Admission follows the real contacts
     // and the final independent report, never presence of a history string.
     // Diagnostics belong to the attempt even when its physical changes are rejected.
     for(const char *key:{"jointPlannerAudit","legacyOperatorHits","multiFingerRepairBypass"})
-      if(fixed.contains(key))finalists[repair_order[i]].plan[key]=fixed.at(key);
+      if(fixed.contains(key))finalists[slot].plan[key]=fixed.at(key);
     auto peak_contract=review_repair_admission(s,original.plan,fixed);
     if(!peak_contract.at("contactsChanged").get<bool>()){
-      auto &diagnostic=finalists[repair_order[i]].plan;
+      auto &diagnostic=finalists[slot].plan;
       diagnostic["replayRepairAudit"]=fixed.at("replayRepairAudit");
       diagnostic["reacquisitionSpreadAudit"]=fixed.at("reacquisitionSpreadAudit");
       diagnostic["protectedExcursionAudit"]=fixed.at("protectedExcursionAudit");
@@ -2182,7 +2376,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       continue;
     }
     if(!peak_contract.at("admitted").get<bool>()){
-      auto &diagnostic=finalists[repair_order[i]].plan["search"];
+      auto &diagnostic=finalists[slot].plan["search"];
       if(!diagnostic.contains("repairAdmissionRejections"))diagnostic["repairAdmissionRejections"]=json::array();
       peak_contract["reason"]="physical-peak-regression";peak_contract["errorsBefore"]=original.errors;peak_contract["errorsCandidate"]=constraint_errors(fixed.at("report"));
       diagnostic["repairAdmissionRejections"].push_back(std::move(peak_contract));
