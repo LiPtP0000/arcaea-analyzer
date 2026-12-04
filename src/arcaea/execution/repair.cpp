@@ -80,6 +80,107 @@ bool replay_constraint_preservation(const json &old,const json &r,const std::set
 bool strict_progress(const json &old,const json &r,const std::set<std::string> &nominal){
   return replay_constraint_preservation(old,r,nominal)&&nominal_repair_progress(old,r);
 }
+// Keep a completed color owner through its true group ending before the
+// next genuine Sky down. An up/down at the closed endpoint can otherwise
+// reacquire the already-scored old Arc and poison an entire later window.
+// Trace only actual cooldown ancestors of hard failures, then offer one
+// coupled calendar transaction. All work uses the caller's repair budget.
+std::optional<json> protected_group_end_downs(const judgment::Source &s,const json &plan){
+  if(legacy_endpoint_diagnostics())return {}; // This family claims nominal replay only.
+  const auto &old=plan.at("report"),&dye=old.at("timelineAudit").at("dye");
+  if(old.at("issues").empty()||!old.at("timelineAudit").at("ambiguities").empty())return {};
+  std::map<std::string,std::size_t> contacts,objects;
+  for(std::size_t i=0;i<plan.at("contacts").size();++i)contacts[plan.at("contacts")[i].at("id")]=i;
+  for(std::size_t i=0;i<s.objects.size();++i)objects[s.objects[i].id]=i;
+  std::set<std::size_t> causes;
+  for(const auto &issue:old.at("issues")){
+    repair_checkpoint();if((issue.at("rule")!="T003"&&issue.at("rule")!="E006")||issue.at("sources").empty())continue;
+    auto oi=objects.find(issue.at("sources")[0]);if(oi==objects.end()||s.objects[oi->second].kind!="arc")continue;
+    int color=int(s.objects[oi->second].arc.color);double time=issue.at("startMs");std::optional<std::size_t> up;
+    if(issue.at("rule")=="T003"){
+      bool released_at_tail=false;for(const auto &d:dye)if(d.at("kind")=="group-cooldown-clear"&&d.at("color")==color&&std::abs(d.at("timeMs").get<double>()-time)<eps)released_at_tail=true;
+      if(!released_at_tail)continue;
+    }
+    for(std::size_t k=dye.size();k-->0;)if(dye[k].at("kind")=="cooldown-start"&&dye[k].at("color")==color&&dye[k].at("timeMs").get<double>()<=time){up=k;break;}
+    for(int depth=0;up&&depth<32;++depth){
+      repair_checkpoint();causes.insert(*up);std::optional<std::size_t> acquired,cleared,parent;
+      for(std::size_t k=*up;k-->0;)if(dye[k].at("kind")=="acquire"&&dye[k].at("color")==color&&dye[k].at("contact")==dye[*up].at("contact")){acquired=k;break;}
+      if(!acquired)break;double at=dye[*acquired].at("timeMs");
+      for(std::size_t k=*acquired;k-->0;)if(dye[k].at("kind")=="group-cooldown-clear"&&dye[k].at("color")==color&&std::abs(dye[k].at("timeMs").get<double>()-at)<eps){cleared=k;break;}
+      if(!cleared)break;
+      for(std::size_t k=*cleared;k-->0;)if(dye[k].at("kind")=="cooldown-start"&&dye[k].at("color")==color){parent=k;break;}
+      // An owner up cleared at this same clock is the ordinary predecessor,
+      // not an earlier continuing cooldown debt.
+      if(!parent||dye[*parent].at("timeMs").get<double>()>=at-eps)break;
+      up=parent;
+    }
+  }
+  struct Pair{std::size_t owner,down;const judgment::ColorGroup *group;};
+  std::vector<Pair> pairs;std::set<std::size_t> paired;
+  const double phase=transition_span(),quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+  const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+  const double big_pure=judgment::definition("judgment").at("parameters").at("bigPureMs");
+  for(auto cause:causes){
+    repair_checkpoint();auto ci=contacts.find(dye[cause].at("contact"));if(ci==contacts.end()||paired.count(ci->second))continue;
+    const auto &down=plan.at("contacts")[ci->second];auto finger=down.at("finger").get<std::string>();
+    if((finger!="L.index"&&finger!="R.index")||down.at("pressSource").is_null())continue;
+    auto press=objects.find(down.at("pressSource"));if(press==objects.end()||s.objects[press->second].kind!="sky")continue;
+    std::optional<std::size_t> acquired;
+    for(std::size_t k=cause;k-->0;)if(dye[k].at("kind")=="acquire"&&dye[k].at("contact")==down.at("id")&&dye[k].at("color")==dye[cause].at("color")){acquired=k;break;}
+    if(!acquired||!dye[*acquired].contains("source"))continue;
+    auto oi=objects.find(dye[*acquired].at("source"));if(oi==objects.end())continue;
+    const judgment::ColorGroup *group=nullptr;double acquired_time=dye[*acquired].at("timeMs"),start=down.at("startMs");
+    for(const auto &g:s.color_groups)if(std::find(g.members.begin(),g.members.end(),oi->second)!=g.members.end()&&std::abs(g.end-acquired_time)<eps)group=&g;
+    if(!group||std::abs(start-group->end)>big_pure-phase||std::abs(group->end+2*quantum-s.objects[press->second].time)>big_pure-phase)continue;
+    std::optional<std::size_t> owner;
+    for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];
+      if(i!=ci->second&&c.at("finger")==finger&&c.at("endMs").get<double>()<=start+eps&&(!owner||c.at("endMs").get<double>()>plan.at("contacts")[*owner].at("endMs").get<double>()))owner=i;
+    }
+    if(!owner||plan.at("contacts")[*owner].at("endMs").get<double>()<group->end-2*phase)continue;
+    bool duty=false;for(auto member:group->members)for(const auto &id:plan.at("contacts")[*owner].at("sources"))duty|=id==s.objects[member].id;
+    if(!duty)continue;pairs.push_back({*owner,ci->second,group});paired.insert(ci->second);
+    if(pairs.size()>=32)break;
+  }
+  if(pairs.empty())return {};
+  std::stable_sort(pairs.begin(),pairs.end(),[](const Pair &a,const Pair &b){return a.group->end<b.group->end;});
+  auto candidate=plan;json edits=json::array();
+  for(const auto &p:pairs){
+    repair_checkpoint();auto &owner=candidate["contacts"][p.owner],&down=candidate["contacts"][p.down];const auto original=down;
+    double old_up=owner.at("endMs"),old_down=original.at("startMs"),up=p.group->end+quantum,next=p.group->end+2*quantum,shift=next-old_down;
+    if(up<old_up-eps||next>=original.at("endMs").get<double>())return {};
+    json path=json::array();for(const auto &k:owner.at("path"))if(k.at("timeMs").get<double>()<up)path.push_back(k);
+    knot(path,up,at(original,old_down));owner["path"]=std::move(path);owner["endMs"]=up;
+    down["startMs"]=next;
+    if(original.at("endMs").get<double>()-old_down<=dwell+eps){
+      down["endMs"]=original.at("endMs").get<double>()+shift;for(auto &k:down["path"])k["timeMs"]=k.at("timeMs").get<double>()+shift;
+    }else{
+      json tail=json::array();for(const auto &k:original.at("path")){
+        double t=k.at("timeMs");if(t<=old_down+dwell+eps)knot(tail,t+shift,k.at("point").get<Point>());
+        else if(t>old_down+dwell+shift)tail.push_back(k);
+      }down["path"]=std::move(tail);
+    }
+    edits.push_back({{"owner",owner.at("id")},{"down",down.at("id")},{"groupEndMs",p.group->end},{"oldUpMs",old_up},{"upMs",up},{"oldDownMs",old_down},{"downMs",next}});
+  }
+  auto boundary=freeze_extra_boundary(s,plan);if(!boundary.supported)return {};
+  if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return {};
+  repair_checkpoint();auto report=check(s,candidate);
+  if(!strict_progress(old,report,hit_ids(old))||!preserves_actual_arc_hand_events(s,plan,old,candidate,report)||
+     stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"))!=stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"))||
+     !preserves_extra_boundary(s,boundary,candidate,report,false))return {};
+  std::set<std::string> old_risks,new_risks;
+  for(const auto &w:old.at("warnings"))if(w.at("rule")=="T002")old_risks.insert(w.at("judgment"));
+  for(const auto &w:report.at("warnings"))if(w.at("rule")=="T002")new_risks.insert(w.at("judgment"));
+  if(!std::includes(old_risks.begin(),old_risks.end(),new_risks.begin(),new_risks.end()))return {};
+  auto old_peak=measure_route_motion(plan).at("peakSpeed"),new_peak=measure_route_motion(candidate).at("peakSpeed");
+  if(new_peak.is_null()||(!old_peak.is_null()&&new_peak.get<double>()>old_peak.get<double>()+eps)||!continuous_red_repair_admitted(s,plan,candidate))return {};
+  if(!refinement_touch_area_admitted(s,plan,old,candidate,report))return {};
+  auto policy=finger_policy(s,candidate,boundary.hasExtras?boundary.necessity:Necessity{});
+  if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())return {};
+  candidate["report"]=std::move(report);candidate["fingerPolicy"]=std::move(policy);candidate["measurements"]=demands(s,candidate);
+  candidate["protectedGroupEndDownAudit"]=edits;
+  auto history=candidate.value("replayRepairs",json::array());history.push_back({{"method","protected-group-end-down-calendar"},{"edits",edits},{"actualInputsRetained",true},{"proposals",1},{"timingVariantsChecked",1},{"outerStressHardGate",false}});candidate["replayRepairs"]=std::move(history);
+  return candidate;
+}
 // A real short down can legitimately score an Arc head as well as its Sky.
 // Keep its original dwell and extend the stationary tail into the free index
 // calendar. Following the moving Arc immediately after the dwell can instead
@@ -2743,6 +2844,11 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
   };
   auto is_clean_plan=[](const json &p){return p.at("report").at("status")=="valid"&&p.at("report").at("timelineAudit").at("ambiguities").empty();};
   json best=input;best.erase("multiFingerRepairBypass");
+  if(input.contains("repairOptions")&&!repair_work_exhausted()){
+    try{if(auto changed=protected_group_end_downs(s,best)){
+      best=std::move(*changed);if(is_clean_plan(best))return best;
+    }}catch(const RepairDeadlineReached &){}
+  }
   const auto repair_necessity=is_clean_plan(best)?Necessity{}:finger_necessity(s);
   json reserved_history=json::array(),reserved_continuity=json::array();
   double initial_stage_two_seconds=0.,initial_stage_two_elapsed=0.;

@@ -30,6 +30,37 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A Sky at a closed Arc endpoint must not take back its already-scored
+  // color after the proper owner lifts. Otherwise the short Sky up poisons
+  // the following Arc until its final, marginless judgment.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,200,.25,.75,s,1,.9,0,none,false)[arctap(200)];arc(500,700,.75,.75,s,.9,.8,0,none,false)[arctap(700)];");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;json cs=json::array();
+    for(const auto &o:source.objects){
+      auto c=contact(o.id.c_str(),reflected?"R.index":"L.index",o.time,o.kind=="sky"?o.time+8:o.end,source.target(o,o.time),source.target(o,o.end));
+      c["sources"]={o.id};if(o.kind=="sky")c["pressSource"]=o.id;cs.push_back(c);
+    }
+    auto input=plan(cs);input["repairOptions"]=json::object();input["report"]=schedule::check(source,input);
+    require(input.at("report").at("coverage")==1&&input.at("report").at("issues").size()==1&&input.at("report").at("issues")[0].at("rule")=="T003","Closed-endpoint reacquisition reproduces the real downstream margin defect with complete nominal score");
+    bool poisoned=false;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))poisoned|=e.at("kind")=="cooldown-start"&&e.at("timeMs")==208;
+    require(poisoned,"The actual short Sky up starts the color debt before the later Arc");
+    auto naive=input;for(auto &c:naive["contacts"])if(c.at("endMs")==200){c["endMs"]=201;c["path"].push_back({{"timeMs",201},{"point",c.at("path").back().at("point")}});}
+    auto invalid=schedule::check(source,naive);bool overlap=false;for(const auto &e:invalid.at("issues"))overlap|=e.at("rule")=="E005";
+    require(overlap,"Extending the old up without retaining a separate later real down violates the same-finger calendar");
+    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Coupled owner release and real Sky down clear the entire later dye and margin chain");
+    require(fixed.contains("protectedGroupEndDownAudit")&&fixed.at("protectedGroupEndDownAudit").size()==1,"The source-derived transaction changes only its actual causal closed-endpoint seam");
+    require(fixed.at("contacts").size()==input.at("contacts").size(),"The transaction retains the number and identities of physical input episodes");
+    for(std::size_t i=0;i<cs.size();++i){const auto &a=cs[i],&b=fixed.at("contacts")[i];
+      require(a.at("id")==b.at("id")&&a.at("finger")==b.at("finger")&&a.at("pressSource")==b.at("pressSource")&&a.at("sources")==b.at("sources"),"Source/contact/finger/down identity remains exact");
+      if(a.at("startMs")==200)require(b.at("startMs")==202&&b.at("endMs")==210,"The true Sky down remains distinct, Big-Pure-valid and eight milliseconds long");
+      else if(a.at("endMs")==200)require(b.at("startMs")==a.at("startMs")&&b.at("endMs")==201&&b.at("path")[0]==a.at("path")[0],"The old actual owner remains down until after its original Source group ends");
+      else require(a==b,"Every unrelated and downstream contact is unchanged");
+    }
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"The complete transaction preserves the original physical peak");
+  }
   // The old coupled-reset head is natively colorless, so its shared judgment
   // is legal under the user's E007 rule and must not trigger hand repairs.
   for(bool reflected:{false,true}){
