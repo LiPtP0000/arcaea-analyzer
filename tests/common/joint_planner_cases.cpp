@@ -256,6 +256,32 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="single-carrier-native-gray-handoff";
     require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Both frames exercise the bounded native-gray handoff within the original physical peak");
   }
+  // The proper index already owns a separate Hold when the shared gray
+  // head separates. The freed index must take that same Hold on its calendar.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,95,4);arc(0,157,.5,.5,s,1,1,1,none,false)[arctap(0)];arc(158,315,.5,.5,s,1,1,0,none,false);arc(158,316,.5,.5,s,1,1,1,none,false);arc(316,474,.5,.5,s,1,1,0,none,false);hold(316,474,4);");
+    if(reflected)for(auto &e:aff["events"]){
+      if(e["kind"]=="arc")e["color"]=1-e.at("color").get<int>();
+      if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<int>();
+    }
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    const char *old_hand=reflected?"L.index":"R.index",*proper=reflected?"R.index":"L.index";
+    auto carrier=contact("shared-prefix",old_hand,0,474,{.5,y},{.5,y});
+    json peer;
+    for(const auto &o:source.objects){
+      if(o.kind=="hold"){peer=contact("hold-duty",proper,337,339,o.point,o.point);peer["sources"]={o.id};}
+      else{carrier["sources"].push_back(o.id);if(o.kind=="sky")carrier["pressSource"]=o.id;}
+    }
+    auto remote=contact("remote-transfer",old_hand,1100,1160,{0,y},{1,y});
+    auto input=plan({carrier,peer,remote});input["report"]=schedule::check(source,input);
+    require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==1,"Shared head and concurrent Hold expose one true opposite-hand acquisition");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("timelineAudit").at("ambiguities").empty(),"Both separated roles and the complete prior score replay cleanly");
+    auto exchanged=peer;exchanged["finger"]=old_hand;
+    require(fixed.at("contacts")[1]==exchanged&&fixed.at("contacts")[2]==remote&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Only the Hold controller changes, with all original input rows and the remote route preserved");
+    bool used=false;for(const auto &row:fixed.at("arcHandRepairAudit"))used|=row.value("method",std::string{})=="gray-exit-companion-exchange";
+    require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted"),"Both frames use the gray prefix to exchange the occupied physical roles");
+  }
   // The old coupled-reset head is natively colorless, so its shared judgment
   // is legal under the user's E007 rule and must not trigger hand repairs.
   for(bool reflected:{false,true}){

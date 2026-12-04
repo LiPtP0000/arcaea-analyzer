@@ -351,7 +351,46 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress||single_gray_proposals>=6||proposals>=proposal_limit)break;
           if(finish<=entry||finish>end)continue;bool free=true;
           for(const auto &c:best.at("contacts"))if(c.at("finger")==proper&&c.at("startMs").get<double>()<finish&&c.at("endMs").get<double>()>entry)free=false;
-          if(!free)continue;double resume=end;
+          if(!free){
+            // The proper index can be busy with a separate duty inside this
+            // Arc. Release the gray prefix early enough for its old index to
+            // travel to that duty, and exchange the two physical calendars.
+            if(finish!=end)continue;
+            const auto &contacts=best.at("contacts");
+            auto peer=std::find_if(contacts.begin(),contacts.end(),[&](const json &c){
+              return c.at("finger")==proper&&c.at("startMs").get<double>()<finish&&c.at("endMs").get<double>()>entry;
+            });
+            if(peer==contacts.end()||peer->at("startMs").get<double>()<entry||peer->at("endMs").get<double>()>std::min(o.end,end))continue;
+            double last_gray=-std::numeric_limits<double>::infinity();
+            for(const auto &h:best.at("report").at("judgmentHits")){
+              if(h.at("contact")==carrier.at("id")&&h.value("nativeColorReleased",false)&&h.at("timeMs").get<double>()<=cut)
+                last_gray=std::max(last_gray,h.at("timeMs").get<double>());
+            }
+            if(!std::isfinite(last_gray)||o.time-last_gray<2*phase)continue;
+            double release=(last_gray+o.time)/2;
+            if(release<=carrier.at("startMs").get<double>()+dwell||peer->at("startMs").get<double>()-release<transfer_ms)continue;
+            auto candidate=best;
+            auto prefix=stage2_util::clip_contact(carrier,carrier.at("startMs"),release);
+            auto suffix=stage2_util::clip_contact(carrier,entry,end);
+            auto id=carrier.at("id").get<std::string>()+"/gray-exchange/"+o.id;
+            if(std::any_of(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==id;}))continue;
+            suffix["id"]=id;suffix["finger"]=proper;suffix["pressSource"]=nullptr;
+            for(auto *part:{&prefix,&suffix}){
+              part->erase("judgmentHits");part->erase("sourceWindowExclusive");part->erase("upstreamShapeWitness");
+              auto &duties=part->at("sources");
+              duties.erase(std::remove_if(duties.begin(),duties.end(),[&](const json &source){
+                auto it=objects.find(source.get<std::string>());if(it==objects.end())return false;
+                return it->second->time>part->at("endMs").get<double>()||it->second->end<part->at("startMs").get<double>();
+              }),duties.end());
+            }
+            candidate["contacts"][index]=std::move(prefix);
+            candidate["contacts"][std::size_t(peer-contacts.begin())]["finger"]=carrier.at("finger");
+            candidate["contacts"].push_back(std::move(suffix));
+            ++single_gray_proposals;
+            if(admit(std::move(candidate),"gray-exit-companion-exchange",true,true,true,true,true))break;
+            continue;
+          }
+          double resume=end;
           if(finish<end){
             resume=std::numeric_limits<double>::infinity();
             for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==carrier.at("id")&&h.value("nativeColorReleased",false)&&h.at("timeMs").get<double>()>finish){
