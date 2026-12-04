@@ -150,7 +150,7 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(r['judgmentHits'],[])
         self.assertTrue(any(e['rule']=='E007' for e in r['issues']))
 
-    def test_released_color_tick_still_requires_the_assigned_hand(self):
+    def test_group_end_without_native_color_release_still_requires_assigned_hand(self):
         text=chart('arc(0,100,.5,.5,s,1,1,0,none,false);arc(100,200,.8,.8,s,1,1,0,none,false);')
         y=5.5/8.5
         p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[
@@ -159,6 +159,47 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertTrue(any(e['rule']=='E007' for e in p['report']['issues']))
         self.assertEqual(p['executionQualityMeasurements']['colorRoles']['hardRuleViolations'],1)
         self.assertFalse(p['fingerPolicy']['arcHandAssignment']['accepted'])
+
+    def test_native_color_release_permits_each_finger_without_e007(self):
+        text=chart('arc(200,1000,.5,.5,s,1,1,0,none,false);arc(200,1000,.5,.5,s,1,1,1,none,false);')
+        for finger in ('L.index','R.index','L.thumb','R.thumb','L.middle','R.middle'):
+            with self.subTest(finger=finger):
+                p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[contact(0,finger,180,1020,[.5,5.5/8.5])]))
+                r=p['report']
+                self.assertEqual(r['coverage'],1)
+                self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
+                self.assertTrue(all(h['nativeColorReleased'] for h in r['judgmentHits']))
+
+    def test_native_release_strict_boundary_and_supplied_bits(self):
+        rules=json.loads((Path(__file__).resolve().parents[2]/'rules/judgment.json').read_text())['geometry']
+        radius=rules['colorReleaseDistanceUnits']/rules['analyzerUnitScale']
+        for mirrored in (False,True):
+            x=lambda value:1-value if mirrored else value
+            for delta in (-1e-7,0,1e-7):
+                with self.subTest(mirrored=mirrored,delta=delta):
+                    gap=radius+delta
+                    text=chart(f'arc(200,1000,{x(.2):.17g},{x(.2):.17g},s,1,1,{int(mirrored)},none,false);'
+                               f'arc(200,1000,{x(.2+gap):.17g},{x(.2+gap):.17g},s,1,1,{1^int(mirrored)},none,false);')
+                    finger='L.index' if mirrored else 'R.index'
+                    forged=dict(status='valid',issues=[],judgmentHits=[dict(nativeColorReleased=True)])
+                    p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[contact(0,finger,180,1020,[x(.2),5.5/8.5])],report=forged))
+                    r=p['report']
+                    self.assertEqual(any(e['rule']=='E007' for e in r['issues']),delta>=0)
+                    self.assertTrue(all(h['nativeColorReleased']==(delta<0) for h in r['judgmentHits']))
+
+    def test_separating_arcs_restore_e007_on_continuing_contacts(self):
+        for mirrored in (False,True):
+            x=lambda value:1-value if mirrored else value
+            text=chart(f'arc(200,1000,{x(.3)},{x(.3)},s,0,0,{int(mirrored)},none,false);'
+                       f'arc(200,400,{x(.3)},{x(.3)},s,0,0,{1^int(mirrored)},none,false);'
+                       f'arc(400,1000,{x(.3)},{x(1)},s,0,0,{1^int(mirrored)},none,false);')
+            stationary=contact(0,'L.index' if mirrored else 'R.index',180,1020,[x(.3),1/8.5])
+            moving=contact(1,'R.index' if mirrored else 'L.index',180,1020,[x(.3),1/8.5],
+                           path=[dict(timeMs=t,point=[x(.3+.7*max(0,min(1,(t-400)/600))),1/8.5]) for t in (180,200,400,1000,1020)])
+            r=replay(text,[stationary,moving])
+            violations=[e for e in r['issues'] if e['rule']=='E007']
+            self.assertTrue(violations)
+            self.assertTrue(all(e['startMs']>400 for e in violations))
 
     def test_wrong_hand_acquisition_names_the_unit_actually_touched(self):
         text=chart('arc(0,1000,.1,.1,s,1,1,0,none,false);arc(0,1000,.9,.9,s,1,1,0,none,false);')

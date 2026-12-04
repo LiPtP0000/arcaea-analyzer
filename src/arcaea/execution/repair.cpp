@@ -30,6 +30,12 @@ namespace {
 using judgment::Point;
 constexpr double eps=1e-7;
 double transition_span(){static const double ms=judgment::definition("techniques").at("margin").at("phaseMs");return ms;}
+// A local release must not turn into a whole-Source permission. These
+// proposal calendars require every scheduled scoring visit to be eligible.
+bool source_visit_hand(const judgment::Source &s,const judgment::Object &o,const std::string &finger,double shift=0){
+  if(o.ticks.empty())return arc_hand_candidate_allowed(s,o,finger,o.time+shift);
+  return std::all_of(o.ticks.begin(),o.ticks.end(),[&](auto ti){return arc_hand_candidate_allowed(s,o,finger,s.ticks[ti].time+shift);});
+}
 Point at(const json &c,double t){
   const auto &path=c.at("path");auto next=std::upper_bound(path.begin(),path.end(),t,[](double time,const json &k){return time<k.at("timeMs").get<double>();});
   if(next==path.begin())return path.front().at("point").get<Point>();
@@ -93,7 +99,7 @@ std::optional<json> short_down_head_margin(const judgment::Source &s,const json 
     if(object==s.objects.end()||object->kind!="arc")continue;
     for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];
       if(c.at("id")!=issue.at("sources")[1]||c.at("pressSource").is_null()||
-         (c.at("finger")!="L.index"&&c.at("finger")!="R.index")||!arc_hand_allowed(*object,c.at("finger")))continue;
+         (c.at("finger")!="L.index"&&c.at("finger")!="R.index")||!arc_hand_candidate_allowed(s,*object,c.at("finger"),issue.at("startMs")))continue;
       double start=c.at("startMs"),end=c.at("endMs"),t=issue.at("startMs");
       if(end-start>8+eps||t<start-eps||t>=end||t>object->time+eps)continue;
       auto press=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==c.at("pressSource");});
@@ -147,7 +153,7 @@ std::optional<json> paired_reset_window_visit(const judgment::Source &s,const js
       if(wrong.at("id")!=event.at("contact")||(wrong.at("finger")!="L.index"&&wrong.at("finger")!="R.index")||wrong.at("startMs").get<double>()>time-3*phase||wrong.at("endMs").get<double>()<=release+2*phase)continue;
       auto point=at(wrong,time),target=s.target(*object,time);
       for(std::size_t j=0;j<plan.at("contacts").size();++j){const auto &proper=plan.at("contacts")[j];
-        if((proper.at("finger")!="L.index"&&proper.at("finger")!="R.index")||!arc_hand_allowed(*object,proper.at("finger"))||proper.at("startMs").get<double>()>time-6*phase||proper.at("endMs").get<double>()<=time+8*phase)continue;
+        if((proper.at("finger")!="L.index"&&proper.at("finger")!="R.index")||!arc_hand_candidate_allowed(s,*object,proper.at("finger"),time)||proper.at("startMs").get<double>()>time-6*phase||proper.at("endMs").get<double>()<=time+8*phase)continue;
         for(double delay:{0.,phase,2*phase})for(int axis:{1,0})for(double sign:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
           repair_checkpoint();if(proposals>=12)return {};
           const double radius=(axis?2.5:1.9)/8.5;double need=0;
@@ -239,7 +245,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
       for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(!missing.count(o.id)||o.end-o.time>100)continue;
         std::optional<std::size_t> best;double score=-1e99;
         for(std::size_t i=0;i<cs.size();++i){const auto &c=cs[i];double start=c.at("startMs"),end=c.at("endMs");
-          if(!base(c)||!arc_hand_allowed(o,c.at("finger"))||start+12>o.time-24||end<o.end)continue;
+          if(!base(c)||!source_visit_hand(s,o,c.at("finger"),a)||start+12>o.time-24||end<o.end)continue;
           double value=std::min(end-o.end,200.)-std::max(0.,o.time-start-500.);
           for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id"))for(auto ai:s.arc_objects)if(s.objects[ai].id==h.at("source"))value+=s.objects[ai].arc.color==o.arc.color?20:-20;
           if(value>score){score=value;best=i;}
@@ -282,7 +288,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
             auto make=[&](double shift,double tail){auto out=plan;std::set<std::string> erased;json additions=json::array();
               for(int side=0;side<2;++side){std::string finger=(side^assignment)?"R.index":"L.index";Point point=side?oq:q;
                 const auto &duties=side?opposite:cluster;
-                if(std::any_of(duties.begin(),duties.end(),[&](auto o){return !arc_hand_allowed(*o,finger);}))return json(nullptr);
+                if(std::any_of(duties.begin(),duties.end(),[&](auto o){return !source_visit_hand(s,*o,finger,shift);}))return json(nullptr);
                 double stop=end+2*phase+tail,begin=a;std::vector<const json*> members;
                 for(const auto &c:cs)if(c.at("finger")==finger&&c.at("startMs").get<double>()<stop&&c.at("endMs").get<double>()>begin-200)members.push_back(&c);
                 if(members.empty())return json(nullptr);std::sort(members.begin(),members.end(),[](auto l,auto r){return l->at("startMs").template get<double>()<r->at("startMs").template get<double>();});
@@ -303,7 +309,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
           }
         }
       }
-      for(const auto &anchor:cs){if(!base(anchor)||!arc_hand_allowed(*cluster.front(),anchor.at("finger"))||anchor.at("startMs").get<double>()>end+200||anchor.at("endMs").get<double>()<a-200)continue;
+      for(const auto &anchor:cs){if(!base(anchor)||!std::all_of(cluster.begin(),cluster.end(),[&](auto o){return source_visit_hand(s,*o,anchor.at("finger"));})||anchor.at("startMs").get<double>()>end+200||anchor.at("endMs").get<double>()<a-200)continue;
         bool owner=false;for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==anchor.at("id"))for(auto o:cluster)if(h.at("source")==o->id)owner=true;
         if(!owner){bool arcDuty=false;for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==anchor.at("id"))for(auto ai:s.arc_objects)if(s.objects[ai].id==h.at("source"))arcDuty=true;if(arcDuty)continue;}
         for(double offset:{-1.,140.,280.,80.,100.}){
@@ -337,7 +343,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
     std::map<std::size_t,std::vector<const judgment::Object*>> calendar;
     for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.end-o.time>80)continue;
       std::optional<std::size_t> chosen;double best_score=-1e99;
-      for(std::size_t ci=0;ci<cs.size();++ci){const auto &c=cs[ci];if(!base(c)||!arc_hand_allowed(o,c.at("finger"))||c.at("startMs").get<double>()+12>o.time-4||c.at("endMs").get<double>()<o.end-4)continue;
+      for(std::size_t ci=0;ci<cs.size();++ci){const auto &c=cs[ci];if(!base(c)||!source_visit_hand(s,o,c.at("finger"))||c.at("startMs").get<double>()+12>o.time-4||c.at("endMs").get<double>()<o.end-4)continue;
         double score=-1e99;
         for(const auto &id:c.at("sources"))for(auto ai:s.arc_objects){const auto &a=s.objects[ai];
           if(a.id==id&&a.arc.color==o.arc.color&&a.end-a.time>80&&a.time<=o.time&&a.end>=c.at("startMs").get<double>())score=std::max(score,a.end-a.time);
@@ -366,7 +372,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
     auto make=[&](double shift,double tail){auto out=plan;std::map<std::size_t,std::set<std::size_t>> duties;
       for(std::size_t oi=0;oi<s.objects.size();++oi){const auto &o=s.objects[oi];if(o.kind!="arc"&&o.kind!="hold")continue;
         bool nearby=o.end>=seed.time-1000&&o.time<=seed.end+1000;
-        for(std::size_t ci=0;ci<cs.size();++ci){const auto &c=cs[ci];if(!base(c)||!arc_hand_allowed(o,c.at("finger"))||c.at("startMs").get<double>()>o.end||c.at("endMs").get<double>()<o.time)continue;
+        for(std::size_t ci=0;ci<cs.size();++ci){const auto &c=cs[ci];if(!base(c)||!source_visit_hand(s,o,c.at("finger"),shift)||c.at("startMs").get<double>()>o.end||c.at("endMs").get<double>()<o.time)continue;
           bool own=nearby&&missing.count(o.id)&&o.kind=="arc"&&!required_arc_hand(int(o.arc.color)).empty();
           for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")==o.id)own=true;
           if(own)duties[ci].insert(oi);
@@ -383,7 +389,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
   std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return missing_count[s.objects[a].id]>missing_count[s.objects[b].id];});
   for(auto oi:order){if(window_proposals>=16)break;const auto &o=s.objects[oi];if(o.kind!="arc"&&o.kind!="hold")continue;
     std::vector<const judgment::Object*> chain{&o};if(o.kind=="arc")for(std::size_t k=0;k<chain.size();++k)for(auto n:chain[k]->successors){auto p=&s.objects[n];if(p->kind=="arc"&&p->arc.color==o.arc.color&&std::find(chain.begin(),chain.end(),p)==chain.end())chain.push_back(p);}
-    std::vector<std::size_t> candidates;for(std::size_t i=0;i<cs.size();++i)if(base(cs[i])&&arc_hand_allowed(o,cs[i].at("finger"))&&cs[i].at("startMs").get<double>()<o.end+100&&cs[i].at("endMs").get<double>()>o.time-200)candidates.push_back(i);
+    std::vector<std::size_t> candidates;for(std::size_t i=0;i<cs.size();++i)if(base(cs[i])&&source_visit_hand(s,o,cs[i].at("finger"))&&cs[i].at("startMs").get<double>()<o.end+100&&cs[i].at("endMs").get<double>()>o.time-200)candidates.push_back(i);
     auto score=[&](std::size_t i){int n=0;for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==cs[i].at("id")){if(h.at("source")==o.id)n+=100;for(const auto &p:s.objects)if(p.id==h.at("source")&&p.kind=="arc"&&o.kind=="arc"&&p.arc.color==o.arc.color)n+=10;}return n;};
     std::stable_sort(candidates.begin(),candidates.end(),[&](auto a,auto b){return score(a)>score(b);});
     // Score orders owners; it must not remove replay-certified owners.
