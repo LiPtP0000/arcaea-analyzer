@@ -1443,6 +1443,21 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   }
   std::vector<std::size_t> future_duties;
   std::size_t reservation_evaluations=0;
+  std::vector<std::array<std::optional<bool>,2>> reserved_arc_hands(s.objects.size());
+  auto reservation_hand_allowed=[&](std::size_t oi,int f){
+    const auto &o=s.objects[oi];
+    if(o.kind!="arc")return schedule_hand_allowed(s,o,owners[f],o.time);
+    auto &cached=reserved_arc_hands[oi][f];if(cached)return *cached;
+    bool allowed=schedule_hand_allowed(s,o,owners[f],o.time);
+    // A gray head can resume its fixed color before the controller's tail.
+    // Reserve the preferred hand for that possible continuation rather than
+    // allocating it to a simultaneous Hold. This only ranks proposals: actual
+    // gray visits remain available to either hand and native replay decides.
+    if(allowed&&!arc_hand_color_preferred(o,owners[f]))
+      for(double t:{std::min(o.end,o.time+margin_ms()),std::max(o.time,o.end-margin_ms()),o.end})
+        if(!schedule_hand_allowed(s,o,owners[f],t)){allowed=false;break;}
+    return *(cached=allowed);
+  };
   auto reservation_risk=[&](const State &state){
     double risk=0;
     for(auto oi:future_duties){const auto &o=s.objects[oi];
@@ -1450,7 +1465,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       double deadline=o.time+judgment_parameter("bigPureMs")-margin_ms();
       if(!discrete(o)){auto windows=s.windows(s.ticks[o.ticks.front()]);if(windows.empty())continue;deadline=windows.back()[1]-margin_ms();}
       double best=std::numeric_limits<double>::infinity();
-      for(int f:work_cache.fingers){if(f>=2||!schedule_hand_allowed(s,o,owners[f],o.time))continue;
+      for(int f:work_cache.fingers){if(f>=2||!reservation_hand_allowed(oi,f))continue;
         double ready=-1e9;Point point=o.point;
         if(state.finalized[f]){ready=state.finalized[f]->end;point=state.finalized[f]->point;}
         if(state.active[f]){const auto &c=*state.active[f];
