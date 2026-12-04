@@ -33,6 +33,25 @@ void trajectory_refinement_regressions(){
     require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Per-visit gray permission retains both Source ledgers through complete mirrored/coherent trajectory admission");
     require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&result["trajectoryRefinement"]["appliedEcoMoves"].empty(),"Gray path fitting preserves the already consumed cumulative ECO allowance");
   }
+  // Preserve the actual scoring path and release its unobserved Arc tail
+  // before fitting a fast following ground transfer. Only one ECO remains.
+  const auto tail_source=parse_aff("AudioOffset:0\n-\ntiming(0,600,4);arc(0,914,0,0,s,1,1,0,none,false);arc(0,1200,.9,.9,s,1,1,1,none,false);(934,1);\n");
+  auto tail_plan=plan(contact("observed-tail","L.index",{{0,{0,5.5/8.5}},{914,{0,5.5/8.5}}}));
+  tail_plan["contacts"].push_back(contact("ground-after-tail","L.index",{{934,{-.25,0}},{942,{-.25,0}}}));
+  tail_plan["contacts"].push_back(contact("tail-opposite","R.index",{{0,{.9,5.5/8.5}},{1200,{.9,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(tail_source):tail_source,false);
+    auto initial=mirrored_case?reflected(tail_plan):tail_plan;
+    for(const auto &o:prepared.judgments->objects){auto i=o.kind=="tap"?1:o.arc.color==(mirrored_case?1:0)?0:2;initial["contacts"][i]["sources"].push_back(o.id);if(o.kind=="tap")initial["contacts"][i]["pressSource"]=o.id;}
+    const auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"An observed Arc tail begins legal with a real fast following ground transfer");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Credited idle-tail release clears the transfer with complete mirrored/coherent/TA admission");
+    const auto &audit=result["trajectoryRefinement"];require(audit["ecoRoundsTriggered"]==8&&audit["appliedEcoMoves"].size()==1&&audit["appliedEcoMoves"][0].value("creditedIdleTailRelease",false),"A direct credited-tail proposal spends exactly the one remaining cumulative ECO");
+    require(result["contacts"][0]["endMs"]<914&&result["contacts"][1]==initial["contacts"][1]&&result["contacts"][2]==initial["contacts"][2],"Tail release leaves the following physical press and opposite controller frozen");
+    auto exhausted=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});
+    require(exhausted["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&exhausted["trajectoryRefinement"]["appliedEcoMoves"].empty()&&exhausted["contacts"][0]["endMs"]==914,"An exhausted cumulative ECO allowance cannot release an otherwise useful idle tail");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){

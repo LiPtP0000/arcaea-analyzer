@@ -895,7 +895,7 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -911,6 +911,32 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     ++index;if(region.at("finger")!="L.index"&&region.at("finger")!="R.index")continue;double severity=0;
     for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.at("startMs").get<double>()<=region.at("endMs").get<double>()&&e.at("endMs").get<double>()>=region.at("startMs").get<double>())severity=std::max(severity,e.at("ratio").get<double>());
     if(!severity)continue;
+    // A real unobserved tail can consume the following transfer's whole
+    // clock shoulder. Try clipping the CURRENT credited path before a box
+    // fit changes its scoring clocks or spends both reconstruction attempts.
+    // Connected multi-transfer packets retain their existing joint portfolio.
+    // This remains an ordinary ECO proposal under all cumulative budgets.
+    if(region.at("contacts").size()==2)for(const auto &e:review.at("yellowEvents")){
+      if(e.at("finger")!=region.at("finger")||!e.value("freeTransferLowerBound",false)||e.at("startMs").get<double>()<region.at("startMs").get<double>()||e.at("endMs").get<double>()>region.at("endMs").get<double>())continue;
+      const json *tail=nullptr,*next=nullptr;
+      for(const auto &c:p.at("contacts"))if(c.at("finger")==region.at("finger")){
+        if(std::abs(c.at("endMs").get<double>()-e.at("witnessStartMs").get<double>())<=eps)tail=&c;
+        if(std::abs(c.at("startMs").get<double>()-e.at("witnessEndMs").get<double>())<=eps)next=&c;
+      }
+      if(!tail||!next||!contact_clocks.count(tail->at("id")))continue;
+      const auto &hit=contact_clocks.at(tail->at("id")).second;
+      if(objects.at(hit.at("source"))->kind!="arc")continue;
+      double edge=std::max(tail->at("startMs").get<double>()+8,hit.at("timeMs").get<double>()+phase+4);
+      if(edge<region.at("startMs").get<double>()||edge>=tail->at("endMs").get<double>()-8||next->at("startMs").get<double>()-edge<=phase)continue;
+      auto candidate=bare(p);auto &c=candidate["contacts"].at(contact_index(p).at(tail->at("id")));json path=json::array();
+      for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<edge)path.push_back(k);
+      path.push_back({{"timeMs",edge},{"point",at(*tail,edge)}});c["path"]=std::move(path);c["endMs"]=edge;
+      Recipe r;r.family="eco-task-replan";r.id=tail->at("id");r.first=index;r.targets={index};r.urgency=severity;
+      r.time=region.at("startMs");r.end_time=region.at("endMs");r.eco=std::move(candidate);
+      r.edits.push_back({r.id,"credited-idle-tail-release",r.time,r.end_time,json::array()});
+      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",{r.id}},{"creditedIdleTailRelease",true},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",next->at("startMs").get<double>()-tail->at("endMs").get<double>()<=phase+eps}};
+      tail_releases.push_back(std::move(r));break;
+    }
     // Cache a box solve only when its real contacts, adjacent free-transfer
     // endpoints and credited scoring clocks are unchanged. Unrelated region
     // commits then need neither reconstruction nor a repeated 96-pass fit.
@@ -1021,7 +1047,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     if(!choices.empty())alternatives.push_back(std::move(choices));
   }
   std::sort(alternatives.begin(),alternatives.end(),[](const auto &a,const auto &b){return std::tuple{-a.front().urgency,-a.front().gain,a.front().first}<std::tuple{-b.front().urgency,-b.front().gain,b.front().first};});
-  std::vector<Recipe> out;
+  std::vector<Recipe> out=std::move(tail_releases);
   // A physically clearing static candidate may still fail actual red replay.
   // Keep smoothing and both Source clock alternatives in the same bounded
   // search, rather than letting the first geometric proposal suppress them.
