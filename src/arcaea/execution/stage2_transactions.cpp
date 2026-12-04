@@ -11,7 +11,9 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/timeline.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -2078,6 +2080,142 @@ static void residual_paired_acquisition_pass(const judgment::Source &s,const Nec
   }
 }
 
+// A completed gray tail may acquire the wrong color between release of the
+// native gray group and the actual up. Stage both ups together and retain
+// the real incoming timeline; a single-hand fix can leave the other error.
+static void gray_terminal_pair_pass(const judgment::Source &s, const Necessity &nec,
+                                    json &best, json &history, json &audit) {
+  using namespace stage2_util;
+  const auto &report = best.at("report");
+  const auto &old_dye = report.at("timelineAudit").at("dye");
+  const auto &contacts = best.at("contacts");
+  const double phase = judgment::definition("techniques").at("margin").at("phaseMs");
+  const auto start = [](const json &c) { return c.at("startMs").get<double>(); };
+  const auto ordered = [&](const json &plan) {
+    std::vector<const json *> out;
+    for (const auto &c : plan.at("contacts")) out.push_back(&c);
+    std::sort(out.begin(), out.end(), [&](auto a, auto b) { return start(*a) < start(*b); });
+    return out;
+  };
+
+  for (const auto &left : report.at("issues")) {
+    if (left.at("rule") != "E007" || left.value("subtype", "") != "wrong-hand-acquisition" ||
+        left.value("actualFinger", "") != "L.thumb" || left.at("sources").size() != 2) continue;
+    const double event_time = left.at("startMs");
+    const auto right = std::find_if(report.at("issues").begin(), report.at("issues").end(), [&](const json &e) {
+      return e.at("rule") == "E007" && e.value("subtype", "") == "wrong-hand-acquisition" &&
+        e.value("actualFinger", "") == "R.thumb" && e.at("sources").size() == 2 &&
+        e.at("color") != left.at("color") && e.at("startMs") == left.at("startMs");
+    });
+    if (right == report.at("issues").end()) continue;
+
+    std::array<std::size_t, 2> indices{};
+    std::array<const json *, 2> failures{{&left, &*right}};
+    double completed = -std::numeric_limits<double>::infinity();
+    bool terminal = true;
+    for (std::size_t hand = 0; hand < failures.size(); ++hand) {
+      const auto &issue = *failures[hand];
+      const auto &id = issue.at("sources")[1];
+      const auto contact = std::find_if(contacts.begin(), contacts.end(), [&](const json &c) { return c.at("id") == id; });
+      const bool released = std::any_of(old_dye.begin(), old_dye.end(), [&](const json &d) {
+        return d.at("kind") == "colorless-group-end" && d.at("color") == issue.at("color") &&
+               std::abs(d.at("timeMs").get<double>() - event_time) <= 4 * kEps;
+      });
+      if (!released || contact == contacts.end() || contact->at("endMs").get<double>() > event_time + phase) {
+        terminal = false;
+        break;
+      }
+      indices[hand] = std::size_t(contact - contacts.begin());
+      completed = std::max(completed, start(*contact));
+      for (const auto &hit : report.at("judgmentHits")) {
+        if (hit.at("contact") == id) completed = std::max(completed, hit.at("timeMs").get<double>());
+      }
+    }
+    if (!terminal || completed >= event_time - 3 * phase) continue;
+    // The incoming checkpoint includes actual activated Holds, active
+    // contacts, dye holders, protection and cooldown at an existing event.
+    const auto old_contacts = ordered(best);
+    repair_checkpoint();
+    ++work_usage.replayChecks;
+    const auto observation = replay_timeline(s, old_contacts, completed, true).at("boundaryState");
+    if (!observation.contains("state")) continue;
+    const auto &incoming = observation.at("state");
+    const auto &active = incoming.at("activeContacts");
+    if (!std::all_of(failures.begin(), failures.end(), [&](const auto *issue) {
+          return std::any_of(active.begin(), active.end(), [&](const json &c) {
+            return c.at("contact") == issue->at("sources")[1] && c.at("actualColor").is_null();
+          });
+        })) continue;
+    repair_checkpoint();
+    ++work_usage.replayChecks;
+    const auto prefix = replay_timeline_incremental(s, old_contacts, completed);
+    if (!prefix.checkpoint) continue;
+
+    const auto base_policy = finger_policy(s, best, nec);
+    json trial = best, trial_history = json::array(), trial_audit = json::array();
+    std::size_t reused_steps = 0;
+    auto build = [&](double a, double b) -> std::optional<json> {
+      const std::array<double, 2> ups{{event_time - 2 * phase + a, event_time - 2 * phase + b}};
+      auto candidate = best;
+      for (std::size_t hand = 0; hand < failures.size(); ++hand) {
+        const auto i = indices[hand];
+        if (ups[hand] <= completed || ups[hand] <= start(contacts[i]) + phase) return std::nullopt;
+        candidate["contacts"][i] = clip_contact(contacts[i], start(contacts[i]), ups[hand]);
+      }
+      repair_checkpoint();
+      ++work_usage.replayChecks;
+      const auto local = replay_timeline_incremental(s, ordered(candidate), event_time + phase, prefix.checkpoint);
+      reused_steps = std::max(reused_steps, local.reusedSteps);
+      for (const auto &e : local.report.at("dye")) {
+        if (e.at("timeMs").get<double>() <= completed || !e.contains("contact")) continue;
+        for (const auto *issue : failures) {
+          if (e.at("contact") != issue->at("sources")[1]) continue;
+          if (e.at("kind") == "cooldown-start") return std::nullopt;
+          if (e.at("kind") == "acquire" && e.at("color") == issue->at("color")) return std::nullopt;
+        }
+      }
+      return candidate;
+    };
+
+    constexpr auto method = "GrayTerminalPairReleaseOrder";
+    if (!certify_and_apply(s, nec, trial, trial_history, trial_audit, method, build, true)) {
+      audit.push_back({{"method", method}, {"eventTimeMs", event_time}, {"retainedPrefixSteps", reused_steps},
+                       {"status", "window-or-full-replay-rejected"}, {"phaseAudit", trial_audit}});
+      continue;
+    }
+    auto policy = finger_policy(s, trial, nec);
+    auto retained_scope = [&](json episodes) {
+      for (auto &episode : episodes) for (const auto *issue : failures) {
+        if (episode.at("contact") != issue->at("sources")[1]) continue;
+        auto &acquisitions = episode.at("carrierAcquisitionSources");
+        acquisitions.erase(std::remove(acquisitions.begin(), acquisitions.end(), issue->at("sources")[0]),
+                           acquisitions.end());
+      }
+      return episodes;
+    };
+    if (retained_scope(policy.at("extraEpisodes")) != retained_scope(base_policy.at("extraEpisodes")) ||
+        policy.at("appliedCertificates") != base_policy.at("appliedCertificates") ||
+        !policy.at("sameHandGeometryCompliant").get<bool>() ||
+        trial.at("report").at("timelineAudit").at("physicalInputConsumptions") !=
+          report.at("timelineAudit").at("physicalInputConsumptions") ||
+        !refinement_touch_area_admitted(s, best, report, trial, trial.at("report"))) {
+      audit.push_back({{"method", method}, {"eventTimeMs", event_time}, {"status", "permission-input-or-TA-rejected"}});
+      continue;
+    }
+    trial["fingerPolicy"] = std::move(policy);
+    history.push_back(trial_history.front());
+    audit.push_back({{"method", method}, {"eventTimeMs", event_time}, {"boundaryTimeMs", completed},
+                     {"retainedPrefixSteps", reused_steps}, {"status", "replay-admissible"},
+                     {"incomingDyeHolders", incoming.at("colorHolders")},
+                     {"incomingProtection", incoming.at("protectionTokens")},
+                     {"incomingCooldowns", incoming.at("cooldowns")},
+                     {"activeHoldSources", incoming.at("holdStartedSources")},
+                     {"phaseAudit", trial_audit}});
+    best = std::move(trial);
+    return;
+  }
+}
+
 void stage2_transactions_pass(
     const judgment::Source &s,
     json &best,
@@ -2105,6 +2243,7 @@ void stage2_transactions_pass(
     try { fn(); } catch(const stage2_util::ProposalLimitReached &) {} catch(const RepairDeadlineReached &) {}
   };
   auto has_rule=[&](const char *rule){for(const auto &e:best.at("report").at("issues"))if(e.at("rule")==rule)return true;return false;};
+  if (has_rule("E007")) run_slice(750,[&]{gray_terminal_pair_pass(s,nec,best,history,audit);},4);
   // Small residual ledgers must reach their causal repair before the legacy
   // portfolio spends the caller's three-second reserve.
   if(best.at("report").at("issues").size()<=8&&best.at("report").at("timelineAudit").at("ambiguities").size()<=2){

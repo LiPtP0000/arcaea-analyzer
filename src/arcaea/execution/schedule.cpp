@@ -19,6 +19,7 @@
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/source_windows.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/terminal_motion.hpp"
 #include "arcaea/execution/stage2_historical_integration.hpp"
 #include "arcaea/execution/alternatives.hpp"
 #include "arcaea/execution/entries.hpp"
@@ -2736,6 +2737,26 @@ static json solve_impl(const Source &s,const json &settings) {
     plan=complete_certified(std::move(plan));
     auto is_ready=[&]{return plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);};
     auto ready=is_ready();
+    // Fit after the selected plan's remaining discrete repairs. The release
+    // transaction can succeed while an independent input is still missing.
+    if(ready&&!solve_expired(2)){
+      const auto repaired_pair=[](const json &entries){
+        return std::any_of(entries.begin(),entries.end(),[](const json &entry){
+          return entry.value("method","")=="GrayTerminalPairReleaseOrder"&&entry.value("status","")=="replay-admissible";
+        });
+      };
+      if(repaired_pair(plan.value("continuityRepairAudit",json::array()))||
+         repaired_pair(plan.value("selectedStage2Transactions",json::object()).value("audit",json::array()))){
+        json motion_audit;
+        try{
+          RepairBudget motion_budget(1.);
+          plan=fit_terminal_release_motion(s,plan,necessity,motion_audit);
+        }catch(const RepairDeadlineReached &){
+          motion_audit={{"admitted",false},{"reason","motion-work-budget"}};
+        }
+        plan["terminalReleaseMotionFit"]=std::move(motion_audit);
+      }
+    }
     const auto &margin_issues=plan.at("report").at("issues");
     const bool margin_only=!margin_issues.empty()&&std::all_of(margin_issues.begin(),margin_issues.end(),[](const json &e){return e.at("rule")=="T003";});
     bool ta_clear=false;
