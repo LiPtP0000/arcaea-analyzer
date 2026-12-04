@@ -3699,117 +3699,140 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     auto missing_key=missing;std::sort(missing_key.begin(),missing_key.end());
     if(!screened_missing.insert(missing_key).second)continue;
     screened.insert(packet_key(proof));++attempted;
-    std::vector<std::vector<const json*>> overlaps(missing.size());
-    std::vector<std::array<double,9>> color_penalty(missing.size());
-    auto placement_point=[&](const judgment::Object &o,int placement){auto p=o.point;
-      int x=placement%3,y=placement/3;
-      if(x)p[0]+=(x==1?-1.:1.)*(reflected?-1.:1.)*(o.kind=="tap"?.18:.15);
-      if(y)p[1]+=y==1?-.08:.08;
-      return p;
-    };
-    for(std::size_t i=0;i<missing.size();++i){const auto &o=*objects.at(missing[i]);
-      for(const auto &c:best.at("contacts"))if(c.at("startMs").get<double>()<o.time+dwell&&c.at("endMs").get<double>()>o.time)overlaps[i].push_back(&c);
-      for(const auto &p:local)for(const auto &c:p.contacts)if(c.at("startMs").get<double>()<o.time+dwell&&c.at("endMs").get<double>()>o.time)overlaps[i].push_back(&c);
-      for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){auto point=placement_point(o,placement);
-        for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];if(!arc.auxiliary&&s.present(arc,o.time)&&s.accepts(arc,point,o.time))color_penalty[i][placement]+=100.;}
-      }
-    }
-    // Neighbor calendars are invariant during this packet's assignment.
-    // Compute them once rather than scanning the full chart at every leaf.
-    using Neighbors=std::pair<const json*,const json*>;
-    std::vector<std::map<std::string,Neighbors>> neighbors(missing.size());
-    for(std::size_t i=0;i<missing.size();++i){double t=objects.at(missing[i])->time;
-      auto collect=[&](const json &c){auto &pair=neighbors[i][c.at("finger").get<std::string>()];
-        if(c.at("endMs").get<double>()<=t&&(!pair.first||c.at("endMs").get<double>()>pair.first->at("endMs").get<double>()))pair.first=&c;
-        if(c.at("startMs").get<double>()>=t+dwell&&(!pair.second||c.at("startMs").get<double>()<pair.second->at("startMs").get<double>()))pair.second=&c;
+    auto match_window=[&](double lead){
+      const double duration=lead>0?lead:dwell;
+      std::set<std::string> packet_fingers;
+      if(lead>0)for(const auto &c:best.at("contacts"))
+        if(std::find(proof.at("downSources").begin(),proof.at("downSources").end(),c.at("pressSource"))!=proof.at("downSources").end())
+          packet_fingers.insert(c.at("finger"));
+      std::vector<std::vector<const json*>> overlaps(missing.size());
+      std::vector<std::array<double,9>> color_penalty(missing.size());
+      auto placement_point=[&](const judgment::Object &o,int placement){auto p=o.point;
+        int x=placement%3,y=placement/3;
+        if(x)p[0]+=(x==1?-1.:1.)*(reflected?-1.:1.)*(o.kind=="tap"?.18:.15);
+        if(y)p[1]+=y==1?-.08:.08;
+        return p;
       };
-      for(const auto &c:best.at("contacts"))collect(c);
-      for(const auto &p:local)for(const auto &c:p.contacts)collect(c);
-    }
-    json additions=json::array(),chosen;
-    double best_cost=std::numeric_limits<double>::infinity();std::size_t explored=0;
-    std::array<int,3> best_priority{100,100,100};
-    std::function<void(std::size_t,double)> assign=[&](std::size_t i,double cost){
-      if(++explored>2048)return;
-      std::array<int,3> partial_priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++partial_priority[0];else if(f=="middle")++partial_priority[1];else if(f=="thumb")++partial_priority[2];}
-      if(partial_priority>best_priority)return;
-      if(explored%128==0&&repair_work_exhausted())return;
-      if(i==missing.size()){
-        json contacts=additions;std::set<const json*> included;
-        for(const auto &row:overlaps)for(const auto *c:row)if(included.insert(c).second)contacts.push_back(*c);
-        json scope={{"contacts",contacts}};
-        if(!same_hand_geometry_compliant(scope)||!same_hand_techniques_compliant(s,scope))return;
-        std::array<int,3> priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++priority[0];else if(f=="middle")++priority[1];else if(f=="thumb")++priority[2];}
-        if(priority<best_priority||(priority==best_priority&&cost<best_cost)){chosen=additions;best_cost=cost;best_priority=priority;}return;
-      }
-      const auto &o=*objects.at(missing[i]);auto oi=std::size_t(&o-s.objects.data());
-      if(o.kind!="tap"&&o.kind!="sky")return;
-      std::vector<std::string> fingers{"L.index","R.index","L.thumb","R.thumb"};
-      if(proof.value("basis","")!="ergonomic")fingers.insert(fingers.end(),{"L.middle","R.middle","L.ring","R.ring"});
-      if(reflected)for(auto &f:fingers)f[0]=f[0]=='L'?'R':'L';
-      for(const auto &f:fingers){
-        bool extra=f.substr(2)!="index";
-        if(extra&&(!necessity.eligible_extra_sources.count(oi)||
-          (f.substr(2)!="thumb"&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))))continue;
-        for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){
-          auto point=placement_point(o,placement);
-          if(!s.accepts(o,point,o.time))continue;
-          bool valid=true;int active=1;
-          auto compatible=[&](const json &c){
-            double lo=std::max(o.time,c.at("startMs").get<double>()),hi=std::min(o.time+dwell,c.at("endMs").get<double>());
-            if(hi<=lo+eps)return;
-            auto g=c.at("finger").get<std::string>();
-            if(g==f){valid=false;return;}
-            if(c.at("startMs").get<double>()<=o.time&&c.at("endMs").get<double>()>o.time)++active;
-            if(g[0]!=f[0]||(!extra&&g.substr(2)=="index"))return;
-            // Defer the independent thumb-middle fallback until the complete
-            // assignment knows whether an index is active. All calibrated
-            // pairs can already be pruned with the same shared predicate.
-            auto within=[&](double t){return same_hand_pair_geometry_compliant(f,point,g,at(c,t),true);};
-            if(!within(lo)||!within(hi))valid=false;
-            for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>lo&&t<hi&&!within(t))valid=false;}
-          };
-          for(const auto *c:overlaps[i])compatible(*c);
-          for(const auto &c:additions)compatible(c);
-          auto limit=necessity.extra_limit.find(oi);
-          if(!valid||active>maximum||contacts_beyond_base(active)>proof.at("extraBeyondTwo").get<std::size_t>()||
-            (extra&&(limit==necessity.extra_limit.end()||contacts_beyond_base(active)>limit->second)))continue;
-          // Rank the actual free interval on both sides of the inserted down.
-          // A finger free at the down clock can still be on another lane a
-          // few milliseconds later. Screen that transfer before full replay.
-          auto [previous,next]=neighbors[i][f];
-          auto adjacent=[&](const json &c){if(c.at("finger")!=f)return;
-            double a=c.at("startMs"),b=c.at("endMs");
-            if(b<=o.time&&(!previous||b>previous->at("endMs").get<double>()))previous=&c;
-            if(a>=o.time+dwell&&(!next||a<next->at("startMs").get<double>()))next=&c;
-          };
-          for(const auto &c:additions)adjacent(c);
-          double travel_cost=0.;
-          for(const auto *c:{previous,next})if(c){bool before=c==previous;
-            double gap=before?o.time-c->at("endMs").get<double>():c->at("startMs").get<double>()-o.time-dwell;
-            auto q=(before?c->at("path").back():c->at("path").front()).at("point").get<Point>();
-            double distance=std::hypot(point[0]-q[0],point[1]-q[1]);
-            if(distance*1000>transfer_speed*gap+eps){valid=false;break;}
-            travel_cost+=distance*distance/std::max(.001,gap/1000.);
-          }
-          if(!valid)continue;
-          double penalty=extra?(f.substr(2)=="thumb"?10.:f.substr(2)=="middle"?20.:30.):0.;
-          penalty+=travel_cost;
-          // Avoid stealing a colored acquisition with an incidental thumb down.
-          penalty+=color_penalty[i][placement];
-          double x=reflected?1-point[0]:point[0];bool left=(f[0]=='L')!=reflected;
-          penalty+=left?x:1-x;penalty+=placement*.001;
-          std::string id="batch-press-"+o.id;
-          auto exists=[&](const json &cs){return std::any_of(cs.begin(),cs.end(),[&](const json &c){return c.at("id")==id;});};
-          while(exists(best.at("contacts"))||exists(additions))id+="-next";
-          additions.push_back({{"id",id},{"finger",f},{"startMs",o.time},{"endMs",o.time+dwell},{"pressSource",o.id},{"sources",{o.id}},
-            {"method","necessary-packet-batch"},{"judgmentHits",json::array()},
-            {"path",{{{"timeMs",o.time},{"point",point}},{{"timeMs",o.time+dwell},{"point",point}}}}});
-          assign(i+1,cost+penalty);additions.erase(additions.size()-1);
+      for(std::size_t i=0;i<missing.size();++i){const auto &o=*objects.at(missing[i]);const double down=o.time-lead;
+        for(const auto &c:best.at("contacts"))if(c.at("startMs").get<double>()<down+duration&&c.at("endMs").get<double>()>down)overlaps[i].push_back(&c);
+        for(const auto &p:local)for(const auto &c:p.contacts)if(c.at("startMs").get<double>()<down+duration&&c.at("endMs").get<double>()>down)overlaps[i].push_back(&c);
+        for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){auto point=placement_point(o,placement);
+          for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];if(!arc.auxiliary&&s.present(arc,down)&&s.accepts(arc,point,down))color_penalty[i][placement]+=100.;}
         }
       }
+      // Neighbor calendars are invariant during this packet's assignment.
+      // Compute them once rather than scanning the full chart at every leaf.
+      using Neighbors=std::pair<const json*,const json*>;
+      std::vector<std::map<std::string,Neighbors>> neighbors(missing.size());
+      for(std::size_t i=0;i<missing.size();++i){double t=objects.at(missing[i])->time-lead;
+        auto collect=[&](const json &c){auto &pair=neighbors[i][c.at("finger").get<std::string>()];
+          if(c.at("endMs").get<double>()<=t&&(!pair.first||c.at("endMs").get<double>()>pair.first->at("endMs").get<double>()))pair.first=&c;
+          if(c.at("startMs").get<double>()>=t+duration&&(!pair.second||c.at("startMs").get<double>()<pair.second->at("startMs").get<double>()))pair.second=&c;
+        };
+        for(const auto &c:best.at("contacts"))collect(c);
+        for(const auto &p:local)for(const auto &c:p.contacts)collect(c);
+      }
+      json additions=json::array(),chosen;
+      double best_cost=std::numeric_limits<double>::infinity();std::size_t explored=0;
+      std::array<int,3> best_priority{100,100,100};
+      std::function<void(std::size_t,double)> assign=[&](std::size_t i,double cost){
+        if(++explored>2048)return;
+        std::array<int,3> partial_priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++partial_priority[0];else if(f=="middle")++partial_priority[1];else if(f=="thumb")++partial_priority[2];}
+        if(partial_priority>best_priority)return;
+        if(explored%128==0&&repair_work_exhausted())return;
+        if(i==missing.size()){
+          json contacts=additions;std::set<const json*> included;
+          for(const auto &row:overlaps)for(const auto *c:row)if(included.insert(c).second)contacts.push_back(*c);
+          json scope={{"contacts",contacts}};
+          if(!same_hand_geometry_compliant(scope)||!same_hand_techniques_compliant(s,scope))return;
+          std::array<int,3> priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++priority[0];else if(f=="middle")++priority[1];else if(f=="thumb")++priority[2];}
+          if(priority<best_priority||(priority==best_priority&&cost<best_cost)){chosen=additions;best_cost=cost;best_priority=priority;}return;
+        }
+        const auto &o=*objects.at(missing[i]);const double down=o.time-lead,up=down+duration;auto oi=std::size_t(&o-s.objects.data());
+        if(o.kind!="tap"&&o.kind!="sky")return;
+        std::vector<std::string> fingers{"L.index","R.index","L.thumb","R.thumb"};
+        if(proof.value("basis","")!="ergonomic")fingers.insert(fingers.end(),{"L.middle","R.middle","L.ring","R.ring"});
+        if(reflected)for(auto &f:fingers)f[0]=f[0]=='L'?'R':'L';
+        for(const auto &f:fingers){
+          if(packet_fingers.count(f))continue;
+          bool extra=f.substr(2)!="index";
+          if(extra&&(!necessity.eligible_extra_sources.count(oi)||
+            (f.substr(2)!="thumb"&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))))continue;
+          for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){
+            auto point=placement_point(o,placement);
+            if(!s.accepts(o,point,down))continue;
+            bool valid=true;int active=1;
+            auto compatible=[&](const json &c){
+              double lo=std::max(down,c.at("startMs").get<double>()),hi=std::min(up,c.at("endMs").get<double>());
+              if(hi<=lo+eps)return;
+              auto g=c.at("finger").get<std::string>();
+              if(g==f){valid=false;return;}
+              if(c.at("startMs").get<double>()<=down&&c.at("endMs").get<double>()>down)++active;
+              if(g[0]!=f[0]||(!extra&&g.substr(2)=="index"))return;
+              // Defer the independent thumb-middle fallback until the complete
+              // assignment knows whether an index is active. All calibrated
+              // pairs can already be pruned with the same shared predicate.
+              auto within=[&](double t){return same_hand_pair_geometry_compliant(f,point,g,at(c,t),true);};
+              if(!within(lo)||!within(hi))valid=false;
+              for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>lo&&t<hi&&!within(t))valid=false;}
+            };
+            for(const auto *c:overlaps[i])compatible(*c);
+            for(const auto &c:additions)compatible(c);
+            auto limit=necessity.extra_limit.find(oi);
+            if(!valid||active>maximum||contacts_beyond_base(active)>proof.at("extraBeyondTwo").get<std::size_t>()||
+              (extra&&(limit==necessity.extra_limit.end()||contacts_beyond_base(active)>limit->second)))continue;
+            // Rank the actual free interval on both sides of the inserted down.
+            // A finger free at the down clock can still be on another lane a
+            // few milliseconds later. Screen that transfer before full replay.
+            auto [previous,next]=neighbors[i][f];
+            auto adjacent=[&](const json &c){if(c.at("finger")!=f)return;
+              double a=c.at("startMs"),b=c.at("endMs");
+              if(b<=down&&(!previous||b>previous->at("endMs").get<double>()))previous=&c;
+              if(a>=up&&(!next||a<next->at("startMs").get<double>()))next=&c;
+            };
+            for(const auto &c:additions)adjacent(c);
+            double travel_cost=0.;
+            for(const auto *c:{previous,next})if(c){bool before=c==previous;
+              double gap=before?down-c->at("endMs").get<double>():c->at("startMs").get<double>()-up;
+              auto q=(before?c->at("path").back():c->at("path").front()).at("point").get<Point>();
+              double distance=std::hypot(point[0]-q[0],point[1]-q[1]);
+              if(distance*1000>transfer_speed*gap+eps){valid=false;break;}
+              travel_cost+=distance*distance/std::max(.001,gap/1000.);
+            }
+            if(!valid)continue;
+            double penalty=extra?(f.substr(2)=="thumb"?10.:f.substr(2)=="middle"?20.:30.):0.;
+            penalty+=travel_cost;
+            // Avoid stealing a colored acquisition with an incidental thumb down.
+            penalty+=color_penalty[i][placement];
+            double x=reflected?1-point[0]:point[0];bool left=(f[0]=='L')!=reflected;
+            penalty+=left?x:1-x;penalty+=placement*.001;
+            std::string id="batch-press-"+o.id;
+            auto exists=[&](const json &cs){return std::any_of(cs.begin(),cs.end(),[&](const json &c){return c.at("id")==id;});};
+            while(exists(best.at("contacts"))||exists(additions))id+="-next";
+            additions.push_back({{"id",id},{"finger",f},{"startMs",down},{"endMs",up},{"pressSource",o.id},{"sources",{o.id}},
+              {"method","necessary-packet-batch"},{"judgmentHits",json::array()},
+              {"path",{{{"timeMs",down},{"point",point}},{{"timeMs",up},{"point",point}}}}});
+            assign(i+1,cost+penalty);additions.erase(additions.size()-1);
+          }
+        }
+      };
+      assign(0,0.);++proposals;
+      return chosen;
     };
-    assign(0,0.);++proposals;
+    auto chosen=match_window(0.);
+    // A distinct-down certificate fixes physical finger identity, not one
+    // mandatory down clock. Fit a separate short press before the occupied
+    // onset, retaining the calibrated phase margin on each real input.
+    if(chosen.is_null()&&proof.at("kind")=="distinct-down-no-roll"){
+      double lead=dwell;
+      const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+      for(const auto &id:missing){
+        const auto &o=*objects.at(id);
+        if(o.ticks.size()!=1){lead=0;break;}
+        lead=std::min(lead,o.time-s.ticks[o.ticks.front()].early-phase);
+      }
+      if(lead>eps)chosen=match_window(lead);
+    }
     if(!chosen.is_null()&&local_downs.insert(missing).second){
       double lo=1e30,hi=-1e30;for(const auto &c:chosen){lo=std::min(lo,c.at("startMs").get<double>());hi=std::max(hi,c.at("endMs").get<double>());}
       local.push_back({proof,std::move(chosen),missing,lo,hi});

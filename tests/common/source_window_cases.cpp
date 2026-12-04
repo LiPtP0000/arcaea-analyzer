@@ -91,6 +91,32 @@ void source_window_regressions(){
     require(repaired.contains("incidentalHeadRelease")&&repaired["fingerPolicy"]["fingerScopeSupported"]&&
             repaired["fingerPolicy"]["sameHandGeometryCompliant"],"shortening a real press cannot expand its scope");
   }
+  for(bool mirror:{false,true}){
+    schedule::WorkOperation operation;
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,180,4);hold(0,1010,1);"
+      "hold(0,1010,4);(1000,1);(1000,2);(1000,3);(1000,4);"),false);
+    const auto &s=*chart.judgments;json cs=json::array();std::string missing;
+    for(const auto &o:s.objects){
+      const double x=mirror?1-o.point[0]:o.point[0];std::string hand=mirror?"R.":"L.",other=mirror?"L.":"R.";
+      if(o.kind=="tap"&&x>1){missing=o.id;continue;}
+      double a=o.time,b=o.end;std::string finger;
+      if(o.kind=="hold")finger=(x<.5?hand:other)+"index";
+      else {finger=(x<.5?hand:other)+"thumb";if(x<0){a+=20;finger=other+"index";}b=a+8;}
+      auto c=make({{a,o.point},{b,o.point}});c["id"]="packet-"+o.id;c["finger"]=finger;c["sources"]={o.id};
+      if(o.kind=="tap")c["pressSource"]=o.id;cs.push_back(c);
+    }
+    json seed={{"format","execution-plan/2"},{"contacts",cs}};seed["report"]=schedule::check(s,seed);
+    auto need=schedule::finger_necessity(s);
+    auto solved=schedule::complete_necessary_packets(s,seed,need);auto replay=schedule::check(s,solved);
+    require(seed.at("report").at("coverage").get<double>()<1&&replay.at("coverage")==1&&replay.at("issues").empty(),
+            "certified packet recovers the outstanding down in the margin-safe early interval");
+    auto press=std::find_if(solved.at("contacts").begin(),solved.at("contacts").end(),[&](const auto &c){return c.at("pressSource")==missing;});
+    require(press!=solved.at("contacts").end()&&press->at("startMs")<1000&&press->at("endMs")==1000&&
+            press->at("finger")==std::string(mirror?"L.middle":"R.middle"),
+            "four real packet downs must stay distinct while two index controllers remain occupied");
+    require(replay.at("physicalContactPeak")==4&&schedule::finger_policy(s,solved,need).at("fingerScopeSupported"),
+            "an early packet episode must preserve the Source-scoped peak");
+  }
   for(bool mirror:{false,true})for(int mode=0;mode<3;++mode){
     schedule::WorkOperation operation;
     std::string aff="AudioOffset:0\n-\ntiming(0,190,4);hold(0,3158,2);hold(0,3158,3);arc(631,2525,0,-.25,s,1,.5,0,none,false);";
