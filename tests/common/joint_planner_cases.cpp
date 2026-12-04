@@ -29,6 +29,33 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A late incidental hit must not push the proper hand's up onto its next
+  // real down. Taking the Source head leaves the original transfer available.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,2);(1040,3);arc(1000,1100,.5,.5,s,1,1,0,none,false);arc(1040,1140,.5,.5,s,1,1,1,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    auto owner=fixture_contact("head-owner",reflected?"R.index":"L.index",0,1000,{k(0,.25,0),k(8,.25,0),k(980,.5,y),k(1000,.5,y)});
+    auto down=fixture_contact("next-real-down",reflected?"R.index":"L.index",1040,1048,{k(1040,.75,0),k(1048,.75,0)});
+    auto wrong=fixture_contact("late-incidental",reflected?"L.index":"R.index",200,1200,{k(200,1,y),k(1000,1,y),k(1028.936170212766,.5,y),k(1200,.5,y)});
+    auto peak=fixture_contact("existing-transfer-peak",reflected?"L.index":"R.index",2000,2010,{k(2000,0,y),k(2010,1,y)});
+    for(const auto &o:source.objects){if(o.kind=="tap"){auto &c=o.time==0?owner:down;c["pressSource"]=o.id;c["sources"].push_back(o.id);}else if(o.kind=="arc")wrong["sources"].push_back(o.id);}
+    auto input=plan(json::array({owner,down,wrong,peak}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Late incidental fixture reproduces actual wrong-hand events");
+    auto late=input;late["contacts"][0]["endMs"]=1040;late["contacts"][0]["path"].push_back(k(1040,.5,y));
+    require(!schedule::review_repair_admission(source,input,late).at("admitted"),"A late up at the different-point next down remains physically rejected");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Source-head terminal recovery preserves every judgment with the proper hand");
+    auto at=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const json &c){return c.at("id")=="head-owner";});
+    require(at!=fixed.at("contacts").end()&&at->at("endMs")==1024,"Source-head margin ends before the unchanged next down");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=100+1e-7,"Source-head margin retains the existing physical peak");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Source-head recovery preserves both actual downs");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="required-hand-source-head-margin-hold";
+    require(used,"Late incidental fixture exercises the Source-head candidate in both frames");
+  }
   // A timinggroup with a delayed first timing exposes its future first Arc
   // at earlier scroll positions. Avoid the real acquisition until a proper
   // present-time duty releases both colors; do not use authored time bounds.

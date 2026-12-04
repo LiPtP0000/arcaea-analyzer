@@ -216,7 +216,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -422,16 +422,25 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         // through the next head and its real margin, rather than transfer that
         // head to the other hand at the exact lift clock. The next actual down
         // is retained, and unchanged replay/motion gates decide the free gap.
-        for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&terminal_proposals<4;++other){
+        for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&(terminal_proposals<4||head_terminal_proposals<4);++other){
           const auto &carrier=best.at("contacts")[other];auto f=carrier.at("finger").get<std::string>();double actual=v.at("timeMs"),end=carrier.at("endMs");
           if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||end>actual+1e-6||end<actual-phase)continue;
           auto point=stage2_util::path_at(carrier,end);if(!s.accepts(o,point,actual))continue;
-          double finish=actual+phase+4;bool free=true;
-          for(std::size_t j=0;j<best.at("contacts").size();++j)if(j!=other){const auto &peer=best.at("contacts")[j];if(peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>end)free=false;}
-          if(!free)continue;
-          auto p=best;auto &next=p["contacts"][other];next["endMs"]=finish;next["path"].push_back({{"timeMs",finish},{"point",point}});next.erase("sourceWindowExclusive");
-          if(std::find(next["sources"].begin(),next["sources"].end(),json(o.id))==next["sources"].end())next["sources"].push_back(o.id);
-          ++terminal_proposals;if(admit(std::move(p),"required-hand-terminal-margin-hold",true,true))break;
+          // A late incidental judgment does not require holding the proper
+          // hand that late. It can take the real head first, keep the same
+          // margin, then retain the physical transfer to its next down.
+          bool head_window=false;
+          if(o.time>=end-1e-7&&o.time<actual-1e-7&&s.accepts(o,point,o.time))for(auto ti:o.ticks)for(auto window:s.windows(s.ticks[ti]))if(window[0]<=o.time&&window[1]>=o.time)head_window=true;
+          for(bool from_head:{true,false}){
+            if(from_head?(!head_window||head_terminal_proposals>=4):terminal_proposals>=4)continue;
+            double finish=(from_head?o.time:actual)+phase+4;bool free=finish>end;
+            for(std::size_t j=0;j<best.at("contacts").size();++j)if(j!=other){const auto &peer=best.at("contacts")[j];if(peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>end)free=false;}
+            if(!free)continue;
+            auto p=best;auto &next=p["contacts"][other];next["endMs"]=finish;next["path"].push_back({{"timeMs",finish},{"point",point}});next.erase("sourceWindowExclusive");
+            if(std::find(next["sources"].begin(),next["sources"].end(),json(o.id))==next["sources"].end())next["sources"].push_back(o.id);
+            if(from_head){++head_terminal_proposals;++proposal_limit;}else ++terminal_proposals;
+            if(admit(std::move(p),from_head?"required-hand-source-head-margin-hold":"required-hand-terminal-margin-hold",true,true))break;
+          }
         }
         if(progress)break;
         // A free ingress can cross the tail of the other color after its
