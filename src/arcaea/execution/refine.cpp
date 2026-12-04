@@ -1395,6 +1395,45 @@ std::vector<Recipe> eco_recipes(const Source &s,const json &p,const json &report
   if(!release_shoulders.empty()){
     auto candidate=bare(p);
     for(const auto &[i,end]:release_shoulders){auto &c=candidate["contacts"][i];const auto q=at(c,c.at("endMs"));c["endMs"]=end;c["path"].push_back({{"timeMs",end},{"point",q}});}
+    // A near-limit horizontal zigzag needs finite turning time. Preserve its
+    // real release reconstruction while rounding the authored extrema; a
+    // quarter of the configured probe margin reserves the final color exit.
+    for(const auto &[i,extended_end]:release_shoulders){const auto &old=p.at("contacts")[i];if(old.at("finger")!=bad)continue;
+      const double seed_begin=region.contains("seedWindowMs")?region.at("seedWindowMs")[0].get<double>():region.at("startMs").get<double>();
+      std::vector<const judgment::Object*> chain;
+      for(auto h:duties[old.at("id")]){const auto *o=objects.at(h->at("source"));
+        if(o->kind!="arc"||o->auxiliary||!arc_hand_allowed(*o,bad)||o->time<seed_begin||o->end>old.at("endMs").get<double>()+eps)continue;
+        if(std::find(chain.begin(),chain.end(),o)==chain.end())chain.push_back(o);
+      }
+      std::sort(chain.begin(),chain.end(),[](auto a,auto b){return a->time<b->time;});if(chain.size()<4)continue;
+      bool horizontal=true;double peak=0,xmin=1e100,xmax=-1e100;const double y=s.target(*chain.front(),chain.front()->time)[1];
+      for(std::size_t j=0;j<chain.size();++j){const auto &o=*chain[j];auto a=s.target(o,o.time),b=s.target(o,o.end);
+        horizontal&=o.arc.curve=="s"&&std::abs(a[1]-y)<eps&&std::abs(b[1]-y)<eps&&o.end>o.time;
+        if(j){const auto &prev=*chain[j-1];horizontal&=std::abs(prev.end-o.time)<eps&&distance(s.target(prev,prev.end),a)<eps;
+          horizontal&=(prev.arc.x1-prev.arc.x0)*(o.arc.x1-o.arc.x0)<0;}
+        peak=std::max(peak,distance(a,b)*1000/std::max(eps,o.end-o.time));xmin=std::min({xmin,a[0],b[0]});xmax=std::max({xmax,a[0],b[0]});
+      }
+      const double scale=speed_limit*(1.-1e-3)/peak;if(!horizontal||scale>=1||scale<.9)continue;
+      const double begin=std::max(old.at("startMs").get<double>(),chain.front()->time-2*phase),end=chain.back()->end;
+      if(begin>=chain.front()->time||end>=extended_end)continue;
+      const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction"),center=(xmin+xmax)/2;
+      std::vector<std::pair<double,Point>> anchors{{begin,at(old,begin)}};
+      for(std::size_t j=0;j<chain.size();++j){auto q=s.target(*chain[j],chain[j]->time);q[0]=center+scale*(q[0]-center);
+        anchors.push_back({chain[j]->time+(j+1==chain.size()?phase*fraction/4:0),q});}
+      auto tail=at(old,end);tail[0]-=std::copysign((1.9/8.5)*fraction/4,chain.back()->arc.x1-chain.back()->arc.x0);anchors.push_back({end,tail});
+      std::map<double,Point> rounded;for(const auto &[t,q]:anchors)rounded[t]=q;
+      for(std::size_t j=2;j+1<anchors.size();++j){auto [t,q]=anchors[j];auto [ta,qa]=anchors[j-1];auto [tb,qb]=anchors[j+1];
+        const double ma=(q[0]-qa[0])/(t-ta),mb=(qb[0]-q[0])/(tb-t);if(ma*mb>=0)continue;
+        const double radius=std::min({8.,(t-ta)/4,(tb-t)/4});if(radius<=eps)continue;rounded.erase(t);
+        const int samples=std::max(2,int(std::ceil(2*radius)));
+        for(int k=0;k<=samples;++k){const double u=double(k)/samples;rounded[t-radius+2*radius*u]={(1-u)*(1-u)*(q[0]-radius*ma)+2*u*(1-u)*q[0]+u*u*(q[0]+radius*mb),y};}
+      }
+      auto rounded_candidate=candidate;auto &contact=rounded_candidate["contacts"][i];json path=json::array();
+      for(const auto &k:old.at("path"))if(k.at("timeMs").get<double>()<begin)path.push_back(k);
+      for(const auto &[t,q]:rounded)path.push_back({{"timeMs",t},{"point",q}});path.push_back({{"timeMs",extended_end},{"point",tail}});contact["path"]=std::move(path);
+      std::vector<std::size_t> changed;for(std::size_t j=0;j<p.at("contacts").size();++j)if(rounded_candidate.at("contacts")[j]!=p.at("contacts")[j])changed.push_back(j);
+      add(std::move(rounded_candidate),"eco-task-replan",changed);out.back().eco_window["releaseShoulder"]=true;out.back().eco_window["roundedSourceTurns"]=true;
+    }
     std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
     const auto candidate_index=contact_index(candidate);
     for(const std::string finger:{"L.index","R.index"}){

@@ -119,6 +119,29 @@ void trajectory_refinement_regressions(){
     const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("pairedSkyArcRoleExchange",false),"One three-episode sky/Arc role transaction spends the single remaining ECO");
     require(result["contacts"][1]["finger"]==initial["contacts"][2]["finger"]&&result["contacts"][2]["finger"]==initial["contacts"][1]["finger"]&&schedule::stable_event_rows(before["timelineAudit"]["physicalInputConsumptions"])==schedule::stable_event_rows(after["timelineAudit"]["physicalInputConsumptions"]),"Both real sky press identities survive while the Arc remains on its required hand");
   }
+  // Alternating short ground snakes need finite turns and real release
+  // shoulders together; compressing one controller alone changes the final
+  // simultaneous color acquisition under a coherent late clock.
+  std::string turns_aff="AudioOffset:0\n-\ntiming(0,174,4);arc(0,50,.25,.25,s,0,0,0,none,false);arc(0,50,.75,.75,s,0,0,1,none,false);";
+  std::vector<std::pair<double,Point>> turns_left{{0,{.25,1./8.5}},{60,{.25,1./8.5}}},turns_right{{20,{.75,1./8.5}},{60,{.75,1./8.5}}};
+  for(int j=0;j<5;++j){const int t=100+j*43,end=t+(j==4?44:43);const double x=j%2?.75:.25;
+    const std::string blue="arc("+std::to_string(t)+","+std::to_string(end)+","+std::to_string(x)+","+std::to_string(1-x)+",s,0,0,0,none,false);";
+    const std::string red="arc("+std::to_string(t)+","+std::to_string(end)+","+std::to_string(1-x)+","+std::to_string(x)+",s,0,0,1,none,false);";
+    turns_aff+=j%2?red+blue:blue+red;turns_left.push_back({double(t),{x,1./8.5}});turns_right.push_back({double(t),{j%2?.451176471:.548823529,1./8.5}});
+  }
+  turns_left.push_back({316,{.75,1./8.5}});turns_right.push_back({316,{.503042667,1./8.5}});
+  auto turns_source=parse_aff(turns_aff+"\n"),turns_plan=plan(contact("sharp-ground-turns","L.index",turns_left));turns_plan["contacts"].push_back(contact("compressed-peer","R.index",turns_right));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(turns_source):turns_source,false);auto initial=mirrored_case?reflected(turns_plan):turns_plan;
+    for(const auto &o:prepared.judgments->objects)initial["contacts"][o.arc.color==(mirrored_case?1:0)?0:1]["sources"].push_back(o.id);
+    auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"Alternating ground snakes begin legal with near-limit sharp reversals");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Rounded Source turns and real release shoulders pass complete mirrored/coherent/TA admission");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==1&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("roundedSourceTurns",false),"One bounded rounded-turn reconstruction consumes one cumulative ECO");
+    require(result["contacts"][0]["endMs"]==340&&result["contacts"][1]["endMs"]==340,"Both real protected releases retain a complete clock shoulder");
+    auto exhausted=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});
+    require(exhausted["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&exhausted["trajectoryRefinement"]["appliedEcoMoves"].empty()&&exhausted["contacts"][0]["endMs"]==316,"Rounded turns cannot reconstruct release clocks after the cumulative ECO allowance is exhausted");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
