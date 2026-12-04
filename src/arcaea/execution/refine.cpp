@@ -891,6 +891,70 @@ json apply_recipe(const json &p,const Recipe &r,const ContactIndex &index){
     json path=json::array();for(const auto &[t,q]:knots)path.push_back({{"timeMs",t},{"point",q}});c["path"]=std::move(path);c["method"]="local-yellow-source-window-refinement";
   }return out;
 }
+// Keep the same polyline and its endpoints. A speed cap gives each edge a
+// minimum duration. After subtracting cumulative minimum durations, the
+// remaining clock slack must be nondecreasing. Isotonic regression finds
+// the feasible knot clocks nearest to the original clocks in squared error.
+std::optional<Recipe> retime_peak_edges(const json &p,const ContactIndex &indices,
+    const json &events,const json &region,std::size_t target,double phase,bool late_phase){
+  if(!region.contains("seedWindowMs"))return {};
+  const double seed_a=region.at("seedWindowMs")[0],seed_b=region.at("seedWindowMs")[1];
+  std::string id;
+  for(const auto &e:events){
+    if(e.at("finger")!=region.at("finger")||e.at("kind")!="peak-speed"||
+       e.at("startMs").get<double>()>=seed_b||e.at("endMs").get<double>()<=seed_a)continue;
+    if(e.value("freeTransferLowerBound",false)||e.at("contacts").size()!=1)return {};
+    const auto owner=e.at("contacts")[0].get<std::string>();
+    if(!id.empty()&&owner!=id)return {};
+    id=owner;
+  }
+  if(id.empty())return {};
+  const auto &c=p.at("contacts").at(indices.at(id));
+  const double down=c.at("startMs"),up=c.at("endMs");
+  const double a=std::max({down+(c.at("pressSource").is_null()?0.:8.),region.at("startMs").get<double>(),seed_a-phase});
+  const double b=std::min({up,region.at("endMs").get<double>(),seed_b+phase});
+  if(b<=a)return {};
+  std::vector<double> time{a};std::vector<Point> points{at(c,a)};
+  for(const auto &k:c.at("path")){
+    const double t=k.at("timeMs");
+    if(t>a&&t<b){time.push_back(t);points.push_back(k.at("point"));}
+  }
+  time.push_back(b);points.push_back(at(c,b));
+  const double speed=route_peak_speed_trigger()*(1.-1e-4);bool fast=false;
+  std::vector<double> minimum{a};
+  for(std::size_t i=1;i<time.size();++i){
+    const double dt=time[i]-time[i-1],travel=distance(points[i-1],points[i])*1000./speed;
+    fast|=travel>dt+eps;
+    minimum.push_back(minimum.back()+std::max(travel,std::min(dt,1e-5)));
+  }
+  if(!fast||minimum.back()>b)return {};
+  struct Block {std::size_t count;double slack;};
+  std::vector<Block> blocks;
+  for(std::size_t i=1;i+1<time.size();++i){
+    blocks.push_back({1,time[i]-minimum[i]});
+    while(blocks.size()>1){
+      auto &right=blocks.back(),&left=blocks[blocks.size()-2];
+      if(left.slack<=right.slack)break;
+      left.slack=(left.slack*left.count+right.slack*right.count)/(left.count+right.count);
+      left.count+=right.count;blocks.pop_back();
+    }
+  }
+  json path={{{"timeMs",a},{"point",points.front()}}};std::size_t i=1;bool crosses_phase=false;
+  for(const auto &block:blocks){
+    const double slack=std::clamp(block.slack,0.,b-minimum.back());
+    for(std::size_t j=0;j<block.count;++j,++i){
+      const double t=minimum[i]+slack;
+      crosses_phase|=std::abs(t-time[i])>phase;
+      path.push_back({{"timeMs",t},{"point",points[i]}});
+    }
+  }
+  // Search larger phase shifts after the incumbent independent Source-clock fits.
+  if(crosses_phase!=late_phase)return {};
+  path.push_back({{"timeMs",b},{"point",points.back()}});
+  Recipe r;r.family="speed-limited-knot-clocks";r.first=target;r.targets={target};r.id=id;
+  r.time=a;r.end_time=b;r.edits.push_back({id,r.family,a,b,std::move(path),true,true});
+  return r;
+}
 struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system_key;};
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
@@ -909,10 +973,16 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     auto [ci,inserted]=contact_clocks.try_emplace(h.at("contact"),std::make_pair(h,h));
     if(!inserted){if(t<ci->second.first.at("timeMs").get<double>())ci->second.first=h;if(t>ci->second.second.at("timeMs").get<double>())ci->second.second=h;}
   }
+  const auto indices=contact_index(p);
+  std::vector<Recipe> clock_fits;
   for(const auto &region:scope){
     ++index;if(region.at("finger")!="L.index"&&region.at("finger")!="R.index")continue;double severity=0;
     for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.at("startMs").get<double>()<=region.at("endMs").get<double>()&&e.at("endMs").get<double>()>=region.at("startMs").get<double>())severity=std::max(severity,e.at("ratio").get<double>());
     if(!severity)continue;
+    if((!fallback&&!tightened)||exclusive_phase){
+      if(auto r=retime_peak_edges(p,indices,review.at("yellowEvents"),region,index,phase,exclusive_phase))
+        clock_fits.push_back(std::move(*r));
+    }
     // A discrete press followed by a single credited Hold tick has two independent
     // clocks. The press keeps its full dwell; the Hold can land later inside
     // its actual scoring window, with a complete coherent-clock shoulder.
@@ -1260,6 +1330,17 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
   out.insert(out.end(),std::make_move_iterator(tail_releases.begin()),std::make_move_iterator(tail_releases.end()));
   out.insert(out.end(),std::make_move_iterator(terminal_extensions.begin()),std::make_move_iterator(terminal_extensions.end()));
   out.insert(out.end(),std::make_move_iterator(slow_recoveries.begin()),std::make_move_iterator(slow_recoveries.end()));
+  if(clock_fits.size()>1){
+    auto joined=clock_fits.front();
+    for(auto it=std::next(clock_fits.begin());it!=clock_fits.end();++it){
+      const auto &edit=it->edits.front();
+      if(std::any_of(joined.edits.begin(),joined.edits.end(),[&](const auto &e){return e.id==edit.id&&e.a<=edit.b&&edit.a<=e.b;}))continue;
+      joined.edits.push_back(edit);joined.targets.push_back(it->first);
+      joined.time=std::min(joined.time,it->time);joined.end_time=std::max(joined.end_time,it->end_time);
+    }
+    if(joined.targets.size()>1)out.push_back(std::move(joined));
+  }
+  out.insert(out.end(),std::make_move_iterator(clock_fits.begin()),std::make_move_iterator(clock_fits.end()));
   // A physically clearing static candidate may still fail actual red replay.
   // Keep smoothing and both Source clock alternatives in the same bounded
   // search, rather than letting the first geometric proposal suppress them.

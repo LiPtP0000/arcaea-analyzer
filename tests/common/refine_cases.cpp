@@ -667,6 +667,24 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
     require(used,"The actual accepted transaction uses independent per-judgment clocks");
   }
+  // An isolated speed spike on an otherwise reachable Arc needs a new
+  // knot clock. The original spatial samples, down and up can all stay.
+  auto uneven_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,200,0,1,s,0,0,0,none,false);");
+  auto uneven=plan(contact("uneven-clock","L.index",{{0,{0,2./17}},{80,{.4,2./17}},
+    {100,{.46,2./17}},{105,{.56,2./17}},{125,{.625,2./17}},{200,{1,2./17}}}));
+  for(bool mirror:{false,true}){
+    auto chart=execution::prepare(mirror?reflect(uneven_source):uneven_source,false);
+    auto initial=mirror?reflected(uneven):uneven;
+    initial["contacts"][0]["sources"]={chart.judgments->objects[0].id};
+    const auto before=schedule::check(*chart.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"A short speed excursion keeps its real Arc hit");
+    const auto result=schedule::refine_trajectory(*chart.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*chart.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"].get<bool>()&&
+      schedule::measure_touch_area_stability(*chart.judgments,result,after)["belowThresholdCount"]==0,"Reallocated interior knot clocks clear speed and retain the stable Arc hit");
+    bool used=false;for(const auto &move:result["trajectoryRefinement"]["audit"])if(move.value("status","")=="accepted"&&move["family"]=="speed-limited-knot-clocks")used=true;
+    require(used&&result["contacts"][0]["startMs"]==0&&result["contacts"][0]["endMs"]==200,"The direct speed fit retains both physical contact clocks");
+  }
   // The press and the singleton Hold have separate clocks even at the same
   // authored onset. A late Hold down can spend the real scoring window on
   // a slower cross-lane transfer while the discrete input stays exact.
