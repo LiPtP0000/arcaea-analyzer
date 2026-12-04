@@ -667,6 +667,29 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
     require(used,"The actual accepted transaction uses independent per-judgment clocks");
   }
+  // The press and the singleton Hold have separate clocks even at the same
+  // authored onset. A late Hold down can spend the real scoring window on
+  // a slower cross-lane transfer while the discrete input stays exact.
+  auto return_source=parse_aff("AudioOffset:0\n-\ntiming(0,40,4);(1000,4);hold(1000,1400,1);(1900,1);");
+  auto return_plan=plan(contact("ground-press","R.index",{{1000,{1.25,0}},{1008,{1.25,0}}}));
+  return_plan["contacts"].push_back(contact("return-hold","R.index",{{1009,{-.25,0}},{1021,{-.25,0}}}));
+  return_plan["contacts"].push_back(contact("later-press","R.index",{{1900,{-.25,0}},{1908,{-.25,0}}}));
+  for(bool mirror:{false,true}){
+    auto chart=execution::prepare(mirror?reflect(return_source):return_source,false);
+    auto initial=mirror?reflected(return_plan):return_plan;
+    for(const auto &o:chart.judgments->objects){
+      auto &c=initial["contacts"][o.kind=="hold"?1:o.time==1000?0:2];
+      c["sources"]={o.id};if(o.kind=="tap")c["pressSource"]=o.id;
+    }
+    const auto before=schedule::check(*chart.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"The singleton Hold starts covered after an excessive cross-lane transfer");
+    const auto result=schedule::refine_trajectory(*chart.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*chart.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"].get<bool>()&&
+      schedule::measure_touch_area_stability(*chart.judgments,result,after)["belowThresholdCount"]==0,"A later real Hold down clears motion and remains inside the stable scoring window");
+    require(after["timelineAudit"]["physicalInputConsumptions"]==before["timelineAudit"]["physicalInputConsumptions"]&&
+      result["contacts"][0]["startMs"]==1000&&result["contacts"][1]["startMs"]>1009,"The return preserves the discrete press clock and consumption");
+  }
   // Three short moving Sources admit a common physical placement. The
   // original down followed the first Source head, creating a needless jump
   // from the previous controller and preserving that bad entry in box fits.

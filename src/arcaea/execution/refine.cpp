@@ -913,6 +913,67 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     ++index;if(region.at("finger")!="L.index"&&region.at("finger")!="R.index")continue;double severity=0;
     for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.at("startMs").get<double>()<=region.at("endMs").get<double>()&&e.at("endMs").get<double>()>=region.at("startMs").get<double>())severity=std::max(severity,e.at("ratio").get<double>());
     if(!severity)continue;
+    // A discrete press followed by a single credited Hold tick has two independent
+    // clocks. The press keeps its full dwell; the Hold can land later inside
+    // its actual scoring window, with a complete coherent-clock shoulder.
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &event:review.at("yellowEvents")){
+      if(event.at("finger")!=region.at("finger")||event.at("kind")!="peak-speed"||
+         !event.value("freeTransferLowerBound",false)||event.at("contacts").size()!=2)continue;
+      const double old_up=event.at("witnessStartMs"),old_down=event.at("witnessEndMs");
+      if(old_up<region.at("startMs").get<double>()||old_down>region.at("endMs").get<double>()||old_down-old_up>phase)continue;
+      const auto ci=contact_index(p);
+      const auto &press=p.at("contacts").at(ci.at(event.at("contacts")[0]));
+      const auto &hold=p.at("contacts").at(ci.at(event.at("contacts")[1]));
+      const auto &press_hits=actual_by_contact[press.at("id")],&hold_hits=actual_by_contact[hold.at("id")];
+      if(press.at("pressSource").is_null()||!hold.at("pressSource").is_null()||
+         press_hits.size()!=1||hold_hits.size()!=1||press_hits.front()->at("source")!=press.at("pressSource")||
+         press.at("endMs")!=old_up||hold.at("startMs")!=old_down)continue;
+      const auto &button=*objects.at(press.at("pressSource")),&ground=*objects.at(hold_hits.front()->at("source"));
+      if((button.kind!="sky"&&button.kind!="tap")||ground.kind!="hold")continue;
+      const auto *tick=ticks.at(hold_hits.front()->at("judgment"));
+      Point a=at(press,old_up),b=at(hold,old_down);
+      bool stationary=true;for(const auto &[contact,point]:{std::make_pair(&press,a),std::make_pair(&hold,b)})
+        for(const auto &k:contact->at("path"))stationary&=distance(point,k.at("point"))<eps;
+      if(!stationary)continue;
+      const double radius=judgment::definition("execution").at("motionReview").at("touchAreaStability").at("radiusFraction");
+      const double ground_top=(1+4.5*.4)/8.5;
+      const double guard=1e-4;
+      for(bool inset:{false,true}){
+        Point from=a,to=b;
+        if(inset){
+          const double hx=(button.kind=="sky"?1.9/8.5*button.width:.25)*(1-radius)-guard;
+          const double hy=2.5/8.5*(1-radius)-guard,ground_x=.25*(1-radius)-guard,ceiling=ground_top-2.5/8.5*radius-guard;
+          if(hx<=0||hy<=0||ground_x<=0)continue;
+          const Point center=s.target(button,press.at("startMs")),target=s.target(ground,old_down);
+          const Point middle{(center[0]+target[0])/2,(center[1]+target[1])/2};
+          from={std::clamp(middle[0],center[0]-hx,center[0]+hx),button.kind=="sky"?std::clamp(middle[1],center[1]-hy,center[1]+hy):std::min(middle[1],ceiling)};
+          to={std::clamp(middle[0],target[0]-ground_x,target[0]+ground_x),std::min(middle[1],ceiling)};
+        }
+        // Leave enough transfer time even with one changed boundary at either
+        // coherent probe; retain a stable Hold dwell through the late probe.
+        const double travel=distance(from,to)*1000/route_peak_speed_trigger();
+        const double earliest=std::ceil(old_up+phase+std::max(8.,travel*(1+1e-4)));
+        double down=INFINITY;
+        for(const auto &window:s.windows(*tick)){
+          const double t=std::max(earliest,window[0]+phase);
+          if(t<=window[1]-phase)down=std::min(down,t);
+        }
+        const double up=std::max(hold.at("endMs").get<double>(),down+phase+8);
+        if(!std::isfinite(down)||down<=old_down||up>region.at("endMs").get<double>())continue;
+        bool free=true;for(const auto &c:p.at("contacts"))if(c.at("finger")==hold.at("finger")&&c.at("id")!=hold.at("id")&&
+            c.at("startMs").get<double>()>=old_down&&c.at("startMs").get<double>()<up+8)free=false;
+        if(!free)continue;
+        auto candidate=bare(p);auto &moved=candidate["contacts"].at(ci.at(hold.at("id")));
+        moved["startMs"]=down;moved["endMs"]=up;moved["path"]={{{"timeMs",down},{"point",to}},{{"timeMs",up},{"point",to}}};
+        auto &press_path=candidate["contacts"].at(ci.at(press.at("id")))["path"];
+        if(inset)for(auto &k:press_path)k["point"]=from;
+        Recipe r;r.family="eco-task-replan";r.id=hold.at("id");r.first=index;r.targets={index};r.time=region.at("startMs");r.end_time=region.at("endMs");r.urgency=severity;r.eco=std::move(candidate);
+        json changed={r.id};if(inset)changed.push_back(press.at("id"));
+        for(const auto &id:changed)r.edits.push_back({id,"press-hold-return",r.time,r.end_time,json::array()});
+        r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",changed},{"holdReturnDownMs",down},{"insetPress",inset}};
+        tail_releases.push_back(std::move(r));break;
+      }
+    }
     // A real unobserved tail can consume the following transfer's whole
     // clock shoulder. Try clipping the CURRENT credited path before a box
     // fit changes its scoring clocks or spends both reconstruction attempts.
