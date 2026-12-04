@@ -895,7 +895,7 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions,gap_reentries;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -984,6 +984,35 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     for(const auto &h:report.at("judgmentHits"))if(members.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)witnesses.push_back(h);
     const auto &route=routes.at(region.at("finger"));
     if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
+      if(!members.count(c.at("id")))continue;
+      std::set<std::string> seen;std::vector<const judgment::Object*> own;
+      for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")&&seen.insert(h.at("source")).second){const auto &o=*objects.at(h.at("source"));
+        if(o.kind=="arc"&&(o.arc.color==0||o.arc.color==1)&&arc_hand_color_preferred(o,c.at("finger"))&&o.arc.x0==o.arc.x1&&o.arc.y0==o.arc.y1)own.push_back(&o);}
+      std::sort(own.begin(),own.end(),[](auto a,auto b){return a->time<b->time;});
+      for(std::size_t i=1;i<own.size();++i){const auto &a=*own[i-1],&b=*own[i];const auto center=s.target(b,b.time);
+        if(b.time<=a.end+eps||b.time-a.end>phase||distance(s.target(a,a.end),center)>eps||c.at("pressSource")==b.id)continue;
+        bool hot=false;for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==c.at("finger")&&e.at("startMs").get<double>()<=b.time+phase&&e.at("endMs").get<double>()>=a.end-phase)for(const auto &id:e.at("contacts"))hot|=id==c.at("id");
+        if(!hot)continue;const judgment::Object *foreign=nullptr;
+        for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.arc.color==a.arc.color||(o.arc.color!=0&&o.arc.color!=1)||o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1)continue;
+          if(o.time<=a.end&&o.end>a.end+eps&&o.end<b.time-eps&&distance(s.target(o,o.end),center)<=eps){foreign=&o;break;}}
+        if(!foreign)continue;
+        double last=-1e30;bool later_source=false;
+        for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")!=b.id){const auto &o=*objects.at(h.at("source"));later_source|=o.time>=b.time;last=std::max(last,h.at("timeMs").get<double>());}
+        const double up=last+phase+4,down=b.time+phase+4,end=c.at("endMs");
+        if(later_source||up<lo||up+phase>=a.end||down+phase>=std::min(end,b.end)||end>hi)continue;
+        const std::string id="motion-color-gap-"+c.at("id").get<std::string>()+"-"+b.id;const auto ci=contact_index(p);if(ci.count(id))continue;
+        auto candidate=bare(p);auto &prefix=candidate["contacts"].at(ci.at(c.at("id")));json path=json::array(),sources=json::array();
+        for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<up)path.push_back(k);path.push_back({{"timeMs",up},{"point",at(c,up)}});
+        for(const auto &source:c.at("sources"))if(source!=b.id)sources.push_back(source);
+        prefix["endMs"]=up;prefix["path"]=std::move(path);prefix["sources"]=std::move(sources);prefix.erase("judgmentHits");
+        candidate["contacts"].push_back({{"id",id},{"finger",c.at("finger")},{"startMs",down},{"endMs",end},{"pressSource",nullptr},{"sources",{b.id}},{"path",{{{"timeMs",down},{"point",center}},{{"timeMs",end},{"point",center}}}}});
+        Recipe r;r.family="eco-task-replan";r.id=c.at("id");r.first=index;r.targets={index};r.time=lo;r.end_time=hi;r.urgency=severity;r.eco=std::move(candidate);
+        for(const auto &changed:{c.at("id").get<std::string>(),id})r.edits.push_back({changed,"color-gap-release-reentry",lo,hi,json::array()});
+        r.eco_window={{"startMs",lo},{"endMs",hi},{"finger",region.at("finger")},{"region",region},{"contacts",{c.at("id"),id}},{"colorGapReleaseReentry",true},{"foreignSource",foreign->id},{"prefixUpMs",up},{"suffixDownMs",down}};
+        gap_reentries.push_back(std::move(r));break;
+      }
+    }
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
       if(!members.count(c.at("id"))||!contact_clocks.count(c.at("id")))continue;
       const auto &hit=contact_clocks.at(c.at("id")).second;const auto &o=*objects.at(hit.at("source"));
       const double edge=hit.at("timeMs").get<double>()+phase+4,old_end=c.at("endMs");
@@ -1071,7 +1100,8 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     if(!choices.empty())alternatives.push_back(std::move(choices));
   }
   std::sort(alternatives.begin(),alternatives.end(),[](const auto &a,const auto &b){return std::tuple{-a.front().urgency,-a.front().gain,a.front().first}<std::tuple{-b.front().urgency,-b.front().gain,b.front().first};});
-  std::vector<Recipe> out=std::move(tail_releases);
+  std::vector<Recipe> out=std::move(gap_reentries);
+  out.insert(out.end(),std::make_move_iterator(tail_releases.begin()),std::make_move_iterator(tail_releases.end()));
   out.insert(out.end(),std::make_move_iterator(terminal_extensions.begin()),std::make_move_iterator(terminal_extensions.end()));
   // A physically clearing static candidate may still fail actual red replay.
   // Keep smoothing and both Source clock alternatives in the same bounded

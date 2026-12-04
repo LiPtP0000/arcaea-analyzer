@@ -76,6 +76,21 @@ void trajectory_refinement_regressions(){
     const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("terminalArcPhaseExtension",false),"Terminal phase reconstruction consumes the single remaining ECO without resetting its allowance");
     require(result["contacts"][0]["endMs"]>272&&result["contacts"][1]["startMs"]==292&&result["contacts"][2]==initial["contacts"][2],"The real terminal up moves while the following down clock and healthy opposite controller stay fixed");
   }
+  // A foreign color outlives a coincident gray prefix by one millisecond.
+  // Releasing the completed prefix and delaying the same-color suffix gives
+  // both real epochs their own full clock shoulder without a fast escape.
+  auto gap_source=parse_aff("AudioOffset:0\n-\ntiming(0,190,4);(0,4);arc(157,314,.5,.5,s,1,1,1,none,false);arc(157,315,.5,.5,s,1,1,0,none,false);arc(316,474,.5,.5,s,1,1,1,none,false);\n");
+  const double gap_y=5.5/8.5,escape=.7458824529411765;
+  auto gap_plan=plan(contact("gray-prefix","R.index",{{0,{1.25,0}},{8,{1.25,0}},{157,{.5,gap_y}},{285,{.5,gap_y}},{305,{escape,gap_y}},{325,{escape,gap_y}},{345,{.5,gap_y}},{474,{.5,gap_y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(gap_source):gap_source,false);auto initial=mirrored_case?reflected(gap_plan):gap_plan;
+    for(const auto &o:prepared.judgments->objects){initial["contacts"][0]["sources"].push_back(o.id);if(o.kind=="tap")initial["contacts"][0]["pressSource"]=o.id;}
+    const auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"A shared gray prefix and foreign-only millisecond begin legal with a real fast escape");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Real release and delayed same-color reentry clear the escape under complete mirrored/coherent/TA admission");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("colorGapReleaseReentry",false),"The gray-gap transaction consumes exactly one remaining cumulative ECO");
+    require(result["contacts"].size()==2&&result["contacts"][0]["pressSource"]==initial["contacts"][0]["pressSource"]&&schedule::stable_event_rows(before["timelineAudit"]["physicalInputConsumptions"])==schedule::stable_event_rows(after["timelineAudit"]["physicalInputConsumptions"]),"A new Arc-only epoch preserves the exact original physical press identity ledger");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
