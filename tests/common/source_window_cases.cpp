@@ -4,6 +4,8 @@
 #include "source_window_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
+#include "arcaea/execution/repair.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/work_budget.hpp"
 #include <iostream>
@@ -358,6 +360,45 @@ void source_window_regressions(){
       require(extended.at("startMs")==red.at("startMs"),"Carrier completion retains the original physical down clock");for(const auto &k:red.at("path"))require(std::find(extended.at("path").begin(),extended.at("path").end(),k)!=extended.at("path").end(),"Carrier completion retains every old physical path knot");
       require(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions")==seed.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Connected carrier completion retains the exact old real input ledger");}
     if(mode==0||mode==4)require(schedule::finger_policy(s,fixed,necessity).at("fingerScopeSupported")==fixed.at("fingerPolicy").at("fingerScopeSupported"),"Carrier audit remains consumable by an independent final policy pass");
+  }
+  // A short Hold is a real input duty even when it has only one score.
+  // Its entire input window needs two established, separated Arc controls;
+  // one Arc, a new onset, a short tail or a shared ground box proves no duty.
+  for(bool flip:{false,true})for(int mode=0;mode<11;++mode){
+    schedule::WorkOperation operation;
+    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);(-100,1);(-100,2);(-100,4);";
+    aff+=mode==3?"arc(600,1200,.1,.1,s,1,1,0,none,false);":mode==6?"arc(0,640,.1,.1,s,1,1,0,none,false);arc(640,1200,.1,.1,s,1,1,0,none,false);":"arc(0,1200,.1,.1,s,1,1,0,none,false);";
+    if(mode!=1)aff+=mode==2?"arc(0,610,.9,.9,s,1,1,1,none,false);":mode==3?"arc(600,1200,.9,.9,s,1,1,1,none,false);":mode==4?"arc(0,1200,.75,.75,s,0,0,1,none,false);":mode==6?"arc(0,640,.9,.9,s,1,1,1,none,false);arc(640,1200,.9,.9,s,1,1,1,none,false);":mode==8?"arc(0,630,.9,.9,s,1,1,1,none,false);arc(640,1200,.9,.9,s,1,1,1,none,false);":mode==9?"arc(0,1200,.15,.15,s,1,1,1,none,false);":"arc(0,1200,.9,.9,s,1,1,1,none,false);";
+    aff+=mode==5?"hold(600,640,3);":mode==7?"hold(600,794,3);":mode==10?"hold(600,938,3);":"hold(600,679,3);";
+    auto parsed=parse_aff(aff);if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+      if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
+    bool proof=false;for(const auto &p:necessity.certificates)if(p.value("supportMethod","")=="single-judgment-hold-input-window"){
+      proof=true;require(p.at("basis")=="ergonomic"&&p.at("minimumDistinctFingers")==3&&p.at("downSources").empty()&&p.at("holdActivationSources").size()==1&&p.at("controls").size()==2,"Short-Hold input evidence retains the local ergonomic three-control meaning without entering Tap/Sky packet placement");}
+    require(proof==(mode==0||mode==6),"Only the whole actual Hold input window under two established separated Arc controls is a packet duty in both orientations and after equivalent Arc splitting");
+    if(mode==7)require(std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[](const auto &p){return p.at("kind")=="ergonomic-sustained-overlap"&&p.at("minimumDistinctFingers")==3;}),"An existing complete sustained witness remains available without duplicate Hold input evidence");
+    if(mode==10){const auto &h=s.objects[s.hold_objects.front()];require(h.ticks.size()==1&&s.windows(s.ticks[h.ticks.front()]).front()[0]>h.time,"A delayed Hold score really permits an earlier real activation outside that score window");}
+    if(mode!=0&&mode!=6)continue;
+    json seed={{"format","execution-plan/2"},{"contacts",json::array()}};int tap=0;
+    for(const auto &o:s.objects)if(o.kind=="tap"){
+      auto c=make({{-100,o.point},{-92,o.point}});c["id"]="old-input-"+o.id;c["finger"]=std::array<std::string,3>{"L.index","L.thumb","R.index"}[tap++];
+      if(flip)c["finger"]=c.at("finger").get<std::string>()[0]=='L'?"R"+c.at("finger").get<std::string>().substr(1):"L"+c.at("finger").get<std::string>().substr(1);
+      c["sources"]={o.id};c["pressSource"]=o.id;seed["contacts"].push_back(c);
+    }else if(o.kind=="arc"){std::string finger=int(o.arc.color)==0?"L.index":"R.index";
+      auto old=std::find_if(seed["contacts"].begin(),seed["contacts"].end(),[&](const auto &c){return c.at("finger")==finger&&c.at("pressSource").is_null();});
+      if(old!=seed["contacts"].end())(*old)["sources"].push_back(o.id);
+      else {auto c=make({{-24,o.point},{1224,o.point}});c["id"]="old-arc-"+o.id;c["finger"]=finger;c["sources"]={o.id};seed["contacts"].push_back(c);}}
+    seed["report"]=schedule::check(s,seed);
+    {schedule::RedRepairPhase phase(seed.at("report"));auto discrete_packets=schedule::complete_necessary_packets(s,seed,necessity);
+      require(discrete_packets.at("contacts")==seed.at("contacts"),"Hold activation duties never enter the discrete packet builder even during red repair");}
+    auto fixed=schedule::apply_ergonomic_candidates(s,seed,necessity);
+    require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"A Source-certified short Hold down is actually generated and independently admitted");
+    require(fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Short Hold activation does not enlarge the old physical peak");
+    for(const auto &old:seed.at("contacts"))require(std::find(fixed.at("contacts").begin(),fixed.at("contacts").end(),old)!=fixed.at("contacts").end(),"Short Hold completion preserves every original physical controller exactly");
+    auto unproved=seed;std::string hand=flip?"L":"R";
+    for(auto &c:unproved["contacts"])if(c.at("finger")==hand+".index"&&c.at("pressSource").is_null())c["finger"]=hand+".thumb";
+    unproved["report"]=schedule::check(s,unproved);
+    require(!schedule::finger_policy(s,unproved,necessity).at("fingerScopeSupported").get<bool>(),"A Hold input packet cannot authorize an unrelated auxiliary Arc carrier");
   }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.
