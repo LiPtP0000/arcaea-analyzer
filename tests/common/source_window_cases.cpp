@@ -16,6 +16,47 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,178,4);(0,1);(0,2);(0,3);(0,4);"
+      "timing(1000,1335,4);hold(1000,5046,1);hold(1000,5046,4);timing(1001,178,4);"
+      "arc(1001,1002,-.63,-.63,s,1.61,1.61,0,none,true)[arctap(1001)];"
+      "arc(1001,1002,.5,.5,s,1.61,1.61,0,none,true)[arctap(1001)];"
+      "arc(1001,1002,1.63,1.63,s,1.61,1.61,0,none,true)[arctap(1001)];"
+      "arc(1001,5046,-.63,.5,so,1.61,1,0,none,false);"
+      "arc(1001,5046,1.63,.5,so,1.61,1,1,none,false);");
+    if(mirrored)for(auto &event:parsed["events"]){
+      if(event["kind"]=="arc"){
+        event["x0"]=1-event.at("x0").get<double>();event["x1"]=1-event.at("x1").get<double>();
+        event["color"]=1-event.at("color").get<int>();
+      }
+      if(event["kind"]=="tap"||event["kind"]=="hold")event["lane"]=5-event.at("lane").get<double>();
+    }
+    auto chart=execution::prepare(parsed,false);const auto &s=*chart.judgments;
+    auto seed=json{{"format","execution-plan/2"},{"contacts",json::array()}};
+    for(const auto &o:s.objects){
+      if(o.kind!="tap"&&o.kind!="sky"&&o.kind!="hold")continue;
+      double down=o.time,up=down+8;const double x=o.point[0];std::string finger;
+      if(o.kind=="tap")finger=x<0?"L.thumb":x<.5?"L.index":x<1?"R.index":"R.thumb";
+      if(o.kind=="sky")finger=x<0?"L.thumb":x>.99?"R.index":"L.index";
+      if(o.kind=="hold"){down+=10;up=o.end;finger=x<.5?"R.index":"L.index";}
+      auto c=make({{down,o.point},{up,o.point}});c["finger"]=finger;c["id"]="seed-"+o.id;
+      c["sources"]={o.id};if(o.kind!="hold")c["pressSource"]=o.id;seed["contacts"].push_back(c);
+    }
+    seed["report"]=schedule::check(s,seed);
+    auto need=schedule::finger_necessity(s);
+    auto repaired=schedule::recover_hold_activations(s,seed,need);
+    auto replay=schedule::check(s,repaired);
+    require(seed.at("report").at("coverage").get<double>()<1&&replay.at("coverage").get<double>()==1,
+            "coincident Sky heads and held lanes recover the missing Arc judgments");
+    require(replay.at("issues").empty()&&replay.at("timelineAudit").at("ambiguities").empty(),
+            "stacked head allocation must replay the entire neighbouring calendar");
+    require(seed.at("report").at("timelineAudit").at("physicalInputConsumptions")==replay.at("timelineAudit").at("physicalInputConsumptions"),
+            "stacked head allocation must preserve the actual input rows");
+    auto policy=schedule::finger_policy(s,repaired,need);
+    require(policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),
+            "stacked head allocation must retain authorized finger roles and reach");
+  }
   for(bool mirror:{false,true})for(int mode=0;mode<3;++mode){
     schedule::WorkOperation operation;
     std::string aff="AudioOffset:0\n-\ntiming(0,190,4);hold(0,3158,2);hold(0,3158,3);arc(631,2525,0,-.25,s,1,.5,0,none,false);";

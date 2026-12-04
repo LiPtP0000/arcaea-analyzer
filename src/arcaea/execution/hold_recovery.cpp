@@ -6,6 +6,7 @@
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/control_roles.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -39,6 +40,111 @@ json comparison_report(json r,const json &aliases){
 }
 std::set<std::string> physical(const json &r){std::set<std::string> ids;for(const auto &h:r.at("timelineAudit").at("physicalInputConsumptions"))ids.insert(h.at("source"));return ids;}
 std::set<std::string> risks(const json &r){std::set<std::string> ids;for(const auto &e:r.at("warnings"))if(e.at("rule")=="T002"||e.at("rule")=="T003")ids.insert(stable_event_key(e));return ids;}
+// A concurrent occupancy certificate can cover two held lanes, two Arc heads
+// with coincident Sky inputs, and a separate Sky input. Construct the entire
+// allocation before replay: changing just one contact leaves its old duty open.
+void recover_stacked_heads(const judgment::Source &s,json &best,const Necessity &necessity,
+                          int &probes,int limit,json &audit,double phase,double dwell){
+  if(legacy_endpoint_diagnostics()||necessity.certificates.empty())return;
+  std::set<std::string> missing;
+  for(const auto &issue:best.at("report").at("issues"))
+    if(issue.at("rule")=="E001")missing.insert(issue.at("sources").at(0));
+  if(missing.empty())return;
+  std::map<std::string,const judgment::Object*> objects;
+  for(const auto &o:s.objects)objects.emplace(o.id,&o);
+  for(const auto &proof:necessity.certificates){
+    if(proof.value("kind","")!="ergonomic-concurrent-occupancy"||
+       proof.at("continuousSources").size()!=4||proof.at("downSources").size()!=3)continue;
+    std::vector<const judgment::Object*> arcs,holds;
+    for(const auto &id:proof.at("continuousSources")){
+      const auto *o=objects.at(id);
+      if(o->kind=="arc"&&!o->auxiliary&&(o->arc.color==0||o->arc.color==1))arcs.push_back(o);
+      if(o->kind=="hold")holds.push_back(o);
+    }
+    if(arcs.size()!=2||holds.size()!=2||arcs[0]->arc.color==arcs[1]->arc.color||
+       arcs[0]->time!=arcs[1]->time||(!missing.count(arcs[0]->id)&&!missing.count(arcs[1]->id)))continue;
+    std::sort(holds.begin(),holds.end(),[](auto a,auto b){return a->point[0]<b->point[0];});
+    std::array<const judgment::Object*,2> inputs{};
+    const judgment::Object *separate=nullptr;
+    for(const auto &id:proof.at("downSources")){
+      auto o=objects.at(id);if(o->kind!="sky"||o->time!=arcs.front()->time)break;
+      bool shared=false;
+      for(std::size_t i=0;i<2;++i)if(o->point==s.target(*arcs[i],o->time)){inputs[i]=o;shared=true;}
+      if(!shared)separate=o;
+    }
+    if(!inputs[0]||!inputs[1]||!separate)continue;
+    // Reuse the actual press actors and each Hold's sole controller. An
+    // unrelated shared task or a split controller needs a wider transaction.
+    std::map<std::string,std::string> actors;
+    for(const auto &entry:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))
+      actors[entry.at("source")]=entry.at("contact");
+    for(auto h:holds)for(const auto &hit:best.at("report").at("judgmentHits"))if(hit.at("source")==h->id){
+      auto [it,fresh]=actors.emplace(h->id,hit.at("contact").get<std::string>());
+      if(!fresh&&it->second!=hit.at("contact"))it->second.clear();
+    }
+    std::map<std::string,std::size_t> positions;
+    for(std::size_t i=0;i<best.at("contacts").size();++i){
+      const auto &c=best.at("contacts")[i];
+      if(c.at("sources").size()!=1)continue;
+      auto it=actors.find(c.at("sources")[0]);
+      if(it!=actors.end()&&it->second==c.at("id"))positions[it->first]=i;
+    }
+    if(!positions.count(inputs[0]->id)||!positions.count(inputs[1]->id)||!positions.count(separate->id)||
+       !positions.count(holds[0]->id)||!positions.count(holds[1]->id))continue;
+    bool available=true;
+    for(auto sky:{inputs[0],inputs[1],separate}){
+      const auto &c=best.at("contacts")[positions.at(sky->id)];
+      available&=c.at("pressSource")==sky->id&&c.at("endMs").get<double>()-c.at("startMs").get<double>()<=dwell+eps;
+    }
+    for(auto h:holds)available&=best.at("contacts")[positions.at(h->id)].at("pressSource").is_null();
+    for(std::size_t i=0;i<2;++i)available&=arcs[i]->end>best.at("contacts")[positions.at(inputs[i]->id)].at("startMs").get<double>()+dwell+phase;
+    if(!available)continue;
+    auto base=best;
+    for(std::size_t i=0;i<2;++i){
+      const auto &arc=*arcs[i];auto &c=base["contacts"][positions.at(inputs[i]->id)];
+      const double down=c.at("startMs"),join=down+dwell+phase;
+      c["finger"]=required_arc_hand(int(arc.arc.color))+".index";
+      c["endMs"]=arc.end;c["sources"].push_back(arc.id);
+      auto head=s.target(*inputs[i],down);
+      json path=json::array({json{{"timeMs",down},{"point",head}},json{{"timeMs",down+dwell},{"point",head}}});
+      for(double t=join;t<arc.end;t+=4)path.push_back({{"timeMs",t},{"point",s.target(arc,t)}});
+      path.push_back({{"timeMs",arc.end},{"point",s.target(arc,arc.end)}});c["path"]=std::move(path);
+      auto &h=base["contacts"][positions.at(holds[i]->id)];
+      h["finger"]=i?"R.thumb":"L.thumb";
+      for(auto &k:h["path"])k["point"]=holds[i]->point;
+    }
+    constexpr double index_thumb_reach=1.; // two lanes, as in pair_geometry
+    for(auto arc:arcs){
+      if(probes>=limit)return;
+      auto trial=base;auto &c=trial["contacts"][positions.at(separate->id)];
+      // Clip the real Sky press to the index/thumb axial reach. Split
+      // available slack with the input box so the pulse has interior room.
+      auto point=separate->point,head=s.target(*arc,arc->time);
+      const double gap=std::abs(head[0]-point[0]);
+      if(gap>index_thumb_reach){
+        double low=gap-index_thumb_reach,high=gap;
+        auto shifted=[&](double offset){auto p=point;p[0]+=std::copysign(offset,head[0]-point[0]);return p;};
+        if(!s.accepts(*separate,shifted(low),separate->time))continue;
+        for(int i=0;i<16;++i){double mid=(low+high)/2;if(s.accepts(*separate,shifted(mid),separate->time))low=mid;else high=mid;}
+        point=shifted((gap-index_thumb_reach+low)/2);
+      }
+      c["finger"]=required_arc_hand(int(arc->arc.color))+".thumb";
+      for(auto &k:c["path"])k["point"]=point;
+      ++probes;repair_checkpoint();trial["report"]=check(s,trial);
+      const auto &old=best.at("report"),&r=trial.at("report");
+      auto was=hits(old),now=hits(r);
+      if(now.size()<=was.size()||!std::includes(now.begin(),now.end(),was.begin(),was.end())||
+         !replay_repair_progress(old,r,was,false)||
+         old.at("timelineAudit").at("physicalInputConsumptions")!=r.at("timelineAudit").at("physicalInputConsumptions"))continue;
+      auto policy=finger_policy(s,trial,necessity);
+      if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||
+         !refinement_touch_area_admitted(s,best,old,trial,r)||!continuous_red_repair_admitted(s,best,trial))continue;
+      trial["fingerPolicy"]=std::move(policy);trial["measurements"]=demands(s,trial);
+      audit.push_back({{"method","stacked-Arc-heads-with-Hold-controllers"},{"certificate",proof.at("id")},{"addedJudgments",now.size()-was.size()},{"applied",true}});
+      best=std::move(trial);break;
+    }
+  }
+}
 // A pure Hold return has no authored down clock. Its required scoring windows,
 // rather than the end of the preceding input plus one millisecond, bound entry.
 // This spends the activation recovery's existing proposal allowance.
@@ -112,6 +218,8 @@ json recover_hold_activations(const judgment::Source &s,const json &input,const 
   std::vector<std::size_t> pending;
   for(const auto &e:input.at("report").at("issues"))if(e.at("rule")=="E001")for(auto oi:s.hold_objects)if(s.objects[oi].id==e.at("sources")[0]&&std::find(pending.begin(),pending.end(),oi)==pending.end())pending.push_back(oi);
   int probes=0;
+  try{recover_stacked_heads(s,best,necessity,probes,limit,audit,phase,dwell);}
+  catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   try{for(auto oi:pending){repair_checkpoint();const auto &o=s.objects[oi];
     double deadline=std::numeric_limits<double>::infinity();std::vector<double> times{o.time+phase};
     for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001"&&e.at("sources")[0]==o.id){
