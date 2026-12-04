@@ -831,13 +831,14 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
         auto stolen=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==w.at("contact");});
         if(stolen==best.at("contacts").end()||arc_hand_color_preferred(o,stolen->at("finger")))continue;
         const double actual=w.at("timeMs");
-        auto admit=[&](json candidate,const char *method,bool structural=false){
+        auto admit=[&](json candidate,const char *method,bool structural=false,const json *protected_up=nullptr){
           repair_checkpoint();if(proposals>=12)return false;++proposals;
           auto reject=[&](const char *why){auto &v=rejections[std::string(method)+":"+why];v=v.is_number()?v.get<int>()+1:1;return false;};
           auto old_motion=measure_route_motion(best),motion=measure_route_motion(candidate);
           if(motion.at("peakSpeed").is_null()||(!old_motion.at("peakSpeed").is_null()&&motion.at("peakSpeed").get<double>()>old_motion.at("peakSpeed").get<double>()+1e-7)||!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("motion");
           if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("geometry");
           auto r=check(s,candidate);const auto &old=best.at("report");
+          if(protected_up&&std::none_of(r.at("timelineAudit").at("dye").begin(),r.at("timelineAudit").at("dye").end(),[&](const json &e){return e.at("kind")=="protected-up"&&e.at("contact")==protected_up->at("contact")&&std::abs(e.at("timeMs").get<double>()-protected_up->at("timeMs").get<double>())<=1e-7;}))return reject("unprotected-up");
           if(!refinement_nominal_clean(r)||!includes(hit_ids(r),hit_ids(old))||physical(r)!=physical(old)||!preserves_actual_arc_hand_events(s,best,old,candidate,r)||r.at("physicalContactPeak").get<int>()>old.at("physicalContactPeak").get<int>()){
             if(structural){json rules=json::object();for(const auto &e:r.at("issues")){auto &n=rules[e.at("rule").get<std::string>()];n=n.is_number()?n.get<int>()+1:1;}
               audit.push_back({{"method","gray-margin-helper-rejected"},{"source",o.id},{"rules",rules},{"preservedInputs",physical(r)==physical(old)},{"preservedHits",includes(hit_ids(r),hit_ids(old))},{"oldPhysicalPeak",old.at("physicalContactPeak")},{"newPhysicalPeak",r.at("physicalContactPeak")},{"preservedActualE007",preserves_actual_arc_hand_events(s,best,old,candidate,r)}});}
@@ -920,6 +921,35 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
           ordered.erase(std::remove_if(ordered.begin(),ordered.end(),[&](auto oi){return s.objects[oi].end<begin||s.objects[oi].time>end;}),ordered.end());
           for(auto oi:ordered)for(auto ti:s.objects[oi].ticks)short_end=std::max(short_end,std::max(begin,s.ticks[ti].time)+phase);
           if(free&&!ordered.empty()&&begin<actual&&end>=actual+phase){
+            // A helper older than the old gray carrier can hit a preceding
+            // foreign-color unit before release. If that already-scored
+            // unit ends at a protected tail before the witnessed gray head,
+            // use the real empty gap for down and reset the carrier's age.
+            const judgment::Object *foreign=nullptr;
+            if(std::abs(actual-o.time)<=1e-7)for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==stolen->at("id")&&!h.value("nativeColorReleased",false)){
+              const auto &unit=*objects.at(h.at("source"));if(unit.kind!="arc"||unit.arc.color==o.arc.color||!arc_hand_color_preferred(unit,stolen->at("finger"))||unit.end>=actual||unit.end<stolen->at("startMs").get<double>()+phase+8||unit.end<=free_begin)continue;
+              double witness=std::max(begin,unit.time);
+              if(!s.present(unit,witness)||!s.accepts(unit,s.target(s.objects[ordered.front()],witness),witness))continue;
+              // Protection is global native state, possibly inherited from
+              // another ended group. Only the actual protected-up seal in
+              // admit may authorize this cut; a Source group is no proof.
+              if(!foreign||unit.end>foreign->end)foreign=&unit;
+            }
+            if(foreign&&stolen->at("endMs").get<double>()>=actual+phase){
+              double cut=foreign->end,down=(cut+actual)/2;auto head=s.target(s.objects[ordered.front()],down);bool clear=down>cut&&down<actual;
+              for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.arc.color!=o.arc.color&&s.present(unit,down)&&s.accepts(unit,head,down))clear=false;}
+              auto suffix=stage2_util::clip_contact(*stolen,actual,stolen->at("endMs"));suffix["id"]=stolen->at("id").get<std::string>()+"-gray-gap-resume-"+o.id;suffix["pressSource"]=nullptr;
+              for(auto oi:s.discrete_order){const auto &unit=s.objects[oi];for(auto ti:unit.ticks)for(auto window:s.windows(s.ticks[ti]))for(auto t:{down,actual})if(t>=window[0]&&t<=window[1]&&s.accepts(unit,t==down?head:stage2_util::path_at(suffix,t),t))clear=false;}
+              if(clear){
+                json helper={{"id",stolen->at("id").get<std::string>()+"-gray-owner-"+o.id},{"finger",proper},{"pressSource",nullptr},{"sources",json::array()},{"startMs",down},{"endMs",end},{"path",{{{"timeMs",down},{"point",head}},{{"timeMs",end},{"point",s.target(s.objects[ordered.back()],end)}}}}};
+                for(auto oi:ordered)helper["sources"].push_back(s.objects[oi].id);
+                if(auto calendar=source_window_calendar(s,helper,ordered)){
+                  auto p=best;auto index=std::size_t(stolen-best.at("contacts").begin());p["contacts"][index]=stage2_util::clip_contact(*stolen,stolen->at("startMs"),cut);p["contacts"].push_back(std::move(*calendar));p["contacts"].push_back(std::move(suffix));
+                  json seal={{"contact",stolen->at("id")},{"timeMs",cut}};
+                  if(admit(std::move(p),"gray-margin-protected-gap-age-reset",true,&seal)){audit.back()["protectedTailMs"]=cut;audit.back()["helperDownMs"]=down;audit.back()["grayReentryMs"]=actual;}
+                }
+              }
+            }
             for(int variant=0;variant<3;++variant){
               double start=variant==2?std::max(free_begin,std::min(actual,stolen->at("startMs").get<double>())-quantum):begin;
               double finish=variant==1?std::min(end,short_end):end;
