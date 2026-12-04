@@ -456,8 +456,14 @@ bool reserves_connected_control(const Source &s,const Contact &contact) {
 }
 bool stable(const Source &s,const Contact &c) {
   if(c.press&&std::abs(c.start-s.objects[*c.press].time)>judgment_parameter("bigPureMs")-margin_ms()+eps)return false;
-  for(auto ti:c.ticks)for(auto d:std::array<std::array<double,3>,6>{{{rx*margin_fraction(),0,0},{-rx*margin_fraction(),0,0},{0,ry*margin_fraction(),0},{0,-ry*margin_fraction(),0},{0,0,margin_ms()},{0,0,-margin_ms()}}})
-    if(!hit(s,c,ti,d[0],d[1],d[2]))return false;
+  for(auto ti:c.ticks)for(auto d:std::array<std::array<double,3>,6>{{{rx*margin_fraction(),0,0},{-rx*margin_fraction(),0,0},{0,ry*margin_fraction(),0},{0,-ry*margin_fraction(),0},{0,0,margin_ms()},{0,0,-margin_ms()}}}){
+    auto clock=hit(s,c,ti,d[0],d[1],d[2]);if(!clock)return false;
+    const auto &o=s.objects[s.ticks[ti].object];
+    // Use the same actual proposed visit for both geometric and color-role
+    // stability. A gray nominal head alone cannot stabilize a foreign hand
+    // if its shifted scoring visit occurs after the colors separate.
+    if(!arc_hand_allowed(o,owners[c.owner])&&!schedule_hand_allowed(s,o,owners[c.owner],*clock))return false;
+  }
   return true;
 }
 double earliest_release(const Source &s,const Contact &c) {
