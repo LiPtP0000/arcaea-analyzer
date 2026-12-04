@@ -895,7 +895,7 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions,gap_reentries,sky_exchanges;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions,gap_reentries,sky_exchanges,slow_recoveries;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -1025,6 +1025,25 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       Recipe r;r.family="eco-task-replan";r.id=c.at("id");r.first=index;r.targets={index};r.time=lo;r.end_time=hi;r.urgency=severity;r.eco=std::move(candidate);
       r.edits.push_back({c.at("id"),"single-tick-arc-tail-shoulder",lo,hi,json::array()});
       r.eco_window={{"startMs",lo},{"endMs",hi},{"finger",region.at("finger")},{"region",region},{"contacts",{c.at("id")}},{"singleTickArcTailShoulder",true},{"terminalArcPhaseExtension",true}};terminal_extensions.push_back(std::move(r));
+    }
+    // A short interior recovery can be only slightly too fast after an
+    // acquisition margin. Borrow the smallest preceding interval within one
+    // existing phase, keeping its old end pose/clock and all physical epochs.
+    // This direct proposal does not multiply the box-fit portfolio.
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
+      if(!members.count(c.at("id")))continue;const auto &path=c.at("path");bool offered=false;
+      for(std::size_t j=1;j<path.size();++j){const double a=path[j-1].at("timeMs"),b=path[j].at("timeMs"),dt=b-a;
+        const auto q=path[j].at("point").get<Point>();const double limit=route_peak_speed_trigger()*(1.-1e-3),speed=distance(path[j-1].at("point"),q)*1000/std::max(eps,dt);
+        if(dt<=eps||dt>2*phase+eps||speed<=route_peak_speed_trigger()+eps||speed>1.2*route_peak_speed_trigger()||a<lo||b>hi)continue;
+        double left=std::max({lo,c.at("startMs").get<double>(),a-phase}),right=a;if(!c.at("pressSource").is_null())left=std::max(left,c.at("startMs").get<double>()+8);
+        auto feasible=[&](double t){return distance(at(c,t),q)*1000<=limit*(b-t);};if(left>=right||!feasible(left))continue;
+        for(int pass=0;pass<48;++pass){const double t=(left+right)/2;if(feasible(t))left=t;else right=t;}
+        Recipe r;r.family="short-recovery-phase-headroom";r.id=c.at("id");r.first=index;r.targets={index};r.time=left;r.end_time=b;r.urgency=severity;
+        r.edits.push_back({c.at("id"),r.family,left,b,json::array({{{"timeMs",left},{"point",at(c,left)}},{{"timeMs",b},{"point",q}}}),true,true});
+        const auto candidate=apply_recipe(p,r,contact_index(p));json evidence;
+        if(local_physics_contract(route,finger_route(candidate,c.at("finger")),r,scope,evidence)){r.gain=evidence.at("localMotionBefore").get<double>()-evidence.at("localMotionAfter").get<double>();slow_recoveries.push_back(std::move(r));offered=true;}
+        if(offered)break;
+      }
     }
     if(!fallback&&!tightened&&!exclusive_phase)for(const auto &solo:p.at("contacts")){
       if(!members.count(solo.at("id"))||solo.at("pressSource").is_null()||actual_by_contact[solo.at("id")].size()!=1)continue;
@@ -1179,6 +1198,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
   out.insert(out.end(),std::make_move_iterator(sky_exchanges.begin()),std::make_move_iterator(sky_exchanges.end()));
   out.insert(out.end(),std::make_move_iterator(tail_releases.begin()),std::make_move_iterator(tail_releases.end()));
   out.insert(out.end(),std::make_move_iterator(terminal_extensions.begin()),std::make_move_iterator(terminal_extensions.end()));
+  out.insert(out.end(),std::make_move_iterator(slow_recoveries.begin()),std::make_move_iterator(slow_recoveries.end()));
   // A physically clearing static candidate may still fail actual red replay.
   // Keep smoothing and both Source clock alternatives in the same bounded
   // search, rather than letting the first geometric proposal suppress them.

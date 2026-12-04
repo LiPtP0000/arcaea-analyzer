@@ -159,6 +159,19 @@ void trajectory_refinement_regressions(){
     bool same_pose=true;for(int axis=0;axis<2;++axis)same_pose&=std::abs(result["contacts"][0]["path"][0]["point"][axis].get<double>()-initial["contacts"][0]["path"][0]["point"][axis].get<double>())<=1e-9;
     require(result["contacts"][0]["startMs"]==20&&result["contacts"][0]["endMs"]==44&&same_pose&&result["contacts"][1]==initial["contacts"][1],"The observed down retains its canonical-grid pose and the following real press stays exact while only tail clocks/up change");
   }
+  // A near-limit interior recovery has idle approach time, although its
+  // existing last knot is already required by later Source observations.
+  auto recovery_room_source=parse_aff("AudioOffset:0\n-\ntiming(0,300,4);arc(0,100,0,0,s,1,1,1,none,false);arc(300,500,.25,.25,s,1,1,1,none,false);\n");
+  auto recovery_room_plan=plan(contact("interior-recovery","R.index",{{0,{0,5.5/8.5}},{100,{0,5.5/8.5}},{120,{.25,5.5/8.5}},{500,{.25,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(recovery_room_source):recovery_room_source,false);auto initial=mirrored_case?reflected(recovery_room_plan):recovery_room_plan;
+    for(const auto &o:prepared.judgments->objects)initial["contacts"][0]["sources"].push_back(o.id);
+    const auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"An interior recovery begins legal with a near-limit speed seam");
+    auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});const auto after=schedule::check(*prepared.judgments,polished);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"Borrowed approach time clears an interior recovery through complete mirrored/coherent/TA admission");
+    bool used=false;for(const auto &a:polished["trajectoryRefinement"]["audit"])used|=a.value("family",std::string{})=="short-recovery-phase-headroom"&&a.value("status",std::string{})=="accepted";
+    require(used&&polished["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&polished["trajectoryRefinement"]["appliedEcoMoves"].empty()&&polished["contacts"][0]["startMs"]==0&&polished["contacts"][0]["endMs"]==500,"A direct recovery proposal retains all real epochs without spending or resetting the exhausted ECO allowance");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
