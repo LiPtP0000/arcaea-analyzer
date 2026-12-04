@@ -294,10 +294,15 @@ Point unshifted_at(const Source &s,const Contact &c,double t,bool entry=true) {
 }
 Point at(const Source &s,const Contact &c,double t,bool entry=true){auto p=unshifted_at(s,c,t,entry);return {p[0]+c.offset[0],p[1]+c.offset[1]};}
 std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
-  bool has_arc=false;for(auto oi:c.objects)if(s.objects[oi].kind=="arc"){has_arc=true;break;}
-  if(has_arc&&!c.press)return 0;
+  bool has_arc=false,conditional_role=false;for(auto oi:c.objects)if(s.objects[oi].kind=="arc"){
+    has_arc=true;conditional_role|=!arc_hand_allowed(s.objects[oi],owners[c.owner]);
+  }
+  if(has_arc&&!c.press&&!conditional_role)return 0;
   std::size_t count=0;
-  const double end_check=has_arc?std::min(c.end,c.start+8):c.end;
+  // A colorless visit may be followed by a colored unscored tail. Keep that
+  // future acquisition in the existing proposal-risk score, including pure
+  // Arc controllers. Final replay remains the actual hand constraint.
+  const double end_check=has_arc&&!conditional_role?std::min(c.end,c.start+8):c.end;
   for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
     if(arc.auxiliary||arc.end<c.start||arc.time>end_check)continue;
     const double lo=std::max(c.start,arc.time),hi=std::min(end_check,arc.end);
@@ -1057,7 +1062,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::vector<std::size_t> window_roots(s.objects.size()),window_members(s.objects.size(),1);std::iota(window_roots.begin(),window_roots.end(),0);
   auto &window_budgets=planning_windows;
   double &joint_seconds=planning_chart_seconds;std::size_t joint_proposals=0,joint_added=0,joint_timeouts=0;
-  const double chart_joint_max=std::max(planning.value("maximumChartJointSeconds",.250),2.0);
+  const double chart_joint_max=std::max(0.,planning.value("maximumChartJointSeconds",.250));
   // Actual available acquisition windows, rather than a chart/time recipe.
   // Constant translation retains every authored bend; no moving snake is
   // replaced by a stationary chord or a reduced-amplitude route.
@@ -1200,7 +1205,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       planning_checkpoint();
     }catch(const PlanningBudgetExpired &){++joint_timeouts;for(auto &v:conflict_offsets)v.clear();for(auto &v:work_cache.coupled_peers)v.clear();std::iota(window_roots.begin(),window_roots.end(),0);std::fill(window_members.begin(),window_members.end(),1);}
     for(std::size_t i=0;i<window_roots.size();++i)if(!work_cache.coupled_peers[i].empty()||window_members[window_roots[i]]>1){
-      auto &budget=window_budgets[window_roots[i]];budget.members.insert(i);budget.limit=256*settings.value("workScale",1u);budget.maximum=.50;
+      auto &budget=window_budgets[window_roots[i]];budget.members.insert(i);
+      budget.limit=planning.value("maximumWindowStates",64u)*settings.value("workScale",1u);
+      budget.maximum=planning.value("maximumWindowSeconds",.020);
     }
   }
   std::vector<json> source_keys;source_keys.reserve(s.objects.size());
@@ -1920,7 +1927,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     if(!finalists.empty()&&solve_expired(hand_safety_fallback?1.:2.))break;
     json cs=json::array();auto list=contacts(state,work_cache.mirror);for(auto &c:list)cs.push_back(encoded(s,c,cs.size()));
     json plan={{"format","execution-plan/2"},{"semantics",version},{"judgmentSemantics",judgment::version},
-      {"contacts",cs},{"search",{{"beamWidth",width},{"upstreamPlanning",{{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},{"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},{"causalInterningLimit",16384},{"jointConflictWindows",joint},{"windowBudgetScope","shared-coupled-acquisition-component"},{"jointProposals",joint_proposals},{"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"jointBudgetStops",joint_timeouts},{"maximumObservedWindowStates",max_window_states},{"maximumObservedWindowSeconds",max_window_seconds},{"windows",planning_windows_audit},{"maximumWindowStates",256*settings.value("workScale",1u)},{"maximumWindowSeconds",.50},{"maximumChartJointSeconds",chart_joint_max}}},{"candidates",searched},{"proposalCost",state.cost},{"proposalSpeedExcess",state.speed_excess},{"proposalSpeedTrigger",route_peak_speed_trigger()},{"proposalFrame",{{"method","whole-aff-source-reflection-order/1"},{"mirrored",work_cache.mirror},{"sourceIdsUsed",false},{"fingerTiesAndActiveSumsUseFrame",true}}},{"physicalWorkBeforeReduction",state.physical_work},{"unresolvedObjects",state.missing.size()},
+      {"contacts",cs},{"search",{{"beamWidth",width},{"upstreamPlanning",{{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},{"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},{"causalInterningLimit",16384},{"jointConflictWindows",joint},{"windowBudgetScope","shared-coupled-acquisition-component"},{"jointProposals",joint_proposals},{"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"jointBudgetStops",joint_timeouts},{"maximumObservedWindowStates",max_window_states},{"maximumObservedWindowSeconds",max_window_seconds},{"windows",planning_windows_audit},{"maximumWindowStates",planning.value("maximumWindowStates",64u)*settings.value("workScale",1u)},{"maximumWindowSeconds",planning.value("maximumWindowSeconds",.020)},{"maximumChartJointSeconds",chart_joint_max}}},{"candidates",searched},{"proposalCost",state.cost},{"proposalSpeedExcess",state.speed_excess},{"proposalSpeedTrigger",route_peak_speed_trigger()},{"proposalFrame",{{"method","whole-aff-source-reflection-order/1"},{"mirrored",work_cache.mirror},{"sourceIdsUsed",false},{"fingerTiesAndActiveSumsUseFrame",true}}},{"physicalWorkBeforeReduction",state.physical_work},{"unresolvedObjects",state.missing.size()},
         {"sourceObjectsVisited",visited_objects},{"sourceObjectsExpected",order.size()},{"generationCompleted",visited_objects==order.size()},
         {"prefixReplay",{{"checkpoints",checkpoints},{"calls",prefix_calls},{"seconds",prefix_seconds},{"lastErrors",state.prefix_errors},{"actualWrongHandEvents",state.prefix_hand_events},
           {"fixedErrors",state.fixed_prefix_errors},{"steps",prefix_steps},{"reusedSteps",prefix_reused_steps},{"abortedCheckpoints",aborted_checkpoints},{"audit",prefix_audit},

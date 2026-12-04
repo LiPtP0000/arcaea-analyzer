@@ -107,8 +107,19 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(sum(r['states'] for r in windows[0]['sourceStates']),windows[0]['states'])
         self.assertTrue(all(r['states']<=32 for r in windows[0]['sourceStates']))
         self.assertLessEqual(a['search']['upstreamPlanning']['jointSeconds'],.250+0.002)
+        # These two Arcs release both colors throughout their shared span.
+        # A single faithful moving controller is now a legal, cheaper choice;
+        # the old fixed-color rule needed two translated controllers here.
+        self.assertEqual(len(a['contacts']),1)
+        shared=a['contacts'][0]
+        self.assertEqual(len(shared['sources']),2)
+        self.assertIsNone(shared['pressSource'])
+        self.assertGreater(shared['endMs']-shared['startMs'],0)
+        self.assertGreater(shared['path'][-1]['point'][0]-shared['path'][0]['point'][0],.05)
+        for p,q in zip(shared['path'],shared['path'][1:]):
+            self.assertAlmostEqual(q['point'][0]-p['point'][0],(q['timeMs']-p['timeMs'])*.1/1200,places=12)
+            self.assertAlmostEqual(q['point'][1],p['point'][1],places=12)
         witnesses=a['nativeInitialDraft']['shapeWitnesses']
-        self.assertTrue(witnesses)
         for contact in witnesses:
             witness=contact['upstreamShapeWitness']
             self.assertFalse(witness['flattened']);self.assertFalse(witness['amplitudeReduced'])
