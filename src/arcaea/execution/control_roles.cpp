@@ -922,7 +922,12 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
         }
       }
-      if(!progress&&!deferred_gray_only){
+      // Exchanging whole calendars while a color fork still lacks hits
+      // changes the input to its joint acquisition search. Complete that
+      // search before assigning the remaining real episodes to hands.
+      const auto &residual=best.at("report");
+      if(!progress&&!deferred_gray_only&&residual.at("coverage")==1&&residual.at("timelineAudit").at("ambiguities").empty()&&
+         std::all_of(residual.at("issues").begin(),residual.at("issues").end(),[](const json &e){return e.at("rule")=="E007";})){
         std::set<std::string> tested_calendars;
         for(const auto &v:bad){
           if(calendar_proposals>=6||proposals>=proposal_limit)break;
