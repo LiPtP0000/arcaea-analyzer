@@ -1010,6 +1010,22 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
     for(const auto &h:report.at("judgmentHits"))if(members.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)witnesses.push_back(h);
     const auto &route=routes.at(region.at("finger"));
+    // A short Arc-only touch may already score at its real down, then race
+    // toward its authored tail. Retain the scoring pose and complete path,
+    // using the reconstructed real up shoulder to finish that recovery.
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
+      if(!members.count(c.at("id"))||!c.at("pressSource").is_null()||actual_by_contact[c.at("id")].size()!=1)continue;
+      const auto &hit=*actual_by_contact.at(c.at("id")).front();const auto &o=*objects.at(hit.at("source"));
+      const double down=c.at("startMs"),up=c.at("endMs"),clock=hit.at("timeMs"),end=clock+phase+4;
+      if(o.kind!="arc"||!arc_hand_allowed_at(o,c.at("finger"),hit.value("nativeColorReleased",false))||std::abs(clock-down)>eps||up-down>=phase||end<=up+eps||down<lo||end>hi)continue;
+      bool hot=false,free=true;for(const auto &e:review.at("yellowEvents"))if(!e.value("freeTransferLowerBound",false)&&e.at("finger")==c.at("finger"))for(const auto &id:e.at("contacts"))hot|=id==c.at("id");
+      for(const auto &n:p.at("contacts"))if(n.at("id")!=c.at("id")&&n.at("finger")==c.at("finger")&&n.at("startMs").get<double>()>=up-eps&&n.at("startMs").get<double>()<end+8)free=false;
+      if(!hot||!free||up<=down)continue;auto candidate=bare(p);auto &extended=candidate["contacts"].at(contact_index(p).at(c.at("id")));
+      extended["endMs"]=end;for(auto &k:extended["path"])k["timeMs"]=down+(k.at("timeMs").get<double>()-down)*(end-down)/(up-down);extended.erase("judgmentHits");
+      Recipe r;r.family="eco-task-replan";r.id=c.at("id");r.first=index;r.targets={index};r.time=lo;r.end_time=hi;r.urgency=severity;r.eco=std::move(candidate);
+      r.edits.push_back({c.at("id"),"single-tick-arc-tail-shoulder",lo,hi,json::array()});
+      r.eco_window={{"startMs",lo},{"endMs",hi},{"finger",region.at("finger")},{"region",region},{"contacts",{c.at("id")}},{"singleTickArcTailShoulder",true},{"terminalArcPhaseExtension",true}};terminal_extensions.push_back(std::move(r));
+    }
     if(!fallback&&!tightened&&!exclusive_phase)for(const auto &solo:p.at("contacts")){
       if(!members.count(solo.at("id"))||solo.at("pressSource").is_null()||actual_by_contact[solo.at("id")].size()!=1)continue;
       const auto &sky_a=*objects.at(solo.at("pressSource"));if(sky_a.kind!="sky"||actual_by_contact.at(solo.at("id")).front()->at("source")!=sky_a.id)continue;

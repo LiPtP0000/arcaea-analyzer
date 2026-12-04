@@ -142,6 +142,23 @@ void trajectory_refinement_regressions(){
     auto exhausted=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});
     require(exhausted["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&exhausted["trajectoryRefinement"]["appliedEcoMoves"].empty()&&exhausted["contacts"][0]["endMs"]==316,"Rounded turns cannot reconstruct release clocks after the cumulative ECO allowance is exhausted");
   }
+  // A one-tick curved Arc is already scored at the real down. Its remaining
+  // seventeen-ms endpoint recovery needs no scored visit, but its real up
+  // still needs a full phase shoulder for the complete transaction.
+  auto one_tick_source=parse_aff("AudioOffset:0\n-\ntiming(0,200,4);arc(0,37,.75,.25,siso,0,.5,0,none,false);(300,1);\n");
+  const Point scored_pose{.37466384737363784,.20746845557321372};
+  auto one_tick_plan=plan(contact("single-arc-tail","L.index",{{20,scored_pose},{37,{.25,3.25/8.5}}}));
+  one_tick_plan["contacts"].push_back(contact("single-arc-next","L.index",{{300,{-.25,0}},{308,{-.25,0}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(one_tick_source):one_tick_source,false);auto initial=mirrored_case?reflected(one_tick_plan):one_tick_plan;
+    for(const auto &o:prepared.judgments->objects){const int i=o.kind=="tap"?1:0;initial["contacts"][i]["sources"].push_back(o.id);if(o.kind=="tap")initial["contacts"][i]["pressSource"]=o.id;}
+    const auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"A one-tick short curved tail starts legal with an unnecessary fast recovery");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"The actual scored pose and reconstructed up pass full mirrored/coherent/TA admission");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("singleTickArcTailShoulder",false),"The one-tick tail transaction consumes only the remaining cumulative ECO");
+    bool same_pose=true;for(int axis=0;axis<2;++axis)same_pose&=std::abs(result["contacts"][0]["path"][0]["point"][axis].get<double>()-initial["contacts"][0]["path"][0]["point"][axis].get<double>())<=1e-9;
+    require(result["contacts"][0]["startMs"]==20&&result["contacts"][0]["endMs"]==44&&same_pose&&result["contacts"][1]==initial["contacts"][1],"The observed down retains its canonical-grid pose and the following real press stays exact while only tail clocks/up change");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
