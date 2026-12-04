@@ -1941,7 +1941,9 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     std::vector<Offset> offsets{{0,0,0}};auto probes=coherent_offsets();if(probes.size()>=2)std::swap(probes[0],probes[1]);offsets.insert(offsets.end(),probes.begin(),probes.end());
     auto offset=[&](int view,std::size_t i){auto d=offsets[i];if(view!=int(canonical_mirror))d[0]=-d[0];return d;};
     std::array<std::vector<Reference>,2> references;references[0].push_back(std::move(r0));references[1].push_back(std::move(r1));
-    RecipeMemo recipe_memo;bool probes_ready=false,eco_phase=false,fallback_phase=false,tightened_phase=false,exclusive_phase=false;std::set<std::string> tried,eco_attempted,checked_geometry,seed_retries;
+    RecipeMemo recipe_memo;bool probes_ready=false,eco_phase=false,fallback_phase=false,tightened_phase=false,exclusive_phase=false;
+    bool short_arc_eco_attempted=false,short_arc_eco_active=false;std::set<std::string> tried,eco_attempted,checked_geometry,seed_retries;
+    std::map<std::string,const judgment::Object*> short_arc_objects;for(const auto &o:proposal_source.objects)short_arc_objects[o.id]=&o;
     // A reconstruction region gets at most two independent proof rounds in
     // one invocation. TA-adjusted versions belong to their original round.
     // Keep failed regions across unrelated commits; a new call gets a fresh
@@ -1972,6 +1974,18 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
       if(!searched_states.emplace(eco_phase,fallback_phase,tightened_phase,exclusive_phase,eco_attempted.size(),eco_rounds,window_rounds,tried.size()).second)break;
       std::optional<json> reconstruction_region;const int rounds_before=eco_rounds+window_rounds;auto proposal_report=canonical_mirror?mn:nominal;std::vector<Recipe> pool;
       const auto live_review=review_route_motion(canonical);
+      auto late_short_arcs=[&](const json &region){json evidence=json::array();
+        for(const auto &c:canonical.at("contacts")){
+          if(!base(c)||c.at("finger")!=region.at("finger")||!c.at("pressSource").is_null()||c.at("sources").size()!=1||c.at("endMs")<region.at("startMs")||c.at("startMs")>region.at("endMs"))continue;
+          auto oi=short_arc_objects.find(c.at("sources")[0].get<std::string>());if(oi==short_arc_objects.end())continue;const auto &o=*oi->second;
+          if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.at("finger"))||o.end<=o.time||o.end-o.time>2*phase||c.at("startMs").get<double>()<=o.time)continue;
+          bool room=false;double last=-1e30;for(auto w:proposal_source.windows(proposal_source.ticks[o.ticks.front()])){last=std::max(last,w[1]);room|=c.at("startMs").get<double>()+phase<=w[1];}
+          if(room)continue;bool yellow=false,credited=false,other_credit=false;
+          for(const auto &event:live_review.at("yellowEvents"))for(const auto &id:event.at("contacts"))yellow|=id==c.at("id");
+          for(const auto &h:proposal_report.at("judgmentHits"))if(h.at("contact")==c.at("id")){credited|=h.at("source")==o.id;other_credit|=h.at("source")!=o.id;}
+          if(yellow&&credited&&!other_credit)evidence.push_back({{"contact",c.at("id")},{"source",o.id},{"actualDownMs",c.at("startMs")},{"sourceHeadMs",o.time},{"sourceEndMs",o.end},{"latestSourceWindowMs",last}});
+        }return evidence;
+      };
       bool extreme=false;for(const auto &e:live_review.at("yellowEvents"))extreme|=e.at("ratio").get<double>()>10;
       if(live_review.at("yellowLineClear").get<bool>()&&!idle_index_burst_windows(proposal_source,canonical).empty())eco_phase=true;
       if(!eco_phase){pool=timed("localConstruction",[&]{return recipes(proposal_source,canonical,proposal_report,phase,local_scope,construction,recipe_memo,composition_excluded_targets,fallback_phase,tightened_phase,exclusive_phase);});
@@ -1998,6 +2012,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         });
         for(auto region:active_regions){
           if(region.at("finger")!="L.index"&&region.at("finger")!="R.index")continue;
+          if(short_arc_eco_active&&late_short_arcs(region).empty())continue;
           double lo=std::ceil(stable_grid(region.at("startMs")))*eps,hi=std::floor(stable_grid(region.at("endMs")))*eps;
           region["startMs"]=lo;region["endMs"]=std::max(lo,hi);std::sort(region["contacts"].begin(),region["contacts"].end());
           std::size_t ri=0;for(;ri<local_scope.size();++ri){const auto &old=local_scope.at(ri);if(old.at("finger")==region.at("finger")&&std::abs(old.at("startMs").get<double>()-lo)<=eps&&std::abs(old.at("endMs").get<double>()-hi)<=eps&&old.at("contacts")==region.at("contacts"))break;}
@@ -2010,6 +2025,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           if(budget.replays+2>budget.limit)throw Exhausted{};
           auto replanned=timed("ecoWindowReplan",[&]{return replan_window(proposal_source,typed,canonical,proposal_report,
               {region.at("startMs"),region.at("endMs"),250,region.value("trigger",std::string{})=="idle-opposite-index-rapid-burst"},ReplanReason::Motion,replan_audit);});
+          if(short_arc_eco_active)replan_audit.back()["earlyShortArcEntry"]=true;
           const int replan_checks=replan_audit.back().at("nativeReplays").get<int>();budget.replays+=replan_checks;budget.native_calls+=replan_checks;
           if(replanned&&(!fallback_only||replanned->contacts.size()!=typed.size())){
             Recipe r;r.family="eco-task-replan";r.first=ri+1;r.targets={ri+1};r.time=replanned->begin_ms;r.end_time=replanned->end_ms;
@@ -2022,10 +2038,10 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             pool.push_back(std::move(r));
           }
           // Retain the existing clock/whole-task operators as alternatives.
-          auto legacy=fallback_only?std::vector<Recipe>{}:timed("ecoConstruction",[&]{return eco_recipes(proposal_source,canonical,proposal_report,region,ri+1,phase,route_peak_speed_trigger(),&construction);});
+          auto legacy=(fallback_only||short_arc_eco_active)?std::vector<Recipe>{}:timed("ecoConstruction",[&]{return eco_recipes(proposal_source,canonical,proposal_report,region,ri+1,phase,route_peak_speed_trigger(),&construction);});
           pool.insert(pool.end(),std::make_move_iterator(legacy.begin()),std::make_move_iterator(legacy.end()));
           std::stable_sort(pool.begin(),pool.end(),[](const Recipe &a,const Recipe &b){return a.eco_window.value("releaseShoulder",false)>b.eco_window.value("releaseShoulder",false);});
-          if(replan_audit.back().at("tasks")==0&&pool.empty()){complete_attempts();continue;}
+          if(replan_audit.back().at("tasks")==0&&pool.empty()){complete_attempts();if(short_arc_eco_active)break;continue;}
           ++window_rounds;
           break;
         }
@@ -2632,6 +2648,16 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         if(reconstruction_region)unreachable_regions.push_back({{"region",*reconstruction_region},{"reason","no-clearing-local-candidate"}});
         bool has_extreme=false;
         for(const auto &e:review_route_motion(best).at("yellowEvents"))if(e.at("ratio").get<double>()>10){has_extreme=true;break;}
+        if(short_arc_eco_active){short_arc_eco_active=false;eco_phase=false;fallback_phase=true;continue;}
+        // A late singleton shorter than two clock shoulders cannot retain its
+        // positive phase inside the Source window. After all primary fits,
+        // give the existing reconstruction one bounded turn before the
+        // fallback Cartesian portfolio can exhaust the same nominal quota.
+        if(strength=="deep"&&!has_extreme&&!eco_phase&&!fallback_phase&&!exclusive_phase&&!short_arc_eco_attempted&&eco_rounds<8){
+          json eligible=json::array();for(const auto &region:local_scope)for(const auto &e:late_short_arcs(region))eligible.push_back(e);
+          if(!eligible.empty()){short_arc_eco_attempted=true;short_arc_eco_active=true;eco_phase=true;
+            construction.push_back({{"family","late-short-arc-eco-entry"},{"status","scheduled"},{"contacts",eligible},{"nominalProposalsUsed",proposals},{"replayChecksUsed",budget.replays},{"maximumRegions",1}});continue;}
+        }
         if(!eco_phase&&fallback_phase&&!tightened_phase){tightened_phase=true;continue;}
         if(has_extreme){
           if(!eco_phase){eco_phase=true;continue;}
@@ -2648,7 +2674,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         if(!exclusive_phase){exclusive_phase=true;tightened_phase=false;eco_phase=false;continue;}
         break;
       }
-      searched_states.clear();eco_phase=false;fallback_phase=false;tightened_phase=false;exclusive_phase=false;
+      searched_states.clear();eco_phase=false;fallback_phase=false;tightened_phase=false;exclusive_phase=false;short_arc_eco_active=false;
     }
     }catch(const Exhausted &){
       if(!red_complete||!yellow_complete)throw;

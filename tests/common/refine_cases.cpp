@@ -509,6 +509,21 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])used|=a.value("family",std::string{})=="seed-stationary-entry"&&a.value("status",std::string{})=="accepted";
     require(used,"The bounded seed placement is the actual accepted transaction");
   }
+  // A seven-ms late tail cannot retain a positive clock shoulder. The
+  // bounded existing ECO must get a turn before fallback fits use the quota.
+  const auto late_short_source=parse_aff("AudioOffset:0\n-\ntiming(0,552,4);arc(200,227,.25,-.5,s,0,0,0,none,false);arc(200,227,.75,1.5,s,0,0,1,none,false);\n");
+  auto late_short_plan=plan(contact("late-short-left","L.index",{{220,{-.3055555555555556,2./17}},{227,{-.5,2./17}}}));
+  late_short_plan["contacts"].push_back(contact("late-short-right","R.index",{{220,{1.3055555555555556,2./17}},{227,{1.5,2./17}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(late_short_source):late_short_source,false);
+    auto initial=mirrored_case?reflected(late_short_plan):late_short_plan;
+    for(const auto &o:prepared.judgments->objects)if(o.kind=="arc")initial["contacts"][o.arc.color==(mirrored_case?1:0)?0:1]["sources"].push_back(o.id);
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowLineClear"]==false,"The late singleton pair has complete real hits and excessive short-tail motion");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"The existing short-Arc ECO retains full mirrored red, yellow and TA admission");
+    bool early=false;for(const auto &a:result["trajectoryRefinement"]["ecoAudit"]["windowReplans"])early|=a.value("earlyShortArcEntry",false)&&a.value("shortArcHeadHold",false);
+    require(early&&result["trajectoryRefinement"]["ecoRoundsTriggered"]==1&&result["trajectoryRefinement"]["nominalProposals"].get<int>()<128,"Exactly one early existing ECO turn clears the pair inside the original nominal quota");
+  }
   // A gray crossing has a real later reacquisition. The short detour is
   // yellow, but a plain chord reaches the exclusive side too late under
   // +phase. Preserve healthy context and advance the old acquisition pose.
