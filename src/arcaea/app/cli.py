@@ -111,6 +111,7 @@ def parser():
                 q.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
             if stage=='execution' and action=='solve':
                 q.add_argument('--supplement',type=Path,help='Chart-local JSON supplement containing explicitly scoped tools.')
+                q.add_argument('--compare-two-index',action='store_true',help='After an AFF-required segmented solve, replay an index-only comparison draft using remaining work.')
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
     source = q.add_mutually_exclusive_group()
@@ -199,6 +200,7 @@ def main():
                 solve_settings=None
                 if args.action=='solve':
                     solve_settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings)
+                    if args.compare_two_index:solve_settings['compareTwoIndex']=True
                     if args.supplement:solve_settings['supplement']=load(args.supplement)
                 value = native(args.action if args.action in ('identify','invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
                                plan=prepared_plan,

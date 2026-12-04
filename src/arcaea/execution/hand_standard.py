@@ -346,7 +346,7 @@ def evaluate_aff(path, *, plan=None, standard=None, beam_width=12, timeout=60, w
     source=native_call('judgment',path,timeout=timeout,work=work)
     generated=plan is None
     root=native_call('solve',path,settings=dict(beamWidth=beam_width),timeout=timeout,work=work) if generated else plan
-    pool=[('primary',root)]+[(k,root[k]) for k in ('twoIndexCandidate','packetCompletionCandidate','certifiedSourceCandidate','diagnosticAlternative')
+    pool=[('primary',root)]+[(k,root[k]) for k in ('twoIndexCandidate','toolScopedCandidate','packetCompletionCandidate','certifiedSourceCandidate','diagnosticAlternative')
                             if isinstance(root.get(k),dict) and 'contacts' in root[k]]
     checked=[]; seen=set()
     for name,candidate in pool:

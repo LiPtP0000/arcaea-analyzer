@@ -19,6 +19,78 @@ def replay(text,contacts):return engine('check',text,plan=dict(format='execution
 
 
 class ScheduleRulesTest(unittest.TestCase):
+    def test_aff_evidence_selects_the_first_search_in_solve_and_draft(self):
+        cases=[
+            ('(0,1);(0,4);','two-index',set()),
+            ('(0,1);(0,3);(0,4);','aff-required-segmented',{'necessary'}),
+            ('hold(0,480,1);arc(0,480,0,0,s,1,1,0,none,false);'
+             'arc(0,480,1,1,s,1,1,1,none,false);','two-index',{'ergonomic'}),
+        ]
+        for notes,strategy,bases in cases:
+            for draft in (False,True):
+                with self.subTest(strategy=strategy,draft=draft,bases=bases):
+                    text=chart(notes)
+                    plan=engine('solve',text,settings=dict(nativeDraftOnly=draft))
+                    first=plan['nativeInitialDraft']['search']
+                    self.assertEqual(plan['search']['firstStrategy'],strategy)
+                    self.assertEqual(first['firstStrategy'],strategy)
+                    self.assertEqual('segmentedCoarse' in first,strategy=='aff-required-segmented')
+                    self.assertEqual({p['basis'] for p in plan['fingerPolicy']['certificates']},bases)
+                    if strategy=='aff-required-segmented':
+                        self.assertNotIn('twoIndexSearch',plan)
+                        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+                        self.assertTrue(checked['fingerPolicy']['accepted'])
+                        self.assertEqual(checked['report']['coverage'],1)
+                        self.assertEqual(checked['report']['physicalContactPeak'],3)
+
+    def test_segment_boundary_keeps_the_index_that_acquires_the_arc(self):
+        text=chart('(0,1);arc(600,2400,0,0,s,1,1,0,none,false);'
+                   '(1600,1);(1600,3);(1600,4);(3100,4);')
+        plan=engine('solve',text,settings=dict(compareTwoIndex=True))
+        regions=plan['search']['segmentedCoarse']
+        self.assertEqual(regions['twoIndexSegments'],2)
+        window,=regions['windows']
+        self.assertEqual((window['startMs'],window['endMs']),(100,2900))
+        self.assertEqual(window['boundaryReplay'],'replayed')
+        self.assertTrue(any(c['finger']=='L.index' and c['startMs']<100 and c['endMs']>=2400
+                            for c in plan['contacts']))
+        self.assertTrue(all(100<=c['startMs']<=c['endMs']<=2900 for c in plan['contacts']
+                            if not c['finger'].endswith('.index')))
+        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertEqual(checked['report']['timelineAudit']['ambiguities'],[])
+        self.assertFalse(plan['twoIndexSearch']['acceptedWitness'])
+        comparison=plan['twoIndexCandidate']
+        self.assertTrue(all(c['finger'].endswith('.index') for c in comparison['contacts']))
+        self.assertNotIn('segmentedCoarse',comparison['nativeInitialDraft']['search'])
+
+    def test_budget_exhaustion_reports_the_unmet_packet(self):
+        text=chart('(0,1);(0,3);(0,4);')
+        plan=engine('solve',text,settings=dict(compareTwoIndex=True,workBudget=dict(maximumProbeChecks=1)))
+        self.assertEqual(plan['selection'],'certified-extra-source-search')
+        self.assertNotIn('twoIndexSearch',plan)
+        self.assertEqual(plan['twoIndexComparisonSkipped'],'work-budget-exhausted')
+        first=plan['unresolvedSelection']['firstUnmetCertificate']
+        proof=next(p for p in plan['fingerPolicy']['certificates'] if p['id']==first['certificate'])
+        actual={x['source'] for x in plan['report']['timelineAudit']['physicalInputConsumptions']}
+        self.assertTrue(first['missingDownSources'])
+        self.assertEqual(set(first['missingDownSources']),set(proof['downSources'])-actual)
+        self.assertFalse(plan['fingerPolicy']['accepted'])
+
+    def test_unsupported_six_downs_keep_complete_physical_diagnostic(self):
+        text=chart('(0,1);(0,2);(0,3);(0,4);'
+                   'arc(0,0,-.25,-.25,s,1,1,0,none,true)[arctap(0)];'
+                   'arc(0,0,1.25,1.25,s,1,1,0,none,true)[arctap(0)];')
+        plan=engine('solve',text)
+        self.assertEqual(plan['search']['firstStrategy'],'aff-required-segmented')
+        self.assertEqual(plan['selection'],'unsupported-source-demand-preserved')
+        self.assertNotIn('twoIndexSearch',plan)
+        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+        self.assertFalse(checked['fingerPolicy']['accepted'])
+        self.assertEqual(len(checked['report']['timelineAudit']['physicalInputConsumptions']),6)
+        self.assertTrue(any(issue['rule']=='E004' for issue in checked['report']['issues']))
+
     def test_dense_connected_arc_calendars_finish_with_clean_replay(self):
         # Long, connected moving duties exercise repeated validity, margin
         # and route probes on growing calendars, without a corpus dependency.

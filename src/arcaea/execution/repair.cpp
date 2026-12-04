@@ -3645,7 +3645,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
     }
   }
   json nested=json::object();
-  for(const char *key:{"diagnosticAlternative","twoIndexCandidate","certifiedSourceCandidate","packetCompletionCandidate"})if(best.contains(key)){nested[key]=std::move(best[key]);best.erase(key);}
+  for(const char *key:{"diagnosticAlternative","twoIndexCandidate","toolScopedCandidate","certifiedSourceCandidate","packetCompletionCandidate"})if(best.contains(key)){nested[key]=std::move(best[key]);best.erase(key);}
   const auto initial_hits=hit_ids(best.at("report"));
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   auto dye_failures=[](const json &r){std::set<std::string> ids;for(const auto &e:r.at("issues"))if(e.at("rule")=="E006")ids.insert(e.at("sources").dump());return ids;};
