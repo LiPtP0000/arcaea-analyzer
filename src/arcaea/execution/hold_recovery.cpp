@@ -85,7 +85,7 @@ void recover_stacked_heads(const judgment::Source &s,json &best,const Necessity 
     std::map<std::string,std::size_t> positions;
     for(std::size_t i=0;i<best.at("contacts").size();++i){
       const auto &c=best.at("contacts")[i];
-      if(c.at("sources").size()!=1)continue;
+      if(!c.at("sources").is_array()||c.at("sources").size()!=1)continue;
       auto it=actors.find(c.at("sources")[0]);
       if(it!=actors.end()&&it->second==c.at("id"))positions[it->first]=i;
     }
