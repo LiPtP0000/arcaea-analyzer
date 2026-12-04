@@ -1,6 +1,7 @@
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/gray_fork.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/source_windows.hpp"
@@ -1074,6 +1075,10 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             auto p=best;p["contacts"][index]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){auto at=stage2_util::path_at(carrier,t),center=s.target(o,t);at[axis]=direction>0?std::max(at[axis],center[axis]+radius+.005):std::min(at[axis],center[axis]-radius-.005);return at;},2*phase);
             if(admit(std::move(p),"gray-margin-incidental-owner-exclusion"))break;
           }
+        }
+        if(!progress&&proposals<12){
+          auto paired=paired_gray_fork(s,best,w,o,*stolen,phase);
+          if(paired)admit(std::move(*paired),"paired-gray-fork-separation");
         }
       }
       if(!progress)break;
