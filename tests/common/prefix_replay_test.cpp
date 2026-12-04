@@ -11,6 +11,7 @@
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/arc_clock_phases.hpp"
+#include "arcaea/execution/refine.hpp"
 #include <stdexcept>
 
 namespace arcaea::schedule {
@@ -44,6 +45,41 @@ void prefix_replay_regressions(){
       auto replay=schedule::check(source,probe);
       require(schedule::refinement_nominal_clean(replay),("Short Arc release coherent replay "+json(offset).dump()+": "+replay.at("issues").dump()).c_str());
     }
+  }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto x=[&](double q){return mirrored?1-q:q;};
+    auto color=[&](int side){return side^int(mirrored);};
+    std::string text="AudioOffset:0\n-\ntiming(0,200,4);";
+    auto arc=[&](double a,double b,double p,double q,int side,double y,const char *curve){text+="arc("+std::to_string(a)+","+std::to_string(b)+","+std::to_string(x(p))+","+std::to_string(x(q))+","+curve+","+std::to_string(y)+","+std::to_string(y)+","+std::to_string(color(side))+",none,false);";};
+    arc(0,500,.1,.48,0,.1,"s");arc(0,500,.9,.52,1,.1,"s");
+    for(int n=0;n<10;++n)for(int side:{0,1}){
+      double head=side?.52:.48,outer=side?1.38:-.38;
+      arc(500+50*n,550+50*n,n%2?outer:head,n==9?.5:n%2?head:outer,side,.1,"s");
+    }
+    arc(1000,1225,.42,0,0,1,"so");arc(1000,1225,.58,1,1,1,"so");
+    auto chart=execution::prepare(parse_aff(text),false);const auto &s=*chart.judgments;
+    json contacts=json::array();
+    for(int side:{0,1}){
+      const judgment::Object *next=nullptr;for(const auto &o:s.objects)if(o.kind=="arc"&&int(o.arc.color)==color(side)&&o.time==1000)next=&o;
+      require(next,"The paired tail fixture has its real incoming Arc");
+      double end=side?1000:974;std::set<double> times{0,end};for(double t=0;t<end;t+=4)times.insert(t);
+      json sources=json::array();for(const auto &o:s.objects)if(o.kind=="arc"&&int(o.arc.color)==color(side)&&o.time<1000){sources.push_back(o.id);if(o.time<=end)times.insert(o.time);if(o.end<=end)times.insert(o.end);}
+      json path=json::array();for(double t:times){const judgment::Object *active=nullptr;for(const auto &o:s.objects)if(o.kind=="arc"&&int(o.arc.color)==color(side)&&o.time<1000&&o.time<=t&&(!active||o.time>active->time))active=&o;require(active,"Every original tail knot has an authored Source");path.push_back({{"timeMs",t},{"point",s.target(*active,t)}});}
+      if(side){end=1061.5;sources.push_back(next->id);auto q=s.target(*next,1037.5);path.push_back({{"timeMs",1037.5},{"point",q}});path.push_back({{"timeMs",end},{"point",q}});}
+      else{json prefix=json::array();judgment::Point q{};for(const auto &k:path)if(k.at("timeMs").get<double>()<=960){prefix.push_back(k);q=k.at("point").get<judgment::Point>();}prefix.push_back({{"timeMs",end},{"point",q}});path=std::move(prefix);}
+      const std::string own=color(side)?"R.index":"L.index";
+      contacts.push_back({{"id",side?"long-right":"short-left"},{"finger",own},{"startMs",0.},{"endMs",end},{"pressSource",nullptr},{"sources",sources},{"path",path}});
+      if(!side){auto q=s.target(*next,1021);contacts.push_back({{"id","incoming-left"},{"finger",own},{"startMs",1021.},{"endMs",1061.5},{"pressSource",nullptr},{"sources",json::array({next->id})},{"path",json::array({json{{"timeMs",1021.},{"point",q}},json{{"timeMs",1061.5},{"point",q}}})}});}
+    }
+    json input={{"format","execution-plan/2"},{"contacts",contacts}};input["report"]=schedule::check(s,input);
+    require(schedule::refinement_nominal_clean(input.at("report")),("The coupled tail fixture is red legal: "+input.at("report").at("issues").dump()).c_str());
+    require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The authored zigzag and premature incoming down have measurable yellow motion");
+    json audit=json::array();auto proposal=schedule::replan_window(s,schedule::replan_contacts(input),input,input.at("report"),{480,1080,250,false},schedule::ReplanReason::Motion,audit);
+    require(proposal.has_value()&&audit.back().value("pairedTerminalPlateau",false),"The bounded joint planner reaches the coupled terminal plateau and actual later reentries");
+    require(schedule::refinement_nominal_clean(proposal->report)&&schedule::review_route_motion(proposal->plan).at("yellowLineClear").get<bool>()&&proposal->plan.at("contacts").size()==contacts.size()+1,"A real split of the outgoing controller preserves all judgments and clears motion with two base fingers");
+    auto refined=schedule::refine_trajectory(s,input,{{"strength","deep"},{"maximumReplayChecks",512}});auto report=schedule::check(s,refined);
+    require(schedule::refinement_nominal_clean(report)&&schedule::review_route_motion(refined).at("yellowLineClear").get<bool>()&&schedule::measure_touch_area_stability(s,refined,report).at("belowThresholdCount")==0,"The coupled tail survives the full refiner's mirrored/coherent and touch-area admission");
   }
   std::vector<std::vector<double>> phase_clocks;
   for(bool mirrored:{false,true}){

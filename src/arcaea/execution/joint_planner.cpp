@@ -1202,6 +1202,97 @@ std::vector<ReplanContact> replan_contacts(const json &plan){
   }return out;
 }
 
+namespace {
+struct CoupledPlateau {json plan;std::vector<ReplanAssignment> assignments;};
+// A common Source-group end separates a dense two-hand tail from a fresh
+// pair of one-tick controls. Propose the two tails, real releases and later
+// real downs together; no box, ownership or margin is granted by this fit.
+std::vector<CoupledPlateau> terminal_plateaus(const judgment::Source &s,const json &plan,const json &report,
+    const json &motion,double region_start,double region_end,double lo,double hi,double phase){
+  constexpr double eps=1e-7,rx=1.9/8.5,ry=2.5/8.5;
+  const double margin=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
+  const bool mirror=source_search_mirror(s);
+  std::map<std::string,std::size_t> objects;for(std::size_t i=0;i<s.objects.size();++i)objects[s.objects[i].id]=i;
+  std::vector<std::array<const judgment::ColorGroup*,2>> pairs;
+  for(const auto &a:s.color_groups)if(a.color==0&&a.end>=region_start-4*phase&&a.end<=region_end+4*phase)
+    for(const auto &b:s.color_groups)if(b.color==1&&std::abs(a.end-b.end)<=eps)pairs.push_back({&a,&b});
+  std::stable_sort(pairs.begin(),pairs.end(),[&](const auto &a,const auto &b){return std::tuple{a[0]->end,source_search_key(s.objects[a[0]->last],mirror).dump()}<std::tuple{b[0]->end,source_search_key(s.objects[b[0]->last],mirror).dump()};});
+  if(pairs.size()>16)pairs.resize(16);
+  std::vector<CoupledPlateau> out;
+  for(const auto &groups:pairs){repair_checkpoint();if(out.size()>=4)break;
+    const double reset=groups[0]->end,release=reset+phase+1,dwell=2*phase+4;
+    auto end0=s.target(s.objects[groups[0]->last],reset),end1=s.target(s.objects[groups[1]->last],reset);
+    if(compat::hypot(end0[0]-end1[0],end0[1]-end1[1])>eps||release+6*phase+dwell>hi)continue;
+    double hot=1e30;
+    for(const auto &r:motion.at("yellowRegions"))if((r.at("finger")=="L.index"||r.at("finger")=="R.index")&&
+        r.at("startMs").get<double>()<=region_end&&r.at("endMs").get<double>()>=region_start&&
+        r.at("startMs").get<double>()<reset-3*phase&&r.at("endMs").get<double>()>=reset-4*phase&&r.at("endMs").get<double>()<=reset+4*phase)
+      hot=std::min(hot,r.at("startMs").get<double>());
+    const double begin=hot-5*phase;
+    if(hot==1e30||begin<lo||begin+phase>=reset-phase)continue;
+    std::array<std::set<std::size_t>,2> members;
+    std::array<std::optional<std::size_t>,2> head,prefix,incoming,receiver;
+    bool valid=true;
+    for(int side:{0,1}){
+      members[side].insert(groups[side]->members.begin(),groups[side]->members.end());
+      for(auto oi:groups[side]->members){const auto &o=s.objects[oi];
+        if(o.kind=="arc"&&!o.auxiliary&&o.ticks.size()==1&&std::abs(o.time-hot)<=2*phase&&o.end-o.time<=4*phase&&
+            (!head[side]||std::tuple{std::abs(o.time-hot),o.time,source_search_key(o,mirror).dump()}<std::tuple{std::abs(s.objects[*head[side]].time-hot),s.objects[*head[side]].time,source_search_key(s.objects[*head[side]],mirror).dump()}))head[side]=oi;
+      }
+      const std::string own=finger(side);
+      for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];
+        if(c.at("finger")!=own||!c.at("pressSource").is_null()||c.at("startMs").get<double>()>=begin||c.at("endMs").get<double>()<hot)continue;
+        std::set<std::size_t> credited;
+        for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("timeMs").get<double>()>=begin&&h.at("timeMs").get<double>()<reset&&objects.count(h.at("source"))){
+          auto oi=objects.at(h.at("source"));if(members[side].count(oi)&&s.objects[oi].ticks.size()==1)credited.insert(oi);
+        }
+        if(credited.size()>=4&&(!prefix[side]||c.at("startMs")>plan.at("contacts")[*prefix[side]].at("startMs")))prefix[side]=i;
+      }
+      std::set<std::pair<std::size_t,std::size_t>> following;
+      for(const auto &h:report.at("judgmentHits"))if(objects.count(h.at("source"))){auto oi=objects.at(h.at("source"));const auto &o=s.objects[oi];
+        if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||members[side].count(oi)||!arc_hand_allowed(o,own)||std::abs(o.time-reset)>eps||o.end>hi)continue;
+        for(std::size_t i=0;i<plan.at("contacts").size();++i)if(plan.at("contacts")[i].at("id")==h.at("contact")&&plan.at("contacts")[i].at("finger")==own)following.insert({oi,i});
+      }
+      if(following.size()==1){incoming[side]=following.begin()->first;receiver[side]=following.begin()->second;}
+      valid&=head[side].has_value()&&prefix[side].has_value()&&incoming[side].has_value()&&receiver[side].has_value();
+    }
+    if(!valid)continue;
+    auto h0=s.target(s.objects[*head[0]],s.objects[*head[0]].time),h1=s.target(s.objects[*head[1]],s.objects[*head[1]].time);
+    if(std::abs(s.objects[*head[0]].time-s.objects[*head[1]].time)>phase||compat::hypot(h0[0]-h1[0],h0[1]-h1[1])>rx)continue;
+    const double center=(h0[0]+h1[0])/2,y=(h0[1]+h1[1])/2+ry*margin;
+    std::array<double,2> direction;
+    for(int side:{0,1}){const auto &o=s.objects[*head[side]];double dx=s.target(o,std::min(o.end,o.time+phase))[0]-center;
+      if(std::abs(dx)<=eps)valid=false;direction[side]=dx<0?-1.:1.;
+      const auto &c=plan.at("contacts")[*receiver[side]];
+      if(!c.at("pressSource").is_null())valid=false;
+      if(*receiver[side]!=*prefix[side]&&(c.at("sources").size()!=1||c.at("sources")[0]!=s.objects[*incoming[side]].id||c.at("startMs").get<double>()<lo||c.at("endMs").get<double>()>hi))valid=false;
+      for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==plan.at("contacts")[*prefix[side]].at("id")&&h.at("timeMs").get<double>()>reset&&h.at("source")!=s.objects[*incoming[side]].id)valid=false;
+    }
+    if(!valid||direction[0]==direction[1]||std::abs(s.objects[*incoming[0]].end-s.objects[*incoming[1]].end)>eps)continue;
+    std::optional<double> down;
+    for(auto a:s.windows(s.ticks[s.objects[*incoming[0]].ticks.front()]))for(auto b:s.windows(s.ticks[s.objects[*incoming[1]].ticks.front()])){
+      double low=std::max({a[0]+phase,b[0]+phase,reset+6*phase+1}),high=std::min({a[1]-phase-dwell,b[1]-phase-dwell,hi-dwell});
+      if(low<=high&&(!down||low<*down))down=low;
+    }
+    if(!down)continue;
+    CoupledPlateau candidate{plan,{}};
+    for(int side:{0,1}){const auto ci=*prefix[side],ri=*receiver[side],oi=*incoming[side];const auto &old=plan.at("contacts")[ci];auto &c=candidate.plan["contacts"][ci];
+      Point plateau{center+direction[side]*rx*(1+2*margin),y},tail{(end0[0]+end1[0])/2+direction[side]*rx*.5,y};
+      json path=json::array();for(const auto &k:old.at("path"))if(k.at("timeMs").get<double>()<begin)path.push_back(k);
+      for(const auto &[t,q]:std::vector<std::pair<double,Point>>{{begin,point(old,begin)},{begin+phase,plateau},{reset-phase,plateau},{reset,tail},{release,tail}})path.push_back({{"timeMs",t},{"point",q}});
+      c["path"]=path;c["endMs"]=release;c.erase("sourceWindowExclusive");
+      auto &ids=c["sources"];ids.erase(std::remove(ids.begin(),ids.end(),json(s.objects[oi].id)),ids.end());
+      const std::string id=ri==ci?old.at("id").get<std::string>()+".paired-terminal-"+s.objects[oi].id:plan.at("contacts")[ri].at("id").get<std::string>();
+      if(ri==ci&&std::any_of(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const auto &v){return v.at("id")==id;})){valid=false;break;}
+      const auto q=s.target(s.objects[oi],*down);json next={{"id",id},{"finger",finger(side)},{"startMs",*down},{"endMs",*down+dwell},{"pressSource",nullptr},{"sources",json::array({s.objects[oi].id})},{"path",json::array({json{{"timeMs",*down},{"point",q}},json{{"timeMs",*down+dwell},{"point",q}}})}};
+      if(ri==ci)candidate.plan["contacts"].push_back(next);else candidate.plan["contacts"][ri]=next;
+      candidate.assignments.push_back({groups[side]->last,ci,finger(side),begin,release});candidate.assignments.push_back({oi,ri,finger(side),*down,*down+dwell});
+    }
+    if(valid)out.push_back(std::move(candidate));
+  }return out;
+}
+}
+
 std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::vector<ReplanContact> &contacts,
     const json &native_plan,const json &baseline_report,ReplanWindow window,ReplanReason reason,json &audit){
   const bool mirror=source_search_mirror(s);
@@ -1265,7 +1356,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   struct State {
     std::map<std::size_t,ReplanContact> edits;std::vector<ReplanContact> added;std::vector<ReplanAssignment> assignments;
     int missing=0,conflicts=0,fast=0,rapid=0;double excess=0,work=0;
-    bool short_arc_release=false;
+    bool short_arc_release=false,coupled_plateau=false;
     auto rank()const{return std::tuple{missing+conflicts,fast,excess,rapid,work};}
   };
   auto get=[&](const State &n,std::size_t i)->const ReplanContact&{auto it=n.edits.find(i);return it==n.edits.end()?contacts[i]:it->second;};
@@ -1629,6 +1720,13 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       }
       evaluate(released);if(!released.conflicts&&!released.missing)handoffs.push_back(std::move(released));
     }
+    auto plateaus=terminal_plateaus(s,native_plan,baseline_report,old_review,window.region_start,window.region_end,lo,hi,phase);
+    record["pairedTerminalPlateauProposals"]=plateaus.size();
+    for(auto &p:plateaus){State n;n.coupled_plateau=true;n.assignments=std::move(p.assignments);auto changed=replan_contacts(p.plan);
+      for(std::size_t i=0;i<contacts.size();++i)if(p.plan.at("contacts")[i]!=native_plan.at("contacts")[i]){changed[i].original_index=contacts[i].original_index;n.edits[i]=std::move(changed[i]);}
+      for(std::size_t i=contacts.size();i<changed.size();++i){changed[i].original_index.reset();n.added.push_back(std::move(changed[i]));}
+      evaluate(n);if(!n.conflicts)handoffs.push_back(std::move(n));
+    }
     for(const auto &task:tasks)if(task.shared&&s.objects[task.object].kind=="hold"){
       bool fast_seam=false;const auto &c=contacts[task.donor];
       std::set<std::size_t> continuous;for(const auto &d:duties[c.id])continuous.insert(d.object);
@@ -1726,7 +1824,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     json candidate={{"format","execution-plan/2"},{"contacts",json::array()}};std::vector<ReplanContact> result;
     auto append=[&](const ReplanContact &c){json v=c.original_index?native_plan.at("contacts").at(*c.original_index):json::object();
       v["id"]=c.id;v["finger"]=c.finger;v["startMs"]=c.begin_ms;v["endMs"]=c.end_ms;v["sources"]=c.sources;v["pressSource"]=c.press_source?json(*c.press_source):json(nullptr);v["path"]=json::array();
-      if(n.short_arc_release&&c.original_index&&n.edits.count(*c.original_index))v.erase("sourceWindowExclusive");
+      if((n.short_arc_release||n.coupled_plateau)&&c.original_index&&n.edits.count(*c.original_index))v.erase("sourceWindowExclusive");
       for(const auto &k:c.knots)v["path"].push_back({{"timeMs",k.time_ms},{"point",k.point}});
       candidate["contacts"].push_back(std::move(v));result.push_back(c);};
     for(std::size_t i=0;i<contacts.size();++i)append(get(n,i));
@@ -1749,7 +1847,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       if(reason==ReplanReason::Motion&&!handoff&&!finalists.empty()&&finalists.size()>beam.size()&&review.at("yellowRegionCount")>=old_review.at("yellowRegionCount")){
         deferred=std::move(accepted);continue;
       }
-      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;record["shortArcHeadRelease"]=n.short_arc_release;audit.push_back(record);return accepted;
+      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;record["shortArcHeadRelease"]=n.short_arc_release;record["pairedTerminalPlateau"]=n.coupled_plateau;audit.push_back(record);return accepted;
     }
   }
   record["nativeReplays"]=replays;record["accepted"]=bool(deferred);audit.push_back(std::move(record));return deferred;
