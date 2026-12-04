@@ -57,6 +57,40 @@ void source_window_regressions(){
     require(policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),
             "stacked head allocation must retain authorized finger roles and reach");
   }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,178,4);(1000,2);(1000,3);"
+      "arc(1000,1001,.5,.5,s,1.61,1.61,0,none,true)[arctap(1000)];"
+      "arc(1000,1084,.5,-.5,s,1.61,1.61,0,none,false);"
+      "arc(1000,1084,.5,1.5,s,1.61,1.61,1,none,false);"
+      "arc(1084,1253,-.5,-.5,s,1.61,1.61,0,none,false);"
+      "arc(1084,1253,1.5,1.5,s,1.61,1.61,1,none,false);");
+    if(mirrored)for(auto &e:parsed["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();
+      e["color"]=1-e.at("color").get<int>();
+    }
+    auto chart=execution::prepare(parsed,false);const auto &s=*chart.judgments;
+    json contacts=json::array();
+    for(const auto &o:s.objects)if(o.kind=="tap"||o.kind=="sky"){
+      auto down=make({{o.time,o.point},{o.time+8,o.point}});
+      down["id"]="press-"+o.id;down["pressSource"]=o.id;down["sources"]={o.id};
+      down["finger"]=o.kind=="sky"?(mirrored?"R.thumb":"L.thumb"):(o.point[0]<.5?"L.middle":"R.middle");
+      contacts.push_back(down);
+    }
+    for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||o.successors.empty())continue;
+      const auto &next=s.objects[o.successors.front()];
+      auto carrier=make({{o.time+42,s.target(o,o.time+42)},{o.end,s.target(o,o.end)},{next.end,s.target(next,next.end)}});
+      carrier["finger"]=schedule::required_arc_hand(int(o.arc.color))+".index";carrier["id"]="index-"+o.id;
+      carrier["sources"]={o.id,next.id};contacts.push_back(carrier);
+    }
+    json seed={{"format","execution-plan/2"},{"contacts",contacts}};seed["report"]=schedule::check(s,seed);
+    auto need=schedule::finger_necessity(s);auto repaired=schedule::apply_ergonomic_candidates(s,seed,need);
+    auto replay=schedule::check(s,repaired);
+    require(seed["report"]["issues"].size()==2&&replay["issues"].empty()&&replay["coverage"]==1,
+            "a certified coincident Sky down must yield its incidental ticks to both moving index controllers");
+    require(repaired.contains("incidentalHeadRelease")&&repaired["fingerPolicy"]["fingerScopeSupported"]&&
+            repaired["fingerPolicy"]["sameHandGeometryCompliant"],"shortening a real press cannot expand its scope");
+  }
   for(bool mirror:{false,true})for(int mode=0;mode<3;++mode){
     schedule::WorkOperation operation;
     std::string aff="AudioOffset:0\n-\ntiming(0,190,4);hold(0,3158,2);hold(0,3158,3);arc(631,2525,0,-.25,s,1,.5,0,none,false);";
