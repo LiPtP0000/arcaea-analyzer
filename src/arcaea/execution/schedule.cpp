@@ -163,6 +163,7 @@ struct State {
   std::size_t fixed_prefix_errors=0;
   std::size_t prefix_hand_events=0;
   std::size_t wrong_hand_touches=0,closed_wrong_hand_touches=0;
+  std::size_t nonpreferred_arc_duties=0,closed_nonpreferred_arc_duties=0;
   std::size_t closed_endpoint_down_risks=0;
   double future_risk=0,acquisition_risk=0;
   std::size_t closed_idle_repeats=0,idle_repeats=0;
@@ -574,6 +575,7 @@ std::size_t idle_index_repeat(const Source &s,const State &state,const Contact &
 }
 void rank(const Source &s,WorkCache &cache,State &state) {
   state.wrong_hand_touches=state.closed_wrong_hand_touches;
+  state.nonpreferred_arc_duties=state.closed_nonpreferred_arc_duties;
   state.idle_repeats=state.closed_idle_repeats;
   state.physical_work=state.closed_work;state.speed_excess=state.closed_speed_excess;double prior=0;
   for(int f:cache.fingers)if(state.active[f]){
@@ -582,7 +584,10 @@ void rank(const Source &s,WorkCache &cache,State &state) {
     // Mirror-invariant proposal prior: long mixed-color carries are more
     // likely to retain a stale global owner. Only full replay admits a plan.
     std::set<int> colors;
-    for(auto oi:c.objects)if(s.objects[oi].kind=="arc")colors.insert(int(s.objects[oi].arc.color));
+    for(auto oi:c.objects)if(s.objects[oi].kind=="arc"){
+      colors.insert(int(s.objects[oi].arc.color));
+      state.nonpreferred_arc_duties+=!arc_hand_allowed(s.objects[oi],owners[c.owner]);
+    }
     if(colors.size()>1)prior+=proposal_parameter("mixedColorCarryWeight")*(colors.size()-1)*(1+std::min(20.,(c.end-c.start)/1000.));
     prior+=proposal_parameter("fingerTieWeight")*preference_rank(cache.mirror?(f^1):f);
   }
@@ -606,6 +611,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
 void append(const Source &s,WorkCache &cache,State &state,Contact c) {
   state.closed_endpoint_down_risks+=cached_endpoint_down_risk(s,cache,c);
   state.closed_wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;
+  for(auto oi:c.objects)if(s.objects[oi].kind=="arc")state.closed_nonpreferred_arc_duties+=!arc_hand_allowed(s.objects[oi],owners[c.owner]);
   auto work=cached_work(s,cache,c,state.finalized[c.owner]);state.closed_work+=work.work;state.closed_speed_excess+=work.speed_excess;
   if(cache.hand_safety_fallback)state.closed_idle_repeats+=idle_index_repeat(s,state,c);
   if(cache.hand_safety_fallback&&c.owner<2&&c.press){auto &previous=state.closed_discrete_sources[c.owner];
@@ -1469,6 +1475,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }
     ++reservation_evaluations;return risk;
   };
+  std::size_t preferred_allocations_reserved=0;
   auto prune=[&](std::vector<State> next,std::size_t limit){
     for(auto &state:next)state.future_risk=0;
     std::stable_sort(next.begin(),next.end(),prefer);
@@ -1484,7 +1491,20 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     // merely because its drawn endpoint resembles another candidate.
     std::set<std::string> routes,states;std::vector<State> diverse;std::vector<bool> used(next.size());
     auto best_prefix=next.front().prefix_hand_events,best_fixed=next.front().fixed_prefix_errors;auto best_touches=next.front().wrong_hand_touches;int minimum_unresolved=next.front().unresolved;
+    // Dye release introduces real alternative hand allocations. Keep one
+    // fixed-color allocation on the same hard frontier inside the existing
+    // beam, so cheaper gray carries cannot erase every such continuation.
+    // Both allocations use the same state/replay budgets and final gates.
+    if(limit>1&&next.front().nonpreferred_arc_duties){
+      std::size_t preferred=0;
+      for(std::size_t i=1;i<next.size();++i)if(next[i].fixed_prefix_errors==best_fixed&&next[i].unresolved==minimum_unresolved&&next[i].prefix_hand_events==best_prefix&&next[i].wrong_hand_touches==best_touches&&next[i].nonpreferred_arc_duties<next[preferred].nonpreferred_arc_duties)preferred=i;
+      if(preferred){
+        auto retain=[&](std::size_t i){routes.insert(mode==1?allocation_signature(next[i]):signature(next[i],false));states.insert(signature(next[i]));used[i]=true;diverse.push_back(std::move(next[i]));};
+        retain(0);retain(preferred);++preferred_allocations_reserved;
+      }
+    }
     for(std::size_t i=0;i<next.size()&&diverse.size()<limit;++i){
+      if(used[i])continue;
       if(next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
       if(mode!=1&&(next[i].prefix_hand_events!=best_prefix||next[i].wrong_hand_touches!=best_touches))break;
       // In certified segments, one allocation gets one first-pass slot.
@@ -1937,6 +1957,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       {"idleIndexRepeatSoftPenalty",idle_repeat_proposal_penalty},{"wrongHandTouchContacts",state.wrong_hand_touches},
       {"idleIndexRepeats",state.idle_repeats},{"handSwapAddedStates",hand_swap_states},{"geometryHardPruning",false}};
     plan["search"]["identifiedStationaryCoverProposals"]=identified_cover_proposals;
+    plan["search"]["preferredHandAllocationReservations"]=preferred_allocations_reserved;
+    plan["search"]["nonpreferredArcDuties"]=state.nonpreferred_arc_duties;
     plan["search"]["generationBudget"]={{"probeLimitPerSource",ScheduleProbeBudget::maximum_probes},
       {"maximumSourceProbes",maximum_source_probes},{"deterministicStops",probe_limit_stops},
       {"maximumPlacementProbes",maximum_placement_probes},{"placementDeterministicStops",placement_limit_stops},
