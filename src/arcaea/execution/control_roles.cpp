@@ -813,11 +813,18 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
     repair_checkpoint();best["report"]=check(s,best);
     // These are legal gray judgments, so ordinary red repair has no target.
     // Derive targets only from the fresh native ledger, never supplied bits.
-    if(!refinement_nominal_clean(best.at("report")))return best;
+    const auto &initial=best.at("report");
+    bool margin_only=initial.at("coverage")==1&&initial.at("sourceIssues").empty()&&initial.at("timelineAudit").at("ambiguities").empty()&&std::all_of(initial.at("issues").begin(),initial.at("issues").end(),[](const json &e){return e.at("rule")=="T003";})&&actual_arc_hand_event_count(s,best,initial)==0;
+    if(!refinement_nominal_clean(initial)&&!margin_only)return best;
     auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)return best;
     auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
     for(int round=0;round<6&&proposals<12;++round){
-      auto failed=failing_touch_area_witnesses(s,best,best.at("report"));bool progress=false;
+      auto ta_failed=failing_touch_area_witnesses(s,best,best.at("report")),failed=ta_failed;bool progress=false;
+      for(const auto &issue:best.at("report").at("issues"))if(issue.at("rule")=="T003"&&issue.at("sources").size()>=2)
+        for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("source")==issue.at("sources")[0]&&h.at("contact")==issue.at("sources")[1]&&std::abs(h.at("timeMs").get<double>()-issue.at("startMs").get<double>())<=phase&&std::none_of(failed.begin(),failed.end(),[&](const json &w){return w.at("judgment")==h.at("judgment");})){
+          auto w=h;w["stability"]=nullptr;w["marginRule"]="T003";failed.push_back(std::move(w));}
+      auto hard_margin=[&](const json &w){return std::any_of(best.at("report").at("issues").begin(),best.at("report").at("issues").end(),[&](const json &e){return e.at("rule")=="T003"&&e.at("sources").size()>=2&&e.at("sources")[0]==w.at("source")&&e.at("sources")[1]==w.at("contact");});};
+      std::stable_sort(failed.begin(),failed.end(),[&](const json &a,const json &b){return hard_margin(a)>hard_margin(b);});
       for(const auto &w:failed){
         if(progress||proposals>=12)break;
         const auto &o=*objects.at(w.at("source"));if(o.kind!="arc"||!w.value("nativeColorReleased",false))continue;
@@ -845,7 +852,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             for(const auto &e:next_failed)if(!consumers.count(e.at("judgment"))||consumers.at(e.at("judgment"))!=e.at("contact"))return reject("touch-area");
           }
           for(const auto &e:next_failed)if(e.at("judgment")==w.at("judgment"))return reject("target-margin");
-          std::map<std::string,double> old_failed;for(const auto &e:failed)old_failed[e.at("judgment")]=e.at("stability");
+          std::map<std::string,double> old_failed;for(const auto &e:ta_failed)old_failed[e.at("judgment")]=e.at("stability");
           for(const auto &e:next_failed){auto it=old_failed.find(e.at("judgment"));if(it==old_failed.end()||e.at("stability").get<double>()+1e-14<it->second)return reject("other-margin");}
           auto precision=[](const json &report){std::set<std::string> ids;for(const auto &e:report.at("warnings"))if(e.at("rule")=="T002")ids.insert(e.at("judgment"));return ids;};
           if(!includes(precision(old),precision(r)))return reject("precision");
@@ -872,6 +879,23 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},2*phase);
             if(admit(std::move(p),"gray-margin-declared-owner-arrival"))break;
           }
+        }
+        if(!progress)for(std::size_t i=0;i<best.at("contacts").size()&&!progress&&proposals<12;++i){
+          const auto carrier=best.at("contacts")[i];auto finger=carrier.at("finger").get<std::string>();
+          if(finger!=required_arc_hand(int(o.arc.color))+".index"||carrier.at("startMs").get<double>()>=actual||carrier.at("endMs").get<double>()<=actual||std::find(carrier.at("sources").begin(),carrier.at("sources").end(),json(o.id))!=carrier.at("sources").end())continue;
+          // An already-down proper index can have a genuine idle interval
+          // before its next duty without declaring this gray branch yet.
+          double lo=carrier.at("startMs").get<double>()+(carrier.at("pressSource").is_null()?0:8.)+phase,hi=carrier.at("endMs").get<double>()-phase;
+          for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==carrier.at("id")){
+            double t=h.at("timeMs");if(t<=actual)lo=std::max(lo,t+phase);else hi=std::min(hi,t-phase);}
+          double begin=std::max(o.time,actual-phase),end=std::min(o.end,actual+phase),ramp=std::min(begin-lo,hi-end);
+          if(end<=begin||ramp<phase)continue;
+          auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},ramp);
+          std::set<std::size_t> seen{std::size_t(&o-s.objects.data())};std::vector<std::size_t> chain(seen.begin(),seen.end());
+          for(std::size_t qi=0;qi<chain.size();++qi){const auto &unit=s.objects[chain[qi]];
+            for(const auto *neighbors:{&unit.predecessors,&unit.successors})for(auto oi:*neighbors){const auto &peer=s.objects[oi];if(peer.kind=="arc"&&!peer.auxiliary&&peer.arc.color==o.arc.color&&std::find(stolen->at("sources").begin(),stolen->at("sources").end(),json(peer.id))!=stolen->at("sources").end()&&seen.insert(oi).second)chain.push_back(oi);}}
+          for(auto oi:chain)if(std::find(p["contacts"][i]["sources"].begin(),p["contacts"][i]["sources"].end(),json(s.objects[oi].id))==p["contacts"][i]["sources"].end())p["contacts"][i]["sources"].push_back(s.objects[oi].id);
+          if(admit(std::move(p),"gray-margin-existing-owner-idle-visit"))break;
         }
         if(!progress){
           // A single legal gray carrier can declare both diverging colors.

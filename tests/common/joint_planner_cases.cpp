@@ -72,6 +72,50 @@ void joint_planner_regressions(){
     auto stable=schedule::repair_incidental_gray_margins(source,fixed);
     require(stable.at("contacts")==fixed.at("contacts"),"A margin-complete legal gray share remains unchanged");
   }
+  for(bool reflected:{false,true})for(bool blocked:{false,true}){
+    auto aff=parse_aff(blocked?
+      "AudioOffset:0\n-\ntiming(0,225,4);(333,1);arc(580,620,-.25,-.25,s,0,0,0,none,false);arc(600,733,.5,-.25,s,1,0,0,none,false);arc(600,733,.5,1.25,s,1,0,1,none,false);arc(733,1000,-.25,-.25,s,0,0,0,none,false);":
+      "AudioOffset:0\n-\ntiming(0,225,4);(333,1);arc(600,733,.5,-.25,s,1,0,0,none,false);arc(600,733,.5,1.25,s,1,0,1,none,false);arc(733,1000,-.25,-.25,s,0,0,0,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *blue=nullptr,*red=nullptr,*tap=nullptr;
+    for(const auto &o:source.objects){if(o.kind=="tap")tap=&o;else if(o.time==600){if(int(o.arc.color)==(reflected?1:0))blue=&o;else red=&o;}}
+    require(blue&&red&&tap,"Idle existing owner fixture has its actual duties");auto down=source.target(*tap,333),tail=source.target(*blue,blue->end);
+    auto proper=fixture_contact("already-down-owner",reflected?"R.index":"L.index",333,1000,{{{"timeMs",333},{"point",down}},{{"timeMs",341},{"point",down}},{{"timeMs",733},{"point",tail}},{{"timeMs",1000},{"point",tail}}});proper["pressSource"]=tap->id;proper["sources"]={tap->id};
+    for(const auto &o:source.objects)if(o.kind=="arc"&&o.time!=600)proper["sources"].push_back(o.id);
+    auto incidental=contact("shared-other-branch",reflected?"L.index":"R.index",600,733,source.target(*red,600),source.target(*red,733));incidental["sources"]={blue->id,red->id};
+    auto reference=contact("existing-motion-peak","R.index",2000,2100,{0,y},{1.15,y});
+    auto input=plan(json::array({proper,incidental,reference}));input["report"]=schedule::check(source,input);
+    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==1,"Idle owner fixture starts with legal native gray theft only");
+    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
+    if(blocked)require(fixed.at("contacts")==input.at("contacts"),"An old actual duty at the phase boundary blocks the undeclared idle visit");
+    else{
+      require(replay.at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"An already-down proper owner closes the undeclared gray duty in both mirror frames");
+      require(fixed.at("contacts").size()==input.at("contacts").size()&&fixed.at("contacts")[0].at("startMs")==333&&fixed.at("contacts")[0].at("pressSource")==tap->id&&fixed.at("contacts")[1]==incidental,"Idle visit retains the genuine down, contact topology and complete incidental route");
+      bool used=false;for(const auto &a:fixed.at("incidentalGrayMarginAudit"))used|=a.value("method",std::string{})=="gray-margin-existing-owner-idle-visit";require(used,"The undeclared actual-duty gap exercises the idle-owner construction");
+    }
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Idle existing owner retains the original actual Tap credit");
+  }
+  for(bool reflected:{false,true})for(bool other_red:{false,true}){
+    auto aff=parse_aff(other_red?
+      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,siso,1,0,0,none,false);arc(1000,1149,.5,1.25,siso,1,0,1,none,false);(2000,0);":
+      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,siso,1,0,0,none,false);arc(1000,1149,.5,1.25,siso,1,0,1,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;json cs=json::array();
+    for(const auto &o:source.objects)if(o.kind=="arc"){
+      bool own=int(o.arc.color)==(reflected?1:0);double start=own?900:1075;json path=json::array();
+      for(double t=start;t<o.end;t+=4){auto q=source.target(o,t);if(own)q[0]+=reflected?.1:-.1;path.push_back({{"timeMs",t},{"point",q}});}auto last=source.target(o,o.end);if(own)last[0]+=reflected?.1:-.1;path.push_back({{"timeMs",o.end},{"point",last}});
+      auto c=fixture_contact(own?"gray-fast-carrier":"later-real-owner",o.arc.color==0?"L.index":"R.index",start,o.end,path);c["sources"]={o.id};cs.push_back(c);
+    }
+    auto input=plan(cs);input["report"]=schedule::check(source,input);bool t003=false;for(const auto &e:input.at("report").at("issues"))t003|=e.at("rule")=="T003";
+    require(t003,"An offset diverging native gray head exposes the existing partial-control T003");
+    auto fixed=schedule::repair_incidental_gray_margins(source,input);
+    if(other_red)require(fixed.at("contacts")==input.at("contacts"),"The narrow T003 entry never admits another old red rule");
+    else require(fixed.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,fixed.at("report")).at("belowThresholdCount")==0,"Only-T003 legal gray entry still requires fully red-clear native repair in both frames");
+  }
   // A grouped single carrier has no other controller to advance. A new
   // proper index may follow the real connected branch, provided the frozen
   // whole-chart physical peak and every genuine Sky down survive.
