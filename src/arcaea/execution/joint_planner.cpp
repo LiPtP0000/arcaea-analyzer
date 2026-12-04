@@ -1356,7 +1356,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   struct State {
     std::map<std::size_t,ReplanContact> edits;std::vector<ReplanContact> added;std::vector<ReplanAssignment> assignments;
     int missing=0,conflicts=0,fast=0,rapid=0;double excess=0,work=0;
-    bool short_arc_release=false,coupled_plateau=false;
+    bool short_arc_release=false,short_arc_hold=false,coupled_plateau=false;
     auto rank()const{return std::tuple{missing+conflicts,fast,excess,rapid,work};}
   };
   auto get=[&](const State &n,std::size_t i)->const ReplanContact&{auto it=n.edits.find(i);return it==n.edits.end()?contacts[i]:it->second;};
@@ -1720,6 +1720,33 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       }
       evaluate(released);if(!released.conflicts&&!released.missing)handoffs.push_back(std::move(released));
     }
+    // A late acquisition of an Arc shorter than two clock shoulders cannot
+    // survive a positive phase shift. Move the real down before its head and
+    // retain the contact past its tail instead of fitting the unscored sweep.
+    // The small inward displacement reserves spatial margin in its direction
+    // of travel. Native replay decides the new scoring clock; the old witness
+    // clock used by evaluate() is deliberately not an admission requirement.
+    State held;held.short_arc_hold=true;
+    constexpr double short_rx=1.9/8.5,short_ry=2.5/8.5;
+    const double inset=2*judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
+    for(std::size_t i=0;i<contacts.size();++i){const auto &c=contacts[i];
+      if(c.press_source||c.sources.size()!=1||!objects.count(c.sources.front())||
+          (c.finger!="L.index"&&c.finger!="R.index")||c.begin_ms<lo||c.end_ms>hi||
+          c.end_ms<window.region_start||c.begin_ms>window.region_end)continue;
+      const auto oi=objects.at(c.sources.front());const auto &o=s.objects[oi];
+      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.finger)||
+          o.end<=o.time||o.end-o.time>2*phase||c.begin_ms<=o.time||o.time-phase<lo||o.end+phase+1>hi)continue;
+      bool phase_room=false;for(auto w:s.windows(s.ticks[o.ticks.front()]))if(c.begin_ms+phase<=w[1])phase_room=true;
+      if(phase_room)continue;
+      auto changed=c;changed.begin_ms=o.time-phase;changed.end_ms=o.end+phase+1;
+      auto head=s.target(o,o.time),tail=s.target(o,o.end);Point delta{tail[0]-head[0],tail[1]-head[1]};
+      double span=std::max(std::abs(delta[0])/short_rx,std::abs(delta[1])/short_ry);
+      const double fraction=span>0?std::min(1.,inset/span):0.;
+      for(int axis=0;axis<2;++axis)head[axis]+=fraction*delta[axis];
+      changed.knots={{changed.begin_ms,head},{changed.end_ms,head}};
+      held.assignments.push_back({oi,i,c.finger,changed.begin_ms,changed.end_ms});held.edits[i]=std::move(changed);
+    }
+    if(!held.edits.empty()&&held.edits.size()<=4){evaluate(held);if(!held.conflicts)handoffs.push_back(std::move(held));}
     auto plateaus=terminal_plateaus(s,native_plan,baseline_report,old_review,window.region_start,window.region_end,lo,hi,phase);
     record["pairedTerminalPlateauProposals"]=plateaus.size();
     for(auto &p:plateaus){State n;n.coupled_plateau=true;n.assignments=std::move(p.assignments);auto changed=replan_contacts(p.plan);
@@ -1824,7 +1851,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     json candidate={{"format","execution-plan/2"},{"contacts",json::array()}};std::vector<ReplanContact> result;
     auto append=[&](const ReplanContact &c){json v=c.original_index?native_plan.at("contacts").at(*c.original_index):json::object();
       v["id"]=c.id;v["finger"]=c.finger;v["startMs"]=c.begin_ms;v["endMs"]=c.end_ms;v["sources"]=c.sources;v["pressSource"]=c.press_source?json(*c.press_source):json(nullptr);v["path"]=json::array();
-      if((n.short_arc_release||n.coupled_plateau)&&c.original_index&&n.edits.count(*c.original_index))v.erase("sourceWindowExclusive");
+      if((n.short_arc_release||n.short_arc_hold||n.coupled_plateau)&&c.original_index&&n.edits.count(*c.original_index))v.erase("sourceWindowExclusive");
       for(const auto &k:c.knots)v["path"].push_back({{"timeMs",k.time_ms},{"point",k.point}});
       candidate["contacts"].push_back(std::move(v));result.push_back(c);};
     for(std::size_t i=0;i<contacts.size();++i)append(get(n,i));
@@ -1847,7 +1874,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       if(reason==ReplanReason::Motion&&!handoff&&!finalists.empty()&&finalists.size()>beam.size()&&review.at("yellowRegionCount")>=old_review.at("yellowRegionCount")){
         deferred=std::move(accepted);continue;
       }
-      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;record["shortArcHeadRelease"]=n.short_arc_release;record["pairedTerminalPlateau"]=n.coupled_plateau;audit.push_back(record);return accepted;
+      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;record["shortArcHeadRelease"]=n.short_arc_release;record["shortArcHeadHold"]=n.short_arc_hold;record["pairedTerminalPlateau"]=n.coupled_plateau;audit.push_back(record);return accepted;
     }
   }
   record["nativeReplays"]=replays;record["accepted"]=bool(deferred);audit.push_back(std::move(record));return deferred;

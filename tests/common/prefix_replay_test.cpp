@@ -24,6 +24,27 @@ void prefix_replay_regressions(){
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
+    auto chart=execution::prepare(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,552,4);arc(200,227,")+
+      (mirrored?".75,1.5":".25,-.5")+",s,0,0,"+(mirrored?"1":"0")+",none,false);"),false);
+    const auto &source=*chart.judgments;const auto &arc=source.objects.front();
+    json input={{"format","execution-plan/2"},{"contacts",json::array({json{{"id","late-short-arc"},{"finger",mirrored?"R.index":"L.index"},
+      {"startMs",220.},{"endMs",227.},{"pressSource",nullptr},{"sources",json::array({arc.id})},
+      {"path",json::array({json{{"timeMs",220.},{"point",source.target(arc,220)}},json{{"timeMs",227.},{"point",source.target(arc,227)}}})}}})}};
+    input["report"]=schedule::check(source,input);
+    require(arc.ticks.size()==1&&schedule::refinement_nominal_clean(input.at("report")),"The late short Arc is a complete real input before repair");
+    require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The seven-ms tail sweep has actual excessive motion");
+    json audit=json::array();auto result=schedule::replan_window(source,schedule::replan_contacts(input),input,input.at("report"),{200,227,120,false},schedule::ReplanReason::Motion,audit);
+    require(result.has_value()&&audit.back().value("shortArcHeadHold",false),"A late one-tick Arc can acquire early and retain both clock shoulders");
+    require(schedule::refinement_nominal_clean(result->report)&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"A real stationary short Arc controller preserves all hits and clears motion");
+    require(schedule::measure_touch_area_stability(source,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The retained short contact has full spatial and temporal margin");
+    for(auto offset:schedule::coherent_offsets()){
+      auto probe=schedule::coherent_local_perturb(result->plan,schedule::changed_motion_windows(input,result->plan),offset);
+      schedule::OuterNominalReplay nominal_only;
+      require(schedule::refinement_nominal_clean(schedule::check(source,probe)),"Both clock shifts and all spatial shifts retain the short Arc judgment");
+    }
+  }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
     auto chart=execution::prepare(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,170,4);arc(200,288,")+
       (mirrored?"1,0":"0,1")+",s,1,0,"+(mirrored?"1":"0")+",none,false);"),false);
     const auto &source=*chart.judgments;const auto &arc=source.objects.front();
