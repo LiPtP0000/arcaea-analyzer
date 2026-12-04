@@ -72,6 +72,32 @@ void joint_planner_regressions(){
     auto stable=schedule::repair_incidental_gray_margins(source,fixed);
     require(stable.at("contacts")==fixed.at("contacts"),"A margin-complete legal gray share remains unchanged");
   }
+  // A grouped single carrier has no other controller to advance. A new
+  // proper index may follow the real connected branch, provided the frozen
+  // whole-chart physical peak and every genuine Sky down survive.
+  for(bool reflected:{false,true})for(bool sky:{false,true})for(bool peak_two:{false,true}){
+    auto aff=parse_aff(sky?
+      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,sisi,1,0,0,none,false);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);arc(980,980,.5,.5,s,1,1,0,none,true)[arctap(980)];":
+      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,sisi,1,0,0,none,false);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *own=nullptr,*press=nullptr;
+    for(const auto &o:source.objects){if(o.kind=="arc"&&int(o.arc.color)==(reflected?1:0))own=&o;if(o.kind=="sky")press=&o;}
+    require(own!=nullptr,"Single gray carrier has its original authored branch");double start=sky?980:1000;json path=json::array();
+    for(double t=start;t<own->end;t+=4)path.push_back({{"timeMs",t},{"point",source.target(*own,t)}});
+    path.push_back({{"timeMs",own->end},{"point",source.target(*own,own->end)}});
+    auto c=fixture_contact("single-gray-carrier",reflected?"R.index":"L.index",start,own->end,path);for(const auto &o:source.objects)c["sources"].push_back(o.id);if(press)c["pressSource"]=press->id;
+    json cs=json::array({c});if(peak_two){cs.push_back(contact("later-left","L.index",2000,2100,{.5,y},{.5,y}));cs.push_back(contact("later-right","R.index",2000,2100,{.5,y},{.5,y}));}
+    auto input=plan(cs);input["report"]=schedule::check(source,input);
+    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==1,"A legal single gray carrier reproduces the missing-branch margin");
+    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
+    if(peak_two){
+      require(replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"A real proper branch helper clears the single-carrier margin in either mirror frame");
+      require(fixed.at("contacts").at(0)==c&&fixed.at("contacts").size()==cs.size()+1,"The helper preserves the complete original carrier including its actual down and path");
+      bool used=false;for(const auto &e:fixed.at("incidentalGrayMarginAudit"))used|=e.value("method",std::string{})=="gray-margin-source-chain-helper";require(used,"Single carrier exercises the real Source-chain helper");
+    }else require(fixed.at("contacts")==input.at("contacts")&&replay.at("physicalContactPeak")==1,"A whole-chart one-contact peak cannot silently grow to two for a helper");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"The new helper never steals the original genuine Sky input");
+  }
   for(bool reflected:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
     if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){

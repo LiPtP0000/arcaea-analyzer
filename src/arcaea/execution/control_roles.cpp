@@ -806,7 +806,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const double transfer=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  auto physical=[](const json &r){std::set<std::string> rows;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))rows.insert(json({e.at("source"),e.at("contact"),e.at("targetJudgmentHit")}).dump());return rows;};
+  auto physical=[](const json &r){std::multiset<std::string> rows;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))rows.insert(e.dump());return rows;};
   auto hit_ids=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("judgmentHits"))ids.insert(h.at("judgment"));return ids;};
   auto includes=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
   try{
@@ -824,17 +824,26 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
         auto stolen=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==w.at("contact");});
         if(stolen==best.at("contacts").end()||arc_hand_color_preferred(o,stolen->at("finger")))continue;
         const double actual=w.at("timeMs");
-        auto admit=[&](json candidate,const char *method){
+        auto admit=[&](json candidate,const char *method,bool structural=false){
           repair_checkpoint();if(proposals>=12)return false;++proposals;
           auto reject=[&](const char *why){auto &v=rejections[std::string(method)+":"+why];v=v.is_number()?v.get<int>()+1:1;return false;};
           auto old_motion=measure_route_motion(best),motion=measure_route_motion(candidate);
           if(motion.at("peakSpeed").is_null()||(!old_motion.at("peakSpeed").is_null()&&motion.at("peakSpeed").get<double>()>old_motion.at("peakSpeed").get<double>()+1e-7)||!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("motion");
           if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("geometry");
           auto r=check(s,candidate);const auto &old=best.at("report");
-          if(!refinement_nominal_clean(r)||!includes(hit_ids(r),hit_ids(old))||physical(r)!=physical(old)||!preserves_actual_arc_hand_events(s,best,old,candidate,r)||r.at("physicalContactPeak").get<int>()>old.at("physicalContactPeak").get<int>())return reject("native-ledger");
+          if(!refinement_nominal_clean(r)||!includes(hit_ids(r),hit_ids(old))||physical(r)!=physical(old)||!preserves_actual_arc_hand_events(s,best,old,candidate,r)||r.at("physicalContactPeak").get<int>()>old.at("physicalContactPeak").get<int>()){
+            if(structural){json rules=json::object();for(const auto &e:r.at("issues")){auto &n=rules[e.at("rule").get<std::string>()];n=n.is_number()?n.get<int>()+1:1;}
+              audit.push_back({{"method","gray-margin-helper-rejected"},{"source",o.id},{"rules",rules},{"preservedInputs",physical(r)==physical(old)},{"preservedHits",includes(hit_ids(r),hit_ids(old))},{"oldPhysicalPeak",old.at("physicalContactPeak")},{"newPhysicalPeak",r.at("physicalContactPeak")},{"preservedActualE007",preserves_actual_arc_hand_events(s,best,old,candidate,r)}});}
+            return reject("native-ledger");}
           if(!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
-          if(!refinement_touch_area_admitted(s,best,old,candidate,r))return reject("touch-area");
+          if(!structural&&!refinement_touch_area_admitted(s,best,old,candidate,r))return reject("touch-area");
           auto next_failed=failing_touch_area_witnesses(s,candidate,r);
+          if(structural){
+            // The old carrier paths are untouched. Every judgment moved to
+            // a new physical consumer must meet the original TA floor.
+            std::map<std::string,std::string> consumers;for(const auto &h:old.at("judgmentHits"))consumers[h.at("judgment")]=h.at("contact");
+            for(const auto &e:next_failed)if(!consumers.count(e.at("judgment"))||consumers.at(e.at("judgment"))!=e.at("contact"))return reject("touch-area");
+          }
           for(const auto &e:next_failed)if(e.at("judgment")==w.at("judgment"))return reject("target-margin");
           std::map<std::string,double> old_failed;for(const auto &e:failed)old_failed[e.at("judgment")]=e.at("stability");
           for(const auto &e:next_failed){auto it=old_failed.find(e.at("judgment"));if(it==old_failed.end()||e.at("stability").get<double>()+1e-14<it->second)return reject("other-margin");}
@@ -863,6 +872,67 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},2*phase);
             if(admit(std::move(p),"gray-margin-declared-owner-arrival"))break;
           }
+        }
+        if(!progress){
+          // A single legal gray carrier can declare both diverging colors.
+          // There is then no existing proper controller to advance. Add an
+          // idle ordinary index along its same-color connected Source chain;
+          // keep the original carrier and every real scoring down intact.
+          std::string proper=required_arc_hand(int(o.arc.color))+".index";
+          std::set<std::size_t> chain{std::size_t(&o-s.objects.data())};std::vector<std::size_t> queue(chain.begin(),chain.end());
+          for(std::size_t qi=0;qi<queue.size();++qi){const auto &unit=s.objects[queue[qi]];
+            for(const auto *neighbors:{&unit.predecessors,&unit.successors})for(auto oi:*neighbors){const auto &peer=s.objects[oi];
+              if(peer.kind=="arc"&&!peer.auxiliary&&peer.arc.color==o.arc.color&&std::find(stolen->at("sources").begin(),stolen->at("sources").end(),json(peer.id))!=stolen->at("sources").end()&&chain.insert(oi).second)queue.push_back(oi);}}
+          std::vector<std::size_t> ordered(chain.begin(),chain.end());std::sort(ordered.begin(),ordered.end(),[&](auto a,auto b){return std::pair{s.objects[a].time,s.objects[a].end}<std::pair{s.objects[b].time,s.objects[b].end};});
+          double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+          double begin=std::min(s.objects[ordered.front()].time-2*phase,stolen->at("startMs").get<double>()-quantum),end=s.objects[ordered.back()].end,free_begin=-std::numeric_limits<double>::infinity(),short_end=-std::numeric_limits<double>::infinity();bool free=true;
+          for(const auto &c:best.at("contacts"))if(c.at("finger")==proper){
+            double a=c.at("startMs"),b=c.at("endMs");if(a<=actual&&b>actual){free=false;break;}
+            // A fresh helper is a physical up/down, not a fixed-duration
+            // transfer estimate. Native motion admission below decides the
+            // actual travel; zero-displacement reentry needs no cost padding.
+            if(b<=actual)free_begin=std::max(free_begin,b+quantum);else end=std::min(end,a-quantum);}
+          begin=std::max(begin,free_begin);
+          ordered.erase(std::remove_if(ordered.begin(),ordered.end(),[&](auto oi){return s.objects[oi].end<begin||s.objects[oi].time>end;}),ordered.end());
+          for(auto oi:ordered)for(auto ti:s.objects[oi].ticks)short_end=std::max(short_end,std::max(begin,s.ticks[ti].time)+phase);
+          if(free&&!ordered.empty()&&begin<actual&&end>=actual+phase){
+            for(int variant=0;variant<3;++variant){
+              double start=variant==2?std::max(free_begin,std::min(actual,stolen->at("startMs").get<double>())-quantum):begin;
+              double finish=variant==1?std::min(end,short_end):end;
+              if(variant==1&&std::abs(finish-end)<1e-7)continue;
+              if(variant==2&&start<=begin+1e-7)continue;
+              if(progress||proposals>=12)break;if(finish<actual+phase)continue;
+              json helper={{"id",stolen->at("id").get<std::string>()+"-gray-owner-"+o.id},{"finger",proper},{"pressSource",nullptr},{"sources",json::array()},{"startMs",start},{"endMs",finish},{"path",json::array()},{"method","gray-margin-source-chain-helper"}};
+              for(auto oi:ordered)helper["sources"].push_back(s.objects[oi].id);
+              auto first=s.target(s.objects[ordered.front()],start),last=s.target(s.objects[ordered.back()],finish);
+              helper["path"]={{{"timeMs",start},{"point",first}},{{"timeMs",finish},{"point",last}}};
+              auto calendar=source_window_calendar(s,helper,ordered);if(!calendar)continue;
+              if(variant==2){
+                std::set<std::string> pending;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("timeMs").get<double>()>=start)pending.insert(h.at("source"));
+                std::vector<const judgment::Object*> peers;for(auto oi:s.arc_objects){const auto &peer=s.objects[oi];if(peer.arc.color!=o.arc.color&&s.present(peer,start)&&pending.count(peer.id))peers.push_back(&peer);}
+                auto original=*calendar;double until=std::min(finish,start+2*phase);
+                *calendar=stage2_util::overlay_fn(original,start,until,[&](double t){auto q=stage2_util::path_at(original,t);
+                  for(auto peer:peers)if(s.present(*peer,t)){auto center=s.target(*peer,t),own=s.target(s.objects[ordered.front()],std::min(start+phase,s.objects[ordered.front()].end));auto reference=s.target(*peer,std::min(start+phase,peer->end));
+                    double direction=own[0]>=reference[0]?1.:-1.,edge=center[0]+direction*(1.9/8.5+.005);q[0]=direction>0?std::max(q[0],edge):std::min(q[0],edge);}return q;},phase,false);
+              }
+              // The helper's real down must not consume a pre-existing
+              // Tap/Sky, even before the new Source itself appears.
+              auto down=calendar->at("path").front().at("point").get<judgment::Point>();std::vector<const judgment::Object*> inputs;
+              for(auto oi:s.discrete_order){const auto &unit=s.objects[oi];bool active=false;for(auto ti:unit.ticks)for(auto window:s.windows(s.ticks[ti]))if(start>=window[0]&&start<=window[1])active=true;if(active)inputs.push_back(&unit);}
+              auto safe=[&](judgment::Point q){return std::none_of(inputs.begin(),inputs.end(),[&](auto unit){return s.accepts(*unit,q,start);});};
+              if(!safe(down)){
+                std::vector<judgment::Point> placements;for(auto unit:inputs)for(double sign:{-1.,1.}){auto q=down;q[0]=unit->point[0]+sign*(unit->kind=="tap"?.25:1.9/8.5*unit->width)+sign*.005;placements.push_back(q);}
+                const auto &head=s.objects[ordered.front()];auto heading=s.target(head,std::min(head.end,head.time+phase)),origin=s.target(head,head.time);
+                auto placement_cost=[&](auto q){return safe(q)?std::hypot(q[0]-down[0],q[1]-down[1])+1e-6*((q[0]-down[0])*(heading[0]-origin[0])+(q[1]-down[1])*(heading[1]-origin[1])):1e9;};
+                auto selected=std::min_element(placements.begin(),placements.end(),[&](auto a,auto b){return placement_cost(a)<placement_cost(b);});
+                if(selected==placements.end()||!safe(*selected))continue;
+                auto original=*calendar;auto arrival=std::min(finish,std::max(start+phase,std::min(s.objects[ordered.front()].time,start+2*phase)));auto target=stage2_util::path_at(original,arrival),placement=*selected;
+                *calendar=stage2_util::overlay_fn(original,start,arrival,[&](double t){double f=(t-start)/(arrival-start);return judgment::Point{placement[0]+f*(target[0]-placement[0]),placement[1]+f*(target[1]-placement[1])};},phase,false);
+              }
+              auto p=best;p["contacts"].push_back(std::move(*calendar));
+              if(admit(std::move(p),"gray-margin-source-chain-helper",true))break;
+            }
+          }else{auto &n=rejections["gray-margin-source-chain-helper:occupied-calendar"];n=n.is_number()?n.get<int>()+1:1;}
         }
         if(!progress){
           // A physical owner already en route need not be accelerated. Keep
