@@ -928,13 +928,19 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       if(objects.at(hit.at("source"))->kind!="arc")continue;
       double edge=std::max(tail->at("startMs").get<double>()+8,hit.at("timeMs").get<double>()+phase+4);
       if(edge<region.at("startMs").get<double>()||edge>=tail->at("endMs").get<double>()-8||next->at("startMs").get<double>()-edge<=phase)continue;
-      auto candidate=bare(p);auto &c=candidate["contacts"].at(contact_index(p).at(tail->at("id")));json path=json::array();
-      for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<edge)path.push_back(k);
-      path.push_back({{"timeMs",edge},{"point",at(*tail,edge)}});c["path"]=std::move(path);c["endMs"]=edge;
+      auto candidate=bare(p);auto &c=candidate["contacts"].at(contact_index(p).at(tail->at("id")));std::map<double,Point> knots;
+      for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<edge)knots[k.at("timeMs")]=k.at("point").get<Point>();
+      const double last=hit.at("timeMs");const auto from=at(*tail,edge),to=at(*next,next->at("startMs"));
+      const double length=distance(from,to),allowed=(next->at("startMs").get<double>()-edge)*route_peak_speed_trigger()*(1-1e-6)/1000;
+      const double fraction=length>eps?std::max(0.,1-allowed/length):0.;knots[edge]=from;
+      // The scoring pose stays exact. Spend only the genuinely unobserved
+      // tail on a small egress when clipping alone leaves a fast transfer.
+      if(fraction>0&&edge>last){splice_knot(knots,last,at(*tail,last));for(auto &[t,q]:knots)if(t>last){double weight=(t-last)/(edge-last);for(int axis=0;axis<2;++axis)q[axis]+=fraction*weight*(to[axis]-from[axis]);}}
+      c["path"]=json::array();for(const auto &[t,q]:knots)c["path"].push_back({{"timeMs",t},{"point",q}});c["endMs"]=edge;
       Recipe r;r.family="eco-task-replan";r.id=tail->at("id");r.first=index;r.targets={index};r.urgency=severity;
       r.time=region.at("startMs");r.end_time=region.at("endMs");r.eco=std::move(candidate);
       r.edits.push_back({r.id,"credited-idle-tail-release",r.time,r.end_time,json::array()});
-      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",{r.id}},{"creditedIdleTailRelease",true},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",next->at("startMs").get<double>()-tail->at("endMs").get<double>()<=phase+eps}};
+      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",{r.id}},{"creditedIdleTailRelease",true},{"idleTailEgress",fraction>0},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",next->at("startMs").get<double>()-tail->at("endMs").get<double>()<=phase+eps}};
       tail_releases.push_back(std::move(r));break;
     }
     // Cache a box solve only when its real contacts, adjacent free-transfer
