@@ -191,6 +191,74 @@ void normalize(ContactPatch &patch){
   std::sort(patch.replace.begin(),patch.replace.end(),[](const auto &a,const auto &b){return a.first<b.first;});
   std::sort(patch.erase.begin(),patch.erase.end());
 }
+// Two separate Sky inputs coincide with the two colored Arc heads. If one
+// index already covers its side by carrying an unrelated earlier episode over
+// a Source-empty gap, give that index a real up/down and keep both hands on
+// their respective paths. The incoming press and all prior duties survive.
+std::optional<ContactPatch> paired_head_presses(const judgment::Source &s,const json &plan,const json &issue,
+    double &begin,double &group_end,std::set<int> &colors){
+  const auto &old=plan.at("report"),&cs=plan.at("contacts");
+  const auto missing=issue.at("sources").front();
+  const auto first=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==missing;});
+  if(first==s.objects.end()||first->kind!="sky")return {};
+  const double t=first->time;
+  auto source=[&](const json &id)->const judgment::Object*{
+    auto i=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});
+    return i==s.objects.end()?nullptr:&*i;
+  };
+  auto owns=[&](const json &c,const judgment::Object &o){
+    for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")==o.id)return true;
+    return false;
+  };
+  for(const auto &row:old.at("timelineAudit").at("physicalInputConsumptions")){
+    if(row.at("timeMs")!=t)continue;
+    auto other=source(row.at("source"));if(!other||other->kind!="sky"||other->time!=t||other->point==first->point)continue;
+    std::array<const judgment::Object*,2> heads{};
+    for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
+      if(arc.auxiliary||arc.time!=t||arc.end<=t||arc.arc.color<0||arc.arc.color>1)continue;
+      for(int i=0;i<2;++i)if(s.target(arc,t)==(i?other->point:first->point))heads[i]=&arc;
+    }
+    if(!heads[0]||!heads[1]||heads[0]->arc.color==heads[1]->arc.color)continue;
+    auto actor=std::find_if(cs.begin(),cs.end(),[&](const auto &c){return c.at("id")==row.at("contact");});
+    if(actor==cs.end()||hand(*actor)<0||actor->at("startMs")!=t||actor->at("pressSource")!=other->id||
+       !arc_hand_allowed(*heads[0],actor->at("finger"))||!owns(*actor,*heads[0]))continue;
+    json moved=*actor;
+    bool joined=false;
+    for(auto &k:moved["path"]){double u=k.at("timeMs");if(u>heads[0]->end)break;
+      auto target=s.target(*heads[0],u);
+      if(k.at("point")==target){joined=true;break;}
+      k["point"]=target;
+    }
+    if(!joined)continue;
+    moved["pressSource"]=first->id;for(auto &id:moved["sources"])if(id==other->id)id=first->id;
+    for(std::size_t i=0;i<cs.size();++i){const auto &c=cs[i];
+      if(hand(c)<0||hand(c)==hand(*actor)||c.at("startMs").get<double>()>=t||c.at("endMs").get<double>()<=t||
+         !arc_hand_allowed(*heads[1],c.at("finger"))||!owns(c,*heads[1])||point(c,t)!=other->point)continue;
+      json earlier=json::array(),later=json::array({other->id});
+      double end=c.at("startMs");bool split=true;
+      for(const auto &id:c.at("sources")){auto o=source(id);if(!o){split=false;break;}
+        if(o->end<t){earlier.push_back(id);end=std::max(end,o->end);}
+        else if(o->time>=t)later.push_back(id);
+        else{split=false;break;}
+      }
+      if(!split||end<=c.at("startMs").get<double>()||end>=t)continue;
+      auto prefix=clip(c,c.at("startMs"),end),suffix=clip(c,t,c.at("endMs"));
+      prefix["sources"]=std::move(earlier);suffix["sources"]=std::move(later);suffix["pressSource"]=other->id;
+      std::string id="paired-head-"+other->id;
+      while(std::any_of(cs.begin(),cs.end(),[&](const auto &v){return v.at("id")==id;}))id+="-next";
+      suffix["id"]=id;suffix.erase("sourceWindowExclusive");
+      begin=end;group_end=t;
+      for(const auto &g:s.color_groups)for(auto head:heads){
+        auto oi=std::size_t(head-s.objects.data());
+        if(std::find(g.members.begin(),g.members.end(),oi)!=g.members.end()){
+          group_end=std::max(group_end,g.end);colors.insert(g.color);
+        }
+      }
+      return ContactPatch{{{i,std::move(prefix)},{std::size_t(actor-cs.begin()),std::move(moved)}},{},{std::move(suffix)},"paired-head-repress"};
+    }
+  }
+  return {};
+}
 struct Node {
   JointWindowState state;
   std::vector<std::pair<std::size_t,json>> edits;
@@ -237,6 +305,18 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             for(const auto &d:old.at("timelineAudit").at("dye")){double t=d.at("timeMs");std::string k=d.at("kind");
               if(d.at("color")==s.objects[oi].arc.color&&t<=cl&&cl-t<=2500&&(k=="acquire"||k=="cooldown-start"||k=="proximity-release"||k=="protected-up")&&hi-(t-120)<=maxSpan)lo=std::min(lo,t-120);}
         }
+        // A paired repress can change protection until both downstream Arc
+        // groups close. Validate their actual exit state, including cooldown.
+        std::vector<ContactPatch> head_presses;
+        std::set<int> paired_colors;
+        if(!coarse_e007_only)for(const auto &e:old.at("issues"))if(e.at("rule")=="E001"){
+          double t=e.at("startMs");if(t<cl||t>ch)continue;
+          double begin=t,end=t;std::set<int> colors;
+          auto patch=paired_head_presses(s,plan,e,begin,end,colors);if(!patch)continue;
+          double a=std::min(lo,begin-phase),b=std::max(hi,end+phase);
+          if(b-a>maxSpan)continue;
+          lo=a;hi=b;paired_colors.insert(colors.begin(),colors.end());head_presses.push_back(std::move(*patch));
+        }
         double first=1e30,last=-1e30;for(const auto &c:plan.at("contacts")){first=std::min(first,c.at("startMs").get<double>());last=std::max(last,c.at("endMs").get<double>());}
         lo=std::max(lo,first);hi=std::min(hi,last);
         if(hi-lo>maxSpan||hi<=lo)continue;
@@ -246,7 +326,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
           if(lo-a<=radius&&b-hi<=radius&&b-a<=maxSpan){lo=a;hi=b;break;}
         }
         if(!seen_windows.emplace(std::llround(lo*1e3),std::llround(hi*1e3)).second)continue;
-        auto entering=dye_state(plan,old,lo),exiting=dye_state(plan,old,hi);std::set<int> outgoing;
+        auto entering=dye_state(plan,old,lo),exiting=dye_state(plan,old,hi);std::set<int> outgoing=paired_colors;
         for(const auto &h:old.at("judgmentHits"))if(h.at("timeMs").get<double>()>=hi&&h.at("timeMs").get<double>()<=hi+1000)
           for(auto oi:s.arc_objects)if(s.objects[oi].id==h.at("source")&&s.objects[oi].arc.color>=0&&s.objects[oi].arc.color<2)outgoing.insert(s.objects[oi].arc.color);
         std::vector<std::size_t> contacts;for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];if(hand(c)>=0&&c.at("endMs").get<double>()>lo&&c.at("startMs").get<double>()<hi)contacts.push_back(i);}
@@ -294,6 +374,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         // Retain every relevant wrong-color acquisition in the cooldown
         // lookback, rather than only the latest (possibly already legal) one.
         const bool residual_window=constraints(old)<=3;
+        for(auto &patch:head_presses)add_patch(std::move(patch));
         // A legal-hand discrete down can accidentally acquire the previous
         // Arc at its group endpoint and start a new cooldown on its up.
         // Re-center only that short, otherwise discrete-only input; preserve
@@ -1089,6 +1170,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         if(actionCounts["post-score-required-down"]>0)order.insert(order.begin(),"post-score-required-down");
         if(actionCounts["gray-continuation-role-exchange"]>0)order.insert(order.begin(),"gray-continuation-role-exchange");
         if(actionCounts["causal-press-center"]>0)order.insert(order.begin(),"causal-press-center");
+        if(actionCounts["paired-head-repress"]>0)order.insert(order.begin(),"paired-head-repress");
         auto priority=[&](const std::string &action){return std::find(order.begin(),order.end(),action)-order.begin();};
         // Within a class, prefer paths that clear the causal contact/Arc
         // geometry over the next few phases, rather than a cheap one-ms escape.

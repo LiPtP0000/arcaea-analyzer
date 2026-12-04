@@ -4,6 +4,7 @@
 #include "source_window_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
+#include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -16,6 +17,39 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  {
+    schedule::WorkOperation work;
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,240,4);"
+      "arc(0,125,.5,.75,s,1,0,1,none,false);"
+      "arc(125,250,-.25,-.25,s,.5,.5,0,none,true)[arctap(250)];"
+      "arc(125,250,1.25,1.25,s,.5,.5,1,none,true)[arctap(250)];"
+      "arc(250,312,-.25,-.25,s,.5,.5,0,none,false);"
+      "arc(312,500,-.25,-.25,s,.5,.5,0,none,false);"
+      "arc(250,312,1.25,1.25,s,.5,.5,1,none,false);"
+      "arc(312,500,1.25,1.25,s,.5,.5,1,none,false);"),false);
+    const auto &s=*chart.judgments;
+    const judgment::Object *prior=nullptr,*left=nullptr,*right=nullptr,*blue=nullptr,*red=nullptr,*blue_tail=nullptr,*red_tail=nullptr;
+    for(const auto &o:s.objects){
+      if(o.kind=="sky")(o.point[0]<.5?left:right)=&o;
+      if(o.kind=="arc"&&!o.auxiliary){if(o.time<250)prior=&o;else if(o.time==250)(o.arc.color==0?blue:red)=&o;else (o.arc.color==0?blue_tail:red_tail)=&o;}
+    }
+    require(prior&&left&&right&&blue&&red&&blue_tail&&red_tail,"paired Sky and colored Arc heads exist");
+    auto r=make({{0,s.target(*prior,0)},{125,s.target(*prior,125)},{250,right->point},{425,right->point}});
+    r["id"]="carried";r["finger"]="R.index";r["sources"]={prior->id,red->id,red_tail->id};
+    auto l=make({{250,right->point},{258,right->point},{284,left->point},{425,left->point}});
+    l["id"]="crossed";l["sources"]={right->id,blue->id,blue_tail->id};l["pressSource"]=right->id;
+    auto rt=make({{425,right->point},{500,right->point}}),lt=make({{425,left->point},{500,left->point}});
+    rt["id"]="right-return";rt["finger"]="R.index";rt["sources"]={red_tail->id};
+    lt["id"]="left-return";lt["sources"]={blue_tail->id};
+    json seed={{"format","execution-plan/2"},{"contacts",{r,l,rt,lt}}};seed["report"]=schedule::check(s,seed);
+    schedule::RedRepairPhase red_phase(seed.at("report"));json audit;
+    auto solved=schedule::plan_joint_conflict_windows(s,seed,audit);
+    require(solved&&audit.at("acceptedByAction").value("paired-head-repress",0)==1,
+            "restore two separate Sky presses on their existing Arc controllers");
+    auto replay=schedule::check(s,*solved);
+    require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("physicalContactPeak")==2&&
+            replay.at("timelineAudit").at("ambiguities").empty(),"paired Sky heads conserve independent native judgments and Arc hand roles");
+  }
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,178,4);(0,1);(0,2);(0,3);(0,4);"
