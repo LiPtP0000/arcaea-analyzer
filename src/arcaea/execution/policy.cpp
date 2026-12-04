@@ -1852,6 +1852,69 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
   }
   best["ergonomicCandidateAudit"]=audit;best["fingerPolicy"]=finger_policy(s,best,necessity);return best;
 }
+// A middle can replace the released preparation thumb in a real four-Hold
+// arrangement when both indices already share their Hold and Arc duties.
+// This uses the existing four-control Source witness and its original quota;
+// it never turns an ergonomic preference into unrestricted digit permission.
+static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
+    const judgment::Source &s,const json &plan,const Necessity &necessity){
+  std::map<std::string,std::set<std::string>> result;
+  if(std::none_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")=="L.middle"||c.at("finger")=="R.middle";}))return result;
+  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  const auto &hits=plan.at("report").at("judgmentHits");
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double minimum=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
+  auto point=[](const json &c,double t){const auto &path=c.at("path");auto it=std::upper_bound(path.begin(),path.end(),t,[](double t,const json &k){return t<k.at("timeMs").get<double>();});
+    if(it==path.begin())return it->at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
+    auto a=std::prev(it);double w=(t-a->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-a->at("timeMs").get<double>());auto p=a->at("point").get<judgment::Point>(),q=it->at("point").get<judgment::Point>();return judgment::Point{p[0]+w*(q[0]-p[0]),p[1]+w*(q[1]-p[1])};};
+  for(const auto &proof:necessity.certificates){
+    if(proof.value("basis","")!="ergonomic"||proof.at("kind")!="ergonomic-sustained-overlap"||proof.at("minimumDistinctFingers")!=4)continue;
+    // A stronger existing witness may also list the two shareable Arcs.
+    // Recover only its four separated Hold controls, never count those Arcs
+    // as additional independent fingers or expand the witness's clocks.
+    std::vector<std::string> holds;for(const auto &id:proof.at("continuousSources"))
+      if(auto it=objects.find(id.get<std::string>());it!=objects.end()&&it->second->kind=="hold")holds.push_back(id);
+    if(holds.size()!=4)continue;
+    double lo=proof.at("startMs"),hi=proof.at("endMs");std::map<std::string,std::string> owners;bool valid=true;
+    for(std::size_t i=0;i<holds.size();++i)for(std::size_t j=0;j<i;++j)
+      if(!ergonomic_separate(s,*objects.at(holds[i]),*objects.at(holds[j]),lo,hi))valid=false;
+    if(!valid)continue;
+    for(const auto &id:holds){const auto found=objects.find(id);
+      std::string owner;for(const auto &h:hits)if(h.at("source")==id&&h.at("timeMs").get<double>()>=lo+phase&&h.at("timeMs").get<double>()<=hi-phase){
+        auto cid=h.at("contact").get<std::string>();if(!owner.empty()&&owner!=cid){valid=false;break;}owner=cid;}
+      if(!valid||owner.empty()||!contacts.count(owner)){valid=false;break;}owners[id]=owner;
+    }
+    if(!valid)continue;std::set<std::string> ids,names,middles;
+    for(const auto &[source,cid]:owners){(void)source;const auto &c=*contacts.at(cid);ids.insert(cid);names.insert(c.at("finger"));lo=std::max(lo,c.at("startMs").get<double>());hi=std::min(hi,c.at("endMs").get<double>());}
+    if(ids.size()!=4||names!=std::set<std::string>{"L.index","R.index","L.middle","R.middle"}||hi-lo<minimum)continue;
+    const auto &presence=s.presence_windows(lo,hi);
+    for(const auto &[source,cid]:owners){const auto &o=*objects.at(source);const auto &c=*contacts.at(cid);auto finger=c.at("finger").get<std::string>();
+      bool present=false;for(auto w:presence[std::size_t(&o-s.objects.data())])if(w[0]<=lo+eps&&w[1]>=hi-eps)present=true;
+      if(!present||!s.accepts(o,point(c,lo),lo)||!s.accepts(o,point(c,hi),hi)){valid=false;break;}
+      for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>lo&&k.at("timeMs").get<double>()<hi&&!s.accepts(o,k.at("point").get<judgment::Point>(),k.at("timeMs"))){valid=false;break;}
+      for(auto ti:o.ticks)if(s.ticks[ti].time>=lo&&s.ticks[ti].time<=hi){bool earned=false;for(const auto &h:hits)if(h.at("judgment")==s.ticks[ti].id&&h.at("contact")==cid)earned=true;if(!earned)valid=false;}
+      if(finger=="L.index"||finger=="R.index"){
+        double first=std::numeric_limits<double>::infinity(),last=-first;
+        for(const auto &h:hits)if(h.at("contact")==cid&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi&&objects.at(h.at("source"))->kind=="arc"){
+          first=std::min(first,h.at("timeMs").get<double>());last=std::max(last,h.at("timeMs").get<double>());}
+        if(last-first<minimum)valid=false;
+      }else{
+        double down=c.at("startMs"),end=c.at("endMs");
+        if(!c.at("pressSource").is_null()||down<proof.at("startMs").get<double>()||end>proof.at("endMs").get<double>()||!s.accepts(o,point(c,down),down))valid=false;
+        for(const auto &h:hits)if(h.at("contact")==cid&&h.at("source")!=source)valid=false;
+        for(const auto &other:plan.at("contacts")){if(other.at("id")==cid)continue;auto f=other.at("finger").get<std::string>();
+          double t=other.at("startMs");if(t>=o.time&&t<=down+eps&&s.accepts(o,point(other,t),t))valid=false;
+          if(f[0]==finger[0]&&f.substr(2)=="thumb"&&other.at("startMs").get<double>()<end&&other.at("endMs").get<double>()>down)valid=false;
+        }
+        middles.insert(cid);
+      }
+      if(!valid)break;
+    }
+    if(valid&&middles.size()==2)for(const auto &cid:middles)result[cid].insert(proof.at("id"));
+  }
+  return result;
+}
 json finger_policy(const judgment::Source &s,const json &plan,const Necessity &source_necessity){
   const auto invoked=invocation_certificates(s,plan);
   std::optional<Necessity> extended;
@@ -1860,6 +1923,7 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
     for(const auto &proof:invoked)extended->certificates.push_back(proof);
   }
   const auto &necessity=extended?*extended:source_necessity;
+  const auto shared_middles=shared_four_hold_middles(s,plan,necessity);
   json episodes=json::array(),family_issues=json::array();bool all=true;std::map<std::string,std::vector<std::string>> actual;
   std::map<std::string,std::string> judgment_contact;
   const bool has_extras=std::any_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")!="L.index"&&c.at("finger")!="R.index";});
@@ -2070,7 +2134,8 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
           if(closure[proof.at("id")].count(source))serves=true;
         }
         if(proof.value("basis","")=="ergonomic"){
-          if(name!="L.thumb"&&name!="R.thumb")continue;
+          bool shared_middle=false;if(auto it=shared_middles.find(cid);it!=shared_middles.end())shared_middle=it->second.count(proof.at("id"));
+          if(name!="L.thumb"&&name!="R.thumb"&&!shared_middle)continue;
           double lo=proof.at("startMs"),hi=proof.at("endMs");
           if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())continue;
           if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.at("startMs").get<double>()<=hi&&c.at("endMs").get<double>()>=lo;

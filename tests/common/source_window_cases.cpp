@@ -144,6 +144,26 @@ void source_window_regressions(){
     require(!schedule::source_window_calendar(s,whole,{oi}),"A single released prefix cannot exempt a whole Source calendar");
   }
 
+  // Four real Hold controls can use two ground-sharing Arc indices and two
+  // outer middles. The witness stays local to the actual four-control span.
+  for(bool mirror:{false,true})for(int invalid=0;invalid<7;++invalid){
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,1400,2);hold(0,1400,3);hold(500,"+std::to_string(invalid==4?600:1400)+","+std::to_string(invalid==5?2:1)+");hold(500,"+std::to_string(invalid==4?600:1400)+",4);arc(0,1400,.25,.25,s,"+std::string(invalid==1?"1,1":"0,0")+",0,none,false);arc(0,1400,.75,.75,s,0,0,1,none,false);");
+    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e["lane"].get<double>();
+      if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
+    auto reflect=[&](Point p){if(mirror)p[0]=1-p[0];return p;};
+    auto hand=[&](std::string f){if(mirror)f[0]=f[0]=='L'?'R':'L';return f;};
+    json input={{"format","execution-plan/2"},{"contacts",json::array()}};
+    for(const auto &entry:std::vector<std::tuple<const char*,double,const char*>>{{"L.index",.25,"shared-left-index"},{"R.index",.75,"shared-right-index"},{"L.middle",invalid==5?.25:-.25,"outer-left-middle"},{invalid==3?"R.thumb":"R.middle",1.25,"outer-right-middle"}}){
+      auto [finger,x,id]=entry;bool index=std::string(finger).find("index")!=std::string::npos;
+      double start=index?20.:invalid==2?480.:520.,end=index?1400.:invalid==4?600.:invalid==6?1424.:1400.;
+      auto c=make({{start,reflect({x,0})},{end,reflect({x,0})}});c["id"]=id;c["finger"]=hand(finger);input["contacts"].push_back(c);
+    }
+    input["report"]=schedule::check(s,input);auto policy=schedule::finger_policy(s,input,schedule::finger_necessity(s));
+    require(policy.at("fingerScopeSupported").get<bool>()==(invalid==0),"Only complete actual four-Hold sharing admits paired middle episodes, with no absent Arc duty, premature activation, asymmetric digit, short proof, shared control or unsupported tail");
+    if(invalid==0)require(input["report"]["coverage"]==1.&&input["report"]["physicalContactPeak"]==4&&policy["sameHandGeometryCompliant"]==true&&policy["arcHandAssignment"]["accepted"]==true,"Shared middle admission retains four true controls, full native scoring, hand roles and same-hand geometry in both orientations");
+  }
+
   // One wrong hand/color pair can contain independently repairable scoring
   // episodes. Clearing the first episode leaves the public E007 count at1.
   // The internal actual-event ledger must nevertheless retain that progress.
