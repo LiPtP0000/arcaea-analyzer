@@ -16,6 +16,36 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  for(bool mirror:{false,true})for(int mode=0;mode<3;++mode){
+    schedule::WorkOperation operation;
+    std::string aff="AudioOffset:0\n-\ntiming(0,190,4);hold(0,3158,2);hold(0,3158,3);arc(631,2525,0,-.25,s,1,.5,0,none,false);";
+    aff+=mode==1?"arc(1263,1894.5,1,1.125,s,1,.75,1,none,false);arc(1894.5,2526,1.125,1.25,s,.75,.5,1,none,false);":"arc(1263,2526,1,1.25,s,1,.5,1,none,false);";
+    aff+="arc(2526,7600,-.25,-.25,s,.5,.5,0,none,false);arc(2526,7600,1.25,1.25,s,.5,.5,1,none,false);hold(4000,7600,2);hold(4000,7600,3);";
+    if(mode==2)aff+="arc(4000,4001,.75,.75,s,0,0,1,none,true)[arctap(4000)];";
+    auto parsed=parse_aff(aff);if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json cs=json::array();auto hand=[&](bool right,const char *digit){return std::string(right!=mirror?"R.":"L.")+digit;};
+    const judgment::Object *initial=nullptr,*sky=nullptr;for(const auto &o:s.objects)if(o.kind=="hold"&&o.time==0&&std::abs(o.point[0]-(mirror?.25:.75))<1e-8)initial=&o;else if(o.kind=="sky")sky=&o;
+    for(const auto &o:s.objects)if(o.kind=="hold"){
+      bool right=std::abs(o.point[0]-(mirror?.25:.75))<1e-8;auto c=make({{o.time,o.point},{o.end,o.point}});c["id"]="ground-"+o.id;c["finger"]=hand(right,right?"index":"thumb");c["sources"]={o.id};
+      if(right&&o.time>0){c["sources"].push_back(initial->id);if(sky){c["sources"].push_back(sky->id);c["pressSource"]=sky->id;}}
+      cs.push_back(c);
+    }
+    for(bool right:{false,true}){json ids=json::array(),path=json::array();double begin=right?2526:607;
+      for(double t=begin;t<=7600;t+=4){const judgment::Object *active=nullptr;for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&int(o.arc.color)==int(right!=mirror)&&o.time<=t&&(right?o.time>=2526:true)&&(!active||o.time>active->time))active=&o;
+        if(active)path.push_back({{"timeMs",t},{"point",s.target(*active,t)}});else {for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&o.time==631)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});}}
+      for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&int(o.arc.color)==int(right!=mirror)&&(right?o.time>=2526:true))ids.push_back(o.id);
+      if(path.back().at("timeMs")!=7600)path.push_back({{"timeMs",7600},{"point",path.back().at("point")}});
+      json c={{"id",right?"future-arc":"opposite-arc"},{"finger",hand(right,right?"thumb":"index")},{"startMs",begin},{"endMs",7600},{"pressSource",nullptr},{"sources",ids},{"path",path}};cs.push_back(c);
+    }
+    json seed={{"format","execution-plan/2"},{"contacts",cs}};seed["report"]=schedule::check(s,seed);auto necessity=schedule::finger_necessity(s);auto fixed=schedule::certified_arc_carriers(s,seed,necessity);bool applied=false;
+    for(const auto &a:fixed.value("ergonomicCandidateAudit",json::array()))if(a.value("method","")=="shared-predecessor-role-transfer")applied|=a.value("usedInPlan",false);
+    if(applied!=(mode!=2))std::cerr<<json{{"sharedPrefixMode",mode},{"mirror",mirror},{"issues",seed.at("report").at("issues")},{"audit",fixed.value("ergonomicCandidateAudit",json::array())}}.dump()<<"\n";
+    require(applied==(mode!=2),"A complete shared predecessor transfers the existing Arc suffix and pure Hold calendar in both orientations and after equivalent Source splitting; a real input calendar is never rewritten");
+    if(mode!=2){require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"A shared predecessor earns its old missing judgments with actual Source scope");
+      require(schedule::measure_touch_area_stability(s,fixed,fixed.at("report")).at("minimumStability").get<double>()>=.995,"The shared prefix and every transferred old obligation retain full touch-area margin");
+      require(schedule::review_route_motion(fixed).at("yellowLineClear")==true&&fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Shared Source role transfer preserves the original physical peak and clear motion screen");}
+    require(schedule::stable_event_rows(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions"))==schedule::stable_event_rows(seed.at("report").at("timelineAudit").at("physicalInputConsumptions")),"Shared role transfer preserves complete input rows, including the genuine negative-fixture Sky input");
+  }
   // A scoring Hold return need not consume the first idle millisecond after
   // a Sky input. Actual tick windows permit a real physical transfer; a new
   // down must still leave another finger's future Tap consumption unchanged.

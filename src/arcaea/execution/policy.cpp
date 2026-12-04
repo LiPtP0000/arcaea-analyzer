@@ -776,6 +776,69 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     // capacity, actual-hand and motion gates still admit the complete result.
     const bool terminal=old.at("report").at("timelineAudit").at("ambiguities").empty()&&
       std::all_of(old.at("report").at("issues").begin(),old.at("report").at("issues").end(),[](const auto &e){return e.at("rule")=="E001";});
+    // A predecessor can need a shared Hold/Arc prefix before the later
+    // four-control span authorizes the ordinary dedicated carrier. Transfer
+    // the existing continuous suffix to the index and its pure ground calendar
+    // to the thumb; never add a fourth controller to an unproved prefix.
+    if(terminal&&o.kind=="arc"&&!o.auxiliary){
+      std::vector<std::size_t> prefix{oi};bool prefix_valid=true;
+      while(prefix.size()<128){std::vector<std::size_t> next;for(auto n:s.objects[prefix.back()].successors)if(pending.count(s.objects[n].id)&&s.objects[n].kind=="arc"&&!s.objects[n].auxiliary&&s.objects[n].arc.color==o.arc.color)next.push_back(n);
+        if(next.empty())break;if(next.size()!=1||std::find(prefix.begin(),prefix.end(),next.front())!=prefix.end()){prefix_valid=false;break;}prefix.push_back(next.front());}
+      for(const auto &id:pending)if(std::none_of(prefix.begin(),prefix.end(),[&](auto n){return s.objects[n].id==id;}))prefix_valid=false;
+      const json *role_proof=nullptr;for(const auto &p:necessity.certificates)if(continuous_certificate(p))for(auto n:prefix)if(std::find(p.at("continuousSources").begin(),p.at("continuousSources").end(),json(s.objects[n].id))!=p.at("continuousSources").end())role_proof=&p;
+      auto find_object=[&](const json &id)->const judgment::Object*{for(const auto &v:s.objects)if(v.id==id)return &v;return nullptr;};
+      auto pure_hold=[&](const json &c){if(!c.at("pressSource").is_null()||c.at("sources").empty())return false;auto v=find_object(c.at("sources")[0]);if(!v||v->kind!="hold")return false;
+        for(const auto &id:c.at("sources")){auto q=find_object(id);if(!q||q->kind!="hold"||compat::hypot(q->point[0]-v->point[0],q->point[1]-v->point[1])>eps)return false;}
+        for(const auto &k:c.at("path"))if(compat::hypot(k.at("point")[0].template get<double>()-v->point[0],k.at("point")[1].template get<double>()-v->point[1])>eps)return false;
+        for(const auto &h:old.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")){auto q=find_object(h.at("source"));if(!q||q->kind!="hold"||compat::hypot(q->point[0]-v->point[0],q->point[1]-v->point[1])>eps)return false;}return true;};
+      bool shared_done=false;
+      for(std::size_t ai=0;prefix_valid&&role_proof&&ai<old.at("contacts").size()&&!shared_done&&local_checks<8;++ai){const auto &carrier=old.at("contacts")[ai];auto thumb=carrier.at("finger").get<std::string>();
+        if((thumb!="L.thumb"&&thumb!="R.thumb")||!carrier.at("pressSource").is_null()||std::abs(carrier.at("startMs").get<double>()-s.objects[prefix.back()].end)>eps||carrier.at("endMs").get<double>()-o.time>16000)continue;
+        std::string index=thumb.substr(0,1)+".index";bool connected=false,pure=true;
+        for(const auto &id:carrier.at("sources")){auto v=find_object(id);if(!v||v->kind!="arc"||v->auxiliary||v->arc.color!=o.arc.color)pure=false;
+          if(v&&std::find(s.objects[prefix.back()].successors.begin(),s.objects[prefix.back()].successors.end(),std::size_t(v-s.objects.data()))!=s.objects[prefix.back()].successors.end())connected=true;}
+        for(auto n:prefix)if(!arc_candidate_span(s,s.objects[n],index,s.objects[n].time,s.objects[n].end))pure=false;
+        for(const auto &h:old.at("report").at("judgmentHits"))if(h.at("contact")!=carrier.at("id")&&std::any_of(prefix.begin(),prefix.end(),[&](auto n){return h.at("source")==s.objects[n].id;}))pure=false;
+        if(!pure||!connected)continue;
+        double seam=carrier.at("startMs"),finish=carrier.at("endMs");
+        for(std::size_t gi=0;gi<old.at("contacts").size()&&!shared_done&&local_checks<8;++gi){const auto &ground=old.at("contacts")[gi];
+          if(ground.at("finger")!=index||!pure_hold(ground)||ground.at("startMs").get<double>()>o.time||ground.at("endMs").get<double>()<=seam+phase)continue;
+          const auto &hold=*find_object(ground.at("sources")[0]);std::vector<std::size_t> switched;bool valid=true;
+          for(std::size_t j=0;j<old.at("contacts").size();++j){const auto &c=old.at("contacts")[j];if(j==gi||c.at("finger")!=index||c.at("startMs").get<double>()>=finish||c.at("endMs").get<double>()<=seam)continue;
+            if(c.at("startMs").get<double>()<seam||c.at("endMs").get<double>()>finish||!pure_hold(c)){valid=false;break;}switched.push_back(j);}
+          if(!valid||o.ticks.empty())continue;
+          const auto &ta=judgment::definition("execution").at("motionReview").at("touchAreaStability");double radius=ta.at("radiusFraction"),threshold=ta.at("minimumStability");
+          const double rx=1.9/8.5,ry=2.5/8.5,top=(1+4.5*.4)/8.5;
+          auto root=s.target(o,o.time);judgment::Point shared{std::clamp(root[0],hold.point[0]-.25*(1-radius),hold.point[0]+.25*(1-radius)),std::min(root[1],top-ry*radius)};
+          auto stable=[&](judgment::Point q,double t){for(double d:{-phase,0.,phase})if(s.present(o,t+d)&&touch_area_stability(s,o,q,t+d,radius)<threshold)return false;return true;};
+          std::optional<double> witness;for(const auto &w:s.windows(s.ticks[o.ticks.front()])){
+            double t=w[1]-phase;if(t>=w[0]&&t+phase<=s.objects[prefix.front()].end&&t-phase>=o.time){witness=t;break;}}
+          if(!witness)continue;double pulse_lo=*witness-phase,pulse_hi=*witness+phase;
+          judgment::Point low{-1e9,-1e9},high{1e9,1e9};for(double t:{pulse_lo,*witness,pulse_hi}){auto q=s.target(o,t);low[0]=std::max(low[0],q[0]-rx*(1-radius));high[0]=std::min(high[0],q[0]+rx*(1-radius));low[1]=std::max(low[1],q[1]-ry*(1-radius));high[1]=std::min(high[1],q[1]+ry*(1-radius));}
+          if(low[0]>high[0]||low[1]>high[1])continue;judgment::Point pulse{std::clamp(shared[0],low[0],high[0]),std::clamp(shared[1],low[1],high[1])};
+          double entry=ground.at("startMs"),exit=seam-phase,leave=ground.at("startMs");std::vector<std::string> delayed_ground;
+          for(const auto &h:old.at("report").at("judgmentHits"))if(h.at("contact")==ground.at("id")){double t=h.at("timeMs");
+            if(t+phase<=pulse_lo)entry=std::max(entry,t+phase);else if(t-phase>=pulse_hi)exit=std::min(exit,t-phase);else if(!s.accepts(hold,pulse,t)||touch_area_stability(s,hold,pulse,t,radius)<threshold)delayed_ground.push_back(h.at("judgment"));
+            if(t+phase<seam)leave=std::max(leave,t+phase);}
+          double begin=std::max(ground.at("startMs").get<double>(),o.time-phase-4);entry=std::max(entry,pulse_lo-phase);leave=std::max(leave,exit);
+          for(const auto &id:delayed_ground){bool room=false;for(auto ti:hold.ticks)if(s.ticks[ti].id==id)for(const auto &w:s.windows(s.ticks[ti])){double t=std::max(w[0],exit+phase);if(t<=std::min(w[1],ground.at("endMs").get<double>())&&s.accepts(hold,shared,t))room=true;}if(!room)valid=false;}
+          if(!valid||begin>=entry||entry>=pulse_lo||pulse_hi>=exit||leave>=seam||!stable(pulse,*witness))continue;
+          auto candidate=old;auto &continued=candidate["contacts"][gi];json path=json::array();for(const auto &k:ground.at("path"))if(k.at("timeMs").get<double>()<begin)path.push_back(k);
+          auto knot=[&](double t,judgment::Point q){path.push_back({{"timeMs",t},{"point",q}});};
+          knot(begin,point_at(ground,begin));knot(entry,shared);knot(pulse_lo,pulse);knot(pulse_hi,pulse);knot(exit,shared);if(leave>exit)knot(leave,shared);
+          for(const auto &k:carrier.at("path"))path.push_back(k);continued["path"]=std::move(path);continued["endMs"]=finish;for(auto n:prefix)continued["sources"].push_back(s.objects[n].id);for(const auto &id:carrier.at("sources"))continued["sources"].push_back(id);
+          auto returned=ground;returned["id"]=carrier.at("id");returned["finger"]=thumb;returned["startMs"]=seam;returned["path"]=json::array({json{{"timeMs",seam},{"point",hold.point}},json{{"timeMs",ground.at("endMs")},{"point",hold.point}}});candidate["contacts"][ai]=std::move(returned);
+          for(auto j:switched)candidate["contacts"][j]["finger"]=thumb;
+          auto rows=[](const json &r){std::multiset<std::string> v;for(const auto &x:r.at("timelineAudit").at("physicalInputConsumptions"))v.insert(x.dump());return v;};
+          bool pass=admissible(candidate);std::string rejection=pass?"":"native-motion-or-scope";
+          if(pass&&rows(candidate.at("report"))!=rows(old.at("report"))){pass=false;rejection="physical-input-ledger";}
+          if(pass&&!refinement_touch_area_admitted(s,old,old.at("report"),candidate,candidate.at("report"))){pass=false;rejection="touch-area";}
+          audit.push_back({{"method","shared-predecessor-role-transfer"},{"source",o.id},{"carrier",carrier.at("id")},{"certificateId",role_proof->at("id")},{"usedInPlan",pass},{"rejection",rejection}});
+          if(pass){best=std::move(candidate);shared_done=true;for(auto n:prefix)pending.erase(s.objects[n].id);}
+        }
+      }
+      if(shared_done)continue;
+    }
     if(terminal&&o.kind=="arc"&&!o.auxiliary){
       std::set<std::size_t> ancestors;std::vector<std::size_t> queue(o.predecessors.begin(),o.predecessors.end());
       while(!queue.empty()&&ancestors.size()<128){auto ai=queue.back();queue.pop_back();if(!ancestors.insert(ai).second)continue;const auto &a=s.objects[ai];
