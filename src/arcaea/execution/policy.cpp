@@ -1476,9 +1476,111 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
   }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   best["certifiedHoldCompletionAudit"]=audit;return best;
 }
+// Construct a Source-certified handoff from preparation thumbs to the two
+// Arc indices, then place the independent outer Holds on middle fingers.
+// This spends the caller's existing Hold-completion slice and replay quota.
+static json shared_hold_openings(const judgment::Source &s,const json &input,const Necessity &necessity){
+  auto best=input;json audit=input.value("sharedHoldOpeningAudit",json::array());
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double minimum=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
+  const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
+  const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+  const double xr=1.9/8.5*(1-2*fraction),yr=2.5/8.5*(1-2*fraction);
+  const double threshold=judgment::definition("execution").at("motionReview").at("touchAreaStability").at("minimumStability");
+  std::map<std::string,std::size_t> object_index;for(std::size_t i=0;i<s.objects.size();++i)object_index[s.objects[i].id]=i;
+  try{for(const auto &proof:necessity.certificates){repair_checkpoint();
+    if(proof.value("basis","")!="ergonomic"||proof.at("kind")!="ergonomic-sustained-overlap"||proof.at("minimumDistinctFingers")!=4)continue;
+    std::vector<std::size_t> holds;for(const auto &id:proof.at("continuousSources"))if(object_index.count(id)&&s.objects[object_index.at(id)].kind=="hold")holds.push_back(object_index.at(id));
+    if(holds.size()!=4)continue;std::stable_sort(holds.begin(),holds.end(),[&](auto a,auto b){return s.objects[a].point[0]<s.objects[b].point[0];});
+    std::array<std::size_t,2> inner{holds[1],holds[2]},outer{holds[0],holds[3]};
+    double head=proof.at("startMs"),finish=proof.at("endMs"),begin=s.objects[inner[0]].time;
+    if(head-begin<6*phase||finish-head<minimum||finish-begin>16000||std::abs(s.objects[inner[1]].time-begin)>eps)continue;
+    bool valid=true;for(auto oi:holds){const auto &o=s.objects[oi];if(std::abs(o.end-finish)>eps)valid=false;}
+    for(auto oi:outer)if(std::abs(s.objects[oi].time-head)>eps)valid=false;
+    for(std::size_t i=0;i<holds.size();++i)for(std::size_t j=0;j<i;++j)if(!ergonomic_separate(s,s.objects[holds[i]],s.objects[holds[j]],head,finish))valid=false;
+    if(!valid)continue;
+    std::array<std::vector<std::size_t>,2> chains;
+    for(int hand=0;hand<2&&valid;++hand){
+      std::vector<std::size_t> heads;for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||o.kind!="arc"||required_arc_hand(int(o.arc.color))!=(hand?"R":"L")||o.time>head||o.end<=head+minimum)continue;
+        auto q=s.target(o,head);if(std::abs(q[0]-s.objects[inner[hand]].point[0])<=2*xr&&std::abs(q[1])<=2*yr)heads.push_back(oi);}
+      if(heads.size()!=1){valid=false;break;}auto current=heads.front();std::set<std::size_t> seen{current};
+      while(s.objects[current].time>begin+eps){std::vector<std::size_t> previous;for(auto oi:s.objects[current].predecessors)if(!s.objects[oi].auxiliary&&s.objects[oi].arc.color==s.objects[current].arc.color)previous.push_back(oi);
+        if(previous.size()!=1||!seen.insert(previous.front()).second){valid=false;break;}current=previous.front();}
+      if(!valid||std::abs(s.objects[current].time-begin)>2){valid=false;break;}
+      chains[hand].push_back(current);seen={current};while(s.objects[current].end<finish-eps){std::vector<std::size_t> next;
+        for(auto oi:s.objects[current].successors)if(!s.objects[oi].auxiliary&&s.objects[oi].arc.color==s.objects[current].arc.color&&s.objects[oi].time>s.objects[current].time)next.push_back(oi);
+        if(next.size()!=1||!seen.insert(next.front()).second||seen.size()>128){valid=false;break;}current=next.front();chains[hand].push_back(current);}
+      if(std::abs(s.objects[current].end-finish)>eps)valid=false;
+    }
+    if(!valid)continue;std::set<std::string> covered;for(auto oi:holds)covered.insert(s.objects[oi].id);for(const auto &chain:chains)for(auto oi:chain)covered.insert(s.objects[oi].id);
+    bool missing=false;for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001"&&covered.count(e.at("sources")[0]))missing=true;
+    if(!missing)continue;
+    const double restore=finish+4*phase;std::array<const json*,2> tails{};std::set<std::string> replaced;
+    for(const auto &c:best.at("contacts")){double a=c.at("startMs"),b=c.at("endMs");if(b<=begin||a>=restore)continue;
+      bool related=false;for(const auto &id:c.at("sources"))related|=covered.count(id)>0;
+      for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id"))related|=covered.count(h.at("source"))>0;
+      if(!related)continue;
+      if(!c.at("pressSource").is_null()){valid=false;break;}
+      for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==c.at("id")&&!covered.count(h.at("source"))&&h.at("timeMs").get<double>()<restore)valid=false;
+      if(b>restore){auto f=c.at("finger").get<std::string>();if(f!="L.index"&&f!="R.index"){valid=false;break;}int hand=f=="R.index";if(tails[hand]){valid=false;break;}tails[hand]=&c;}
+      replaced.insert(c.at("id"));
+    }
+    if(!valid)continue;
+    auto arc_point=[&](int hand,double t){auto oi=chains[hand].front();for(auto next:chains[hand])if(s.objects[next].time<=t)oi=next;return s.target(s.objects[oi],t);};
+    // The shared index retains the inner Hold's horizontal control. An Arc
+    // may outlive its last required score; native replay and the unchanged
+    // per-hit TA gate, rather than an endpoint clamp, prove every Arc duty.
+    auto shared_point=[&](int hand,double t)->std::optional<judgment::Point>{auto a=arc_point(hand,t),h=s.objects[inner[hand]].point;
+      return judgment::Point{h[0],std::clamp(a[1],h[1]-yr,h[1]+yr)};};
+    const auto old=best;
+    auto make=[&](double down_shift,double transfer_shift)->std::optional<json>{
+      auto out=old;json contacts=json::array();for(const auto &c:old.at("contacts"))if(!replaced.count(c.at("id")))contacts.push_back(c);
+      auto fresh_id=[&](std::string id){while(std::any_of(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==id;}))id+="-next";return id;};
+      const double blend=head-2*phase+transfer_shift,arrive=head-phase+transfer_shift;
+      for(int hand=0;hand<2;++hand){std::string prefix=hand?"R":"L";double down=begin+3*phase+dwell+down_shift,tail=finish+2*phase;
+        if(down>=blend)return {};auto arrival=shared_point(hand,arrive);if(!arrival)return {};
+        auto point=[&](double t)->std::optional<judgment::Point>{if(t<blend)return arc_point(hand,t);if(t<arrive){auto q=arc_point(hand,blend);double u=(t-blend)/(arrive-blend);return judgment::Point{q[0]+u*((*arrival)[0]-q[0]),q[1]+u*((*arrival)[1]-q[1])};}return shared_point(hand,std::min(t,finish));};
+        std::vector<double> times{down,blend,arrive,tail};for(double t=down;t<finish;t+=phase/5)times.push_back(t);for(auto oi:chains[hand])for(double t:s.objects[oi].target_times)if(t>down&&t<finish)times.push_back(t);
+        std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());json path=json::array(),sources=json::array();for(auto oi:chains[hand])sources.push_back(s.objects[oi].id);sources.push_back(s.objects[inner[hand]].id);
+        for(double t:times){repair_checkpoint();auto q=point(t);if(!q)return {};path.push_back({{"timeMs",t},{"point",*q}});}
+        if(tails[hand]){const auto &future=*tails[hand];path.push_back({{"timeMs",restore},{"point",stage2_util::path_at(future,restore)}});for(const auto &k:future.at("path"))if(k.at("timeMs").get<double>()>restore)path.push_back(k);tail=future.at("endMs");for(const auto &id:future.at("sources"))if(std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);}
+        contacts.push_back({{"id",fresh_id("shared-hold-index-"+s.objects[inner[hand]].id)},{"finger",prefix+".index"},{"startMs",down},{"endMs",tail},{"pressSource",nullptr},{"sources",sources},{"path",path},{"method","source-shared-hold-opening"}});
+        auto ground=[&](std::size_t oi,const std::string &digit,double a,double b){auto q=s.objects[oi].point;contacts.push_back({{"id",fresh_id("shared-hold-"+digit+"-"+s.objects[oi].id)},{"finger",prefix+"."+digit},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",{s.objects[oi].id}},{"path",json::array({json{{"timeMs",a},{"point",q}},json{{"timeMs",b},{"point",q}}})},{"method","source-shared-hold-opening"}});};
+        ground(inner[hand],"thumb",begin+phase+down_shift,head-4*phase+transfer_shift);
+        ground(outer[hand],"middle",head+phase+down_shift,finish);
+      }out["contacts"]=std::move(contacts);return out;
+    };
+    std::set<std::string> oldhits;for(const auto &h:old.at("report").at("judgmentHits"))oldhits.insert(h.at("judgment"));
+    auto input_rows=[](const json &r){std::multiset<std::string> rows;for(const auto &v:r.at("timelineAudit").at("physicalInputConsumptions"))rows.insert(v.dump());return rows;};
+    const auto old_inputs=input_rows(old.at("report"));
+    std::string rejection;
+    auto admissible=[&](json &p,const std::set<std::string> *nominal){
+      if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry-or-technique";return false;}p["report"]=check(s,p);const auto &r=p.at("report");std::set<std::string> hits;for(const auto &h:r.at("judgmentHits"))hits.insert(h.at("judgment"));
+      if(hits.size()<=oldhits.size()||!std::includes(hits.begin(),hits.end(),oldhits.begin(),oldhits.end())||(nominal&&!std::includes(hits.begin(),hits.end(),nominal->begin(),nominal->end()))){rejection="judgment-ledger";return false;}
+      if(!replay_repair_progress(old.at("report"),r,hits)){rejection="replay-events";return false;}
+      if(r.at("physicalContactPeak").get<int>()>old.at("report").at("physicalContactPeak").get<int>()){rejection="physical-peak";return false;}
+      if(input_rows(r)!=old_inputs){rejection="physical-input-ledger";return false;}
+      if(!continuous_red_repair_admitted(s,old,p)){rejection="transition-motion";return false;}
+      auto local=r;local["judgmentHits"]=json::array();for(const auto &h:r.at("judgmentHits"))if(covered.count(h.at("source")))local["judgmentHits"].push_back(h);
+      if(measure_touch_area_stability(s,p,local).at("minimumStability").get<double>()<threshold){rejection="touch-area-stability";return false;}
+      p["fingerPolicy"]=finger_policy(s,p,necessity);bool scope=p.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&p.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>();if(!scope)rejection="Source-scope";return scope;
+    };
+    auto candidate=make(0,0);bool accepted=candidate&&admissible(*candidate,nullptr);json phases=json::array({json{{"downShiftMs",0},{"transferShiftMs",0},{"passed",accepted}}});
+    if(accepted){std::set<std::string> nominal;for(const auto &h:candidate->at("report").at("judgmentHits"))nominal.insert(h.at("judgment"));
+      for(double a:endpoint_shifts(phase)){if(!accepted)break;for(double b:endpoint_shifts(phase)){if(a==0&&b==0)continue;OuterNominalReplay probe(a!=0||b!=0);auto p=make(a,b);bool pass=p&&admissible(*p,&nominal);phases.push_back({{"downShiftMs",a},{"transferShiftMs",b},{"passed",pass}});accepted&=pass;if(!accepted)break;}}
+    }
+    audit.push_back({{"method","source-shared-hold-opening"},{"certificateId",proof.at("id")},{"usedInPlan",accepted},{"phaseVariants",phases},{"rejection",accepted?"":rejection}});
+    if(accepted){best=std::move(*candidate);break;}
+    // One geometric family uses one existing proposal slot; a failed phase
+    // does not manufacture another independent search or repair allowance.
+    break;
+  }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  best["sharedHoldOpeningAudit"]=std::move(audit);return best;
+}
 json apply_ergonomic_candidates(const judgment::Source &s,const json &input,const Necessity &necessity){
   auto best=input;
   {WorkSlice work_slice(.12);RepairBudget budget(2.);
+    best=shared_hold_openings(s,best,necessity);
     best=recover_hold_activations(s,best,necessity);
     best=complete_certified_holds(s,best,necessity);}
   reserved_multifinger_stage_two(s,best,necessity);

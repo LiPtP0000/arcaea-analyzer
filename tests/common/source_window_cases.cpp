@@ -164,6 +164,30 @@ void source_window_regressions(){
     if(invalid==0)require(input["report"]["coverage"]==1.&&input["report"]["physicalContactPeak"]==4&&policy["sameHandGeometryCompliant"]==true&&policy["arcHandAssignment"]["accepted"]==true,"Shared middle admission retains four true controls, full native scoring, hand roles and same-hand geometry in both orientations");
   }
 
+  // A different Source clock and constant floor tail exercise production
+  // construction, including mirrored physical roles and untouched real input.
+  for(bool mirror:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(-300,2);hold(0,2400,2);hold(0,2400,3);hold(1200,2400,1);hold(1200,2400,4);arc(0,600,.5,-.25,s,1,1,0,none,false);arc(600,1200,-.25,.38,s,1,0,0,none,false);arc(1200,2400,.38,.38,s,0,0,0,none,false);arc(0,600,.5,1.25,s,1,1,1,none,false);arc(600,1200,1.25,.62,s,1,0,1,none,false);arc(1200,2400,.62,.62,s,0,0,1,none,false);");
+    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e["lane"].get<double>();if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json input={{"format","execution-plan/2"},{"contacts",json::array()}};
+    auto reflect=[&](Point p){if(mirror)p[0]=1-p[0];return p;};auto hand=[&](std::string f){if(mirror)f[0]=f[0]=='L'?'R':'L';return f;};
+    const judgment::Object *tap=nullptr;for(const auto &o:s.objects)if(o.kind=="tap")tap=&o;
+    auto down=make({{-300,tap->point},{-292,tap->point}});down["id"]="preserved-real-down";down["finger"]=hand("L.index");down["pressSource"]=tap->id;down["sources"]={tap->id};input["contacts"].push_back(down);
+    for(int h=0;h<2;++h){auto c=make({{20,reflect({h?.75:.25,0})},{2420,reflect({h?.75:.25,0})}});c["id"]=h?"seed-right-hold":"seed-left-hold";c["finger"]=hand(h?"R.index":"L.index");
+      for(const auto &o:s.objects)if(o.kind=="hold"&&o.time==0&&o.point==reflect({h?.75:.25,0}))c["sources"].push_back(o.id);input["contacts"].push_back(c);
+      json path=json::array(),ids=json::array();std::vector<const judgment::Object*> arcs;
+      for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,hand(h?"R.thumb":"L.thumb"))){arcs.push_back(&o);ids.push_back(o.id);}
+      for(double t=-20;t<=2420;t+=4){const auto *o=arcs.front();for(auto next:arcs)if(next->time<=t)o=next;path.push_back({{"timeMs",t},{"point",s.target(*o,t)}});}
+      input["contacts"].push_back({{"id",h?"seed-right-arc":"seed-left-arc"},{"finger",hand(h?"R.thumb":"L.thumb")},{"startMs",-20},{"endMs",2420},{"pressSource",nullptr},{"sources",ids},{"path",path}});
+    }
+    input["report"]=schedule::check(s,input);schedule::RedRepairPhase repair_phase(input.at("report"));
+    auto fixed=schedule::apply_ergonomic_candidates(s,input,schedule::finger_necessity(s));bool constructed=false;
+    for(const auto &a:fixed.value("sharedHoldOpeningAudit",json::array()))constructed|=a.value("usedInPlan",false);
+    require(constructed&&fixed["report"]["coverage"]==1.&&fixed["report"]["status"]=="valid"&&fixed["fingerPolicy"]["fingerScopeSupported"]==true&&fixed["fingerPolicy"]["sameHandGeometryCompliant"]==true,"Production construction uses Source clocks to share the two inner Holds and earn both outer Holds in either orientation");
+    require(fixed["report"]["physicalContactPeak"]==input["report"]["physicalContactPeak"]&&fixed["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"The shared Source constructor preserves physical peak and the exact pre-existing real input ledger");
+  }
+
   // One wrong hand/color pair can contain independently repairable scoring
   // episodes. Clearing the first episode leaves the public E007 count at1.
   // The internal actual-event ledger must nevertheless retain that progress.
