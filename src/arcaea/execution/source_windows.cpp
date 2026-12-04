@@ -318,6 +318,80 @@ std::optional<json> source_window_exclusive_acquisition(const judgment::Source &
       for(auto &k:contact["path"]){k["timeMs"]=k.at("timeMs").get<double>()+d[2];k["point"][0]=k.at("point")[0].get<double>()+d[0];k["point"][1]=k.at("point")[1].get<double>()+d[1];}
     }return value;
   };
+  // A short real input can accidentally re-acquire an already scored Arc
+  // which SV still presents after its authored end. Its up then blocks the
+  // next legitimate control. Place that same down inside its real input box,
+  // outside the completed Source, without changing any Arc path or clock.
+  struct PastInputWindow {std::size_t object;double begin,end;};
+  std::vector<PastInputWindow> past;
+  const auto old_hits=hit_ids(old);
+  auto pure_input=[&](const json &c)->const Object*{
+    if(c.at("path").empty()||c.at("pressSource").is_null()||(c.at("finger")!="L.index"&&c.at("finger")!="R.index")||
+        c.at("sources").size()!=1||c.at("sources").front()!=c.at("pressSource")||
+        c.at("endMs").get<double>()-c.at("startMs").get<double>()>judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs").get<double>()+eps)return nullptr;
+    auto it=objects.find(c.at("pressSource"));if(it==objects.end())return nullptr;const auto &o=s.objects[it->second];if(o.kind!="tap"&&o.kind!="sky")return nullptr;
+    for(const auto &k:c.at("path"))if(k.at("point")!=c.at("path").front().at("point"))return nullptr;
+    for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")!=o.id)return nullptr;
+    return &o;
+  };
+  std::map<std::pair<std::string,int>,const json*> acquired;
+  const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  for(const auto &event:old.at("timelineAudit").at("dye")){
+    if(!event.contains("contact")||!event.contains("color"))continue;auto key=std::make_pair(event.at("contact").get<std::string>(),event.at("color").get<int>());
+    if(event.at("kind")=="acquire"){acquired[key]=&event;continue;}
+    if(event.at("kind")!="cooldown-start"||!acquired.count(key))continue;const auto &acquisition=*acquired.at(key);
+    auto oi=objects.find(acquisition.at("source"));if(oi==objects.end())continue;const auto &arc=s.objects[oi->second];
+    if(arc.kind!="arc"||arc.auxiliary||arc.end>=acquisition.at("timeMs").get<double>()-eps||
+        std::any_of(arc.ticks.begin(),arc.ticks.end(),[&](auto ti){return !old_hits.count(s.ticks[ti].id);}))continue;
+    auto ci=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const json &c){return c.at("id")==event.at("contact");});
+    if(ci==plan.at("contacts").end()||!pure_input(*ci))continue;
+    double until=-std::numeric_limits<double>::infinity(),up=event.at("timeMs");
+    for(const auto &issue:old.at("issues"))if(issue.at("rule")=="E006"&&!issue.at("sources").empty()){
+      auto target=objects.find(issue.at("sources").front());double t=issue.at("startMs");
+      if(target!=objects.end()&&s.objects[target->second].kind=="arc"&&int(s.objects[target->second].arc.color)==key.second&&t>=up-eps&&t<=up+cooldown+eps)until=std::max(until,t);
+    }
+    if(std::isfinite(until))past.push_back({oi->second,ci->at("startMs"),until});
+  }
+  if(!past.empty()){
+    auto candidate=plan;json placements=json::array();const double mx=rx*fraction,my=ry*fraction;
+    const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+    for(std::size_t ci=0;ci<plan.at("contacts").size();++ci){repair_checkpoint();const auto &c=plan.at("contacts")[ci];const auto *input=pure_input(c);if(!input)continue;
+      double a=c.at("startMs"),b=c.at("endMs");std::vector<std::size_t> arcs;
+      for(const auto &w:past)if(a>=w.begin-eps&&a<=w.end+eps)arcs.push_back(w.object);if(arcs.empty())continue;
+      std::vector<double> clocks{a-phase,b+phase,a,b};for(double t=a-phase;t<b+phase;t+=step)clocks.push_back(t);
+      const auto &presence=s.presence_windows(a-phase,b+phase);for(auto oi:arcs)for(auto w:presence[oi]){clocks.push_back(w[0]);clocks.push_back(w[1]);}
+      std::sort(clocks.begin(),clocks.end());clocks.erase(std::unique(clocks.begin(),clocks.end()),clocks.end());
+      auto free=[&](Point point,bool margin){for(double t:clocks)for(auto oi:arcs){const auto &arc=s.objects[oi];if(!s.present(arc,t))continue;
+          for(Point d:std::vector<Point>{{0,0},{margin?mx:0,0},{margin?-mx:0,0},{0,margin?my:0},{0,margin?-my:0}})
+            if(s.accepts(arc,{point[0]+d[0],point[1]+d[1]},t))return false;
+        }return true;};
+      Point original=c.at("path").front().at("point");if(free(original,false))continue;
+      std::vector<Point> choices{input->point};for(double dx:{-1.,0.,1.})for(double dy:{-1.,0.,1.}){
+        auto q=input_interior(*input,{input->point[0]+dx,input->point[1]+dy});if(std::none_of(choices.begin(),choices.end(),[&](Point p){return distance(p,q)<=eps;}))choices.push_back(q);
+      }
+      std::stable_sort(choices.begin(),choices.end(),[&](Point x,Point y){double ax=distance(x,input->point),ay=distance(y,input->point);if(std::abs(ax-ay)>eps)return ax<ay;
+        ax=distance(x,original);ay=distance(y,original);if(std::abs(ax-ay)>eps)return ax<ay;return std::make_pair(mirror?1-x[0]:x[0],x[1])<std::make_pair(mirror?1-y[0]:y[0],y[1]);});
+      for(auto q:choices)if(s.accepts(*input,q,a)&&free(q,true)){
+        for(auto &k:candidate["contacts"][ci]["path"])k["point"]=q;
+        candidate["contacts"][ci]["method"]="source-window-unserved-input-exclusive";
+        placements.push_back({{"contact",c.at("id")},{"inputSource",input->id},{"oldPoint",original},{"point",q}});break;
+      }
+    }
+    if(!placements.empty()){
+      if(++proposals>std::min(8,settings.value("maximumNominalProposals",40)))return {};
+      auto rows=[](const json &r){std::multiset<std::string> out;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))out.insert(e.dump());return out;};
+      auto r=check(s,candidate);auto nominal=hit_ids(r);
+      bool pass=accept(candidate,r,nominal,plan,old,boundary)&&rows(r)==rows(old)&&refinement_touch_area_admitted(s,plan,old,candidate,r);
+      json probes=json::array();
+      if(pass&&repair_outer_gate())for(auto d:std::array<std::array<double,3>,6>{{{0,0,-phase},{0,0,phase},{-mx,0,0},{mx,0,0},{0,-my,0},{0,my,0}}}){
+        OuterNominalReplay outer;repair_checkpoint();auto v=perturb(candidate,d),before=perturb(plan,d);auto reference=check(s,before);before["report"]=reference;auto frozen=freeze_extra_boundary(s,before);auto q=check(s,v);
+        bool ok=frozen.supported&&accept(v,q,nominal,before,reference,frozen,false)&&rows(q)==rows(reference)&&refinement_touch_area_admitted(s,before,reference,v,q);
+        probes.push_back({{"offset",d},{"passed",ok}});if(!ok){pass=false;break;}
+      }
+      audit.push_back({{"method","SourceWindowUnservedInputAcquisition"},{"source",s.objects[past.front().object].id},{"placements",placements},{"actualClocksPreserved",true},{"relativeProbes",probes},{"status",pass?"replay-admissible":"rejected"}});
+      if(pass){candidate["report"]=std::move(r);return candidate;}
+    }
+  }
   for(const auto &e:seeds){repair_checkpoint();if(!e.contains("contact"))continue;
     auto ci=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const json &c){return c.at("id")==e.at("contact");});
     if(ci==plan.at("contacts").end())continue;

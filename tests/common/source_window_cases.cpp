@@ -209,6 +209,28 @@ void source_window_regressions(){
       for(const auto &c:fixed["contacts"])if(c.value("method","")=="certified-hold-completion")require(c["endMs"].get<double>()-c["startMs"].get<double>()>=150,"The actual shortened extra episode retains the original sustained span");}
   }
 
+  // Stopped SV can show an already scored Arc during a later pure Sky.
+  // The Sky needs an exclusive real input point; a genuinely scored Arc
+  // responsibility on that same short episode must never be discarded.
+  for(bool mirror:{false,true})for(bool genuine_duty:{false,true}){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,400,.3,.3,s,1,1,0,none,false);timing(400,0,4);timinggroup(){timing(0,150,4);arc(500,500,.4,.4,s,1,1,3,none,false);arc(900,1000,.8,.6,s,1,0,0,none,false);arc(1000,1200,.6,.6,s,0,0,0,none,false);};");
+    if(mirror)for(auto &e:parsed["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();if(e["color"]!=3)e["color"]=1-e["color"].get<int>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;const judgment::Object *past=nullptr,*sky=nullptr;std::vector<const judgment::Object*> future;
+    for(const auto &o:s.objects){if(o.kind=="arc"&&o.time==0)past=&o;if(o.kind=="sky")sky=&o;if(o.kind=="arc"&&o.time>=900)future.push_back(&o);}
+    auto first=make({{-20,past->point},{genuine_duty?88.:424.,past->point}});first["id"]="sv-old-scored-control";first["finger"]=mirror?"R.index":"L.index";first["sources"]={past->id};
+    auto down=make({{500,past->point},{508,past->point}});down["id"]="sv-pure-sky";down["finger"]=first["finger"];down["pressSource"]=sky->id;down["sources"]={sky->id};
+    json path=json::array(),ids=json::array();for(auto o:future)ids.push_back(o->id);for(double t=880;t<=1220;t+=4){const auto *o=future.front();for(auto next:future)if(next->time<=t)o=next;path.push_back({{"timeMs",t},{"point",s.target(*o,t)}});}
+    auto input=plan(first);input["contacts"].push_back(down);input["contacts"].push_back({{"id","sv-future-control"},{"finger",first["finger"]},{"startMs",880},{"endMs",1220},{"pressSource",nullptr},{"sources",ids},{"path",path}});input["report"]=schedule::check(s,input);
+    bool blocked=false,actual_old_duty=false;for(const auto &e:input["report"]["issues"])blocked|=e["rule"]=="E006";for(const auto &h:input["report"]["judgmentHits"])if(h["contact"]==down["id"]&&h["source"]==past->id)actual_old_duty=true;
+    require(blocked&&actual_old_duty==genuine_duty,"The SV fixture contains a real native cooldown and accurately distinguishes a scored old Arc duty");
+    json audit=json::array();int proposals=0;auto fixed=schedule::source_window_exclusive_acquisition(s,input,audit,proposals);
+    require(bool(fixed)==!genuine_duty,"Only an actually pure discrete input can avoid an unserved post-tail acquisition; real continuous scores remain protected in both orientations");
+    if(fixed){require(fixed->at("report")["status"]=="valid"&&fixed->at("report")["coverage"]==1.&&fixed->at("report")["physicalContactPeak"]==input["report"]["physicalContactPeak"],"Source-window input placement clears actual cooldown without a larger physical peak");
+      require(fixed->at("report")["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"Exclusive Sky placement preserves the exact real input identity and timestamp");
+      for(std::size_t i:{std::size_t(0),std::size_t(2)})require(fixed->at("contacts")[i]==input["contacts"][i],"Both authored Arc controller paths and every physical clock remain unchanged");}
+  }
+
   // One wrong hand/color pair can contain independently repairable scoring
   // episodes. Clearing the first episode leaves the public E007 count at1.
   // The internal actual-event ledger must nevertheless retain that progress.
