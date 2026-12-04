@@ -586,18 +586,22 @@
     {
       "id": "E007",
       "level": "hard",
-      "name": "Fixed Arc color hand assignment",
-      "detector": "Blue Arc color 0 belongs to the left hand; red Arc color 1 belongs to the right hand. Check actual dye acquisitions and Arc hits. Explicit single-hand-dual-arc invocations may exempt only matching Source/finger/time events; supplied reports and inferred certificates never grant exemptions.",
+      "name": "Arc hand assignment while native dye is colored",
+      "detector": "Outside native proximity color release, blue Arc color 0 belongs to the left hand and red color 1 to the right hand. Check every actual colored acquisition and every consumed Arc judgment using its nativeColorReleased bit from the actual replay. During native dye release any finger may consume the Arc; after separation fixed-hand enforcement resumes immediately. Explicit single-hand-dual-arc invocations still require matching witnessed Source/finger/time events. Supplied reports and inferred certificates never authorize release or exemptions.",
       "witnesses": [
         "blue-left",
         "red-right",
         "crossed-blue-right-rejected",
         "crossed-red-left-rejected",
-        "incidental-dye-hand"
+        "incidental-dye-hand",
+        "native-gray-any-finger",
+        "separation-restores-fixed-hand",
+        "strict-release-distance-boundary",
+        "forged-release-report-rejected"
       ]
     }
   ],
-  "implementationRevision": "scoped-solve-tool-contact-boundaries/1",
+  "implementationRevision": "native-release-conditioned-E007/1",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
   "round8Operators": [
     "winner-expensive-repair",
@@ -660,7 +664,7 @@
     }
   },
   "arcHandAssignment": {
-    "method": "fixed-blue-left-red-right/1",
+    "method": "native-dye-conditioned-blue-left-red-right/1",
     "rule": "E007",
     "colorToHand": {
       "0": "L",
@@ -670,8 +674,8 @@
       "0": "blue",
       "1": "red"
     },
-    "scope": "Every actual colored Arc acquisition and consumed Arc judgment, including incidental and auxiliary dye; every finger of the assigned hand. Independent of x position, chart ID, difficulty or work objective.",
-    "admission": "Hard execution constraint except explicit single-hand-dual-arc techniqueInvocations, scoped to exact normalized interval, Source and named finger. Only E007 is exempt; full physical, dye, cooldown, geometry and judgment checks remain mandatory.",
+    "scope": "Every actual colored Arc acquisition and every consumed Arc judgment outside actual native dye release, including incidental and auxiliary dye. Native released Arc judgments may use any finger. Apply the condition independently at every actual event clock, never to a whole Source based on one released interval; independent of chart ID and difficulty.",
+    "admission": "Actual nativeColorReleased=true on an independently replayed Arc judgment removes its E007 hand restriction only. Missing release evidence is colored. All colored acquisitions retain fixed hand assignment; native replay cannot acquire a released color. Outside release, explicit single-hand-dual-arc exceptions still need matching witnessed invocation evidence. Physical inputs, dye, cooldown, finger scope, geometry, touch-area and other rules remain mandatory.",
     "unmappedColors": "No additional hand assignment",
     "optionalTechnique": {
       "name": "single-hand-dual-arc",
@@ -681,6 +685,12 @@
       "clock": "normalized ExecutionPlan milliseconds",
       "fingers": "One index and one same-hand thumb; exact Source/finger bindings",
       "necessityClaim": false
+    },
+    "nativeReleaseEvidence": {
+      "producer": "timeline actual released-color set at the consumed Arc judgment clock",
+      "field": "judgmentHits[].nativeColorReleased",
+      "comparison": "Reuse existing native active geometry, strict proximity threshold, endpoint scheduling and arithmetic order; do not recompute final permission with the proposal helper",
+      "proposalHelper": "Source.color_released is candidate guidance only; it cannot authorize actual E007 admission"
     }
   },
   "motionReview": {

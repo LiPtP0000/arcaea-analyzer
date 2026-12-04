@@ -81,7 +81,7 @@ ColorRoleScore ColorRoleModel::score(const json &plan) const {
 }
 json ColorRoleModel::serialize(const json &plan) const {
   auto m=score(plan);json rows=json::array();for(const auto &e:events)rows.push_back({{"contact",e.contact},{"color",e.color},{"timeMs",e.time}});
-  return {{"method","rules-fixed-arc-hand-assignment/1"},{"acquisitionHandViolations",m.violations},{"sameColorHandovers",m.handovers},
+  return {{"method","native-dye-conditioned-arc-hand-assignment/1"},{"acquisitionHandViolations",m.violations},{"sameColorHandovers",m.handovers},
     {"unit","actual physical-hand acquisition episodes and handovers"},{"assignments",anchors},{"acquisitions",rows},
     {"declaredRolesUsed",false},{"hardExecutionConstraint",true},{"gameMechanismClaim",false}};
 }
@@ -89,10 +89,20 @@ std::string required_arc_hand(int color){
   const auto &hands=judgment::definition("execution").at("arcHandAssignment").at("colorToHand");
   auto key=std::to_string(color);return hands.contains(key)?hands.at(key).get<std::string>():std::string();
 }
-bool arc_hand_allowed(const judgment::Object &o,const std::string &finger){
-  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
+bool arc_hand_color_preferred(const judgment::Object &o,const std::string &finger){
   if(o.kind!="arc")return true;auto hand=required_arc_hand(int(o.arc.color));
   return hand.empty()||(!finger.empty()&&finger.substr(0,1)==hand);
+}
+bool arc_hand_allowed(const judgment::Object &o,const std::string &finger){
+  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
+  return arc_hand_color_preferred(o,finger);
+}
+bool arc_hand_allowed_at(const judgment::Object &o,const std::string &finger,bool native_color_released){
+  return o.kind!="arc"||native_color_released||arc_hand_color_preferred(o,finger);
+}
+bool arc_hand_candidate_allowed(const judgment::Source &s,const judgment::Object &o,const std::string &finger,double clock){
+  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
+  return arc_hand_color_preferred(o,finger)||(o.kind=="arc"&&s.color_released(o,clock));
 }
 json source_search_key(const judgment::Object &o,bool mirror){
   // Integer coordinates describe ordering only. No emitted path, Source
@@ -136,7 +146,11 @@ json arc_hand_observations(const judgment::Source &s,const json &plan,const json
     observe(e.at("contact"),e.at("color"),e.at("timeMs"),source,"actual-dye-acquisition",nullptr);
   }
   if(report.contains("judgmentHits"))for(const auto &h:report.at("judgmentHits")){
-    auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc")observe(h.at("contact"),int(o->second->arc.color),h.at("timeMs"),h.at("source"),"actual-arc-judgment",h.at("judgment"));
+    auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc"){
+      auto f=fingers.find(h.at("contact"));
+      if(f!=fingers.end()&&arc_hand_allowed_at(*o->second,f->second,h.value("nativeColorReleased",false)))continue;
+      observe(h.at("contact"),int(o->second->arc.color),h.at("timeMs"),h.at("source"),"actual-arc-judgment",h.at("judgment"));
+    }
   }
   return out;
 }
