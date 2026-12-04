@@ -1417,13 +1417,19 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
     bool still_missing=false;for(auto ti:o.ticks)if(!current_hits.count(s.ticks[ti].id))still_missing=true;
     if(!still_missing)continue;
     const auto old_hits=hits(best.at("report")),old_inputs=inputs(best.at("report")),old_constraints=constraints(best.at("report")),old_risks=risks(best.at("report"));
+    auto input_rows=[](const json &r){std::multiset<std::string> rows;for(const auto &row:r.at("timelineAudit").at("physicalInputConsumptions"))rows.insert(row.dump());return rows;};
+    const auto old_input_rows=input_rows(best.at("report"));
+    const double minimum=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
+    double score_tail=o.time+3*phase+minimum;for(auto ti:o.ticks)score_tail=std::max(score_tail,s.ticks[ti].time+2*phase);
+    std::vector<double> endings{o.end};if(score_tail<o.end-eps)endings.push_back(score_tail);
+    bool completed=false;
     const std::string preferred=(o.point[0]<.5||(o.point[0]==.5&&!source_search_mirror(s)))?"L.thumb":"R.thumb";
     for(const auto &finger:std::vector<std::string>{preferred,preferred=="L.thumb"?"R.thumb":"L.thumb"}){
-      if(++probes>limit)break;repair_checkpoint();
+      for(double target_end:endings){if(++probes>limit)break;repair_checkpoint();
       auto make=[&](double down,double up,double trim_shift=0.){auto p=best;auto c=ergonomic_contact(s,oi,finger);
         // An early down outside the Hold cannot activate it. Opening shifts
         // stay at/after its real onset; each new episode preserves its own down.
-        double a=o.time+phase+down,b=o.end+up;
+        double a=o.time+phase+down,b=target_end+up;
         json edits=json::array();std::vector<std::size_t> calendar;
         for(std::size_t i=0;i<p.at("contacts").size();++i)if(p.at("contacts")[i].at("finger")==finger)calendar.push_back(i);
         std::sort(calendar.begin(),calendar.end(),[&](auto i,auto j){return p.at("contacts")[i].at("startMs").template get<double>()<p.at("contacts")[j].at("startMs").template get<double>();});
@@ -1448,7 +1454,10 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
             edits.push_back({{"contact",previous.at("id")},{"oldEndMs",hi},{"endMs",cut},{"reason","completed-source-tail"}});
           }else if(lo<b&&hi>a-phase){a=std::max(a,hi+phase+down);}
         }
-        if(a>=b)return json(nullptr);
+        // The optional trimmed tail retains the original sustained span even
+        // under the two independent endpoint clocks. All required scores still
+        // have to survive complete native replay and per-hit TA admission.
+        if(a>=b||(target_end<o.end-eps&&b-a<minimum-eps))return json(nullptr);
         c["id"]="certified-hold-"+o.id+"-"+finger;c["method"]="certified-hold-completion";
         c["startMs"]=a;c["endMs"]=b;c["path"]=json::array({json{{"timeMs",a},{"point",o.point}},json{{"timeMs",b},{"point",o.point}}});
         p["certifiedHoldCalendarEdits"]=edits;
@@ -1458,7 +1467,21 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
         if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry";return false;}
         p["report"]=check(s,p);const auto &r=p.at("report");auto h=hits(r),in=inputs(r),c=constraints(r),w=risks(r);
         if(!std::includes(h.begin(),h.end(),old_hits.begin(),old_hits.end())||!std::includes(h.begin(),h.end(),nominal.begin(),nominal.end())){rejection="judgment-ledger";return false;}
-        if(!std::includes(in.begin(),in.end(),old_inputs.begin(),old_inputs.end())||!std::includes(old_constraints.begin(),old_constraints.end(),c.begin(),c.end())||!std::includes(old_risks.begin(),old_risks.end(),w.begin(),w.end())||r.at("issues").size()>=best.at("report").at("issues").size()){rejection="replay-ledger";return false;}
+        if(!std::includes(in.begin(),in.end(),old_inputs.begin(),old_inputs.end())||input_rows(r)!=old_input_rows||!std::includes(old_constraints.begin(),old_constraints.end(),c.begin(),c.end())||!std::includes(old_risks.begin(),old_risks.end(),w.begin(),w.end())||r.at("issues").size()>=best.at("report").at("issues").size()){rejection="replay-ledger";return false;}
+        if(!continuous_red_repair_admitted(s,best,p)){rejection="transition-motion";return false;}
+        // Topology changes here: the new Hold episode and any trimmed old
+        // episodes need per-judgment TA, without the refinement helper's
+        // fixed-contact-topology assumption.
+        std::map<std::string,std::string> old_owner;for(const auto &v:best.at("report").at("judgmentHits"))old_owner[v.at("judgment")]=v.at("contact");
+        std::set<std::string> trimmed;for(const auto &edit:p.at("certifiedHoldCalendarEdits"))trimmed.insert(edit.at("contact"));
+        json required={{"judgmentHits",json::array()}},old_trimmed=required,new_trimmed=required;
+        for(const auto &v:r.at("judgmentHits")){auto it=old_owner.find(v.at("judgment"));if(it==old_owner.end()||it->second!=v.at("contact")||v.at("contact")==p.at("contacts").back().at("id"))required["judgmentHits"].push_back(v);
+          else if(trimmed.count(v.at("contact")))new_trimmed["judgmentHits"].push_back(v);}
+        for(const auto &v:best.at("report").at("judgmentHits"))if(trimmed.count(v.at("contact")))old_trimmed["judgmentHits"].push_back(v);
+        const double threshold=judgment::definition("execution").at("motionReview").at("touchAreaStability").at("minimumStability");
+        if(measure_touch_area_stability(s,p,required).at("minimumStability").get<double>()<threshold){rejection="touch-area-stability";return false;}
+        std::map<std::string,double> old_ta;for(const auto &v:failing_touch_area_witnesses(s,best,old_trimmed))old_ta[v.at("judgment")]=v.at("stability");
+        for(const auto &v:failing_touch_area_witnesses(s,p,new_trimmed)){auto it=old_ta.find(v.at("judgment"));if(it==old_ta.end()||v.at("stability").get<double>()+1e-14<it->second){rejection="trimmed-contact-TA-regression";return false;}}
         p["fingerPolicy"]=finger_policy(s,p,necessity);
         if(!p.at("fingerPolicy").at("fingerScopeSupported").get<bool>()){rejection="finger-scope";return false;}
         return true;};
@@ -1469,8 +1492,10 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
           for(double trim:trims){OuterNominalReplay outer(down!=0||up!=0||trim!=0);repair_checkpoint();
             auto v=make(down,up,trim);bool ok=admissible(v);phases.push_back({{"downShiftMs",down},{"upShiftMs",up},{"trimShiftMs",trim},{"passed",ok}});if(!ok){pass=false;break;}}}
       }}
-      audit.push_back({{"source",o.id},{"finger",finger},{"applied",pass},{"rejection",pass?"":rejection},{"calendarEdits",candidate.is_null()?json::array():candidate.at("certifiedHoldCalendarEdits")},{"phaseVariants",phases}});
-      if(pass){best=std::move(candidate);best["measurements"]=demands(s,best);break;}
+      audit.push_back({{"source",o.id},{"finger",finger},{"endMs",target_end},{"sourceEndMs",o.end},{"applied",pass},{"rejection",pass?"":rejection},{"calendarEdits",candidate.is_null()?json::array():candidate.at("certifiedHoldCalendarEdits")},{"phaseVariants",phases}});
+      if(pass){best=std::move(candidate);best["measurements"]=demands(s,best);completed=true;break;}
+      }
+      if(completed||probes>=limit)break;
     }
     if(probes>=limit)break;
   }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
