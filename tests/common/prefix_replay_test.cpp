@@ -25,6 +25,32 @@ void prefix_replay_regressions(){
   // The user's E007 rule follows actual dye release, including its end.
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
+    auto x=[&](double v){return mirrored?1-v:v;};
+    auto own=[&](int side){return (side^int(mirrored))?"R.index":"L.index";};
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,190,4);(0,1);arc(0,157,.5,.5,s,1,1,1,none,false);arc(158,315,.5,.5,s,1,1,0,none,false);arc(158,316,.5,.5,s,1,1,1,none,false);hold(316,474,4);arc(316,474,.5,.5,s,1,1,0,none,false);");
+    if(mirrored)for(auto &e:parsed["events"]){if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e["lane"].get<double>();
+      if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
+    auto chart=execution::prepare(parsed,false);const auto &s=*chart.judgments;
+    auto knot=[&](double t,double px,double py){return json{{"timeMs",t},{"point",{x(px),py}}};};
+    json contacts=json::array({
+      json{{"id","credited-gray-prefix"},{"finger",own(1)},{"startMs",0.},{"endMs",316.},{"pressSource",nullptr},{"sources",json::array()},
+        {"path",{knot(0,-.04470588235294118,.27058823529411763),knot(8,-.04470588235294118,.27058823529411763),knot(82.5,.5,5.5/8.5),knot(316,.5,5.5/8.5)}}},
+      json{{"id","gray-to-blue-tail"},{"finger",own(1)},{"startMs",316.},{"endMs",474.},{"pressSource",nullptr},{"sources",json::array()},
+        {"path",{knot(316,.5,5.5/8.5),knot(474,.5,5.5/8.5)}}},
+      json{{"id","outer-hold"},{"finger",own(0)},{"startMs",336.05263157894734},{"endMs",337.05263157894734},{"pressSource",nullptr},{"sources",json::array()},
+        {"path",{knot(336.05263157894734,1.25,0),knot(337.05263157894734,1.25,0)}}}
+    });
+    for(const auto &o:s.objects){int i=o.kind=="hold"?2:o.kind=="arc"&&o.time==316?1:0;contacts[i]["sources"].push_back(o.id);if(o.kind=="tap")contacts[0]["pressSource"]=o.id;}
+    json before={{"format","execution-plan/2"},{"contacts",contacts}};before["report"]=schedule::check(s,before);
+    require(before["report"]["coverage"]==1.&&before["report"]["issues"].size()==1&&before["report"]["issues"][0]["rule"]=="E007","A gray head is scored before its foreign controller reacquires the separated colored tail");
+    schedule::RedRepairPhase red(before.at("report"));json audit;auto after=schedule::plan_joint_conflict_windows(s,before,audit,true);
+    require(after&&after->at("report").at("issues").empty()&&after->at("report").at("coverage")==1.,"A shared-budget role exchange clears the restored color and preserves all actual credits");
+    require(audit["acceptedByAction"].value("gray-continuation-role-exchange",0)==1,"The solver constructs the complete gray-prefix release and paired Arc/Hold exchange");
+    require(after->at("report").at("timelineAudit").at("physicalInputConsumptions")==before["report"]["timelineAudit"]["physicalInputConsumptions"],"The paired duty exchange preserves the exact real input records");
+    require(after->at("contacts")[0]["endMs"]<316&&after->at("contacts")[1]["finger"]==own(0)&&after->at("contacts")[2]["finger"]==own(1),"The real idle gray tail supplies transfer time without deleting its preceding input or future Hold activation");
+  }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
     auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,400,.5,.5,s,0,0,0,none,false);arc(200,400,.5,.5,s,0,0,1,none,false);"),false);
     const auto &s=*chart.judgments;json sources=json::array();for(const auto &o:s.objects)sources.push_back(o.id);
     json shared={{"format","execution-plan/2"},{"contacts",json::array({json{{"id","one-gray-controller"},{"finger",mirrored?"R.index":"L.index"},

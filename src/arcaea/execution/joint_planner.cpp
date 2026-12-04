@@ -263,7 +263,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         std::map<std::pair<std::string,int>,int> handActionCounts;
         std::set<PatchKey> patchKeys;
         auto add_patch=[&](ContactPatch patch){
-          if(coarse_e007_only&&patch.action!="source-window-exclusive"&&patch.action!="exclusive-offset"&&patch.action!="grazing-trapezoid-bump"&&patch.action!="crossing-avoidance-bump"&&patch.action!="post-gray-age-reset")return;
+          if(coarse_e007_only&&patch.action!="source-window-exclusive"&&patch.action!="exclusive-offset"&&patch.action!="grazing-trapezoid-bump"&&patch.action!="crossing-avoidance-bump"&&patch.action!="post-gray-age-reset"&&patch.action!="gray-continuation-role-exchange")return;
           normalize(patch);
           int patchHand=patch.replace.empty()?(patch.append.empty()?-1:hand(patch.append.front())):hand(patch.replace.front().second);
           auto handKey=std::make_pair(patch.action,patchHand);
@@ -627,6 +627,35 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             for(auto oi:s.arc_objects){const auto &bad=s.objects[oi];
               bool named=false;for(const auto &id:e.value("sources",json::array()))if(id==bad.id)named=true;
               if(!named||bad.auxiliary||!arc_hand_allowed(bad,finger(req)))continue;
+              // A genuinely gray head may have been assigned to the hand
+              // needed for an upcoming Hold, then resume its fixed color.
+              // Exchange those two complete duties and release the former
+              // gray controller only after its last actual credit. Keeping
+              // that unused tail would make the exchanged Hold unreachable.
+              bool gray_credit=false;
+              for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==wrong.at("id")&&h.at("source")==bad.id&&h.value("nativeColorReleased",false))gray_credit=true;
+              if(gray_credit&&wrong.at("pressSource").is_null()){
+                std::size_t prior=cs.size();
+                for(std::size_t i=0;i<cs.size();++i)if(i!=wi&&hand(cs[i])==hand(wrong)&&cs[i].at("endMs").get<double>()<=wrong.at("startMs").get<double>()+1e-7)
+                  if(prior==cs.size()||cs[i].at("endMs").get<double>()>cs[prior].at("endMs").get<double>())prior=i;
+                if(prior<cs.size()){
+                  const auto &before=cs[prior];double last=-1e30;
+                  for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==before.at("id"))last=std::max(last,h.at("timeMs").get<double>());
+                  const double edge=std::max(before.at("startMs").get<double>()+8,last+phase+4);
+                  bool gray=false,colored=false;
+                  for(auto di:intended_duties(s,before,old)){const auto &o=s.objects[di];if(o.kind!="arc"||!s.present(o,edge))continue;
+                    if(s.color_released(o,edge))gray=true;else colored=true;
+                  }
+                  if(last>-1e29&&gray&&!colored&&edge<before.at("endMs").get<double>()-8)
+                    for(std::size_t pi=0;pi<cs.size();++pi){const auto &hold=cs[pi];
+                      if(pi==wi||hand(hold)!=req||!hold.at("pressSource").is_null()||hold.at("startMs").get<double>()>=wrong.at("endMs").get<double>()||hold.at("endMs").get<double>()<=wrong.at("startMs").get<double>()||hold.at("startMs").get<double>()<=edge+phase)continue;
+                      auto duties=intended_duties(s,hold,old);if(duties.empty()||std::any_of(duties.begin(),duties.end(),[&](auto di){return s.objects[di].kind!="hold";}))continue;
+                      auto arc=wrong,ground=hold;arc["finger"]=finger(req);ground["finger"]=wrong.at("finger");
+                      arc.erase("sourceWindowExclusive");ground.erase("sourceWindowExclusive");
+                      add_patch({{{wi,std::move(arc)},{pi,std::move(ground)},{prior,clip(before,before.at("startMs"),edge)}},{},{},"gray-continuation-role-exchange",-4});
+                    }
+                }
+              }
               std::set<std::size_t> chain{oi};std::vector<std::size_t> successors{oi};
               for(std::size_t k=0;k<successors.size();++k)for(auto next:s.objects[successors[k]].successors)
                 if(s.objects[next].arc.color==bad.arc.color&&chain.insert(next).second)successors.push_back(next);
@@ -1058,6 +1087,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
         if(actionCounts["causal-directional-entry"]>0)order.insert(order.begin(),"causal-directional-entry");
         if(actionCounts["causal-clean-release"]>0)order.insert(order.begin(),"causal-clean-release");
         if(actionCounts["post-score-required-down"]>0)order.insert(order.begin(),"post-score-required-down");
+        if(actionCounts["gray-continuation-role-exchange"]>0)order.insert(order.begin(),"gray-continuation-role-exchange");
         if(actionCounts["causal-press-center"]>0)order.insert(order.begin(),"causal-press-center");
         auto priority=[&](const std::string &action){return std::find(order.begin(),order.end(),action)-order.begin();};
         // Within a class, prefer paths that clear the causal contact/Arc
