@@ -2849,6 +2849,11 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
       best=std::move(*changed);if(is_clean_plan(best))return best;
     }}catch(const RepairDeadlineReached &){}
   }
+  if(input.contains("repairOptions")&&!repair_work_exhausted()&&!best.at("report").at("issues").empty()&&
+      std::all_of(best.at("report").at("issues").begin(),best.at("report").at("issues").end(),[](const json &e){return e.at("rule")=="T003";})){
+    try{WorkSlice margin_work(.10);best=repair_incidental_gray_margins(s,best);if(is_clean_plan(best))return best;}
+    catch(const RepairDeadlineReached &){}
+  }
   const auto repair_necessity=is_clean_plan(best)?Necessity{}:finger_necessity(s);
   json reserved_history=json::array(),reserved_continuity=json::array();
   double initial_stage_two_seconds=0.,initial_stage_two_elapsed=0.;

@@ -2422,22 +2422,26 @@ static json solve_impl(const Source &s,const json &settings) {
     }
     if(!solve_expired(2))plan=apply_ergonomic_candidates(s,plan,necessity);
     plan=complete_certified(std::move(plan));
-    auto ready=plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);
+    auto is_ready=[&]{return plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);};
+    auto ready=is_ready();
+    const auto &margin_issues=plan.at("report").at("issues");
+    const bool margin_only=!margin_issues.empty()&&std::all_of(margin_issues.begin(),margin_issues.end(),[](const json &e){return e.at("rule")=="T003";});
     bool ta_clear=false;
-    if(ready){auto motion=review_route_motion(plan);
+    if(ready||margin_only){auto motion=review_route_motion(plan);
       // Route screening does not include the independently measured TA meter.
       auto ta=measure_touch_area_stability(s,plan,plan.at("report"));
       ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
-      if(!ta_clear&&!solve_expired(2)){
+      if((!ta_clear||margin_only)&&!solve_expired(2)){
         // A legal gray touch can consume a tick before its stable declared
         // controller arrives. Restore physical placement under the same
         // remaining solve budget before fitting that incidental trajectory.
         {WorkSlice margin_work(.10);plan=repair_incidental_gray_margins(s,plan);}
+        ready=is_ready();
         motion=review_route_motion(plan);ta=measure_touch_area_stability(s,plan,plan.at("report"));
         ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
         timings.mark("incidental-gray-margin-placement");
       }
-      if(motion.at("yellowLineClear").get<bool>()&&ta_clear){
+      if(ready&&motion.at("yellowLineClear").get<bool>()&&ta_clear){
         plan["trajectoryRefinement"]={{"status","early-accept"},{"completed",true},{"reason","independently-replayable-clean-input-with-clear-motion-screen"},{"replayChecks",0}};return plan;
       }
     }
