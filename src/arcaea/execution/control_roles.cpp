@@ -969,7 +969,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
         auto stolen=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==w.at("contact");});
         if(stolen==best.at("contacts").end()||arc_hand_color_preferred(o,stolen->at("finger")))continue;
         const double actual=w.at("timeMs");
-        auto admit=[&](json candidate,const char *method,bool structural=false,const json *protected_up=nullptr){
+        auto admit=[&](json candidate,const char *method,bool structural=false,const json *protected_up=nullptr,bool fork_addition=false){
           repair_checkpoint();if(proposals>=12)return false;++proposals;
           auto reject=[&](const char *why){auto &v=rejections[std::string(method)+":"+why];v=v.is_number()?v.get<int>()+1:1;return false;};
           auto old_motion=measure_route_motion(best),motion=measure_route_motion(candidate);
@@ -982,7 +982,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
               audit.push_back({{"method","gray-margin-helper-rejected"},{"source",o.id},{"rules",rules},{"preservedInputs",physical(r)==physical(old)},{"preservedHits",includes(hit_ids(r),hit_ids(old))},{"oldPhysicalPeak",old.at("physicalContactPeak")},{"newPhysicalPeak",r.at("physicalContactPeak")},{"preservedActualE007",preserves_actual_arc_hand_events(s,best,old,candidate,r)}});}
             return reject("native-ledger");}
           if(!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
-          if(!structural&&!refinement_touch_area_admitted(s,best,old,candidate,r))return reject("touch-area");
+          if(!structural&&!refinement_touch_area_admitted(s,best,old,candidate,r,nullptr,fork_addition?&candidate.at("contacts").back():nullptr))return reject("touch-area");
           auto next_failed=failing_touch_area_witnesses(s,candidate,r);
           if(structural){
             // The old carrier paths are untouched. Every judgment moved to
@@ -1141,9 +1141,13 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             if(admit(std::move(p),"gray-margin-incidental-owner-exclusion"))break;
           }
         }
-        if(!progress&&proposals<12){
-          auto paired=paired_gray_fork(s,best,w,o,*stolen,phase);
-          if(paired)admit(std::move(*paired),"paired-gray-fork-separation");
+        for(double down_shift:{0.,-phase,phase}){
+          if(progress||proposals>=12)break;
+          auto paired=paired_gray_fork(s,best,w,o,*stolen,phase,down_shift);
+          if(paired){
+            const bool added=paired->at("contacts").size()>best.at("contacts").size();
+            admit(std::move(*paired),"paired-gray-fork-separation",false,nullptr,added);
+          }
         }
       }
       if(!progress)break;

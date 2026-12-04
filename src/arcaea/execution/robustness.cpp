@@ -159,13 +159,28 @@ std::vector<json> failing_touch_area_witnesses(const judgment::Source &s,const j
   return out;
 }
 bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness){
+  return refinement_touch_area_admitted(s,before,old_report,candidate,report,witness,nullptr);
+}
+bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness,const json *added_contact){
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
   double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
   std::map<std::string,const json*> old_contacts,contacts;for(const auto &c:before.at("contacts"))old_contacts[c.at("id")]=&c;
   for(const auto &c:candidate.at("contacts"))contacts[c.at("id")]=&c;
-  const auto windows=changed_motion_windows(before,candidate);
+  // A newly lowered index changes its entire physical episode. Compare
+  // retained paths with their real predecessors and test the new path over
+  // its whole down/up interval under the same hit and moving-phase checks.
+  json windows;
+  if(added_contact){
+    if(old_contacts.count(added_contact->at("id")))return false;
+    json retained={{"contacts",json::array()}};
+    for(const auto &c:candidate.at("contacts"))
+      if(c.at("id")!=added_contact->at("id"))retained["contacts"].push_back(c);
+    windows=changed_motion_windows(before,retained);
+    windows.push_back({{"contact",added_contact->at("id")},{"finger",added_contact->at("finger")},
+      {"startMs",added_contact->at("startMs")},{"endMs",added_contact->at("endMs")}});
+  }else windows=changed_motion_windows(before,candidate);
   std::map<std::string,std::vector<std::pair<double,double>>> by_contact;
   for(const auto &w:windows)by_contact[w.at("contact")].push_back({w.at("startMs"),w.at("endMs")});
   auto overlaps_changed=[&](const std::string &id,double a,double b){

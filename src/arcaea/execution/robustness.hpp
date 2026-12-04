@@ -87,5 +87,6 @@ std::vector<json> failing_touch_area_witnesses(const judgment::Source &,const js
 // Edited contacts must meet the configured floor at actual hits and moving
 // Arc phase samples. Existing unedited judgments may never lose stability.
 bool refinement_touch_area_admitted(const judgment::Source &,const json &before,const json &old_report,const json &candidate,const json &report,json *witness=nullptr);
+bool refinement_touch_area_admitted(const judgment::Source &,const json &before,const json &old_report,const json &candidate,const json &report,json *witness,const json *added_contact);
 
 }
