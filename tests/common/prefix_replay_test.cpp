@@ -22,6 +22,33 @@ void prefix_replay_regressions(){
   using namespace arcaea;
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  // The user's E007 rule follows actual dye release, including its end.
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,400,.5,.5,s,0,0,0,none,false);arc(200,400,.5,.5,s,0,0,1,none,false);"),false);
+    const auto &s=*chart.judgments;json sources=json::array();for(const auto &o:s.objects)sources.push_back(o.id);
+    json shared={{"format","execution-plan/2"},{"contacts",json::array({json{{"id","one-gray-controller"},{"finger",mirrored?"R.index":"L.index"},
+      {"startMs",180.},{"endMs",420.},{"pressSource",nullptr},{"sources",sources},
+      {"path",json::array({json{{"timeMs",180.},{"point",{.5,1./8.5}}},json{{"timeMs",420.},{"point",{.5,1./8.5}}}})}}})}};
+    auto r=schedule::check(s,shared);
+    for(const auto &h:r.at("judgmentHits"))require(h.value("nativeColorReleased",false),"Every gray Arc hit carries the true native replay release decision");
+    require(r.at("coverage")==1.&&std::none_of(r.at("issues").begin(),r.at("issues").end(),[](const json &e){return e.at("rule")=="E007";}),"One actual controller may consume both colored Sources while native dye is released");
+    auto x=[&](double v){return mirrored?1-v:v;};
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(200,600,"+std::to_string(x(.3))+","+std::to_string(x(.3))+",s,0,0,"+std::to_string(int(mirrored))+",none,false);";
+    text+="arc(200,400,"+std::to_string(x(.3))+","+std::to_string(x(.3))+",s,0,0,"+std::to_string(1^int(mirrored))+",none,false);";
+    text+="arc(400,600,"+std::to_string(x(.3))+","+std::to_string(x(.8))+",s,0,0,"+std::to_string(1^int(mirrored))+",none,false);";
+    auto split=execution::prepare(parse_aff(text),false);const auto &ss=*split.judgments;json contacts=json::array();
+    for(int color:{0,1}){json ids=json::array();for(const auto &o:ss.objects)if(int(o.arc.color)==(color^int(mirrored)))ids.push_back(o.id);
+      json path=json::array();for(double t:{180.,200.,400.,600.,620.})path.push_back({{"timeMs",t},{"point",{x(color?.3+.5*std::clamp((t-400)/200,0.,1.):.3),1./8.5}}});
+      contacts.push_back({{"id",color?"moving-controller":"stationary-controller"},{"finger",(color^int(mirrored))?"L.index":"R.index"},
+        {"startMs",180.},{"endMs",620.},{"pressSource",nullptr},{"sources",ids},{"path",path}});
+    }
+    auto separated=schedule::check(ss,{{"format","execution-plan/2"},{"contacts",contacts}});bool restored=false;
+    for(const auto &e:separated.at("issues"))if(e.at("rule")=="E007"){
+      require(e.at("startMs").get<double>()>=400,"A shared head cannot be reclassified as wrong hand before the Sources separate");restored=true;
+    }
+    require(restored,"Leaving dye release restores the original fixed-hand restriction on the same continuing controllers");
+  }
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
     auto x=[&](double v){return mirrored?1-v:v;};

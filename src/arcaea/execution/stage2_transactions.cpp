@@ -538,6 +538,10 @@ bool run_joint_fused_visit_calendar(
     std::vector<MissItem> items;
     for (auto &[_, m] : by_obj) items.push_back(std::move(m));
     std::sort(items.begin(), items.end(), [](const auto &a, const auto &b) { return a.min_t < b.min_t; });
+    auto missing_hand_allowed=[&](const MissItem &m,const std::string &finger){
+      if(m.miss_ticks.empty())return arc_hand_candidate_allowed(s,*m.obj,finger,m.min_t);
+      return std::all_of(m.miss_ticks.begin(),m.miss_ticks.end(),[&](auto ti){return arc_hand_candidate_allowed(s,*m.obj,finger,s.ticks[ti].time);});
+    };
 
     // Cluster missing items by missing-tick proximity (gap <= 600ms)
     std::vector<std::vector<MissItem>> clusters;
@@ -572,7 +576,7 @@ bool run_joint_fused_visit_calendar(
         const auto &[owner_id, col] = key;
         std::size_t oi = cs.size();
         for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == owner_id) { oi = i; break; }
-        if (oi == cs.size() || std::any_of(group.begin(), group.end(), [&](auto m) { return !arc_hand_allowed(*m->obj, cs[oi].at("finger")); })) continue;
+        if (oi == cs.size() || std::any_of(group.begin(), group.end(), [&](auto m) { return !missing_hand_allowed(*m, cs[oi].at("finger")); })) continue;
         double max_t = -1e30;
         for (auto *mp : group) max_t = std::max(max_t, mp->max_t);
         if (cs[oi].at("endMs").get<double>() < max_t + 30.0) continue;
@@ -622,7 +626,7 @@ bool run_joint_fused_visit_calendar(
       auto r_ids = collect_finger_fragments(cs, "R.index", miss_lo - 100.0, miss_hi + 100.0);
       if (l_ids.empty() || r_ids.empty()) continue;
       for (int l_col : {0, 1}) {
-        if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !arc_hand_allowed(*m.obj, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
+        if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !missing_hand_allowed(m, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
         if (step_improved) break;
         for (bool hp : {true, false}) {
           if (step_improved) break;
@@ -689,7 +693,7 @@ bool run_joint_fused_visit_calendar(
       if (m.obj->kind != "arc" || m.is_e006 || m.miss_ticks.empty()) continue;
       if (m.obj->end - m.obj->time < 400.0) continue;
       for (const char *finger : {"L.index", "R.index"}) {
-        if (!arc_hand_allowed(*m.obj, finger)) continue;
+        if (!missing_hand_allowed(m, finger)) continue;
         if (step_improved) break;
         std::vector<std::size_t> cand_idx;
         for (std::size_t i = 0; i < cs.size(); ++i) {
@@ -763,7 +767,7 @@ bool run_joint_fused_visit_calendar(
         if (!owner_id.empty()) {
           std::size_t oi = cs.size();
           for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].at("id") == owner_id) { oi = i; break; }
-          if (oi < cs.size() && std::all_of(cl.begin(), cl.end(), [&](const auto &m) { return arc_hand_allowed(*m.obj, cs[oi].at("finger")); }) && cs[oi].at("endMs").get<double>() >= miss_hi + 40.0) {
+          if (oi < cs.size() && std::all_of(cl.begin(), cl.end(), [&](const auto &m) { return missing_hand_allowed(m, cs[oi].at("finger")); }) && cs[oi].at("endMs").get<double>() >= miss_hi + 40.0) {
             for (bool hp : {true, false}) {
               for (double off : {80.0, 100.0}) {
                 auto builder = [&](double shift_a, double) -> std::optional<json> {
@@ -799,7 +803,7 @@ bool run_joint_fused_visit_calendar(
         auto r_ids = collect_finger_fragments(cs, "R.index", miss_lo - 100.0, miss_hi + 100.0);
         if (!l_ids.empty() && !r_ids.empty()) {
           for (int l_col : {0, 1}) {
-            if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !arc_hand_allowed(*m.obj, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
+            if (std::any_of(cl.begin(), cl.end(), [&](const auto &m) { return m.obj->kind == "arc" && !missing_hand_allowed(m, int(m.obj->arc.color) == l_col ? "L.index" : "R.index"); })) continue;
             for (bool hp : {true, false}) {
               for (double off : {80.0, 100.0}) {
                 auto builder = [&](double shift_a, double shift_b) -> std::optional<json> {
@@ -1296,7 +1300,7 @@ static void missing_continuous_window_pass(const judgment::Source &s,const Neces
     if(missing.empty())continue;
     for(int side:{0,1}){
       const std::string finger=(side^int(mirror))?"R.index":"L.index";
-      if(oi->kind=="arc"&&!arc_hand_allowed(*oi,finger))continue;
+      if(oi->kind=="arc"&&!std::all_of(missing.begin(),missing.end(),[&](auto ti){return arc_hand_candidate_allowed(s,*oi,finger,s.ticks[ti].time);}))continue;
       // Continuing an existing controller preserves its real color carry;
       // starting a replacement down can otherwise inherit a global cooldown.
       for(const auto &window:s.windows(s.ticks[missing.front()])){
@@ -1393,7 +1397,7 @@ static void completed_tail_transfer_pass(const judgment::Source &s,const Necessi
         auto source=sources.find(h.at("source"));
         // Wrong-hand hits can transfer back to the correct controller in
         // this joint replay. They are not future obligations of this hand.
-        if(source==sources.end()||source->second->kind!="arc"||arc_hand_allowed(*source->second,original.at("finger")))after=std::min(after,t);
+        if(source==sources.end()||source->second->kind!="arc"||arc_hand_candidate_allowed(s,*source->second,original.at("finger"),t))after=std::min(after,t);
       }
     }
     // A cooldown-blocked successor is still the next scheduled obligation.
@@ -1404,7 +1408,7 @@ static void completed_tail_transfer_pass(const judgment::Source &s,const Necessi
     for(const auto &tick:s.ticks)if(tick.time>at&&tick.time<after&&!consumed_ticks.count(tick.id)){
       const auto &o=s.objects[tick.object];
       if(std::find(original.at("sources").begin(),original.at("sources").end(),json(o.id))!=original.at("sources").end()&&
-         (o.kind!="arc"||arc_hand_allowed(o,original.at("finger"))))after=tick.time;
+         (o.kind!="arc"||arc_hand_candidate_allowed(s,o,original.at("finger"),tick.time)))after=tick.time;
     }
     if(!std::isfinite(before)||!std::isfinite(after)||before+phase>=at||after-phase<=at)continue;
     bool down=false;
@@ -1690,7 +1694,7 @@ static void paired_source_span_pass(const judgment::Source &s, const Necessity &
           ambiguity.at("sources").size() != 2) continue;
       const judgment::Object *own = nullptr;
       for (const auto &id : ambiguity.at("sources")) for (auto oi : s.arc_objects)
-        if (s.objects[oi].id == id && arc_hand_allowed(s.objects[oi], original.at("finger"))) own = &s.objects[oi];
+        if (s.objects[oi].id == id && arc_hand_candidate_allowed(s,s.objects[oi], original.at("finger"),time)) own = &s.objects[oi];
       if (!own) continue;
       for (std::size_t j = 0; j < best.at("contacts").size(); ++j) {
         const auto &peer = best.at("contacts")[j];

@@ -106,13 +106,14 @@ double entry_reach(int owner,Point point){
 bool discrete(const Object &o){return o.kind=="tap"||o.kind=="sky";}
 // Rule decks are immutable in a native worker, including custom color maps.
 // Cache the rule lookup used by every tick/route validity probe.
-bool schedule_hand_allowed(const Object &o,const std::string &owner){
+bool schedule_hand_allowed(const Source &s,const Object &o,const std::string &owner,double clock){
   const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==owner;
   if(o.kind!="arc")return true;
   static thread_local std::map<int,std::string> hands;
   auto color=int(o.arc.color);auto it=hands.find(color);
   if(it==hands.end())it=hands.emplace(color,required_arc_hand(color)).first;
-  return it->second.empty()||(!owner.empty()&&owner.substr(0,1)==it->second);
+  if(it->second.empty()||(!owner.empty()&&owner.substr(0,1)==it->second))return true;
+  return arc_hand_candidate_allowed(s,o,owner,clock);
 }
 std::size_t constraint_errors(const json &report){
   return report.at("issues").size()+report.at("sourceIssues").size()+
@@ -298,9 +299,9 @@ std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
   std::size_t count=0;
   const double end_check=has_arc?std::min(c.end,c.start+8):c.end;
   for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
-    if(arc.auxiliary||schedule_hand_allowed(arc,owners[c.owner])||arc.end<c.start||arc.time>end_check)continue;
+    if(arc.auxiliary||arc.end<c.start||arc.time>end_check)continue;
     const double lo=std::max(c.start,arc.time),hi=std::min(end_check,arc.end);
-    auto touches=[&](double t){return t>=lo&&t<=hi&&s.present(arc,t)&&s.accepts(arc,at(s,c,t),t);};
+    auto touches=[&](double t){return t>=lo&&t<=hi&&!schedule_hand_allowed(s,arc,owners[c.owner],t)&&s.present(arc,t)&&s.accepts(arc,at(s,c,t),t);};
     bool touched=false;
     for(double t:{lo,hi,c.start,std::min(hi,c.start+8),arc.time,arc.end})if(touches(t)){touched=true;break;}
     if(!touched&&!has_arc)for(double t=lo+15;t<hi;t+=15)if(touches(t)){touched=true;break;}
@@ -330,13 +331,13 @@ std::size_t alternative_wrong_hand_touches(const Source &s,const Contact &c){
   std::size_t count=0;
   const double end_check=c.end;
   for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
-    if(arc.auxiliary||schedule_hand_allowed(arc,owners[c.owner])||arc.end<c.start||arc.time>end_check)continue;
+    if(arc.auxiliary||arc.end<c.start||arc.time>end_check)continue;
     if(has_arc){auto a=coordinate(s.target(arc,arc.time)[0]),b=coordinate(s.target(arc,arc.end)[0]);
       if(max_x<std::min(a,b)-radius||min_x>std::max(a,b)+radius)continue;
     }
     const double lo=std::max(c.start,arc.time),hi=std::min(end_check,arc.end);
     auto touches=[&](double t){
-      return t>=lo&&t<=hi&&proposal_arc_touch(s,arc,at(s,c,t),t);
+      return t>=lo&&t<=hi&&!schedule_hand_allowed(s,arc,owners[c.owner],t)&&proposal_arc_touch(s,arc,at(s,c,t),t);
     };
     bool touched=false;
     for(double t:{lo,hi,c.start,std::min(hi,c.start+8),arc.time,arc.end})if(touches(t)){touched=true;break;}
@@ -389,10 +390,9 @@ bool discrete_carry_clear(const Source &s,const Contact &old,const Contact &next
   // global dye replay. A free down carry must not enter the other color's
   // moving box while waiting for its own continuous duty.
   for(auto oi:s.arc_objects){const auto &o=s.objects[oi];
-    if(schedule_hand_allowed(o,owners[old.owner]))continue;
     double lo=std::max(old.end,o.time),hi=std::min(next.start,o.end);if(lo>hi)continue;
-    for(double time=lo;time<hi;time+=margin_ms()/2)if(s.accepts(o,at(s,joined,time),time))return false;
-    if(s.accepts(o,at(s,joined,hi),hi))return false;
+    for(double time=lo;time<hi;time+=margin_ms()/2)if(!schedule_hand_allowed(s,o,owners[old.owner],time)&&s.accepts(o,at(s,joined,time),time))return false;
+    if(!schedule_hand_allowed(s,o,owners[old.owner],hi)&&s.accepts(o,at(s,joined,hi),hi))return false;
   }
   return true;
 }
@@ -406,8 +406,7 @@ bool valid(const Source &s,const Contact &c) {
     }
     if(c.stationary&&moving_arc(s,c))return false;
   }
-  for(auto oi:c.objects)if(!schedule_hand_allowed(s.objects[oi],owners[c.owner])||
-      !solve_tool_contact_allowed(s.objects[oi],owners[c.owner],c.start,c.end))return false;
+  for(auto oi:c.objects)if(!solve_tool_contact_allowed(s.objects[oi],owners[c.owner],c.start,c.end))return false;
   if(c.start>c.end||c.owner<0||c.owner>=int(finger_count))return false;
   if(c.press) {
     auto &o=s.objects[*c.press];if(std::abs(c.start-o.time)>judgment_parameter("bigPureMs")+eps||!s.accepts(o,at(s,c,c.start),c.start))return false;
@@ -416,9 +415,9 @@ bool valid(const Source &s,const Contact &c) {
   for(auto oi:c.objects)if(s.objects[oi].kind=="arc") {
     int color=int(s.objects[oi].arc.color);if(only_color&&*only_color!=color)mixed=true;only_color=color;
   }
-  if(!mixed){for(auto ti:c.ticks)if(!hit(s,c,ti))return false;return true;}
   std::vector<std::pair<double,std::size_t>> ticks;
-  for(auto ti:c.ticks){auto time=hit(s,c,ti);if(!time)return false;ticks.push_back({*time,ti});}
+  for(auto ti:c.ticks){auto time=hit(s,c,ti);if(!time||!schedule_hand_allowed(s,s.objects[s.ticks[ti].object],owners[c.owner],*time))return false;ticks.push_back({*time,ti});}
+  if(!mixed)return true;
   std::stable_sort(ticks.begin(),ticks.end());
   std::optional<int> color;double previous=c.start;
   auto released=[&](int value,double time){
@@ -590,9 +589,9 @@ void rank(const Source &s,WorkCache &cache,State &state) {
   for(int f:cache.fingers)if(state.active[f])state.acquisition_risk+=cached_endpoint_down_risk(s,cache,*state.active[f]);
   if(cache.joint)for(int f:cache.fingers)if(state.active[f]){const auto &c=*state.active[f];
     for(auto oi:c.objects)for(auto peer:cache.coupled_peers[oi]){const auto &other=s.objects[peer];
-      if(schedule_hand_allowed(other,owners[f])||!s.present(other,c.start)||!s.accepts(other,at(s,c,c.start),c.start))continue;
+      if(schedule_hand_allowed(s,other,owners[f],c.start)||!s.present(other,c.start)||!s.accepts(other,at(s,c,c.start),c.start))continue;
       bool already_owned=false;
-      for(int g:cache.fingers)if(g!=f&&state.active[g]&&schedule_hand_allowed(other,owners[g])){const auto &holder=*state.active[g];
+      for(int g:cache.fingers)if(g!=f&&state.active[g]&&schedule_hand_allowed(s,other,owners[g],c.start)){const auto &holder=*state.active[g];
         if(holder.start<c.start-margin_ms()&&holder.end>=c.start&&std::find(holder.objects.begin(),holder.objects.end(),peer)!=holder.objects.end())already_owned=true;
       }
       if(!already_owned)state.acquisition_risk+=1;
@@ -1251,7 +1250,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     const auto &o=s.objects[oi];
     for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];points=press_points(o);
       if(discrete(o)&&(f<2||(mode==1&&necessity.eligible_extra_sources.count(oi)))){
-      for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(arc,owners[f]))continue;
+      for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(s,arc,owners[f],std::max(o.time,arc.time)))continue;
         bool ongoing=arc.time<o.time-margin_ms();if(ongoing&&!s.present(arc,o.time))continue;
         for(auto q:input_entry_points(o,o.point,s.target(arc,ongoing?o.time:arc.time)))if(std::none_of(points.begin(),points.end(),[&](Point p){return distance(p,q)<=eps;}))points.push_back(q);
       }
@@ -1260,8 +1259,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         std::map<Point,std::size_t> touch_cache;
         auto touches=[&](Point q){auto found=touch_cache.find(q);if(found!=touch_cache.end())return found->second;
           std::size_t n=0;for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];
-          if(arc.auxiliary||schedule_hand_allowed(arc,owners[f]))continue;
-          bool bad=false;for(double t:{o.time,discrete(o)?o.time+8:o.time})if(s.present(arc,t)&&s.accepts(arc,q,t))bad=true;
+          if(arc.auxiliary)continue;
+          bool bad=false;for(double t:{o.time,discrete(o)?o.time+8:o.time})if(!schedule_hand_allowed(s,arc,owners[f],t)&&s.present(arc,t)&&s.accepts(arc,q,t))bad=true;
           n+=bad;
         }touch_cache.emplace(q,n);return n;};
         if(touches(o.point))for(double dx:{-.18,-.10,.10,.18})for(double dy:{0.,-.08,.08}){
@@ -1430,7 +1429,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::vector<std::array<double,2>> down_color_risk(s.objects.size());
   if(reserve_future)for(auto oi:order){const auto &o=s.objects[oi];if(!discrete(o))continue;
     for(int f=0;f<2;++f)for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];
-      if(arc.auxiliary||schedule_hand_allowed(arc,owners[f])||!s.present(arc,o.time))continue;
+      if(arc.auxiliary||schedule_hand_allowed(s,arc,owners[f],o.time)||!s.present(arc,o.time))continue;
       bool all_colored=true;for(auto p:placements[oi][f])if(!s.accepts(arc,p,o.time))all_colored=false;
       if(all_colored)down_color_risk[oi][f]+=margin_ms();
     }
@@ -1444,7 +1443,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       double deadline=o.time+judgment_parameter("bigPureMs")-margin_ms();
       if(!discrete(o)){auto windows=s.windows(s.ticks[o.ticks.front()]);if(windows.empty())continue;deadline=windows.back()[1]-margin_ms();}
       double best=std::numeric_limits<double>::infinity();
-      for(int f:work_cache.fingers){if(f>=2||!schedule_hand_allowed(o,owners[f]))continue;
+      for(int f:work_cache.fingers){if(f>=2||!schedule_hand_allowed(s,o,owners[f],o.time))continue;
         double ready=-1e9;Point point=o.point;
         if(state.finalized[f]){ready=state.finalized[f]->end;point=state.finalized[f]->point;}
         if(state.active[f]){const auto &c=*state.active[f];
@@ -1527,7 +1526,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         const auto source_limit=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]]));
         if(budget.source_states[oi]>=source_limit)return;
         try{PlanningCandidateBudget candidate_budget(budget,joint_seconds,chart_joint_max);++budget.source_states[oi];++joint_proposals;
-          for(int f:work_cache.fingers){planning_checkpoint();if(f>=2||!schedule_hand_allowed(o,owners[f]))continue;
+          for(int f:work_cache.fingers){planning_checkpoint();if(f>=2||!schedule_hand_allowed(s,o,owners[f],std::max(start,o.time)))continue;
             if(state.active[f]&&state.active[f]->end>start)continue;
             Contact c;c.owner=f;c.start=start;c.end=o.end;c.objects={oi};c.ticks=o.ticks;c.point=o.point;c.offset=offset;
             if(c.end<=c.start||!valid(s,c)||!stable(s,c)||!reserves_connected_control(s,c))continue;
@@ -1577,8 +1576,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       for(int f:{0,1})if(state.active[f]){
         const auto &old=*state.active[f];
         if(old.start<=o.time&&(old.end>=o.time||(old.press&&old.ticks.empty()))&&
-           !schedule_hand_allowed(o,owners[f])&&proposal_arc_touch(s,o,at(s,old,o.time),o.time))relevant=true;
-        for(auto source:old.objects)if(!schedule_hand_allowed(s.objects[source],owners[f^1]))allowed=false;
+           !schedule_hand_allowed(s,o,owners[f],o.time)&&proposal_arc_touch(s,o,at(s,old,o.time),o.time))relevant=true;
+        auto exchanged=old;exchanged.owner=f^1;if(!valid(s,exchanged))allowed=false;
         if(state.finalized[f^1]&&state.finalized[f^1]->end>old.start-eps)allowed=false;
         changed=true;
       }
@@ -1606,7 +1605,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       bool shared_onset=false;
       if(o.kind=="arc")for(int other=0;other<int(finger_count);++other){
         if(!state.active[other]||state.active[other]->start>o.time||state.active[other]->end<=o.time)continue;
-        if(!schedule_hand_allowed(o,owners[other])&&s.accepts(o,at(s,*state.active[other],o.time),o.time))shared_onset=true;
+        if(!schedule_hand_allowed(s,o,owners[other],o.time)&&s.accepts(o,at(s,*state.active[other],o.time),o.time))shared_onset=true;
       }
       bool possible=false,base_available=false;
       std::size_t packet=0;for(auto index:s.discrete_order)if(std::abs(s.objects[index].time-o.time)<=2)++packet;
@@ -1637,7 +1636,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           return down_safe(s,v,c)&&holds_activated(s,v,c)&&scoped_contact(v,c);
         };
         for(int f:work_cache.fingers) {
-        if(!schedule_hand_allowed(o,owners[f]))continue;
+        // An Arc may become colorless at its actual visit. valid() checks
+        // every constructed hit clock after its contact has been built.
+        if(o.kind!="arc"&&!schedule_hand_allowed(s,o,owners[f],o.time))continue;
         if(mode==1&&f>=2&&f!=6&&f!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))continue;
         if(f>=2&&(mode==0||(mode==1&&(mf_segment<0||!necessity.eligible_extra_sources.count(oi)))))continue;
         if(f>=2&&base_available&&packet<=2&&!(mode==1&&necessity.eligible_extra_sources.count(oi)))continue;
@@ -1973,8 +1974,16 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     const auto e007=arc_hand_violations(s,raw,r).size(),events=actual_arc_hand_event_count(s,raw,r);
     bool declared=true;
     for(const auto &c:raw.at("contacts"))for(const auto &id:c.at("sources"))for(auto oi:s.arc_objects){
-      const auto &o=s.objects[oi];if(o.kind!="arc"||o.id!=id||schedule_hand_allowed(o,c.at("finger")))continue;
-      declared=false;
+      const auto &o=s.objects[oi];if(o.kind!="arc"||o.id!=id)continue;
+      bool observed=false;for(const auto &h:r.at("judgmentHits"))if(h.at("source")==o.id&&h.at("contact")==c.at("id")){
+        observed=true;if(!arc_hand_allowed_at(o,c.at("finger"),h.value("nativeColorReleased",false))){
+          bool witnessed=false;if(r.contains("arcHandExemptions"))for(const auto &e:r.at("arcHandExemptions").at("exemptedEvents"))
+            if(e.at("evidence")=="actual-arc-judgment"&&e.at("contact")==h.at("contact")&&e.at("source")==h.at("source")&&
+                e.value("judgment",json(nullptr))==h.at("judgment")&&e.at("timeMs")==h.at("timeMs"))witnessed=true;
+          if(!witnessed)declared=false;
+        }
+      }
+      if(!observed&&!schedule_hand_allowed(s,o,c.at("finger"),std::clamp(o.time,c.at("startMs").get<double>(),c.at("endMs").get<double>())))declared=false;
     }
     bool assigned=raw.at("search").value("generationCompleted",false)&&raw.at("search").value("unresolvedObjects",1u)==0;
     bool overlap=false;for(const auto &e:r.at("issues"))if(e.at("rule")=="E005")overlap=true;

@@ -41,24 +41,50 @@ json clip(json c,double lo,double hi){json p=json::array({{{"timeMs",lo},{"point
 std::vector<std::size_t> intended_duties(const judgment::Source &s,const json &c,const json &r){
   Keys declared,ids,e007;
   for(const auto &id:c.value("sources",json::array()))declared.insert(id.get<std::string>());
+  auto declared_allowed=[&](const judgment::Object &o){
+    // This is proposal ownership only. Preserve a named Tool constructor's
+    // responsibility; its actual exemption still needs independent replay.
+    if(arc_hand_allowed(o,c.at("finger")))return true;
+    bool observed=false;for(const auto &h:r.at("judgmentHits"))if(h.at("source")==o.id&&h.at("contact")==c.at("id")){
+      observed=true;if(arc_hand_allowed_at(o,c.at("finger"),h.value("nativeColorReleased",false)))return true;
+    }
+    return !observed&&arc_hand_candidate_allowed(s,o,c.at("finger"),std::clamp(o.time,c.at("startMs").get<double>(),c.at("endMs").get<double>()));
+  };
   bool legal=false;
-  for(const auto &o:s.objects)if(declared.count(o.id)&&o.kind=="arc"&&arc_hand_allowed(o,c.at("finger")))legal=true;
+  for(const auto &o:s.objects)if(declared.count(o.id)&&o.kind=="arc"&&declared_allowed(o))legal=true;
   for(const auto &e:r.at("issues"))if(e.at("rule")=="E007"){
     bool matches=e.value("contact",json(nullptr))==c.at("id");
     for(const auto &id:e.value("sources",json::array()))if(id==c.at("id"))matches=true;
     if(matches)for(const auto &id:e.value("sources",json::array()))e007.insert(id.get<std::string>());
   }
-  for(const auto &o:s.objects)if(declared.count(o.id)&&!(legal&&o.kind=="arc"&&!arc_hand_allowed(o,c.at("finger"))))ids.insert(o.id);
+  for(const auto &o:s.objects)if(declared.count(o.id)&&!(legal&&o.kind=="arc"&&!declared_allowed(o)))ids.insert(o.id);
   for(const auto &h:r.at("timelineAudit").at("physicalInputConsumptions"))if(h.contains("contact")&&h.at("contact")==c.at("id"))ids.insert(h.at("source").get<std::string>());
   for(const auto &h:r.at("judgmentHits"))if(h.contains("contact")&&h.at("contact")==c.at("id")){
     auto found=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==h.at("source");});
     if(found==s.objects.end())continue;const auto &o=*found;
     bool intended_wrong=!legal&&declared.count(o.id);
-    if(o.kind!="arc"||arc_hand_allowed(o,c.at("finger"))||intended_wrong){
+    if(o.kind!="arc"||arc_hand_allowed_at(o,c.at("finger"),h.value("nativeColorReleased",false))||intended_wrong){
       if(o.kind!="arc"||!e007.count(o.id)||declared.count(o.id))ids.insert(o.id);
     }
   }
   std::vector<std::size_t> out;for(std::size_t i=0;i<s.objects.size();++i)if(ids.count(s.objects[i].id))out.push_back(i);return out;
+}
+// Proposal eligibility follows every known visit, rather than a whole-Source
+// color waiver. The final replay separately decides its real release bit.
+bool candidate_duties_hand(const judgment::Source &s,const json &c,const json &report,
+    const std::vector<std::size_t> &duties,const std::string &finger){
+  const double a=c.at("startMs"),b=c.at("endMs");if(a>b)return false;
+  for(auto oi:duties){const auto &o=s.objects[oi];if(arc_hand_allowed(o,finger))continue;
+    bool observed=false;
+    for(const auto &h:report.at("judgmentHits"))if(h.at("source")==o.id&&h.at("contact")==c.at("id")){
+      observed=true;if(!arc_hand_candidate_allowed(s,o,finger,std::clamp(h.at("timeMs").get<double>(),a,b)))return false;
+    }
+    if(!observed)for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=a&&w[0]<=b){
+      observed=true;if(!arc_hand_candidate_allowed(s,o,finger,std::clamp(s.ticks[ti].time,std::max(a,w[0]),std::min(b,w[1]))))return false;
+    }
+    if(!observed&&!arc_hand_candidate_allowed(s,o,finger,std::clamp(o.time,a,b)))return false;
+  }
+  return true;
 }
 // Add an offset to the original trajectory; retain exterior knots and press dwell.
 std::optional<json> trapezoid_offset_bump(const json &c,double t_lo,double t_hi,Point offset,double phase,bool endpoints=false){
@@ -86,7 +112,7 @@ int wrong_hand_geometry(const judgment::Source &s,const json &c){
   int count=0;for(auto oi:s.arc_objects){const auto &o=s.objects[oi];
     if(o.auxiliary||arc_hand_allowed(o,c.at("finger")))continue;
     double lo=std::max(c.at("startMs").get<double>(),o.time),hi=std::min(c.at("endMs").get<double>(),o.end);if(lo>hi)continue;
-    auto touches=[&](double t){return s.present(o,t)&&s.accepts(o,point(c,t),t);};
+    auto touches=[&](double t){return !arc_hand_candidate_allowed(s,o,c.at("finger"),t)&&s.present(o,t)&&s.accepts(o,point(c,t),t);};
     bool hit=touches(lo)||touches(hi);for(double t=lo+15;!hit&&t<hi;t+=15)hit=touches(t);
     count+=hit;
   }return count;
@@ -770,7 +796,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
           for(auto &[distance,v]:offsets){exclusive[index].push_back(std::move(v));propose(index,exclusive[index].back(),"exclusive-offset");}
           for(const auto *error:errors){const auto &e=*error;double t=e.value("timeMs",e.value("startMs",0.));if(t<lo||t>hi||t<c.at("startMs").get<double>()||t>c.at("endMs").get<double>())continue;
             double firstHit=1e30,lastHit=-1e30;
-            for(const auto &h:old.at("judgmentHits"))if(h.contains("contact")&&h.at("contact")==c.at("id")){bool own=false;for(auto oi:duties)if(h.at("source")==s.objects[oi].id&&arc_hand_allowed(s.objects[oi],c.at("finger")))own=true;if(own){firstHit=std::min(firstHit,h.at("timeMs").get<double>());lastHit=std::max(lastHit,h.at("timeMs").get<double>());}}
+            for(const auto &h:old.at("judgmentHits"))if(h.contains("contact")&&h.at("contact")==c.at("id")){bool own=false;for(auto oi:duties)if(h.at("source")==s.objects[oi].id&&arc_hand_allowed_at(s.objects[oi],c.at("finger"),h.value("nativeColorReleased",false)))own=true;if(own){firstHit=std::min(firstHit,h.at("timeMs").get<double>());lastHit=std::max(lastHit,h.at("timeMs").get<double>());}}
             double start=c.at("startMs"),end=c.at("endMs");
             for(double release:{t-2*phase,t-phase-8})if(lastHit<=t-2*phase&&release>start+8&&release<end&&(c.at("pressSource").is_null()||start+8<t-2*phase))propose(index,clip(c,start,release),"wrong-hand-early-release");
             if(c.at("pressSource").is_null()&&firstHit>=t+2*phase)for(double onset:{t+20,t+40,t+60,start+40,start+60})if(onset>start&&onset<end&&onset<=firstHit)propose(index,clip(c,onset,end),"wrong-hand-delay");
@@ -786,13 +812,13 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             constexpr double rx=1.9/8.5,ry=2.5/8.5,sky=5.5/8.5;
             auto safe=[&](const json &contact,Point offset){auto q=frame(point(contact,t));auto d=offset;if(mirror)d[0]=-d[0];q[0]+=d[0];q[1]+=d[1];
               for(auto oi:intended_duties(s,contact,old)){const auto &own=s.objects[oi];
-                if(own.kind!="arc"||!arc_hand_allowed(own,contact.at("finger"))||!s.present(own,t))continue;
+                if(own.kind!="arc"||!arc_hand_candidate_allowed(s,own,contact.at("finger"),t)||!s.present(own,t))continue;
                 auto target=frame(s.target(own,t));bool upper_unbounded=target[1]<=sky&&sky-target[1]<=ry;
                 if(std::abs(q[0]-target[0])>=0.90*rx||q[1]-target[1]<=-0.90*ry||(!upper_unbounded&&q[1]-target[1]>=0.90*ry))return false;
               }return true;
             };
             for(auto oi:s.arc_objects){const auto &bad_obj=s.objects[oi];
-              if(arc_hand_allowed(bad_obj,c.at("finger"))||!s.present(bad_obj,t)||!s.accepts(bad_obj,point(c,t),t))continue;
+              if(arc_hand_candidate_allowed(s,bad_obj,c.at("finger"),t)||!s.present(bad_obj,t)||!s.accepts(bad_obj,point(c,t),t))continue;
               auto q=frame(point(c,t)),bad=frame(s.target(bad_obj,t));
               for(int axis:{0,1})for(int raw_sign:{-1,1}){
                 // Low-sky boxes have no upper Y edge.
@@ -863,7 +889,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
                 for(std::size_t bi=0;bi<cs.size();++bi){const auto &block=plan.at("contacts")[bi];if(bi==pi||bi==ni||hand(block)!=h||block.at("endMs").get<double>()<prev.at("endMs").get<double>()-1||block.at("startMs").get<double>()>next.at("startMs").get<double>()+1)continue;
                   double a=block.at("startMs"),b=block.at("endMs");if(block.at("pressSource").is_null()||b-a>20){ok=false;break;}
                   for(std::size_t qi=0;qi<cs.size();++qi)if(qi!=bi&&hand(cs[qi])==1-h&&cs[qi].at("endMs").get<double>()>a-phase&&cs[qi].at("startMs").get<double>()<b+phase)ok=false;
-                  for(auto oi:intended_duties(s,block,old))if(!arc_hand_allowed(s.objects[oi],finger(1-h)))ok=false;
+                  if(!candidate_duties_hand(s,block,old,intended_duties(s,block,old),finger(1-h)))ok=false;
                   auto moved=block;moved["finger"]=finger(1-h);patch.replace.emplace_back(bi,std::move(moved));
                 }
                 // A seam cut can itself be the cooldown cause. First offer
@@ -983,7 +1009,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
               v["path"]=path;v.erase("sourceWindowExclusive");
             }
             int h=hand(v);double a=v.at("startMs"),b=v.at("endMs");if(a<node.end[h])continue;
-            bool allowed=true;for(auto oi:duties)if(!arc_hand_allowed(s.objects[oi],finger(h)))allowed=false;if(!allowed)continue;
+            if(!candidate_duties_hand(s,v,old,duties,finger(h)))continue;
             if(interior&&v.at("pressSource").is_null()&&node.state.active[h]>=0){auto previous=node.contact(plan.at("contacts"),node.state.active[h]);
               if(previous&&previous->at("startMs").get<double>()>=lo)
                 if(auto joined=source_window_stitch(s,*previous,v)){Node stitched=node;auto erased=std::size_t(node.state.active[h]);stitched.erased.push_back(erased);
@@ -999,7 +1025,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             for(auto oi:duties){const auto &o=s.objects[oi];if(o.kind=="arc"&&o.arc.color>=0&&o.arc.color<2){int color=o.arc.color;if(n.state.cooldownUntil[color]>a|| (n.state.colorOwner[color]>=0&&n.state.colorOwner[color]!=h))++n.violations;n.state.colorOwner[color]=h;}if(o.kind=="hold")n.state.holdStartedMask|=1u<<h;}
             
             n.violations+=wrong_hand_geometry(s,v);
-            n.state.futureDutyReservation=0;int reserved=0;for(const auto &tick:s.ticks)if(tick.time>b&&tick.time<=hi&&reserved++<4){double lateness=1e30;for(int hh=0;hh<2;++hh)if(arc_hand_allowed(s.objects[tick.object],finger(hh))){double ready=hh==h?b:n.end[hh];auto origin=hh==h?point(v,b):n.last[hh];auto target=s.target(s.objects[tick.object],tick.time);lateness=std::min(lateness,std::max(0.,ready+std::hypot(target[0]-origin[0],target[1]-origin[1])*1000/route_peak_speed_trigger()-tick.time));}n.state.futureDutyReservation+=lateness;}
+            n.state.futureDutyReservation=0;int reserved=0;for(const auto &tick:s.ticks)if(tick.time>b&&tick.time<=hi&&reserved++<4){double lateness=1e30;for(int hh=0;hh<2;++hh)if(arc_hand_candidate_allowed(s,s.objects[tick.object],finger(hh),tick.time)){double ready=hh==h?b:n.end[hh];auto origin=hh==h?point(v,b):n.last[hh];auto target=s.target(s.objects[tick.object],tick.time);lateness=std::min(lateness,std::max(0.,ready+std::hypot(target[0]-origin[0],target[1]-origin[1])*1000/route_peak_speed_trigger()-tick.time));}n.state.futureDutyReservation+=lateness;}
             n.state.active[h]=int(index);n.end[h]=b;n.last[h]=point(v,b);if(v!=c)n.set(index,v);
             auto key=n.state.key()+json::array({n.end,n.edits,n.erased}).dump();if(dedup.insert(key).second)next.push_back(std::move(n));
           }
@@ -1394,17 +1420,24 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       }
       for(std::size_t j=1;j<c->knots.size();++j)segment(c->knots[j-1].point,c->knots[j].point,c->knots[j].time_ms-c->knots[j-1].time_ms);
       previous[c->finger]=c;
-      for(const auto &id:c->sources)if(objects.count(id)&&!arc_hand_allowed(s.objects[objects.at(id)],c->finger))++n.conflicts;
+      for(const auto &id:c->sources)if(objects.count(id)){
+        const auto &o=s.objects[objects.at(id)];if(arc_hand_allowed(o,c->finger))continue;
+        bool observed=false,allowed=true;for(const auto &d:duties[c->id])if(d.object==objects.at(id)){
+          observed=true;allowed&=arc_hand_candidate_allowed(s,o,c->finger,std::clamp(d.time,c->begin_ms,c->end_ms));
+        }
+        if(!observed)allowed=arc_hand_candidate_allowed(s,o,c->finger,std::clamp(o.time,c->begin_ms,c->end_ms));
+        if(!allowed)++n.conflicts;
+      }
     }
     // A cheap duty/dye estimate precedes the speed/work objective. Actual
     // scoring and acquisition remain the native finalist replay's decision.
-    auto covers=[&](const ReplanContact &c,const Duty &d){return d.time>=c.begin_ms&&d.time<=c.end_ms&&arc_hand_allowed(s.objects[d.object],c.finger)&&s.accepts(s.objects[d.object],position(c,d.time),d.time);};
+    auto covers=[&](const ReplanContact &c,const Duty &d){return d.time>=c.begin_ms&&d.time<=c.end_ms&&arc_hand_candidate_allowed(s,s.objects[d.object],c.finger,d.time)&&s.accepts(s.objects[d.object],position(c,d.time),d.time);};
     for(const auto &[i,c]:n.edits)for(const auto &d:duties[contacts[i].id]){
       bool retained=covers(c,d);for(const auto &[other_i,other]:n.edits)if(other_i!=i&&!retained)retained=covers(other,d);for(const auto &extra:n.added)if(!retained)retained=covers(extra,d);
       if(!retained)++n.missing;
     }
     for(const auto &c:n.added)for(auto oi:s.arc_objects){const auto &o=s.objects[oi];
-      if(!o.auxiliary&&!arc_hand_allowed(o,c.finger)&&s.present(o,c.begin_ms)&&s.accepts(o,c.knots.front().point,c.begin_ms))++n.missing;
+      if(!o.auxiliary&&!arc_hand_candidate_allowed(s,o,c.finger,c.begin_ms)&&s.present(o,c.begin_ms)&&s.accepts(o,c.knots.front().point,c.begin_ms))++n.missing;
     }
   };
   auto split=[&](const State &n,const Task &task,bool handoff=false)->std::optional<State>{
@@ -1667,8 +1700,8 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     std::sort(clocks.begin(),clocks.end());clocks.erase(std::unique(clocks.begin(),clocks.end()),clocks.end());
     if(reason==ReplanReason::Motion){const auto down=frame(frame(s.target(o,o.time)));
       clocks.erase(std::remove_if(clocks.begin(),clocks.end(),[&](double clock){
-        for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];if(arc.auxiliary||arc_hand_allowed(arc,receiver))continue;
-          for(double dt:{-phase,0.,phase})if(s.present(arc,clock+dt)&&s.accepts(arc,down,clock+dt))return true;
+        for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];if(arc.auxiliary)continue;
+          for(double dt:{-phase,0.,phase})if(!arc_hand_candidate_allowed(s,arc,receiver,clock+dt)&&s.present(arc,clock+dt)&&s.accepts(arc,down,clock+dt))return true;
         }return false;
       }),clocks.end());
     }
@@ -1705,7 +1738,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
           (c.finger!="L.index"&&c.finger!="R.index")||c.begin_ms<lo||c.end_ms>hi||
           c.end_ms<window.region_start||c.begin_ms>window.region_end)continue;
       const auto oi=objects.at(c.sources.front());const auto &o=s.objects[oi];
-      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.finger)||
+      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_candidate_allowed(s,o,c.finger,o.time)||
           o.end-o.time<phase+4||o.time-phase<lo||o.time+phase+4>=c.end_ms)continue;
       short_arcs.emplace_back(i,oi);
     }
@@ -1734,7 +1767,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
           (c.finger!="L.index"&&c.finger!="R.index")||c.begin_ms<lo||c.end_ms>hi||
           c.end_ms<window.region_start||c.begin_ms>window.region_end)continue;
       const auto oi=objects.at(c.sources.front());const auto &o=s.objects[oi];
-      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.finger)||
+      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_candidate_allowed(s,o,c.finger,o.time)||
           o.end<=o.time||o.end-o.time>2*phase||c.begin_ms<=o.time||o.time-phase<lo||o.end+phase+1>hi)continue;
       bool phase_room=false;for(auto w:s.windows(s.ticks[o.ticks.front()]))if(c.begin_ms+phase<=w[1])phase_room=true;
       if(phase_room)continue;

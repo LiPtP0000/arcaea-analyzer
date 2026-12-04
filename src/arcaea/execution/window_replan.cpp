@@ -279,15 +279,18 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
         struct Visit{std::size_t object;double a,b;std::size_t tick;double dwell;};std::vector<Visit> visits[2];bool possible=true;
         int flip=(mode-36)%2,hold_flip=((mode-36)/2)%2;bool has_hold=std::any_of(ordered.begin(),ordered.end(),[&](auto i){return s.objects[i].kind=="hold";});double dwell=(mode>=76?3:2)*phase+4;
         for(auto oi:ordered){const auto &o=s.objects[oi];if(o.kind!="hold"&&o.kind!="arc")continue;
-          auto required=o.kind=="arc"?required_arc_hand(int(o.arc.color)):std::string();
-          int hand=!required.empty()?(required=="R"):o.kind=="arc"?((s.target(o,o.time)[0]>.5?1:0)^flip):((s.target(o,o.time)[0]>.5?1:0)^hold_flip);
-          if(hand<0||hand>1){possible=false;break;}
           for(auto ti:o.ticks){const auto &tick=s.ticks[ti];
             for(auto w:s.windows(tick)){if(w[1]<lo||w[0]>hi)continue;
               bool short_tick=w[1]-w[0]<2*phase+dwell;
               double a=std::max(lo,w[0]+(short_tick?0:phase)),b=std::min(hi,w[1]-(short_tick?0:phase));
               double visit_dwell=short_tick?std::min(dwell,std::max(4.,b-a)):dwell;
-              if(b-a>=visit_dwell)visits[hand].push_back({oi,a,b,ti,visit_dwell});}
+              if(b-a>=visit_dwell){
+                const double clock=std::clamp(tick.time,a,b);
+                const bool left=arc_hand_candidate_allowed(s,o,"L.index",clock),right=arc_hand_candidate_allowed(s,o,"R.index",clock);
+                int hand=left&&right?((s.target(o,clock)[0]>.5?1:0)^(o.kind=="arc"?flip:hold_flip)):right?1:left?0:-1;
+                if(hand<0){possible=false;break;}
+                visits[hand].push_back({oi,a,b,ti,visit_dwell});
+              }}
           }
         }
         if(mode>=40&&possible){
@@ -313,7 +316,7 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
             for(double begin=origin;begin+dwell<=visit_limit;begin+=step,ground=!ground){
               const Visit *chosen=nullptr;double distance=1e100;
               for(const auto &v:obligations){const auto &o=s.objects[v.object];if(has_hold){if((o.kind=="hold")!=ground)continue;}
-                else {std::vector<std::size_t> competing;for(auto oi:ordered)if(s.objects[oi].kind=="arc"&&arc_hand_allowed(s.objects[oi],hand?"R.index":"L.index")&&std::any_of(obligations.begin(),obligations.end(),[&](const Visit &q){return q.object==oi;}))competing.push_back(oi);
+                else {std::vector<std::size_t> competing;for(auto oi:ordered)if(s.objects[oi].kind=="arc"&&arc_hand_candidate_allowed(s,s.objects[oi],hand?"R.index":"L.index",begin+dwell/2)&&std::any_of(obligations.begin(),obligations.end(),[&](const Visit &q){return q.object==oi;}))competing.push_back(oi);
                   if(competing.empty()||v.object!=competing[turn%competing.size()])continue;}
                 if(o.kind=="hold"&&(begin<o.time||begin+dwell>o.end))continue;
                 if(o.kind=="arc"&&(begin>o.end||begin+dwell<o.time))continue;
@@ -464,7 +467,13 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
         if(possible)for(const auto &c:beam.front().contacts){int h=c.at("finger")=="R.index";beam.front().end[h]=c.at("endMs");}
       }
       for(const auto &job:jobs){std::vector<State> next;const auto &o=s.objects[job.objects.front()];for(const auto &st:beam)for(int hand=0;hand<2;++hand){
-          if(std::any_of(job.objects.begin(),job.objects.end(),[&](auto oi){return !arc_hand_allowed(s.objects[oi],hand?"R.index":"L.index");}))continue;
+          if(std::any_of(job.objects.begin(),job.objects.end(),[&](auto oi){
+            const auto &unit=s.objects[oi];bool observed=false;for(auto ti:unit.ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=job.a&&w[0]<=job.b){
+              observed=true;double clock=std::clamp(s.ticks[ti].time,std::max(job.a,w[0]),std::min(job.b,w[1]));
+              if(!arc_hand_candidate_allowed(s,unit,hand?"R.index":"L.index",clock))return true;
+            }
+            return !observed&&!arc_hand_candidate_allowed(s,unit,hand?"R.index":"L.index",job.a);
+          }))continue;
           auto working=st;double begin=job.a;
           if(mode>=36&&(o.kind=="tap"||o.kind=="sky"))for(std::size_t ci=0;ci<working.contacts.size();++ci){auto old_contact=working.contacts[ci];
             if(old_contact.at("finger")!=(hand?"R.index":"L.index")||old_contact.at("startMs").get<double>()>=begin-3*phase||old_contact.at("endMs").get<double>()<=job.b+3*phase)continue;
