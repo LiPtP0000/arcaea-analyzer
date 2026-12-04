@@ -16,6 +16,30 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  // A scoring Hold return need not consume the first idle millisecond after
+  // a Sky input. Actual tick windows permit a real physical transfer; a new
+  // down must still leave another finger's future Tap consumption unchanged.
+  for(bool mirror:{false,true})for(int mode=0;mode<4;++mode){
+    schedule::WorkOperation operation;
+    auto parsed=parse_aff(std::string("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1,.75,.75,s,1,1,1,none,true)[arctap(0)];hold(0,")+
+      (mode==3?"75":mode==1?"400":"280")+",2);"+(mode==1?"(160,2);":"")+(mode==2?"arc(0,8,.75,.75,s,1,1,1,none,false);":""));
+    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;const judgment::Object *sky=nullptr,*hold=nullptr,*tap=nullptr;
+    for(const auto &o:s.objects){if(o.kind=="sky")sky=&o;if(o.kind=="hold")hold=&o;if(o.kind=="tap")tap=&o;}
+    require(sky&&hold,"A Hold return fixture has the real Sky and Hold Sources");
+    auto air=make({{0,sky->point},{8,sky->point}});air["id"]="real-sky";air["finger"]=mirror?"L.index":"R.index";air["sources"]={sky->id};air["pressSource"]=sky->id;
+    auto ground=make({{9,hold->point},{hold->end,hold->point}});ground["id"]="hold-return";ground["finger"]=air.at("finger");ground["sources"]={hold->id};
+    json seed={{"format","execution-plan/2"},{"contacts",{air,ground}}};
+    if(tap){auto input=make({{160,tap->point},{168,tap->point}});input["id"]="future-tap";input["finger"]=mirror?"R.index":"L.index";input["sources"]={tap->id};input["pressSource"]=tap->id;seed["contacts"].push_back(input);}
+    seed["report"]=schedule::check(s,seed);if(!seed.at("report").at("issues").empty()||seed.at("report").at("coverage")!=1.)std::cerr<<json{{"holdReturnMode",mode},{"mirror",mirror},{"report",seed.at("report")}}.dump()<<"\n";require(seed.at("report").at("issues").empty()&&seed.at("report").at("coverage")==1.,"The return timing fixture begins with all real judgments earned");
+    auto fixed=schedule::recover_hold_activations(s,seed,schedule::finger_necessity(s));const auto &next=fixed.at("contacts")[1];
+    require((next.at("startMs").get<double>()>9)==(mode<2),"Only a pure Sky followed by a Hold with real score-window room receives a deferred return, in both orientations");
+    if(mode<2){require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Deferred Hold entry independently preserves every native obligation and Source scope");
+      require(next.at("path").front().at("point")==hold->point&&next.at("endMs")==ground.at("endMs")&&fixed.at("contacts")[0]==air,"Only the pure Hold down changes; its point/end and prior Sky remain exact");
+      require(schedule::stable_event_rows(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions"))==schedule::stable_event_rows(seed.at("report").at("timelineAudit").at("physicalInputConsumptions")),"Later Hold downs retain the complete real input ledger including actual clocks and controller identity");}
+    if(mode==1){bool rejected=false;for(const auto &a:fixed.at("holdActivationRecoveryAudit"))rejected|=a.value("rejection","")=="physical-input-ledger";
+      require(rejected&&next.at("startMs").get<double>()>160,"An otherwise legal early Hold down which steals the future Tap is rejected before a later valid entry is tried");}
+  }
   for(bool mirror:{false,true}){
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,.5,.5,0,none,false);arc(0,1000,.75,.75,s,.5,.5,1,none,false);hold(400,1000,1);hold(400,1000,2);");
     if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
