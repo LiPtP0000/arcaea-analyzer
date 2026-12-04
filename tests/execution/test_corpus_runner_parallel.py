@@ -734,3 +734,24 @@ def test_recorded_ta_floor_is_required_for_software_acceptance():
     assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
     plan['executionQualityMeasurements']['touchAreaStability'].update(minimumStability=.995,belowThresholdCount=0)
     assert runner.summarize('synthetic:future',plan,0)['softwareAccepted']
+
+
+def test_partial_ta_progress_requires_native_proof_and_independent_counts():
+    import copy
+    def sample(count, minimum):
+        return dict(executionQualityMeasurements=dict(touchAreaStability=dict(
+            belowThresholdCount=count, minimumStability=minimum)))
+    before, after = sample(3, .2), sample(1, .2)
+    proof = dict(taProgress=dict(partial=True,beforeBelowThresholdCount=3,
+        afterBelowThresholdCount=1),taPolishWindows=[dict(contact='arc')],
+        audit=[dict(family='ta-polish',status='accepted')])
+    assert runner.ta_refinement_progress(before,after,proof)
+    assert not runner.ta_clear(after)
+    for field in ['taProgress','taPolishWindows','audit']:
+        missing = copy.deepcopy(proof)
+        missing.pop(field)
+        assert not runner.ta_refinement_progress(before,after,missing)
+    assert not runner.ta_refinement_progress(before,sample(2,.2),proof)
+    assert not runner.ta_refinement_progress(before,sample(1,.1),proof)
+    assert not runner.ta_refinement_progress(before,sample(3,.3),proof)
+    assert runner.ta_refinement_progress(before,sample(0,1),{})

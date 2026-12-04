@@ -426,6 +426,26 @@ def ta_clear(plan):
     return not ta or (ta.get('minimumStability', 0) >= .995 and ta.get('belowThresholdCount', 1) == 0)
 
 
+def ta_refinement_progress(before, after, proof):
+    """Retain native-proved partial placement for the next bounded round."""
+    if ta_clear(before):
+        return False
+    if ta_clear(after):
+        return True
+    old = before.get('executionQualityMeasurements', {}).get('touchAreaStability', {})
+    new = after.get('executionQualityMeasurements', {}).get('touchAreaStability', {})
+    a, b = old.get('belowThresholdCount'), new.get('belowThresholdCount')
+    progress = proof.get('taProgress', {})
+    return (type(a) is int and type(b) is int and 0 < b < a and
+            new.get('minimumStability', -1) >= old.get('minimumStability', 0) - 1e-14 and
+            progress.get('partial') is True and
+            progress.get('beforeBelowThresholdCount') == a and
+            progress.get('afterBelowThresholdCount') == b and
+            bool(proof.get('taPolishWindows')) and
+            any(v.get('family') == 'ta-polish' and v.get('status') == 'accepted'
+                for v in proof.get('audit', [])))
+
+
 def motion_clear(plan):
     m=plan.get('executionQualityMeasurements',{}).get('motionReview',{})
     return m.get('yellowLineClear') is True and m.get('invalidRouteConditions',0)==0 and m.get('route',{}).get('untimedDisplacements')==0
@@ -789,7 +809,8 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             before_yreg=review['yellowRegionCount']
             after_yreg=candidate['executionQualityMeasurements']['motionReview']['yellowRegionCount']
             eco_moves=polished['trajectoryRefinement'].get('appliedEcoMoves',[])
-            ta_improved=(after_yreg == before_yreg == 0 and not ta_clear(checked) and ta_clear(candidate))
+            ta_improved=(after_yreg == before_yreg == 0 and
+                ta_refinement_progress(checked,candidate,polished['trajectoryRefinement']))
             improved=ta_improved or after_yreg<before_yreg or (after_yreg<=before_yreg and
                 (after['peakSpeed'],after['motionDemand'])<(before['peakSpeed'],before['motionDemand']))
             band=rule_definitions()['execution.json']['cost']['nearTieFraction']
