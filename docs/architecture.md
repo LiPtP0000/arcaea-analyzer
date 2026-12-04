@@ -27,8 +27,16 @@ sample. The same kernel checks complete Source unions during beam generation,
 allowing moving Arc/Hold shared stationary candidates. Ordinary single-source
 moving snakes retain their geometry. Candidate points remain proposals: current
 input, timing, dye, hand, capacity and margin checks decide admission, followed
-by independent full replay. A mixed-color geometry witness never creates E007
-exemptions or authorizes a single controller.
+by independent full replay. A mixed-color geometry witness alone never creates
+an E007 exemption. For each actual Arc judgment, native replay records whether
+proximity has released its color. A released judgment may use any physical
+finger; otherwise color 0 requires the left hand and color 1 the right hand.
+Fixed-hand enforcement resumes immediately after separation. Acquisitions remain
+colored and retain the fixed-hand check. Missing native release evidence is
+conservatively colored. `Source.color_released` guides candidates only; supplied
+reports never authorize release, and the independent checker reconstructs it.
+Shared control must still pass coverage, inputs, dye, cooldown, finger scope,
+same-hand geometry and touch-area/temporal stability checks.
 
 Optional human execution tools enter through the per-chart `solve` request's
 `supplement.tools` list. Each registered tool has explicit normalized-clock
@@ -66,7 +74,7 @@ Each contact contains an owner, entry, release, continuous path and optional con
 
 Checking a supplied plan also recomputes current execution work and source/score counts. This prevents stale measurements from ranking otherwise freshly checked candidates. Repair witnesses retain the original opening downs, actual protected releases or color acquisitions, and every independent timing variant. Repeated dye ambiguities are recorded at each acquisition episode, with deduplication limited to one replay tick.
 
-Game legality (J/E) is distinct from normal precision/stability risk (T002). A shared suffix may preserve an earlier ordinary moving prefix; it does not force the entire episode to be stationary. Color transitions, rather than all historical prefix ticks, require an exchange witness. Registered shortcuts must also survive spatial-radius and phase perturbations (T003). The search first minimizes unresolved constraints. Among the fully replayed beam candidates, it keeps total work within 1.03 times the least candidate work and minimizes the upper 10% of active 100 ms samples of per-hand 2 s work pressure. Near ties prefer less work. Proposal ranking also has declared side preferences and extension increments; Arc color hands are mandatory E007 constraints in `search.proposal`; these guide beam generation and are separate from the reported final work. These are explicit fixed costs; they do not assert a global mathematical optimum or learn player labels.
+Game legality (J/E) is distinct from normal precision/stability risk (T002). A shared suffix may preserve an earlier ordinary moving prefix; it does not force the entire episode to be stationary. Color transitions, rather than all historical prefix ticks, require an exchange witness. Registered shortcuts must also survive spatial-radius and phase perturbations (T003). The search first minimizes unresolved constraints. Among the fully replayed beam candidates, it keeps total work within 1.03 times the least candidate work and minimizes the upper 10% of active 100 ms samples of per-hand 2 s work pressure. Near ties prefer less work. Proposal ranking also has declared side preferences and extension increments; Arc color hands are E007 constraints outside native proximity release; candidates check the required obligation clocks, and these checks guide beam generation and are separate from the reported final work. These are explicit fixed costs; they do not assert a global mathematical optimum or learn player labels.
 
 Work is activation plus same-finger repetition, transfer movement, additional-finger cost and continuous travel. Continuous travel is charged along its path rather than all at its entry. All measurements and hand assignments derive from the selected physical plan. There is no later independent hand reassignment.
 

@@ -162,7 +162,7 @@ class ScheduleRulesTest(unittest.TestCase):
 
     def test_native_color_release_permits_each_finger_without_e007(self):
         text=chart('arc(200,1000,.5,.5,s,1,1,0,none,false);arc(200,1000,.5,.5,s,1,1,1,none,false);')
-        for finger in ('L.index','R.index','L.thumb','R.thumb','L.middle','R.middle'):
+        for finger in ('L.index','R.index','L.thumb','R.thumb','L.middle','R.middle','L.ring','R.ring'):
             with self.subTest(finger=finger):
                 p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[contact(0,finger,180,1020,[.5,5.5/8.5])]))
                 r=p['report']

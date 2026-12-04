@@ -33,8 +33,10 @@ to an index and a distinct thumb on the same hand. A binding can instead use
 `"sources": ["object-12", "object-14"]` for multiple same-color pieces inside
 the interval; list the actual connected pieces explicitly. Declarations are stored in
 `techniqueInvocations` and persist when the full plan is saved or independently
-checked. Removing them restores ordinary E007. Merely supplying a report,
-`e007LocalExemption`, or an inferred `single-hand-dual-arc` certificate never
+checked. Removing them restores ordinary E007 outside actual native color
+release. Native released Arc judgments already permit any finger without an
+invocation; they do not create a Tools witness or waive other constraints.
+Merely supplying a report, `e007LocalExemption`, or an inferred `single-hand-dual-arc` certificate never
 activates the exception.
 
 `invoke` generates the named hand alternative from actual replay controllers,
@@ -73,8 +75,8 @@ Independent replay revalidates Source IDs, colors, fingers and intervals, and
 requires actual overlapping controller witnesses for both bindings. Only matching
 Source/finger/time acquisitions and Arc judgments are exempt. Another Source of
 the same color, another finger, and events outside the interval still receive
-E007. `report.arcHandExemptions` retains declarations, witnessed invocations and
-each actual exempt event, including its Source/contact/time. Auxiliary admission
+E007 when their color is not natively released. `report.arcHandExemptions` retains
+declarations, witnessed invocations and each actual exempt event, including its Source/contact/time. Auxiliary admission
 is limited to the bound Arc-only episode and one extra contact beyond two; it
 does not authorize a discrete down, an arbitrary carrier extension or a claim of
 two-index impossibility. Accepted plans use `optional-technique-certified`, with
