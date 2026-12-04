@@ -24,6 +24,37 @@ void prefix_replay_regressions(){
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
+    auto x=[&](double v){return mirrored?1-v:v;};
+    auto own=[&](int side){return (side^int(mirrored))?"R.index":"L.index";};
+    auto lane=[&](int v){return std::to_string(mirrored?5-v:v);};
+    const auto red=std::to_string(int(mirrored)),blue=std::to_string(1^int(mirrored));
+    std::string text="AudioOffset:0\n-\ntiming(0,185,4);arc(595,757,.5,.5,s,1,1,"+red+",none,false);(595,"+lane(4)+");(838,"+lane(1)+");";
+    text+="arc(838,919,"+std::to_string(x(0))+","+std::to_string(x(.75))+",s,1,0,"+blue+",none,false);";
+    text+="arc(919,1000,"+std::to_string(x(.75))+","+std::to_string(x(.75))+",s,0,0,"+blue+",none,false);(1081,"+lane(2)+");(1081,"+lane(3)+");";
+    auto chart=execution::prepare(parse_aff(text),false);const auto &s=*chart.judgments;
+    json contacts=json::array();auto add=[&](const char *id,int side,double a,double b,json sources,json press,json path){contacts.push_back({{"id",id},{"finger",own(side)},{"startMs",a},{"endMs",b},{"sources",sources},{"pressSource",press},{"path",path}});};
+    auto knot=[&](double t,double px,double py){return json{{"timeMs",t},{"point",{x(px),py}}};};
+    const judgment::Object *previous=nullptr,*tap=nullptr,*head=nullptr,*tail=nullptr;
+    for(const auto &o:s.objects){if(o.kind=="arc"&&o.time==595)previous=&o;if(o.kind=="tap"&&o.time==838)tap=&o;if(o.kind=="arc"&&o.time==838)head=&o;if(o.kind=="arc"&&o.time==919)tail=&o;}
+    require(previous&&tap&&head&&tail,"The shared-press fixture contains its real Source duties");
+    add("previous-arc",0,595,757,{previous->id},nullptr,{knot(595,.5,5.5/8.5),knot(757,.5,5.5/8.5)});
+    for(const auto &o:s.objects)if(o.kind=="tap"&&o.time!=838){int side=o.time==595?1:s.target(o,o.time)[0]==x(.25)?0:1;auto q=s.target(o,o.time);
+      add(o.time==595?"previous-tap":side?"next-right":"next-left",side,o.time,o.time+8,{o.id},o.id,json::array({json{{"timeMs",o.time},{"point",q}},json{{"timeMs",o.time+8},{"point",q}}}));}
+    add("shared-press",1,838,1000,{head->id,tail->id,tap->id},tap->id,{knot(838,-.04470588235294118,.27058823529411763),knot(846,-.04470588235294118,.27058823529411763),knot(858,.10545617333691468,.29873757722266986),knot(878,.35572626615334113,.3456531471035903),knot(919,.75,1./8.5),knot(1000,.75,1./8.5)});
+    json input={{"format","execution-plan/2"},{"contacts",contacts}};input["report"]=schedule::check(s,input);
+    require(schedule::refinement_nominal_clean(input.at("report"))&&!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The shared real press has complete coverage and a measured yellow excursion");
+    json audit=json::array();auto result=schedule::replan_window(s,schedule::replan_contacts(input),input,input.at("report"),{650,1050,250,false},schedule::ReplanReason::Motion,audit);
+    require(result.has_value()&&audit.back().contains("sharedPressScreens")&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"A rejected center trajectory cannot deduplicate its distinct Source-box-smoothed shared-press handoff");
+    require(schedule::measure_touch_area_stability(s,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The shared-press handoff retains spatial and clock margin");
+    json windows=json::array();for(const auto &c:result->plan.at("contacts"))windows.push_back({{"contact",c.at("id")},{"finger",c.at("finger")},{"startMs",c.at("startMs")},{"endMs",c.at("endMs")}});
+    for(auto offset:schedule::coherent_offsets()){
+      auto probe=schedule::coherent_local_perturb(result->plan,windows,offset);
+      schedule::OuterNominalReplay nominal_only;
+      require(schedule::refinement_nominal_clean(schedule::check(s,probe)),"The real shared-press handoff survives all coherent shifts in both orientations");
+    }
+  }
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
     auto chart=execution::prepare(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,552,4);arc(200,227,")+
       (mirrored?".75,1.5":".25,-.5")+",s,0,0,"+(mirrored?"1":"0")+",none,false);"),false);
     const auto &source=*chart.judgments;const auto &arc=source.objects.front();

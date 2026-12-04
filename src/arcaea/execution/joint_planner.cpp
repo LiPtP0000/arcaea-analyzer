@@ -1356,7 +1356,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   struct State {
     std::map<std::size_t,ReplanContact> edits;std::vector<ReplanContact> added;std::vector<ReplanAssignment> assignments;
     int missing=0,conflicts=0,fast=0,rapid=0;double excess=0,work=0;
-    bool short_arc_release=false,short_arc_hold=false,coupled_plateau=false;
+    bool short_arc_release=false,short_arc_hold=false,coupled_plateau=false,smoothed_press=false;
     auto rank()const{return std::tuple{missing+conflicts,fast,excess,rapid,work};}
   };
   auto get=[&](const State &n,std::size_t i)->const ReplanContact&{auto it=n.edits.find(i);return it==n.edits.end()?contacts[i]:it->second;};
@@ -1565,7 +1565,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
         if(after&&after->begin_ms>moved.end_ms){double w=1/(after->begin_ms-moved.end_ms);auto q=frame(after->knots.front().point);for(int d=0;d<2;++d)desired[d]+=w*q[d];weight+=w;}
         const auto &o=s.objects[task.object];auto center=frame(s.target(o,moved.begin_ms));
         if(weight)for(int d=0;d<2;++d)desired[d]/=weight;else desired=center;
-        if(task.shared)desired=center;
+        if(task.shared&&!handoff)desired=center;
         const double rx=1.9/8.5,ry=2.5/8.5;
         const double inset=2*judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
         Point low,high;
@@ -1687,7 +1687,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     std::stable_sort(next.begin(),next.end(),[](const State &a,const State &b){return a.rank()<b.rank();});if(next.size()>12)next.resize(12);beam=std::move(next);
   }
   record["beamExpansions"]=expansions;int replays=0;const auto old_review=review_route_motion(native_plan);const auto necessity=finger_necessity(s);
-  std::set<std::vector<std::tuple<std::size_t,std::size_t,std::string,double,double>>> seen;
+  std::set<std::string> seen;
   // Only after all primary states have been screened do continuous-chain
   // handoffs get a chance. They share the same two-replay budget.
   std::vector<State> finalists=beam;
@@ -1754,13 +1754,19 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       for(std::size_t i=contacts.size();i<changed.size();++i){changed[i].original_index.reset();n.added.push_back(std::move(changed[i]));}
       evaluate(n);if(!n.conflicts)handoffs.push_back(std::move(n));
     }
-    for(const auto &task:tasks)if(task.shared&&s.objects[task.object].kind=="hold"){
+    for(const auto &task:tasks)if(task.shared&&(s.objects[task.object].kind=="hold"||s.objects[task.object].kind=="tap"||s.objects[task.object].kind=="sky")){
       bool fast_seam=false;const auto &c=contacts[task.donor];
       std::set<std::size_t> continuous;for(const auto &d:duties[c.id])continuous.insert(d.object);
       for(std::size_t i=1;i<c.knots.size();++i){const auto &u=c.knots[i-1],&v=c.knots[i];if(v.time_ms<lo||u.time_ms>hi||v.time_ms<=u.time_ms)continue;
         auto x=frame(u.point),y=frame(v.point);fast_seam|=compat::hypot(y[0]-x[0],y[1]-x[1])*1000/(v.time_ms-u.time_ms)>trigger;
       }
-      if(continuous.size()>=2&&fast_seam)if(auto n=split(baseline,task,true))if(!n->conflicts)handoffs.push_back(std::move(*n));
+      if(continuous.size()>=2&&fast_seam)for(double clock:press_clocks(baseline,task)){
+        auto trial=task;if(s.objects[task.object].kind!="hold"){trial.begin=clock;trial.end=clock+8;}
+        auto n=split(baseline,trial,true);
+        if(record["sharedPressConstruction"].is_null())record["sharedPressConstruction"]=json::array();
+        if(record["sharedPressConstruction"].size()<12)record["sharedPressConstruction"].push_back({{"donor",c.id},{"clock",clock},{"constructed",bool(n)},{"conflicts",n?n->conflicts:-1},{"fast",n?n->fast:-1}});
+        if(n&&!n->conflicts){n->smoothed_press=s.objects[task.object].kind!="hold";handoffs.push_back(std::move(*n));}
+      }
     }
     record["suffixPairsTried"]=0;record["suffixScreens"]=json::array();
     // Exchange neutral suffix duties between two live base controllers while
@@ -1847,7 +1853,6 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     if(window.rapid_burst&&n.rapid>=baseline.rapid)continue;
     const bool handoff=std::size_t(&n-finalists.data())>=beam.size();
     if(deferred&&!handoff)continue;
-    std::vector<std::tuple<std::size_t,std::size_t,std::string,double,double>> signature;for(const auto &a:n.assignments)signature.emplace_back(a.object,a.donor,a.finger,a.begin_ms,a.end_ms);if(!seen.insert(signature).second)continue;
     json candidate={{"format","execution-plan/2"},{"contacts",json::array()}};std::vector<ReplanContact> result;
     auto append=[&](const ReplanContact &c){json v=c.original_index?native_plan.at("contacts").at(*c.original_index):json::object();
       v["id"]=c.id;v["finger"]=c.finger;v["startMs"]=c.begin_ms;v["endMs"]=c.end_ms;v["sources"]=c.sources;v["pressSource"]=c.press_source?json(*c.press_source):json(nullptr);v["path"]=json::array();
@@ -1856,7 +1861,13 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       candidate["contacts"].push_back(std::move(v));result.push_back(c);};
     for(std::size_t i=0;i<contacts.size();++i)append(get(n,i));
     for(const auto &c:n.added)append(c);
+    // Equal assignments can have different real donor trajectories. Screen
+    // each distinct input once; a rejected center fit must not hide its
+    // bounded Source-box fit. The native replay cap remains shared.
+    if(!seen.insert(candidate.at("contacts").dump()).second)continue;
     auto review=review_route_motion(candidate);const auto &a=old_review.at("route"),&b=review.at("route");
+    if(n.smoothed_press){if(record["sharedPressScreens"].is_null())record["sharedPressScreens"]=json::array();
+      if(record["sharedPressScreens"].size()<8)record["sharedPressScreens"].push_back({{"missing",n.missing},{"motionAfter",b.at("motionDemand")},{"peakAfter",b.at("peakSpeed")},{"yellowAfter",review.at("yellowRegionCount")}});}
     if(record["geometryScreens"].is_null())record["geometryScreens"]=json::array();
     if(record["geometryScreens"].size()<8)record["geometryScreens"].push_back({{"missing",n.missing},{"fast",n.fast},{"idleIndexBursts",n.rapid},{"motionBefore",a.at("motionDemand")},{"motionAfter",b.at("motionDemand")},{"peakAfter",b.at("peakSpeed")},{"yellowAfter",review.at("yellowRegionCount")}});
     bool progress=review.at("yellowRegionCount")<old_review.at("yellowRegionCount")||b.at("peakSpeed").get<double>()<a.at("peakSpeed").get<double>()-1e-7||b.at("motionDemand").get<double>()<a.at("motionDemand").get<double>()-1e-7;
