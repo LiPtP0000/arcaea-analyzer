@@ -509,6 +509,31 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])used|=a.value("family",std::string{})=="seed-stationary-entry"&&a.value("status",std::string{})=="accepted";
     require(used,"The bounded seed placement is the actual accepted transaction");
   }
+  // A gray crossing has a real later reacquisition. The short detour is
+  // yellow, but a plain chord reaches the exclusive side too late under
+  // +phase. Preserve healthy context and advance the old acquisition pose.
+  const auto acquisition_source=parse_aff("AudioOffset:0\n-\ntiming(0,153,4);arc(0,108,.5,.5,s,0,0,0,none,false);arc(0,108,.5,.5,s,1,1,1,none,false);arc(108,304,.5,0,sisi,0,1,0,none,false);arc(304,500,0,0,s,1,1,0,none,false);arc(108,402,.5,1.25,sisi,1,0,1,none,false);arc(500,696,0,.5,sisi,1,0,1,none,false);arc(500,892,0,.5,si,1,1,0,none,false);arc(696,892,.5,.5,s,0,0,1,none,false);\n");
+  auto acquisition_plan=plan(contact("acquisition-left","L.index",{{0,{.5,2./17}},{108,{.5,2./17}},{128,{.4202000524833104,.20214112090002428}},{160,{.2976083284388031,.3319441228295026}},{200,{.1638495548693416,.4735710595501089}},{240,{.0643406479383053,.5789334315947355}},{280,{.009220421504467335,.6372960242893875}},{304,{0,y}},{500,{0,y}},{520,{.04002845329504668,y}},{524.34210527691,{.04866305404156973,y}},{540,{-.06020005236033471,y}},{560,{-.020940826759756226,y}},{564,{-.013241839580823006,y}},{579.65789472309,{.15689564297661573,y}},{580,{.15755410901181033,y}},{600,{.19503764040452345,y}},{620,{.23126914512041763,y}},{660,{.299055265245608,y}},{892,{.5,y}},{3000,{.5,y}}}));
+  acquisition_plan["contacts"].push_back(contact("acquisition-right","R.index",{{0,{.8,y}},{40,{.546096321436504,y}},{108,{.5,y}},{128,{.5858042117154281,.5864911446714625}},{160,{.7202836577915941,.49156447685299237}},{200,{.877479644819374,.38060260365691245}},{240,{1.0149128437569392,.2835909338186311}},{280,{1.1253879972588217,.20560847252318476}},{300,{1.168644851585662,.175074222410121}},{340,{1.2283643825299406,.13291925939063007}},{382,{1.25,2./17}},{500,{.09765625,.6056985294117647}},{510,{0,y}},{520,{.04217553302149869,.6024023768007661}},{520.7478696206,{.04528482838257447,.5991101817125682}},{540,{.2946413342386336,.48332094068253234}},{560,{.37422523050757756,.3990556387507093}},{564,{.3889756443401643,.38343755351620573}},{580,{.3072634650786593,.3467614088881917}},{583.2521303794,{.2893651923168542,.34067214931156614}},{600,{.3444834595378569,.28231163107756324}},{620,{.40050054723467504,.22299942057504996}},{660,{.4770696282000222,.1419262760235059}},{696,{.5,2./17}},{3000,{.5,2./17}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(acquisition_source):acquisition_source,false);
+    auto initial=mirrored_case?reflected(acquisition_plan):acquisition_plan;
+    for(const auto &o:prepared.judgments->objects)if(o.kind=="arc")initial["contacts"][o.arc.color==(mirrored_case?1:0)?0:1]["sources"].push_back(o.id);
+    const auto acquisition_before=schedule::check(*prepared.judgments,initial);const auto acquisition_motion=schedule::review_route_motion(initial);
+    require(schedule::refinement_nominal_clean(acquisition_before)&&acquisition_motion["yellowRegionCount"]==1,"A gray crossing begins with correct real acquisition and one local yellow detour");
+    // Equal down clocks retain the real gray priority conflict. Exhausting
+    // the existing ECO ledger isolates the fixed-topology fallback here.
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"The acquisition pose chord retains full mirrored red, motion, TA and coherent admission");
+    bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("family",std::string{})=="seed-acquisition-chord"&&a.value("status",std::string{})=="accepted"){
+      used=true;for(const auto &w:a.at("robustnessScope"))require(w.at("startMs").get<double>()>=500&&w.at("endMs").get<double>()<600,"Actual probes exclude raw context outside the explicit seed edit");
+    }
+    require(used,"The actual transaction uses the real acquisition pose instead of a plain chord");
+    require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&result["trajectoryRefinement"]["appliedEcoMoves"].empty(),"The path-only proof does not reset or exceed the consumed ECO budget");
+    json old_context;for(const auto &k:initial["contacts"][1]["path"])if(k["timeMs"]==300)old_context=k["point"];
+    bool unchanged=false;for(const auto &k:result["contacts"][1]["path"])if(k["timeMs"]==300){unchanged=k["point"]==old_context;break;}
+    require(unchanged,"Caller coordinates outside the explicit edit survive canonical frame construction exactly");
+  }
   // Three adjacent tight transfers share one connected bounded proof,
   // retaining the ordinary opposite controller throughout the long block.
   std::string connected_aff="AudioOffset:0\n-\ntiming(0,600,4);arc(0,5000,-1,-1,s,1,1,0,none,false);";

@@ -1158,6 +1158,38 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
         stationary.gain=evidence.at("localMotionBefore").get<double>()-evidence.at("localMotionAfter").get<double>();out.push_back(std::move(stationary));
       }
     }
+    // Keep healthy acquisition approaches in a long closure intact. One
+    // endpoint chord over the actual seed can remove a local detour without
+    // replacing the rest of that controller's admitted route.
+    for(bool advance_acquisition:{false,true}){
+    bool advanced=false;
+    Recipe chord;chord.family=advance_acquisition?"seed-acquisition-chord":"seed-chord-smoothing";chord.first=i+1;chord.targets={i+1};chord.time=region.at("seedWindowMs")[0];chord.end_time=region.at("seedWindowMs")[1];
+    for(const auto &c:p.at("contacts")){
+      if(c.at("finger")!=finger)continue;bool affected=false;
+      for(const auto &event:review.at("yellowEvents"))if(event.at("finger")==finger&&event.at("startMs").get<double>()<=chord.end_time&&event.at("endMs").get<double>()>=chord.time)
+        for(const auto &id:event.at("contacts"))affected|=id==c.at("id");
+      if(!affected)continue;
+      const double a=std::max(chord.time,c.at("startMs").get<double>()),b=std::min(chord.end_time,c.at("endMs").get<double>());if(b<=a)continue;
+      if(chord.edits.empty())chord.id=c.at("id");
+      json path=json::array({{{"timeMs",a},{"point",at(c,a)}}});
+      if(advance_acquisition)for(const auto &event:report.at("timelineAudit").at("dye")){
+        if(event.value("kind",std::string{})!="acquire"||event.at("contact")!=c.at("id"))continue;
+        const double t=event.at("timeMs");auto oi=objects.find(event.at("source"));
+        if(t-phase<=a||t>=b||oi==objects.end()||oi->second->kind!="arc"||!arc_hand_allowed(*oi->second,finger))continue;
+        // Reach the already admitted acquisition pose one existing phase
+        // earlier, retaining the real endpoints and all input clocks.
+        path.push_back({{"timeMs",t-phase},{"point",at(c,t)}});advanced=true;break;
+      }
+      path.push_back({{"timeMs",b},{"point",at(c,b)}});
+      chord.edits.push_back({c.at("id"),chord.family,a,b,std::move(path),true,true});
+    }
+    if(!chord.edits.empty()&&(!advance_acquisition||advanced)){
+      auto next=apply_recipe(p,chord,contact_index(p));json evidence;
+      if(local_physics_contract(routes.at(finger),finger_route(next,finger),chord,scope,evidence)){
+        chord.gain=evidence.at("localMotionBefore").get<double>()-evidence.at("localMotionAfter").get<double>();out.push_back(std::move(chord));
+      }
+    }
+    }
   }
   return out;
 }
@@ -1470,6 +1502,21 @@ json restore_frozen_motion(json candidate,const json &baseline,const json &scope
     if(auto it=indexed.find(c.at("id"));it!=indexed.end())for(auto [a,b]:it->second)for(double t:{a,b})
       if(t>c.at("startMs").get<double>()&&t<c.at("endMs").get<double>()&&!editable(t))knots[t]=at(old,t);
     for(const auto &e:recipe.edits)if(e.id==c.at("id")){if(e.fixed_a)splice_knot(knots,e.a,at(old,e.a));if(e.fixed_b)splice_knot(knots,e.b,at(old,e.b));}
+    json path=json::array();for(const auto &[t,q]:knots)path.push_back({{"timeMs",t},{"point",q}});c["path"]=std::move(path);
+  }return candidate;
+}
+
+// Canonical frame rounding is useful inside a fitted edit, but its sub-nano
+// changes must not turn unchanged context into a physical clock-probe window.
+// Recover the caller's complete path outside the explicit edits, including
+// earlier accepted transactions on the same long controller.
+json restore_recipe_context(json candidate,const json &baseline,const Recipe &recipe,const ContactIndex &index,const std::set<std::string> &moved){
+  for(const auto &id:moved){auto &c=candidate["contacts"].at(index.at(id));if(!base(c))continue;
+    const auto &old=baseline.at("contacts").at(index.at(id));
+    auto edited=[&](double t){for(const auto &e:recipe.edits)if(e.id==id&&t>=e.a&&t<=e.b)return true;return false;};
+    std::map<double,Point> knots;
+    for(const auto &k:c.at("path")){double t=k.at("timeMs");knots[t]=edited(t)?k.at("point").get<Point>():at(old,t);}
+    for(const auto &k:old.at("path")){double t=k.at("timeMs");if(!edited(t)&&t>=c.at("startMs").get<double>()&&t<=c.at("endMs").get<double>())knots[t]=k.at("point").get<Point>();}
     json path=json::array();for(const auto &[t,q]:knots)path.push_back({{"timeMs",t},{"point",q}});c["path"]=std::move(path);
   }return candidate;
 }
@@ -2119,6 +2166,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           if(fallback_phase){json exact_scope=json::array();for(auto target:recipe.targets)exact_scope.push_back(caller_scope.at(target-1));
             a=restore_frozen_motion(std::move(a),best,exact_scope,recipe,index,moved);
           }else a=restore_frozen_motion(std::move(a),eco_moves.empty()?original:best,caller_scope,recipe,index,moved);
+          a=restore_recipe_context(std::move(a),best,recipe,index,moved);
         }
         if(recipe.family=="eco-task-replan"||recipe.family=="eco-clock-relax")for(auto &c:a["contacts"]){
           auto old=index.find(c.at("id"));if(old==index.end()||!moved.count(c.at("id")))continue;
