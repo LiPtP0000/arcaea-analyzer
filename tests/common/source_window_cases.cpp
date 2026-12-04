@@ -328,6 +328,37 @@ void source_window_regressions(){
     require(input.at("report").at("coverage")==1.&&input.at("report").at("physicalContactPeak")==4,"Adjacent Source quota fixture really scores its obligations with a four-contact tail");
     require(policy.at("fingerScopeSupported").get<bool>()==tail_supported,"Actual Source-bound adjacent quota witnesses cover their own spans, while an unsupported fourth-contact tail remains rejected in both orientations");
   }
+  // A real, certified color carrier can finish its connected successor by
+  // retaining the same down and its entire old path. Other real downs keep
+  // their calendar, and an unrelated or unproved carrier is not borrowed.
+  for(bool flip:{false,true})for(int mode=0;mode<5;++mode){
+    schedule::WorkOperation operation;
+    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);(-100,2);arc(0,1200,.1,.1,s,1,1,0,none,false);arc(0,600,.9,.9,s,1,1,1,none,false);";
+    aff+=mode==1?"arc(600,1200,.6,.5,s,1,1,1,none,false);":mode==4?"arc(600,900,.9,.7,s,1,1,1,none,false);arc(900,1200,.7,.5,s,1,1,1,none,false);":"arc(600,1200,.9,.5,s,1,1,1,none,false);";
+    if(mode!=3)aff+="hold(0,1200,2);hold(0,1200,3);";if(mode==2)aff+="(900,3);";
+    auto parsed=parse_aff(aff);if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+      if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto reflect=[&](Point p){if(flip)p[0]=1-p[0];return p;};
+    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap"&&o.time==-100;});
+    const auto &root=*std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.kind=="arc"&&o.end==600;});
+    auto opening=make({{-100,tap.point},{-92,tap.point}});opening["id"]="retained-opening";opening["finger"]=flip?"R.index":"L.index";opening["sources"]={tap.id};opening["pressSource"]=tap.id;
+    auto left=make({{20,reflect({.25,0})},{1224,reflect({.25,0})}});left["id"]="fixed-left-hold";left["finger"]=flip?"R.index":"L.index";
+    auto right=make({{20,reflect({.75,0})},{1224,reflect({.75,0})}});right["id"]="fixed-right-hold";right["finger"]=flip?"L.index":"R.index";
+    auto blue=make({{-24,reflect({.1,y})},{1224,reflect({.1,y})}});blue["id"]="fixed-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
+    for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,blue["finger"]))blue["sources"].push_back(o.id);
+    auto red=make({{-24,root.point},{600,root.point}});red["id"]="real-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";red["sources"]={root.id};
+    auto seed=plan(opening);for(const auto &c:{left,right,blue,red})seed["contacts"].push_back(c);
+    if(mode==2){const auto &later=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap"&&o.time==900;});auto c=make({{900,later.point},{908,later.point}});c["id"]="retained-future-down";c["finger"]=red["finger"];c["pressSource"]=later.id;c["sources"]={later.id};seed["contacts"].push_back(c);}
+    seed["report"]=schedule::check(s,seed);auto necessity=schedule::finger_necessity(s);
+    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);bool applied=false;
+    for(const auto &row:fixed.value("ergonomicCandidateAudit",json::array()))if(row.value("method","")=="connected-carrier-continuation")applied|=row.value("usedInPlan",false);
+    require(applied==(mode==0||mode==4),"Only a connected, Source-certified existing carrier with a free physical tail is extended, in both orientations and after an equivalent Source split");
+    if(mode==0||mode==4){require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Connected carrier completion clears the real residual without another down or a larger physical peak");
+      const auto &extended=*std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const auto &c){return c.at("id")=="real-red-carrier";});
+      require(extended.at("startMs")==red.at("startMs"),"Carrier completion retains the original physical down clock");for(const auto &k:red.at("path"))require(std::find(extended.at("path").begin(),extended.at("path").end(),k)!=extended.at("path").end(),"Carrier completion retains every old physical path knot");
+      require(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions")==seed.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Connected carrier completion retains the exact old real input ledger");}
+    if(mode==0||mode==4)require(schedule::finger_policy(s,fixed,necessity).at("fingerScopeSupported")==fixed.at("fingerPolicy").at("fingerScopeSupported"),"Carrier audit remains consumable by an independent final policy pass");
+  }
   // Native generation must preserve ordinary moving snakes even when one
   // stationary contact could legally earn every judgment inside the boxes.
   auto ordinary=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1,.25,.25,s,.5,.5,0,none,true)[arctap(0)];arc(0,1000,.2,.3,s,.5,.5,0,none,false);");

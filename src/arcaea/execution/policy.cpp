@@ -692,11 +692,6 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     const json *proof=nullptr;
     for(const auto &p:necessity.certificates)if(continuous_certificate(p)&&
         std::find(p.at("continuousSources").begin(),p.at("continuousSources").end(),json(o.id))!=p.at("continuousSources").end()){proof=&p;break;}
-    // A packet elsewhere in the chart does not certify this control. Preserve
-    // the complete ordinary closure until this unproved Source is the single
-    // residual judgment, just as in a chart with no certificates at all.
-    if(!proof&&(pending.size()!=1||best.at("report").at("issues").size()!=1||
-        !best.at("report").at("timelineAudit").at("ambiguities").empty()))continue;
     auto point_at=[](const json &c,double t){const auto &path=c.at("path");
       auto it=std::upper_bound(path.begin(),path.end(),t,[](double x,const json &k){return x<k.at("timeMs").get<double>();});
       if(it==path.begin())return path.front().at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
@@ -715,6 +710,57 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())return false;
       p["fingerPolicy"]=std::move(policy);return true;
     };
+    // Complete one residual connected Source on its already acquired,
+    // Source-certified carrier before searching for an unrelated new down.
+    // The old physical episode/prefix remains exact and the normal replay,
+    // capacity, actual-hand and motion gates still admit the complete result.
+    const bool terminal=old.at("report").at("timelineAudit").at("ambiguities").empty()&&
+      std::all_of(old.at("report").at("issues").begin(),old.at("report").at("issues").end(),[](const auto &e){return e.at("rule")=="E001";});
+    if(terminal&&o.kind=="arc"&&!o.auxiliary){
+      std::set<std::size_t> ancestors;std::vector<std::size_t> queue(o.predecessors.begin(),o.predecessors.end());
+      while(!queue.empty()&&ancestors.size()<128){auto ai=queue.back();queue.pop_back();if(!ancestors.insert(ai).second)continue;const auto &a=s.objects[ai];
+        if(a.kind!="arc"||a.auxiliary||a.arc.color!=o.arc.color){ancestors.erase(ai);continue;}for(auto previous:a.predecessors)queue.push_back(previous);}
+      std::vector<std::size_t> chain{oi};std::set<std::size_t> seen{oi};bool linear=true;
+      while(chain.size()<128){const auto &last=s.objects[chain.back()];std::vector<std::size_t> next;
+        for(auto ni:last.successors)if(s.objects[ni].kind=="arc"&&!s.objects[ni].auxiliary&&s.objects[ni].arc.color==o.arc.color)next.push_back(ni);
+        if(next.empty())break;if(next.size()!=1||!seen.insert(next.front()).second){linear=false;break;}const auto &following=s.objects[next.front()];
+        auto a=s.target(last,last.end),b=s.target(following,following.time);
+        if(following.time<last.end-eps||compat::hypot(a[0]-b[0],a[1]-b[1])>eps){linear=false;break;}chain.push_back(next.front());}
+      if(chain.size()==128&&!s.objects[chain.back()].successors.empty())linear=false;
+      // Segmenting the same linear control must not turn one residual into
+      // several unrelated duties. Every pending Source must belong to this
+      // one connected tail; a second control still keeps its old closure.
+      for(const auto &id:pending)if(std::none_of(chain.begin(),chain.end(),[&](auto member){return s.objects[member].id==id;}))linear=false;
+      for(std::size_t ci=0;linear&&ci<old.at("contacts").size()&&local_checks<8;++ci){const auto &c=old.at("contacts")[ci];auto finger=c.at("finger").get<std::string>();
+        if((finger!="L.thumb"&&finger!="R.thumb")||!c.at("pressSource").is_null()||!arc_hand_allowed(o,finger))continue;
+        double end=c.at("endMs");if(end<o.time-phase-4||end>o.time+phase+4||end>=o.end)continue;
+        auto endpoint=c.at("path").back().at("point").get<judgment::Point>();
+        const auto head=s.target(o,o.time);
+        if(end<o.time?compat::hypot(endpoint[0]-head[0],endpoint[1]-head[1])>eps:!s.accepts(o,endpoint,end))continue;
+        const bool acquired=std::any_of(old.at("report").at("timelineAudit").at("dye").begin(),old.at("report").at("timelineAudit").at("dye").end(),[&](const auto &event){return event.at("kind")=="acquire"&&event.value("contact",json())==c.at("id")&&event.at("color")==int(o.arc.color);});
+        const json *root_proof=nullptr;
+        if(acquired)for(const auto &hit:old.at("report").at("judgmentHits"))if(hit.at("contact")==c.at("id"))
+          for(auto ai:ancestors)if(hit.at("source")==s.objects[ai].id)for(const auto &p:necessity.certificates)if(continuous_certificate(p)&&p.value("basis","")!="optional"&&
+              std::find(p.at("continuousSources").begin(),p.at("continuousSources").end(),json(s.objects[ai].id))!=p.at("continuousSources").end())root_proof=&p;
+        if(!root_proof)continue;
+        const double finish=s.objects[chain.back()].end+phase+4;
+        if(std::any_of(old.at("contacts").begin(),old.at("contacts").end(),[&](const auto &peer){return peer.at("id")!=c.at("id")&&peer.at("finger")==finger&&peer.at("startMs").template get<double>()<finish&&peer.at("endMs").template get<double>()>end;}))continue;
+        auto p=old;auto &continued=p["contacts"][ci];continued["endMs"]=finish;json sources=json::array();
+        for(auto member:chain){const auto &a=s.objects[member];sources.push_back(a.id);auto route=ergonomic_contact(s,member,finger);
+          for(const auto &k:route.at("path")){double t=k.at("timeMs");if(t>end&&t>=a.time&&t<=a.end&&t>continued.at("path").back().at("timeMs").get<double>())continued["path"].push_back(k);}
+          if(std::find(continued["sources"].begin(),continued["sources"].end(),json(a.id))==continued["sources"].end())continued["sources"].push_back(a.id);}
+        continued["path"].push_back({{"timeMs",finish},{"point",s.target(s.objects[chain.back()],finish)}});
+        bool pass=admissible(p);
+        if(pass){auto warnings=[](const json &r){json rows=json::array();for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")rows.push_back(w);return stable_event_rows(rows);};auto before=warnings(old.at("report")),after=warnings(p.at("report"));
+          pass=p.at("report").at("issues").empty()&&std::includes(before.begin(),before.end(),after.begin(),after.end())&&p.at("report").at("timelineAudit").at("physicalInputConsumptions")==old.at("report").at("timelineAudit").at("physicalInputConsumptions");}
+        audit.push_back({{"source",o.id},{"carrier",c.at("id")},{"certificateId",root_proof->at("id")},{"controlSources",sources},{"method","connected-carrier-continuation"},{"usedInPlan",pass}});
+        if(pass){best=std::move(p);best["ergonomicCandidateAudit"]=audit;return best;}
+      }
+    }
+    // A packet elsewhere in the chart does not certify an ordinary visit.
+    // Connected carrier completion above has its own real Source root.
+    if(!proof&&(pending.size()!=1||best.at("report").at("issues").size()!=1||
+        !best.at("report").at("timelineAudit").at("ambiguities").empty()))continue;
     // A continuous miss may lie in a real gap between index episodes. It is
     // not a down packet and needs no extra-finger certificate. Search the
     // actual tick windows, including calendar edges, before occupied owners.
