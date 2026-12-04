@@ -399,7 +399,12 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
         bool declared=inputs[index].declared.count(o.id);
         if(selected<0||(declared&&!preferred)){selected=int(index);preferred=declared;}
       }
-      if(selected>=0){add_hit(tick,selected,time);it=pending.erase(it);}else ++it;
+      if(selected>=0){add_hit(tick,selected,time);
+        // Preserve the actual replay decision for E007. A geometry helper
+        // may use a different active set or floating-point boundary order.
+        if(o.kind=="arc")hits.back()["nativeColorReleased"]=released.count(int(o.arc.color))!=0;
+        it=pending.erase(it);
+      }else ++it;
     }
     while(ei<events.size()&&events[ei]<=time+eps)++ei;
     if(capture_boundary_state&&std::abs(time-observation_time)<=eps){
