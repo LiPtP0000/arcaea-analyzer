@@ -19,6 +19,59 @@
 namespace arcaea::schedule {
 namespace {
 int contact_hand(const json &contact){auto name=contact.at("finger").get<std::string>();return name.rfind("L.",0)==0?0:name.rfind("R.",0)==0?1:-1;}
+// A hand exchange must include every overlapping index episode or two
+// originally independent contacts could end up on the same physical finger.
+std::optional<json> exchanged_index_calendar(const json &plan,const json &event,
+                                             double phase,double transfer){
+  const auto &contacts=plan.at("contacts");
+  const auto &report=plan.at("report");
+  auto is_index=[](const json &c){return c.at("finger")=="L.index"||c.at("finger")=="R.index";};
+  std::vector<std::size_t> order;
+  for(std::size_t i=0;i<contacts.size();++i)if(is_index(contacts[i]))order.push_back(i);
+  std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return contacts[a].at("startMs")<contacts[b].at("startMs");});
+  for(std::size_t start=0;start<order.size();){
+    std::size_t end=start;double finish=contacts[order[start]].at("endMs");
+    bool target=false;
+    do{
+      const auto &c=contacts[order[end++]];
+      target|=c.at("id")==event.at("contact");
+      finish=std::max(finish,c.at("endMs").get<double>());
+    }while(end<order.size()&&contacts[order[end]].at("startMs").get<double>()<finish);
+    if(!target){start=end;continue;}
+    std::map<std::string,std::string> exchanged;
+    for(auto i=start;i<end;++i){
+      const auto &c=contacts[order[i]];exchanged[c.at("id")]=c.at("finger")=="L.index"?"R.index":"L.index";
+    }
+    // Relabeling geometry preserves real colored acquisitions unless a
+    // boundary is changed. Leave already correctly owned episodes alone.
+    for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire"){
+      auto row=exchanged.find(e.at("contact"));
+      auto hand=required_arc_hand(e.at("color"));
+      if(row!=exchanged.end()&&!hand.empty()&&row->second.substr(0,1)!=hand)return std::nullopt;
+    }
+    auto candidate=plan;
+    for(auto i=start;i<end;++i){
+      auto index=order[i];auto &c=candidate["contacts"][index];c["finger"]=exchanged.at(c.at("id"));
+    }
+    // A formerly simultaneous release and opposite-hand down can now form
+    // one transfer. An already scored predecessor may give that index time.
+    for(auto i=start;i<end;++i){
+      const auto &next=candidate.at("contacts")[order[i]];const double down=next.at("startMs");
+      for(const auto j:order){
+        const auto &before=contacts[j];const double up=before.at("endMs");
+        if(exchanged.count(before.at("id"))||before.at("finger")!=next.at("finger")||up>down||up<=down-transfer)continue;
+        double last=before.at("startMs").get<double>()+8;
+        for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==before.at("id"))last=std::max(last,hit.at("timeMs").get<double>());
+        const double release=last+2*phase;
+        if(release>=up||release>down-transfer)continue;
+        candidate["contacts"][j]=stage2_util::clip_contact(before,before.at("startMs"),release);
+        auto &clipped=candidate["contacts"][j];clipped.erase("judgmentHits");clipped.erase("sourceWindowExclusive");clipped.erase("upstreamShapeWitness");
+      }
+    }
+    return candidate;
+  }
+  return std::nullopt;
+}
 // A common physical box can be shared by both colors while the authored
 // units repeatedly release dye. Reenter only inside a witnessed gray span,
 // after its margin, so the proper existing controller is older at the next
@@ -231,6 +284,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
+  int calendar_proposals=0;
   int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0,single_gray_proposals=0,ownership_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
@@ -866,6 +920,17 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             }
           }
           if(progress)break;
+        }
+      }
+      if(!progress&&!deferred_gray_only){
+        std::set<std::string> tested_calendars;
+        for(const auto &v:bad){
+          if(calendar_proposals>=6||proposals>=proposal_limit)break;
+          if(v.at("evidence")!="actual-dye-acquisition"||!tested_calendars.insert(v.at("contact")).second)continue;
+          auto calendar=exchanged_index_calendar(best,v,phase,transfer_ms);
+          if(!calendar)continue;
+          ++calendar_proposals;
+          if(admit(std::move(*calendar),"exchange-overlapping-index-calendars",true,true,true,true,true))break;
         }
       }
       if(!progress)break;

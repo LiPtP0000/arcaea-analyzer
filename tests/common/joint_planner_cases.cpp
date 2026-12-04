@@ -282,6 +282,25 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &row:fixed.at("arcHandRepairAudit"))used|=row.value("method",std::string{})=="gray-exit-companion-exchange";
     require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted"),"Both frames use the gray prefix to exchange the occupied physical roles");
   }
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,0,.5,.5,s,1,1,0,none,true)[arctap(0)];arc(0,500,.5,.5,s,1,1,0,none,false);(180,1);(320,4);");
+    if(reflected)for(auto &e:aff["events"]){
+      if(e["kind"]=="arc")e["color"]=1-e.at("color").get<int>();
+      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();
+    }
+    auto chart=execution::prepare(aff,false);const auto &source=*chart.judgments;
+    const char *wrong=reflected?"L.index":"R.index",*proper=reflected?"R.index":"L.index";
+    auto carry=contact("long-control",wrong,0,500,{.5,y},{.5,y});json cs=json::array();
+    for(const auto &o:source.objects){
+      if(o.kind=="tap"){auto tap=contact(o.id.c_str(),proper,o.time,o.time+8,o.point,o.point);tap["pressSource"]=o.id;tap["sources"]={o.id};cs.push_back(tap);}
+      else {carry["sources"].push_back(o.id);if(o.kind=="sky")carry["pressSource"]=o.id;}
+    }
+    cs.push_back(carry);auto input=plan(cs);input["report"]=schedule::check(source,input);
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0&&replay.at("issues").empty()&&replay.at("coverage")==1,"A colored carry and both overlapping true downs exchange hands as a unit");
+    for(std::size_t i=0;i<cs.size();++i){auto expected=cs[i];expected["finger"]=cs[i].at("finger")==wrong?proper:wrong;require(fixed.at("contacts")[i]==expected,"Every path, down, source declaration and endpoint survives the paired calendar exchange");}
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Both orientations preserve the exact input ledger");
+  }
   // The old coupled-reset head is natively colorless, so its shared judgment
   // is legal under the user's E007 rule and must not trigger hand repairs.
   for(bool reflected:{false,true}){
