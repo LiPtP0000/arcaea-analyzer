@@ -1926,9 +1926,17 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       {"states",budget.states},{"seconds",budget.seconds},{"stateLimit",budget.limit},{"secondLimit",budget.maximum},
       {"shapePolicy","complete authored curve; only rigid translation; no stationarity or amplitude reduction"}});
   }
-  struct Candidate {json plan;std::size_t errors;double burden,tail;bool expensive=false;std::size_t hand_events=0;double speed_excess=0;bool yellow_clear=false;};
-  auto physical_key=[](const Candidate &c){return std::tuple{!c.yellow_clear,proposal_scalar_key(c.speed_excess)};};
+  using PhysicalKey=std::tuple<bool,std::size_t,double,bool,double>;
+  auto measured_physical_key=[&](const json &plan,const json &report,bool yellow_clear,double speed_excess)->PhysicalKey{
+    const auto ta=measure_touch_area_stability(s,plan,report);
+    const auto unstable=ta.at("belowThresholdCount").get<std::size_t>();
+    const double deficit=std::max(0.,ta.at("threshold").get<double>()-ta.at("minimumStability").get<double>());
+    return {!(yellow_clear&&unstable==0),unstable,proposal_scalar_key(deficit),!yellow_clear,proposal_scalar_key(speed_excess)};
+  };
+  struct Candidate {json plan;std::size_t errors;double burden,tail;bool expensive=false;std::size_t hand_events=0;double speed_excess=0;bool yellow_clear=false;PhysicalKey physical{};};
+  auto physical_key=[](const Candidate &c){return c.physical;};
   std::vector<Candidate> finalists;
+  auto add_finalist=[&](Candidate c){c.physical=measured_physical_key(c.plan,c.plan.at("report"),c.yellow_clear,c.speed_excess);finalists.push_back(std::move(c));};
   for(auto &state:beam) {
     if(!finalists.empty()&&solve_expired(hand_safety_fallback?1.:2.))break;
     json cs=json::array();auto list=contacts(state,work_cache.mirror);for(auto &c:list)cs.push_back(encoded(s,c,cs.size()));
@@ -1973,7 +1981,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     plan["report"]=report;plan["measurements"]=std::move(measures);
     auto hand_events=actual_arc_hand_event_count(s,plan,report);
     auto errors=constraint_errors(report);bool clear=errors==0&&review_route_motion(plan).at("yellowLineClear").get<bool>();
-    finalists.push_back({std::move(plan),errors,burden,tail,false,hand_events,state.speed_excess,clear});
+    add_finalist({std::move(plan),errors,burden,tail,false,hand_events,state.speed_excess,clear});
   }
   timings.mark("finalist-replay-and-reduction");
   std::vector<std::size_t> repair_order(finalists.size());std::iota(repair_order.begin(),repair_order.end(),0);
@@ -2080,7 +2088,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     fixed["search"]["repairAdmission"]="actual-contact-change-and-fresh-final-report";
     fixed["search"]["legacyRepairHistoryEmpty"]=fixed.at("replayRepairs").empty();
     double burden=fixed.at("measurements").at("cost").at("total"),tail=fixed.at("measurements").at("tail2s");
-    auto errors=constraint_errors(fixed.at("report")),hand_events=actual_arc_hand_event_count(s,fixed,fixed.at("report"));double excess=measure_route_speed_excess(fixed);bool clear=errors==0&&review_route_motion(fixed).at("yellowLineClear").get<bool>();finalists.push_back({std::move(fixed),errors,burden,tail,i==0,hand_events,excess,clear});
+    auto errors=constraint_errors(fixed.at("report")),hand_events=actual_arc_hand_event_count(s,fixed,fixed.at("report"));double excess=measure_route_speed_excess(fixed);bool clear=errors==0&&review_route_motion(fixed).at("yellowLineClear").get<bool>();add_finalist({std::move(fixed),errors,burden,tail,i==0,hand_events,excess,clear});
     if(errors==0)break;
   }
   timings.mark("replay-directed-repair");
@@ -2093,7 +2101,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   for(auto &c:finalists)errors=std::min(errors,c.errors);
   std::size_t minimum_hand_events=std::numeric_limits<std::size_t>::max();
   for(const auto &c:finalists)if(c.errors==errors)minimum_hand_events=std::min(minimum_hand_events,c.hand_events);
-  std::tuple<bool,double> minimum_physical{true,std::numeric_limits<double>::infinity()};
+  PhysicalKey minimum_physical{true,std::numeric_limits<std::size_t>::max(),std::numeric_limits<double>::infinity(),true,std::numeric_limits<double>::infinity()};
   for(const auto &c:finalists)if(c.errors==errors&&c.hand_events==minimum_hand_events)minimum_physical=std::min(minimum_physical,physical_key(c));
   for(auto &c:finalists)if(c.errors==errors&&c.hand_events==minimum_hand_events&&physical_key(c)==minimum_physical)min_burden=std::min(min_burden,c.burden);
   double best_tail=std::numeric_limits<double>::infinity(),best_burden=std::numeric_limits<double>::infinity();
@@ -2126,7 +2134,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }();
     if(repair_seconds)*repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-repair_started).count();auto n=constraint_errors(fixed.at("report"));
     auto events=actual_arc_hand_event_count(s,fixed,fixed.at("report"));double burden=fixed.at("measurements").at("cost").at("total");bool adopted=false;
-    double excess=measure_route_speed_excess(fixed);bool clear=n==0&&review_route_motion(fixed).at("yellowLineClear").get<bool>();auto physical=std::tuple{!clear,proposal_scalar_key(excess)};
+    double excess=measure_route_speed_excess(fixed);bool clear=n==0&&review_route_motion(fixed).at("yellowLineClear").get<bool>();auto physical=measured_physical_key(fixed,fixed.at("report"),clear,excess);
     if(fixed.at("contacts")!=best.at("contacts")&&std::tuple{n,events,physical,burden_key(burden)}<std::tuple{errors,minimum_hand_events,minimum_physical,burden_key(best_burden)}){
       auto peak_contract=review_repair_admission(s,best,fixed);
       if(peak_contract.at("admitted").get<bool>()){
@@ -2140,7 +2148,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     if(!adopted)for(const char *key:{"jointPlannerAudit","legacyOperatorHits","localWindowReplanAudit","continuityRepairAudit","repairBudgetExhausted","multiFingerRepairBypass"})if(fixed.contains(key))best[key]=fixed.at(key);
     best["search"]["winnerExpensiveRepair"]=true;
   }
-  if(!best.is_null())best["search"]["objective"]={{"method","actual-legality-and-time-sensitive-motion-before-work-bands/4"},{"minimumActualWrongHandEvents",minimum_hand_events},{"minimumPhysicalClassYellowClear",!std::get<0>(minimum_physical)},{"speedExcessRankingKey",std::get<1>(minimum_physical)},{"minimumCandidateBurden",min_burden},{"burdenBudget",cost_parameter("burdenBudget")},{"minimumCandidateTail",minimum_tail},{"bandScope","Finite finalist pool after legality, actual hand events and continuous-clear/speed-excess class; optional winner repair evaluated independently"},{"tailWindowMs",2000},{"tailFraction",.1},{"constraintErrors",errors},{"globalOptimalityClaim",false}};
+  if(!best.is_null())best["search"]["objective"]={{"method","actual-legality-and-absolute-physical-signoff-before-work-bands"},{"minimumActualWrongHandEvents",minimum_hand_events},{"minimumPhysicalClassYellowClear",!std::get<3>(minimum_physical)},{"minimumPhysicalClassTouchAreaClear",std::get<1>(minimum_physical)==0},{"unstableJudgmentsRankingKey",std::get<1>(minimum_physical)},{"touchAreaDeficitRankingKey",std::get<2>(minimum_physical)},{"speedExcessRankingKey",std::get<4>(minimum_physical)},{"minimumCandidateBurden",min_burden},{"burdenBudget",cost_parameter("burdenBudget")},{"minimumCandidateTail",minimum_tail},{"bandScope","Finite finalist pool after legality, actual hand events, joint motion/TA signoff, unstable judgment count and speed excess; optional winner repair evaluated independently"},{"tailWindowMs",2000},{"tailFraction",.1},{"constraintErrors",errors},{"globalOptimalityClaim",false}};
   if(!best.is_null())best["search"]["repairFinalistsAttempted"]=repair_attempts;
   if(!preference_diagnostics.empty())best["search"]["fingerPreferenceDiagnostics"]=std::move(preference_diagnostics);
   if(!preference_beam.empty())best["search"]["fingerPreferenceBeam"]=std::move(preference_beam);
@@ -2160,7 +2168,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         if(next==polished.at("contacts").end()||next->at("path")!=c.at("path")||next->at("startMs")!=c.at("startMs")||next->at("endMs")!=c.at("endMs"))shape_preserved=false;
       }
       auto n=constraint_errors(polished.at("report")),events=actual_arc_hand_event_count(s,polished,polished.at("report"));
-      double excess=measure_route_speed_excess(polished);bool clear=n==0&&review_route_motion(polished).at("yellowLineClear").get<bool>();auto physical=std::tuple{!clear,proposal_scalar_key(excess)};
+      double excess=measure_route_speed_excess(polished);bool clear=n==0&&review_route_motion(polished).at("yellowLineClear").get<bool>();auto physical=measured_physical_key(polished,polished.at("report"),clear,excess);
       bool admitted=shape_preserved&&std::tuple{n,events,physical}<=std::tuple{errors,minimum_hand_events,minimum_physical};
       if(admitted)best=std::move(polished);
       best["search"]["rolePhysicalAdmission"]={{"admitted",admitted},{"movingSourceShapePreserved",shape_preserved},{"reason",admitted?"legality-and-motion-not-worse":!shape_preserved?"would-edit-protected-moving-source-path":"would-undo-legality-or-time-sensitive-motion-ranking"}};
