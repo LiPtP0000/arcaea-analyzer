@@ -474,15 +474,21 @@ void trajectory_refinement_regressions(){
   // Two parallel same-color Sources have overlapping wide calendars.
   // Moving both clocks early/middle/late keeps their 40ms separation; an
   // independent pair can use the existing approach time without an ECO.
-  const auto independent_source=parse_aff("AudioOffset:0\n-\ntiming(0,204,4);arc(0,200,0,0,s,1,1,0,none,false);arc(40,240,1,1,s,1,1,0,none,false);\n");
+  const auto independent_source=parse_aff("AudioOffset:0\n-\ntiming(0,204,4);arc(0,200,0,0,s,1,1,0,none,false);arc(40,240,1,1,s,1,1,0,none,false);arc(1000,1200,0,0,s,1,1,0,none,false);arc(1040,1240,1,1,s,1,1,0,none,false);\n");
   auto independent_plan=plan(contact("independent-controller","L.index",{{0,{-.6,y}},{8,{-.6,y}},{100,{-.6,y}},{101,{0,y}},{110,{0,y}},{120,{1,y}},{240,{1,y}}}));
+  auto independent_second=independent_plan["contacts"][0];independent_second["id"]="independent-second";independent_second["startMs"]=1000;independent_second["endMs"]=1240;
+  for(auto &k:independent_second["path"])k["timeMs"]=k["timeMs"].get<double>()+1000;
+  independent_plan["contacts"].push_back(std::move(independent_second));
   for(bool mirrored_case:{false,true}){
     auto prepared=execution::prepare(mirrored_case?reflect(independent_source):independent_source,false);
     auto initial=mirrored_case?reflected(independent_plan):independent_plan;
-    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowLineClear"]==false,"The independent Source-clock fixture starts red legal with actual fast visits");
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowRegionCount"]==2,"Two independent Source-clock packets start red legal with actual fast visits");
     auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"maximumReplayChecks",64}});const auto after=schedule::check(*prepared.judgments,result);
     require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Independent Source clocks pass complete mirrored red, motion, TA and coherent admission");
     require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==0&&result["contacts"][0]["startMs"]==0&&result["contacts"][0]["endMs"]==240,"The independent phase fit retains the original physical down/up clocks without spending an ECO");
+    require(result["contacts"][1]["startMs"]==1000&&result["contacts"][1]["endMs"]==1240,"The second independent packet also retains its physical down/up clocks");
+    for(const auto &a:result["trajectoryRefinement"]["audit"])for(const auto &family:a.value("operatorFamilies",json::array()))if(family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos)
+      require(a.at("targetRegions").size()==1,"Independent Arc patterns do not expand the old composition/pairing Cartesian portfolio");
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
     require(used,"The actual accepted transaction uses independent per-judgment clocks");
   }

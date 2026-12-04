@@ -894,7 +894,7 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -1011,6 +1011,12 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       }
       r->urgency=severity;r->last=std::size_t(clock+1);choices.push_back(std::move(*r));
     }
+    // Independent clocks are complete local fits. Keep their finite direct
+    // patterns, but do not multiply them through the incumbent composition
+    // and opposite-hand pairing portfolio before its tightened fallback.
+    for(auto it=choices.begin();it!=choices.end();)if(it->family.find("independent-arc-clock-relaxation")!=std::string::npos){
+      independent_choices.push_back(std::move(*it));it=choices.erase(it);
+    }else ++it;
     if(!choices.empty())alternatives.push_back(std::move(choices));
   }
   std::sort(alternatives.begin(),alternatives.end(),[](const auto &a,const auto &b){return std::tuple{-a.front().urgency,-a.front().gain,a.front().first}<std::tuple{-b.front().urgency,-b.front().gain,b.front().first};});
@@ -1096,6 +1102,10 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
   for(const auto &choices:alternatives)out.push_back(choices.front());
   if(alternatives.size()>3){compose(0,alternatives.size()/2,0);compose(alternatives.size()/2,alternatives.size(),0);}
   for(const auto &choices:alternatives)out.insert(out.end(),std::next(choices.begin()),choices.end());
+  // Single-pattern blends remain useful when a full fit crosses a real
+  // acquisition corridor. They receive the same existing blend fractions,
+  // without generating cross-pattern or cross-contact combinations.
+  out.insert(out.end(),std::make_move_iterator(independent_choices.begin()),std::make_move_iterator(independent_choices.end()));
   // A minimum-energy fit can cross an opposite-color acquisition corridor.
   // Retain the original bends as well as fitted knots when approaching that
   // fit, so intermediate proposals preserve the real physical calendar.
