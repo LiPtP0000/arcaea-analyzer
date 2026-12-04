@@ -16,6 +16,26 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  for(bool mirror:{false,true}){
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,.5,.5,0,none,false);arc(0,1000,.75,.75,s,.5,.5,1,none,false);hold(400,1000,1);hold(400,1000,2);");
+    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
+      if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}}
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json contacts=json::array();
+    auto hand=[&](const char *finger){std::string f=finger;if(mirror)f[0]=f[0]=='L'?'R':'L';return f;};
+    const judgment::Object *outer=nullptr,*inner=nullptr;
+    for(const auto &o:s.objects){if(o.kind=="arc"){
+        auto c=make({{0,s.target(o,0)},{1000,s.target(o,1000)}});c["id"]=o.id;c["sources"]={o.id};c["finger"]=int(o.arc.color)?"R.index":"L.index";contacts.push_back(c);
+      }else if(o.kind=="hold"){if(std::abs(o.point[0]-(mirror?1.25:-.25))<1e-9)outer=&o;else inner=&o;}}
+    require(outer&&inner,"The hand-local technique fixture has both actual ground duties");
+    auto ground=make({{400,outer->point},{1000,outer->point}});ground["id"]="middle-ground";ground["sources"]={outer->id};ground["finger"]=hand("L.middle");contacts.push_back(ground);
+    json shared={{"format","execution-plan/2"},{"contacts",contacts}};
+    require(schedule::same_hand_techniques_compliant(s,shared),"An Arc on the opposite hand is not a second Arc controller on the middle finger's hand");
+    auto two=shared;for(auto &c:two["contacts"])if(c.at("finger")==hand("R.index"))c["finger"]=hand("L.thumb");
+    require(!schedule::same_hand_techniques_compliant(s,two),"Two actual same-hand Arc controllers still exclude a simultaneous middle ground duty");
+    auto three=shared;for(auto &c:three["contacts"])if(c.at("finger")==hand("L.index"))c["finger"]=hand("L.thumb");
+    auto index=make({{400,inner->point},{1000,inner->point}});index["id"]="index-ground";index["sources"]={inner->id};index["finger"]=hand("L.index");three["contacts"].push_back(index);
+    require(!schedule::same_hand_techniques_compliant(s,three),"The same hand's thumb Arc, index ground and middle ground remain a rejected three-digit technique");
+  }
   // Partial admission identifies actual competing controllers/Source units,
   // not an acquisition clock. Moving an unresolved ambiguity is not progress;
   // changing its controller or increasing its multiplicity is a new failure.

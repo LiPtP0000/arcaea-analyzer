@@ -703,8 +703,9 @@ bool same_hand_techniques_compliant(const judgment::Source &s,const json &plan){
   }
   for(const auto &m:grounds){auto finger=m.contact->at("finger").get<std::string>();if(finger.substr(2)!="middle")continue;
     for(std::size_t i=0;i<arcs.size();++i){const auto &a=arcs[i];double lo=std::max(m.lo,a.lo),hi=std::min(m.hi,a.hi);if(lo>=hi)continue;
+      if(a.contact->at("finger").get<std::string>()[0]!=finger[0])continue;
       for(std::size_t j=i+1;j<arcs.size();++j){const auto &b=arcs[j];
-        if(a.contact!=b.contact&&std::max(lo,b.lo)<std::min(hi,b.hi))return false;
+        if(b.contact->at("finger").get<std::string>()[0]==finger[0]&&a.contact!=b.contact&&std::max(lo,b.lo)<std::min(hi,b.hi))return false;
       }
       auto carrier=a.contact->at("finger").get<std::string>();
       if(carrier[0]!=finger[0]||carrier.substr(2)!="thumb")continue;
