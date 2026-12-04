@@ -61,6 +61,27 @@ void joint_planner_regressions(){
     }
     require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"The complete transaction preserves the original physical peak");
   }
+  // A lone gray carrier needs the idle opposite index when only that
+  // color survives. Return through a later native gray span before the
+  // borrowed index's next genuine down; retain the opening Sky unchanged.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,199,.5,.5,s,0,0,0,none,false);arc(0,200,.5,.5,s,0,0,1,none,false);arc(200,400,.5,.6,s,0,1,0,none,false);arc(400,600,.6,.7,s,1,1,0,none,false);timinggroup(noinput){arc(400,600,.6,.7,s,1,1,1,none,false);};arc(0,0,.5,.5,s,0,0,0,none,true)[arctap(0)];(400,1);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    auto carrier=fixture_contact("gray-carrier",reflected?"L.index":"R.index",0,624,{k(0,.5,1./8.5),k(8,.5,1./8.5),k(199,.5,1./8.5),k(200,.5,1./8.5),k(400,.6,y),k(600,.7,y),k(624,.7,y)});
+    json down;for(const auto &o:source.objects){if(o.kind=="tap"){down=contact("later-real-down",reflected?"R.index":"L.index",400,408,o.point,o.point);down["pressSource"]=o.id;down["sources"]={o.id};}
+      else {carrier["sources"].push_back(o.id);if(o.kind=="sky")carrier["pressSource"]=o.id;}}
+    auto peak=fixture_contact("unchanged-transfer",carrier.at("finger").get<std::string>().c_str(),1000,1100,{k(1000,0,y),k(1100,1,y)});
+    auto input=plan({carrier,down,peak});input["report"]=schedule::check(source,input);
+    require(input.at("report").at("issues").size()==1&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==1,"Single gray carrier reproduces only the real opposite-color acquisition after separation");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Real idle-index entry and native gray return close the entire ordinary-color duty");
+    require(fixed.at("contacts")[0].at("id")==carrier.at("id")&&fixed.at("contacts")[0].at("pressSource")==carrier.at("pressSource")&&fixed.at("contacts")[0].at("startMs")==0&&fixed.at("contacts")[0].at("path")[0]==carrier.at("path")[0]&&fixed.at("contacts")[0].at("path")[1]==carrier.at("path")[1],"The original Sky down and complete opening dwell remain on the original controller");
+    require(fixed.at("contacts")[1]==down&&fixed.at("contacts")[2]==peak&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Both real input identities/clocks and the unrelated transfer remain exact");
+    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="single-carrier-native-gray-handoff";
+    require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Both frames exercise the bounded native-gray handoff within the original physical peak");
+  }
   // The old coupled-reset head is natively colorless, so its shared judgment
   // is legal under the user's E007 rule and must not trigger hand repairs.
   for(bool reflected:{false,true}){

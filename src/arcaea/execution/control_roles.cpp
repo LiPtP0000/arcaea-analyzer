@@ -230,7 +230,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0,single_gray_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -258,7 +258,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       double peak_limit=route_peak_speed_trigger();
       if(!old_peak.is_null())peak_limit=std::max(peak_limit,old_peak.get<double>());
       bool progress=false;
-      auto admit=[&](json candidate,const char *method,bool freeze_extras=false,bool preserve_peak=false){
+      auto admit=[&](json candidate,const char *method,bool freeze_extras=false,bool preserve_peak=false,bool preserve_touch_area=false){
         repair_checkpoint();if(proposals>=proposal_limit)return false;++proposals;
         auto reject=[&](const char *why){auto &n=rejected[std::string(method)+":"+why];n=n.is_number()?n.get<int>()+1:1;return false;};
         if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("transition-motion");
@@ -266,6 +266,21 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
         auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return reject("replay-ledgers");
         if(freeze_extras&&!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
+        if(preserve_touch_area){
+          // A real handoff changes topology; compare native per-judgment TA
+          // rather than the fixed-topology path-refinement witness.
+          auto old_ta=measure_touch_area_stability(s,best,best.at("report")),next_ta=measure_touch_area_stability(s,candidate,r);
+          if(next_ta.at("minimumStability").get<double>()+1e-14<old_ta.at("minimumStability").get<double>())return reject("touch-area");
+          std::map<std::string,double> failed;
+          for(const auto &w:failing_touch_area_witnesses(s,best,best.at("report")))failed[w.at("judgment")]=w.at("stability");
+          for(const auto &w:failing_touch_area_witnesses(s,candidate,r)){
+            auto old=failed.find(w.at("judgment"));if(old==failed.end()||w.at("stability").get<double>()+1e-14<old->second)return reject("touch-area");
+          }
+          std::set<std::string> old_risks,new_risks;
+          for(const auto &w:best.at("report").at("warnings"))if(w.at("rule")=="T002")old_risks.insert(w.at("judgment"));
+          for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002")new_risks.insert(w.at("judgment"));
+          if(!contains(old_risks,new_risks))return reject("new-precision-risk");
+        }
         candidate["report"]=r;auto policy=finger_policy(s,candidate,necessity);
         if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||!contains(stable_rule_keys(best.at("report"),{"E001","E002","E003","E004","E005","E006"}),stable_rule_keys(r,{"E001","E002","E003","E004","E005","E006"})))return false;
         candidate["fingerPolicy"]=std::move(policy);
@@ -273,6 +288,58 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
+      // A lone gray carrier can exit into the other hand's ordinary color.
+      // Preserve its genuine opening down, let the idle proper index earn
+      // the next duty, and return only at another actual native gray witness.
+      for(const auto &v:bad){
+        if(progress||single_gray_proposals>=6||proposals>=proposal_limit)break;
+        if(v.at("evidence")!="actual-dye-acquisition"||v.at("source").is_null())continue;
+        auto oi=objects.find(v.at("source"));if(oi==objects.end()||oi->second->kind!="arc")continue;
+        const auto &o=*oi->second;double time=v.at("timeMs"),quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+        if(std::abs(time-o.time)>quantum+1e-7)continue;
+        auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});
+        if(ci==best.at("contacts").end()||(ci->at("finger")!="L.index"&&ci->at("finger")!="R.index"))continue;
+        const auto carrier=*ci;auto index=std::size_t(ci-best.at("contacts").begin());
+        std::string proper=required_arc_hand(int(o.arc.color))+".index";if(proper==carrier.at("finger"))continue;
+        double cut=o.time-phase,entry=o.time+quantum,end=carrier.at("endMs");
+        double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+        if(cut<=carrier.at("startMs").get<double>()+dwell+phase||entry+phase+dwell>=end)continue;
+        int held=-1;for(const auto &d:best.at("report").at("timelineAudit").at("dye")){
+          if(d.at("timeMs").get<double>()>cut)break;if(d.value("contact",json(nullptr))!=carrier.at("id"))continue;
+          if(d.at("kind")=="acquire")held=d.at("color");
+          if(d.at("kind")=="proximity-release"||d.at("kind")=="cooldown-start"||d.at("kind")=="protected-up")held=-1;
+        }
+        if(held>=0)continue;bool gray_cut=false;
+        for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==carrier.at("id")&&h.value("nativeColorReleased",false)&&h.at("timeMs").get<double>()<=cut){
+          auto prior=objects.find(h.at("source"));if(prior!=objects.end()&&prior->second->kind=="arc"&&s.present(*prior->second,cut)&&s.color_released(*prior->second,cut))gray_cut=true;
+        }
+        if(!gray_cut)continue;
+        for(double finish:{end,entry+phase+dwell,entry+2*phase+dwell}){
+          if(progress||single_gray_proposals>=6||proposals>=proposal_limit)break;
+          if(finish<=entry||finish>end)continue;bool free=true;
+          for(const auto &c:best.at("contacts"))if(c.at("finger")==proper&&c.at("startMs").get<double>()<finish&&c.at("endMs").get<double>()>entry)free=false;
+          if(!free)continue;double resume=end;
+          if(finish<end){
+            resume=std::numeric_limits<double>::infinity();
+            for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==carrier.at("id")&&h.value("nativeColorReleased",false)&&h.at("timeMs").get<double>()>finish){
+              double t=h.at("timeMs").get<double>()+quantum;auto source=objects.find(h.at("source"));
+              if(t<end&&source!=objects.end()&&source->second->kind=="arc"&&s.present(*source->second,t)&&s.color_released(*source->second,t))resume=std::min(resume,t);
+            }
+            if(!std::isfinite(resume))continue;
+          }
+          auto candidate=best;
+          auto prefix=stage2_util::clip_contact(carrier,carrier.at("startMs"),cut),middle=stage2_util::clip_contact(carrier,entry,finish);
+          auto unique=[&](std::string id){while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";return id;};
+          middle["id"]=unique(carrier.at("id").get<std::string>()+"/proper-gray-duty/"+o.id);middle["finger"]=proper;middle["pressSource"]=nullptr;
+          prefix.erase("judgmentHits");prefix.erase("sourceWindowExclusive");prefix.erase("upstreamShapeWitness");middle.erase("judgmentHits");middle.erase("sourceWindowExclusive");middle.erase("upstreamShapeWitness");
+          candidate["contacts"][index]=prefix;candidate["contacts"].push_back(middle);
+          if(finish<end){auto suffix=stage2_util::clip_contact(carrier,resume,end);suffix["id"]=unique(carrier.at("id").get<std::string>()+"/native-gray-return/"+o.id);suffix["pressSource"]=nullptr;suffix.erase("judgmentHits");suffix.erase("sourceWindowExclusive");suffix.erase("upstreamShapeWitness");candidate["contacts"].push_back(suffix);}
+          ++single_gray_proposals;if(admit(std::move(candidate),"single-carrier-native-gray-handoff",true,true,true)){
+            audit.back()["source"]=o.id;audit.back()["carrier"]=carrier.at("id");audit.back()["cutMs"]=cut;audit.back()["properDownMs"]=entry;audit.back()["properUpMs"]=finish;audit.back()["grayReturnMs"]=resume;break;
+          }
+        }
+      }
+      if(progress)continue;
       if(!deferred_gray_only){
       // Two separated columns can each contain coincident opposite colors.
       // A fixed one-column-per-hand route then consumes the other color's
