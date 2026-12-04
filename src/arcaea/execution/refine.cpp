@@ -895,13 +895,15 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions,gap_reentries;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions,gap_reentries,sky_exchanges;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
   std::map<std::string,std::pair<double,double>> source_clocks;
   std::map<std::string,std::pair<json,json>> contact_clocks;
+  std::map<std::string,std::vector<const json*>> actual_by_contact;
   for(const auto &h:report.at("judgmentHits")){
+    actual_by_contact[h.at("contact")].push_back(&h);
     const double t=h.at("timeMs");auto [it,fresh]=source_clocks.try_emplace(h.at("source"),std::make_pair(t,t));
     if(!fresh){it->second.first=std::min(it->second.first,t);it->second.second=std::max(it->second.second,t);}
     auto [ci,inserted]=contact_clocks.try_emplace(h.at("contact"),std::make_pair(h,h));
@@ -937,11 +939,36 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       // tail on a small egress when clipping alone leaves a fast transfer.
       if(fraction>0&&edge>last){splice_knot(knots,last,at(*tail,last));for(auto &[t,q]:knots)if(t>last){double weight=(t-last)/(edge-last);for(int axis=0;axis<2;++axis)q[axis]+=fraction*weight*(to[axis]-from[axis]);}}
       c["path"]=json::array();for(const auto &[t,q]:knots)c["path"].push_back({{"timeMs",t},{"point",q}});c["endMs"]=edge;
+      bool recovered=false,following_tail=false;double scope_end=region.at("endMs");
+      auto &follow=candidate["contacts"].at(contact_index(p).at(next->at("id")));auto &recovery=follow["path"];
+      if(!next->at("pressSource").is_null())for(std::size_t j=1;j+1<recovery.size();++j){
+        const auto &a=recovery[j-1],&b=recovery[j],&rest=recovery[j+1];double start=a.at("timeMs"),stop=b.at("timeMs");
+        if(start<next->at("startMs").get<double>()+8-eps||start<region.at("startMs").get<double>()||stop<=start)continue;
+        double required=start+distance(a.at("point").get<Point>(),b.at("point").get<Point>())*1000/route_peak_speed_trigger()*(1+1e-6);
+        if(required<=stop+eps||required>rest.at("timeMs").get<double>()||required>scope_end||distance(b.at("point"),rest.at("point"))>eps)continue;
+        bool observed=false;for(const auto &h:report.at("judgmentHits"))observed|=h.at("contact")==next->at("id")&&h.at("timeMs").get<double>()>start+eps&&h.at("timeMs").get<double>()<=required+eps;
+        if(observed)continue;recovery[j]["timeMs"]=required;recovered=true;break;
+      }
+      if(recovered&&contact_clocks.count(next->at("id"))){const auto &h=contact_clocks.at(next->at("id")).second;double up=h.at("timeMs").get<double>()+phase+4,old_up=next->at("endMs");
+        const auto &heuristic=judgment::definition("execution").at("search").at("trajectoryRelaxation").at("windowHeuristic");
+        if(objects.at(h.at("source"))->kind=="arc"&&h.contains("nativeColorReleased")&&!h.at("nativeColorReleased").get<bool>()&&up<old_up-8&&old_up<=scope_end+heuristic.at("minimumSpanMs").get<double>()&&old_up-region.at("startMs").get<double>()<=heuristic.at("maximumSpanMs").get<double>()){
+          const auto q=at(follow,up);json clipped=json::array();for(const auto &k:follow.at("path"))if(k.at("timeMs").get<double>()<up)clipped.push_back(k);clipped.push_back({{"timeMs",up},{"point",q}});follow["endMs"]=up;follow["path"]=std::move(clipped);scope_end=std::max(scope_end,old_up);following_tail=true;
+        }
+      }
       Recipe r;r.family="eco-task-replan";r.id=tail->at("id");r.first=index;r.targets={index};r.urgency=severity;
-      r.time=region.at("startMs");r.end_time=region.at("endMs");r.eco=std::move(candidate);
+      r.time=region.at("startMs");r.end_time=scope_end;r.eco=std::move(candidate);
       r.edits.push_back({r.id,"credited-idle-tail-release",r.time,r.end_time,json::array()});
-      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",{r.id}},{"creditedIdleTailRelease",true},{"idleTailEgress",fraction>0},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",next->at("startMs").get<double>()-tail->at("endMs").get<double>()<=phase+eps}};
-      tail_releases.push_back(std::move(r));break;
+      if(recovered)r.edits.push_back({next->at("id"),"unobserved-down-recovery",r.time,r.end_time,json::array()});
+      json changed={r.id};if(recovered)changed.push_back(next->at("id"));
+      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",changed},{"creditedIdleTailRelease",true},{"idleTailEgress",fraction>0},{"postPressRecoveryRetimed",recovered},{"followingTailReleased",following_tail},{"postScoreTailHeadroom",true},{"transferPhaseHeadroom",next->at("startMs").get<double>()-tail->at("endMs").get<double>()<=phase+eps}};
+      // Prefer keeping a gray owner until near its original up when that
+      // already provides movement room. Retain early release as a fallback.
+      const double late=tail->at("endMs").get<double>()-phase-4,gap=next->at("startMs").get<double>()-late;
+      if(hit.value("nativeColorReleased",false)&&late>edge+8&&gap>phase&&distance(at(*tail,late),to)*1000/gap<route_peak_speed_trigger()){
+        auto late_recipe=r;auto &late_tail=late_recipe.eco["contacts"].at(contact_index(p).at(tail->at("id")));late_tail=*tail;json path=json::array();for(const auto &k:tail->at("path"))if(k.at("timeMs").get<double>()<late)path.push_back(k);path.push_back({{"timeMs",late},{"point",at(*tail,late)}});late_tail["path"]=std::move(path);late_tail["endMs"]=late;late_recipe.last=1;late_recipe.eco_window["lateGrayOwnerRelease"]=true;late_recipe.eco_window["idleTailEgress"]=false;tail_releases.push_back(std::move(late_recipe));
+      }
+      tail_releases.push_back(std::move(r));
+      break;
     }
     // Cache a box solve only when its real contacts, adjacent free-transfer
     // endpoints and credited scoring clocks are unchanged. Unrelated region
@@ -983,6 +1010,38 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
     for(const auto &h:report.at("judgmentHits"))if(members.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)witnesses.push_back(h);
     const auto &route=routes.at(region.at("finger"));
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &solo:p.at("contacts")){
+      if(!members.count(solo.at("id"))||solo.at("pressSource").is_null()||actual_by_contact[solo.at("id")].size()!=1)continue;
+      const auto &sky_a=*objects.at(solo.at("pressSource"));if(sky_a.kind!="sky"||actual_by_contact.at(solo.at("id")).front()->at("source")!=sky_a.id)continue;
+      const double down=solo.at("startMs"),dwell=solo.at("endMs");if(down<lo||dwell>hi)continue;
+      for(const auto &donor:p.at("contacts")){
+        if(!base(donor)||donor.at("finger")==solo.at("finger")||donor.at("pressSource").is_null()||std::abs(donor.at("startMs").get<double>()-down)>eps||donor.at("endMs").get<double>()>hi)continue;
+        const auto &sky_b=*objects.at(donor.at("pressSource"));if(sky_b.kind!="sky"||std::abs(sky_a.time-sky_b.time)>eps)continue;
+        const judgment::Object *body=nullptr;double first=1e30,last=-1e30;bool other=false,sky_hit=false;
+        for(auto h:actual_by_contact[donor.at("id")]){if(h->at("source")==sky_b.id){sky_hit=true;continue;}const auto &o=*objects.at(h->at("source"));
+          if(o.kind!="arc"||o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1||!arc_hand_color_preferred(o,donor.at("finger"))||(body&&body!=&o)){other=true;break;}
+          body=&o;first=std::min(first,h->at("timeMs").get<double>());last=std::max(last,h->at("timeMs").get<double>());
+        }
+        if(other||!sky_hit||!body||first-phase-4<=dwell||last+phase+4>donor.at("endMs").get<double>())continue;
+        const json *prefix=nullptr;for(const auto &c:p.at("contacts"))if(c.at("finger")==solo.at("finger")&&c.at("id")!=solo.at("id")&&c.at("endMs").get<double>()<=down&&(!prefix||c.at("endMs")>prefix->at("endMs")))prefix=&c;
+        if(!prefix||!contact_clocks.count(prefix->at("id")))continue;const auto &hit=contact_clocks.at(prefix->at("id")).second;const auto &arc=*objects.at(hit.at("source"));
+        if(arc.kind!="arc"||arc.arc.x0!=arc.arc.x1||arc.arc.y0!=arc.arc.y1||!arc_hand_color_preferred(arc,solo.at("finger")))continue;
+        const double up=hit.at("timeMs").get<double>()+phase+4;if(up<lo||up>prefix->at("endMs").get<double>()||down-up<=phase)continue;
+        const auto before=at(*prefix,up),a=s.target(sky_a,down),b=s.target(sky_b,down),target=s.target(*body,first);
+        if(distance(before,b)>=distance(before,a)-eps||distance(target,a)>=distance(target,b)-eps)continue;
+        const double core=std::max(0.,1-judgment::definition("execution").at("motionReview").at("touchAreaStability").at("radiusFraction").get<double>()-1e-6);
+        Point entry{std::clamp(before[0],b[0]-1.9/8.5*sky_b.width*core,b[0]+1.9/8.5*sky_b.width*core),std::clamp(before[1],b[1]-2.5/8.5*core,b[1]+2.5/8.5*core)};
+        if(distance(before,entry)*1000/(down-up)>=route_peak_speed_trigger()||distance(a,target)*1000/(first-phase-4-dwell)>=route_peak_speed_trigger())continue;
+        auto candidate=bare(p);const auto ci=contact_index(p);auto &old_prefix=candidate["contacts"].at(ci.at(prefix->at("id")));json clipped=json::array();
+        for(const auto &k:prefix->at("path"))if(k.at("timeMs").get<double>()<up)clipped.push_back(k);clipped.push_back({{"timeMs",up},{"point",before}});old_prefix["path"]=std::move(clipped);old_prefix["endMs"]=up;old_prefix.erase("judgmentHits");
+        auto &new_body=candidate["contacts"].at(ci.at(solo.at("id")));new_body["finger"]=donor.at("finger");new_body["endMs"]=last+phase+4;new_body["sources"]={sky_a.id,body->id};new_body.erase("judgmentHits");
+        new_body["path"]={{{"timeMs",down},{"point",a}},{{"timeMs",dwell},{"point",a}},{{"timeMs",first-phase-4},{"point",target}},{{"timeMs",last+phase+4},{"point",target}}};
+        auto &new_sky=candidate["contacts"].at(ci.at(donor.at("id")));new_sky["finger"]=solo.at("finger");new_sky["endMs"]=dwell;new_sky["sources"]={sky_b.id};new_sky["path"]={{{"timeMs",down},{"point",entry}},{{"timeMs",dwell},{"point",entry}}};new_sky.erase("judgmentHits");
+        Recipe r;r.family="eco-task-replan";r.id=solo.at("id");r.first=index;r.targets={index};r.time=lo;r.end_time=hi;r.urgency=severity;r.eco=std::move(candidate);json changed={prefix->at("id"),solo.at("id"),donor.at("id")};
+        for(const auto &id:changed)r.edits.push_back({id,"paired-sky-arc-role-exchange",lo,hi,json::array()});
+        r.eco_window={{"startMs",lo},{"endMs",hi},{"finger",region.at("finger")},{"region",region},{"contacts",changed},{"pairedSkyArcRoleExchange",true}};sky_exchanges.push_back(std::move(r));break;
+      }
+    }
     if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
       if(!members.count(c.at("id")))continue;
       std::set<std::string> seen;std::vector<const judgment::Object*> own;
@@ -1101,6 +1160,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
   }
   std::sort(alternatives.begin(),alternatives.end(),[](const auto &a,const auto &b){return std::tuple{-a.front().urgency,-a.front().gain,a.front().first}<std::tuple{-b.front().urgency,-b.front().gain,b.front().first};});
   std::vector<Recipe> out=std::move(gap_reentries);
+  out.insert(out.end(),std::make_move_iterator(sky_exchanges.begin()),std::make_move_iterator(sky_exchanges.end()));
   out.insert(out.end(),std::make_move_iterator(tail_releases.begin()),std::make_move_iterator(tail_releases.end()));
   out.insert(out.end(),std::make_move_iterator(terminal_extensions.begin()),std::make_move_iterator(terminal_extensions.end()));
   // A physically clearing static candidate may still fail actual red replay.

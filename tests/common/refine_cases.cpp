@@ -91,6 +91,34 @@ void trajectory_refinement_regressions(){
     const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("colorGapReleaseReentry",false),"The gray-gap transaction consumes exactly one remaining cumulative ECO");
     require(result["contacts"].size()==2&&result["contacts"][0]["pressSource"]==initial["contacts"][0]["pressSource"]&&schedule::stable_event_rows(before["timelineAudit"]["physicalInputConsumptions"])==schedule::stable_event_rows(after["timelineAudit"]["physicalInputConsumptions"]),"A new Arc-only epoch preserves the exact original physical press identity ledger");
   }
+  auto recovery_source=parse_aff("AudioOffset:0\n-\ntiming(0,75,4);arc(0,400,-.25,.75,si,0,0,0,none,false);arc(0,300,-.25,1.25,si,0,0,1,none,false);arc(300,500,1.25,1.25,s,0,0,1,none,false);arc(410,800,.75,.75,s,0,0,0,none,false);arc(410,411,.75,.75,s,1,1,0,none,true)[arctap(410)];\n");
+  auto curve=[](double t,double duration,double width){return -.25+width*std::sin(t/duration*std::acos(-1.)/2);};
+  std::vector<std::pair<double,Point>> owner_path;for(double t=0;t<390;t+=10)owner_path.push_back({t,{curve(t,400,1),1./8.5}});owner_path.push_back({390,{curve(390,400,1),1./8.5}});
+  const double crossing=62.5,shared_x=(curve(crossing,400,1)+curve(crossing,300,1.5))/2;
+  std::vector<std::pair<double,Point>> crossing_path{{crossing,{shared_x,1./8.5}}};for(double t=100;t<=300;t+=10)crossing_path.push_back({t,{curve(t,300,1.5),1./8.5}});crossing_path.push_back({324,{1.25,1./8.5}});
+  auto recovery_plan=plan(contact("gray-owner","L.index",owner_path));recovery_plan["contacts"].push_back(contact("sky-recovery","L.index",{{410,{.75,3.25/8.5}},{418,{.75,3.25/8.5}},{438,{.75,1./8.5}},{800,{.75,1./8.5}}}));recovery_plan["contacts"].push_back(contact("crossing-peer","R.index",crossing_path));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(recovery_source):recovery_source,false);auto initial=mirrored_case?reflected(recovery_plan):recovery_plan;
+    for(const auto &o:prepared.judgments->objects){std::size_t i=o.kind=="sky"?1:o.arc.color==(mirrored_case?1:0)?(o.time==0?0:1):2;initial["contacts"][i]["sources"].push_back(o.id);if(o.kind=="sky")initial["contacts"][i]["pressSource"]=o.id;}
+    auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before),"A gray owner protects an intersecting peer before a legal exact-shoulder sky down");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"A late owner release and unobserved post-down recovery pass complete mirrored/coherent/TA admission");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("postPressRecoveryRetimed",false)&&a["appliedEcoMoves"][0].value("lateGrayOwnerRelease",false),"The complete owner/down-recovery transaction uses one remaining ECO");
+    require(result["contacts"][1]["startMs"]==410&&result["contacts"][1]["path"][0]["point"]==initial["contacts"][1]["path"][0]["point"]&&result["contacts"][2]==initial["contacts"][2],"Recovery preserves the exact sky down clock and pose and the healthy crossing peer");
+  }
+  auto roles_source=parse_aff("AudioOffset:0\n-\ntiming(0,75,4);arc(0,400,-.38,-.38,s,0,0,0,none,false);arc(100,600,1.38,1.38,s,0,0,1,none,false);arc(100,101,0,0,s,1,1,0,none,true)[arctap(100)];arc(100,101,1,1,s,1,1,0,none,true)[arctap(100)];\n");
+  auto roles_plan=plan(contact("incoming-blue","L.index",{{0,{-.38,1./8.5}},{80,{-.38,1./8.5}}}));
+  roles_plan["contacts"].push_back(contact("right-sky-on-left","L.index",{{100,{1,5.5/8.5}},{108,{1,5.5/8.5}}}));
+  roles_plan["contacts"].push_back(contact("left-sky-red-tail","R.index",{{100,{0,5.5/8.5}},{108,{0,5.5/8.5}},{348,{1.38,1./8.5}},{400,{1.38,1./8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(roles_source):roles_source,false);auto initial=mirrored_case?reflected(roles_plan):roles_plan;
+    for(const auto &o:prepared.judgments->objects){std::size_t i=o.kind=="sky"?(o.point[0]==(mirrored_case?0:1)?1:2):o.arc.color==(mirrored_case?1:0)?0:2;initial["contacts"][i]["sources"].push_back(o.id);if(o.kind=="sky")initial["contacts"][i]["pressSource"]=o.id;}
+    auto before=schedule::check(*prepared.judgments,initial);require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"Crossed simultaneous sky roles begin legal with a fast incoming Arc transfer");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Coupled sky exchange retains the colored continuation and clears motion with complete mirrored admission");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("pairedSkyArcRoleExchange",false),"One three-episode sky/Arc role transaction spends the single remaining ECO");
+    require(result["contacts"][1]["finger"]==initial["contacts"][2]["finger"]&&result["contacts"][2]["finger"]==initial["contacts"][1]["finger"]&&schedule::stable_event_rows(before["timelineAudit"]["physicalInputConsumptions"])==schedule::stable_event_rows(after["timelineAudit"]["physicalInputConsumptions"]),"Both real sky press identities survive while the Arc remains on its required hand");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
