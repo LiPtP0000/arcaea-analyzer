@@ -581,7 +581,8 @@ std::optional<json> replan_unresolved_windows(const judgment::Source &s,const js
             if(!joined)merged.push_back(c);
           }candidate["contacts"]=merged;return candidate;};auto candidate=make("",0);
         // A seam absorbed inside an episode has no physical up/down to shift.
-        for(const auto &[id,suffix]:candidate_seams){
+        for(const auto &seam:candidate_seams){
+          const auto &id=seam.first;const auto &suffix=seam.second;
           auto original=std::find_if(outer.begin(),outer.end(),[&](const json &c){return c.at("id")==id;});
           if(original==outer.end())continue;double t=original->at(suffix?"startMs":"endMs");
           for(const auto &c:candidate.at("contacts"))if(c.at("finger")==original->at("finger")&&c.at("startMs").get<double>()<t&&c.at("endMs").get<double>()>t)internal_seams.insert(id);

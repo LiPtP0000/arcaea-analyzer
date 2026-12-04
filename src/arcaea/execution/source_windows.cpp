@@ -316,7 +316,8 @@ std::optional<json> source_window_exclusive_acquisition(const judgment::Source &
     for(auto &contact:value["contacts"])if(contact.at("finger")=="L.index"||contact.at("finger")=="R.index"){
       contact["startMs"]=contact.at("startMs").get<double>()+d[2];contact["endMs"]=contact.at("endMs").get<double>()+d[2];
       for(auto &k:contact["path"]){k["timeMs"]=k.at("timeMs").get<double>()+d[2];k["point"][0]=k.at("point")[0].get<double>()+d[0];k["point"][1]=k.at("point")[1].get<double>()+d[1];}
-    }return value;
+    }
+    return value;
   };
   // A short real input can accidentally re-acquire an already scored Arc
   // which SV still presents after its authored end. Its up then blocks the
@@ -364,7 +365,8 @@ std::optional<json> source_window_exclusive_acquisition(const judgment::Source &
       auto free=[&](Point point,bool margin){for(double t:clocks)for(auto oi:arcs){const auto &arc=s.objects[oi];if(!s.present(arc,t))continue;
           for(Point d:std::vector<Point>{{0,0},{margin?mx:0,0},{margin?-mx:0,0},{0,margin?my:0},{0,margin?-my:0}})
             if(s.accepts(arc,{point[0]+d[0],point[1]+d[1]},t))return false;
-        }return true;};
+        }
+        return true;};
       Point original=c.at("path").front().at("point");if(free(original,false))continue;
       std::vector<Point> choices{input->point};for(double dx:{-1.,0.,1.})for(double dy:{-1.,0.,1.}){
         auto q=input_interior(*input,{input->point[0]+dx,input->point[1]+dy});if(std::none_of(choices.begin(),choices.end(),[&](Point p){return distance(p,q)<=eps;}))choices.push_back(q);

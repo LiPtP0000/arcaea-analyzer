@@ -43,5 +43,6 @@ static std::optional<json> CorrectOwnerReleaseAndDownMigration(const judgment::S
         }
       }
     }
-  }return {};
+  }
+  return {};
 }

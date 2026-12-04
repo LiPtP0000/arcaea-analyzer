@@ -303,7 +303,8 @@ bool continuous_visit(const judgment::Source &s, const Necessity &nec,
       const double pre_end_hi = std::min(next_start - phase - 4.0, o.end - 1.5 * phase);
       if (pre_end_hi > g_lo + 40.0) windows.push_back({g_lo, pre_end_hi});
     }
-    for (const auto &[w_lo, w_hi] : windows) {
+    for (const auto &window : windows) {
+      const auto &w_lo = window.first;const auto &w_hi = window.second;
       Builder build = [&](double a, double b) -> std::optional<json> {
         json cand = snapshot;
         const double start = w_lo + a, stop = w_hi + b;

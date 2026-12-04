@@ -186,7 +186,16 @@ void joint_planner_regressions(){
       bool used=false,protected_up=false;for(const auto &a:fixed.at("incidentalGrayMarginAudit"))if(a.value("method",std::string{})=="gray-margin-protected-gap-age-reset")used=a.at("protectedTailMs")==299&&a.at("helperDownMs")==299.5&&a.at("grayReentryMs")==300;
       for(const auto &a:replay.at("timelineAudit").at("dye"))protected_up|=a.at("kind")=="protected-up"&&a.at("contact")==c.at("id")&&a.at("timeMs")==299;
       require(used&&protected_up,"The age reset uses native protected-up evidence and a real interior down clock");
-    }else require(fixed.at("contacts")==input.at("contacts"),"Touching foreign and gray spans provide no empty protected gap to fake a safe older helper");
+    }else{
+      // A newer helper can separate the gray fork without resetting the
+      // original carrier's age. Only the invented older-helper gap is banned.
+      const auto &retained=fixed.at("contacts")[0];
+      require(retained.at("id")==c.at("id")&&retained.at("pressSource")==c.at("pressSource")&&retained.at("startMs")==c.at("startMs")&&retained.at("endMs")==c.at("endMs")&&replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Touching spans preserve the original physical episode and native color ledger");
+      for(const auto &a:fixed.at("incidentalGrayMarginAudit"))require(a.value("method",std::string{})!="gray-margin-protected-gap-age-reset","Touching foreign and gray spans cannot invent a protected empty gap");
+      for(std::size_t i=input.at("contacts").size();i<fixed.at("contacts").size();++i){const auto &helper=fixed.at("contacts")[i];
+        require(helper.at("startMs").get<double>()>=c.at("startMs").get<double>()&&helper.at("pressSource").is_null(),"A legal fork helper is genuinely newer and cannot steal the original physical down");
+      }
+    }
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Protected gray reentry preserves the real original Sky row and clock");
     require(schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Protected gap reentry does not increase the physical route peak");
   }

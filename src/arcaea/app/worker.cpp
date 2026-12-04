@@ -1,3 +1,4 @@
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/common/io.hpp"
 #include "arcaea/demands/extract.hpp"
@@ -49,7 +50,7 @@ int main(int argc,char **argv) {
       return 0;
     }
     if(command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
-      auto chart=execution::prepare(parsed);json plan;
+      auto chart=execution::prepare(parsed);schedule::MotionFrame motion_frame(*chart.judgments);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
       const auto scale=request.value("workScale",1u);
       if(scale<1||scale>16)throw std::invalid_argument("workScale must be in [1,16]");

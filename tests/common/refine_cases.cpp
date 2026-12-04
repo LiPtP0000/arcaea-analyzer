@@ -3,6 +3,8 @@
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
+#include "arcaea/execution/local_roles.hpp"
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/repair_windows.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +18,38 @@ void trajectory_refinement_regressions(){
   auto reflect=[](json parsed){for(auto &e:parsed["events"]){if(e["kind"]=="tap"||e["kind"]=="hold")e["lane"]=5-e["lane"].template get<double>();if(e["kind"]=="arc"){for(const char *k:{"x0","x1"})e[k]=1-e[k].template get<double>();if(e["color"]==0||e["color"]==1)e["color"]=1-e["color"].template get<double>();}}return parsed;};
   auto reflected=[](json p){for(auto &c:p["contacts"]){auto f=c["finger"].template get<std::string>();f[0]=f[0]=='L'?'R':'L';c["finger"]=f;for(auto &k:c["path"])k["point"][0]=1-k["point"][0].template get<double>();}return p;};
   auto split=[](json p){for(auto &c:p["contacts"]){json result=json::array();const auto path=c["path"];for(std::size_t i=1;i<path.size();++i){double a=path[i-1]["timeMs"],b=path[i]["timeMs"];auto x=path[i-1]["point"].template get<Point>(),y=path[i]["point"].template get<Point>();for(int j=0;j<7;++j){double r=j/7.;result.push_back({{"timeMs",a+r*(b-a)},{"point",Point{x[0]+r*(y[0]-x[0]),x[1]+r*(y[1]-x[1])}}});}}result.push_back(path.back());c["path"]=result;}return p;};
+  // The judgment path stays in world coordinates; only motion uses camera
+  // projection, shared with tracking. The physical speed limit is unchanged.
+  auto camera_source=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);scenecontrol(0,enwidencamera,0,1);hold(0,1000,0);"),false);
+  auto camera_plan=plan(contact("camera-horizontal","L.index",{{0,{0,0}},{100,{1.2,0}}}));
+  const auto raw_camera_plan=camera_plan;
+  auto raw_motion=schedule::measure_route_motion(camera_plan);
+  {
+    schedule::MotionFrame frame(*camera_source.judgments);
+    auto measured=schedule::measure_route_motion(camera_plan);
+    require(std::abs(measured["peakSpeed"].get<double>()-8.)<1e-10,"Full enwiden uses 2/3 screen scale at the same physical threshold");
+    require(schedule::review_route_motion(camera_plan)["yellowLineClear"]==true,"A raw 1.07x horizontal move becomes physically subthreshold under full enwiden");
+    require(schedule::measure_route_speed_excess(camera_plan)==0,"Final speed-excess uses the same camera projection as yellow review");
+    require(schedule::screen_speed_excess({0,0},0,{1.2,0},100,schedule::route_peak_speed_trigger())==0,"Beam speed-excess agrees with final projected route");
+    require(camera_plan==raw_camera_plan,"Motion projection never rewrites judgment coordinates");
+    auto held_world=plan(contact("camera-world-judgment","L.index",{{0,{-.75,0}},{1000,{-.75,0}}}));
+    require(schedule::check(*camera_source.judgments,held_world)["coverage"]==1.,"Judgment and hold activation retain world coordinates under a projected motion frame");
+    auto invalid=camera_plan;invalid["contacts"][0]["path"][1]["timeMs"]=0;
+    require(schedule::review_route_motion(invalid)["invalidRouteConditions"].get<int>()>0,"Projection preserves zero-time displacement failures");
+  }
+  require(schedule::measure_route_motion(camera_plan)==raw_motion,"Camera scope restores the caller frame");
+  auto changing_camera=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);scenecontrol(0,enwidencamera,100,1);"),false);
+  {
+    schedule::MotionFrame frame(*changing_camera.judgments);
+    auto stationary=plan(contact("camera-pan","L.index",{{0,{1,1}},{100,{1,1}}}));
+    auto projected=schedule::screen_motion_path(stationary["contacts"][0]["path"]);
+    require(projected.size()>2&&projected.front()["point"]==json::array({1.,1.}),"Camera transition inserts time-dependent projected knots");
+    require(std::abs(projected.back()["point"][0].get<double>()-5./6)<1e-12,"Transition endpoint uses its own camera state");
+    require(schedule::measure_route_motion(stationary)["peakSpeed"].get<double>()>0,"A stationary world target moves on screen during camera transition");
+    auto transfer=plan(contact("camera-before","L.index",{{-8,{0,0}},{0,{0,0}}}));
+    transfer["contacts"].push_back(contact("camera-after","L.index",{{100,{2,0}},{108,{2,0}}}));
+    require(std::abs(schedule::measure_route_speed_excess(transfer)-schedule::screen_speed_excess({0,0},0,{2,0},100,schedule::route_peak_speed_trigger(),true))<1e-10,"Camera-changing free transfers share one screen-space lower-bound ruler in beam and final meter");
+  }
   // A released pair has independent Source boxes even when one physical
   // controller scores both colors. Candidate constraints must retain both
   // per-clock obligations without reimposing fixed-hand separation.
@@ -855,6 +889,38 @@ void trajectory_refinement_regressions(){
     auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
     require(schedule::check(*prepared.judgments,result)["status"]=="valid","Hitless transit refinement preserves opposite-color legality");
     require(result["trajectoryRefinement"]["appliedTransactions"].get<int>()>0,"Hitless transit fixture exercises a committed refinement");
+  }
+
+  // Four continuous duties admit the natural sky/index and ground/thumb
+  // exchange without changing any Source obligation or judgment threshold.
+  auto layered_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,1000,1);hold(0,1000,4);arc(0,1000,.2,.2,s,1,1,0,none,false);arc(0,1000,.8,.8,s,1,1,1,none,false);");
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(layered_source):layered_source,false);
+    const auto &source=*prepared.judgments;auto necessity=schedule::finger_necessity(source);
+    json initial={{"format","execution-plan/2"},{"contacts",json::array()}};
+    for(const auto &o:source.objects){
+      bool left=o.point[0]<.5;std::string finger=(left?"L.":"R.")+std::string(o.kind=="hold"?"index":"thumb");
+      auto c=contact(o.id,finger,{{0,o.point},{1000,o.point}});c["sources"]={o.id};
+      initial["contacts"].push_back(c);
+    }
+    initial["report"]=schedule::check(source,initial);
+    auto candidates=schedule::local_layer_candidates(source,initial,necessity,0,1000);
+    bool legal_exchange=false;
+    for(auto &candidate:candidates){
+      auto r=schedule::check(source,candidate);
+      if(r["status"]=="valid"&&r["coverage"]==1.){
+        for(const auto &c:candidate["contacts"])if((c["finger"]=="L.thumb"||c["finger"]=="R.thumb")&&c["path"][0]["point"][1]==0.)legal_exchange=true;
+      }
+    }
+    require(legal_exchange,"Full replay retains a legal ground/thumb continuous role exchange in both orientations");
+    require(!candidates.empty(),"Continuous overlap builds a bounded role portfolio");
+    auto before_scope=initial,after_scope=candidates.front();
+    before_scope["contacts"].push_back(contact("base-context","L.index",{{1500,{0,0}},{1508,{0,0}}}));
+    after_scope["contacts"].push_back(contact("base-context","L.index",{{1500,{.1,0}},{1508,{.1,0}}}));
+    require(schedule::local_roles_scoped(source,before_scope["contacts"],after_scope["contacts"],necessity),"Base ECO context does not freeze independently certified auxiliary duties");
+    after_scope["contacts"].push_back(contact("unauthorized-extra","L.thumb",{{1500,{0,0}},{1508,{0,0}}}));
+    require(!schedule::local_roles_scoped(source,before_scope["contacts"],after_scope["contacts"],necessity),"Auxiliary duties still cannot escape certified Source support");
+    require(schedule::local_layer_candidates(source,initial,necessity,1100,1200).empty(),"Local role proposals do not reach outside the requested action window");
   }
 
 }

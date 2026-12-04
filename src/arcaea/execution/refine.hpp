@@ -2,8 +2,8 @@
 #include "arcaea/judgment/source.hpp"
 
 namespace arcaea::schedule {
-// Fixed fingers, real down clocks and contact identities; release slack is
-// jointly replayed. Strength controls only
-// deterministic work budgets; every candidate uses the same full admission.
+// Local trajectory and duty refinement, including Source-certified auxiliary
+// role exchanges. Strength controls deterministic work budgets; every candidate
+// retains full physical, judgment, quota and mirrored perturbation admission.
 json refine_trajectory(const judgment::Source &, const json &, const json &options=json::object());
 }

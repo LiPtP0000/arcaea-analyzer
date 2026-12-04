@@ -148,7 +148,7 @@ Source::Source(const json &parsed) : input_(parsed) {
       if(o.bpm==0&&o.kind=="arc")issues.push_back({{"rule","J008"},{"status","unsupported"},{"source",o.id},{"reason","Arc onset at zero BPM has no normal hit witness"}});
     }
     for(auto w:windows) {
-      Tick t{"judge-"+std::to_string(ticks.size()),i,w[0],w[1]};o.ticks.push_back(ticks.size());ticks.push_back(t);
+      Tick t{"judge-"+std::to_string(ticks.size()),i,w[0],w[1],0,{}};o.ticks.push_back(ticks.size());ticks.push_back(t);
       if(o.kind=="tap"||o.kind=="sky"){ticks.back().time=o.time;ticks.back().early=o.time-pure;}
     }
   }

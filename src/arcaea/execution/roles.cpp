@@ -251,7 +251,8 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
       for(int flip=0;flip<2;++flip){double left=(x.owner^flip)==0?x.entry[0]:y.entry[0],right=(x.owner^flip)==1?x.entry[0]:y.entry[0];
         if(left>right+eps)++crossed[component_of[downs[a].second]][flip];
       }
-    }i=end;
+    }
+    i=end;
   }
   bool posture_ties=settings.value("preferUncrossedChords",false);
   const auto &cost=judgment::definition("execution").at("cost");

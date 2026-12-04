@@ -80,7 +80,7 @@ std::optional<json> protected_owner_refresh(const judgment::Source &s,const json
       std::vector<std::pair<double,double>> timings{{*available-2*phase,*available+phase+dwell},{*available-phase,*available+2*phase},{*available-2*phase,*available+dwell}};
       if(protection_time.count(held_color)&&protection_time[held_color]<*available-2*phase)timings.push_back({std::max(protection_time[held_color]+dwell+phase,*available-4*phase),*available+phase+dwell});
       for(double lead:{3*phase,2*phase,phase})for(double gap:{phase+dwell,2*phase+dwell})timings.push_back({*available-lead,*available-lead+gap});
-      for(auto [release,entry]:timings){repair_checkpoint();
+      for(const auto &timing:timings){auto release=timing.first,entry=timing.second;repair_checkpoint();
       if(proposals>=settings.at("maximumNominalProposals").get<int>())break;
       if(release-phase<=c.at("startMs").get<double>()+dwell||entry+phase>=c.at("endMs").get<double>()-phase)continue;
       if(!attempted.insert(*owner+":"+target.id+":"+std::to_string(release)+":"+std::to_string(entry)).second)continue;

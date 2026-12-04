@@ -1,5 +1,7 @@
 """Parallel AFF-only B validation. Historical contacts never enter generation."""
 import argparse
+import bisect
+import copy
 import faulthandler
 from collections import Counter
 from datetime import datetime, timezone
@@ -15,9 +17,54 @@ import signal
 from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
-from arcaea.execution.representative_survey import normal_motion_audit, point_at
+from arcaea.execution.representative_survey import normal_motion_audit as _raw_motion_audit, point_at
 from arcaea.execution.event_identity import event_rows, rule_events
 from arcaea.app.pipeline import native as _native, configuration, rule_definitions
+
+
+
+def normal_motion_audit(before, after, **kwargs):
+    """Keep raw exterior geometry; compare motion in the fresh Source frame."""
+    raw = _raw_motion_audit(before, after, **kwargs)
+    def projection(plan):
+        return plan.get('executionQualityMeasurements', {}).get('motionReview', {}).get('motionProjection')
+    camera = projection(before)
+    if camera is None:
+        return raw
+    if camera != projection(after):
+        return dict(raw, normalGeometryChanged=True, outsideSpeedIncreased=True)
+    keys = camera.get('keys', [])
+    if not keys:
+        return raw
+    clocks = [k[0] for k in keys]
+    def project(point, t):
+        i = bisect.bisect_right(clocks, t)
+        factor = 0 if i == 0 else keys[i-1][1]
+        if 0 < i < len(keys):
+            a, b = keys[i-1], keys[i]
+            factor += (b[1]-a[1])*(t-a[0])/(b[0]-a[0])
+        scale = 1/(1+.5*factor)
+        return [.5+(point[0]-.5)*scale, point[1]*scale]
+    def screen(plan):
+        out = copy.deepcopy(plan)
+        for c in out['contacts']:
+            original = copy.deepcopy(c)
+            lo, hi = c['path'][0]['timeMs'], c['path'][-1]['timeMs']
+            times = {k['timeMs'] for k in c['path']}
+            for i, a in enumerate(keys):
+                if lo < a[0] < hi:
+                    times.add(a[0])
+                if i+1 < len(keys) and a[1] != keys[i+1][1]:
+                    t, end = max(lo,a[0]), min(hi,keys[i+1][0])
+                    while t < end:
+                        times.add(t)
+                        t += 20
+            c['path'] = [dict(timeMs=t, point=project(point_at(original,t),t)) for t in sorted(times)]
+        return out
+    physical = _raw_motion_audit(screen(before), screen(after), **kwargs)
+    physical['normalGeometryChanged'] = raw['normalGeometryChanged']
+    physical['motionProjection'] = camera
+    return physical
 
 
 THREAD_ENV = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
@@ -104,11 +151,17 @@ def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prep
         return refinement_shape_audit(reference, after, moves,_windows_prepared=True)
     if not moves:
         return normal_motion_audit(before, after)
-    if any(m.get('kind') == 'eco-task-replan' for m in moves):
+    if any(m.get('kind') in ('eco-task-replan', 'eco-local-layer-reassignment') for m in moves):
         bad = dict(normalGeometryChanged=True, outsideSpeedIncreased=True)
+        layered = any(m.get('kind') == 'eco-local-layer-reassignment' for m in moves)
+        allowed_fingers = ('L.index', 'R.index')
+        if layered:
+            if not after.get('fingerPolicy', {}).get('fingerScopeSupported', False):
+                return bad
+            allowed_fingers += ('L.thumb', 'R.thumb', 'L.middle', 'R.middle', 'L.ring', 'R.ring')
         windows = []
         for move in moves:
-            if move.get('kind') not in ('eco-task-replan', 'eco-hand-swap', 'eco-clock-relax'):
+            if move.get('kind') not in ('eco-task-replan', 'eco-hand-swap', 'eco-clock-relax', 'eco-local-layer-reassignment'):
                 return bad
             lo, hi = move['windowMs']
             if not math.isfinite(lo) or not math.isfinite(hi) or hi < lo:
@@ -130,7 +183,7 @@ def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prep
                 continue
             if a is None or b is None:
                 c = a or b
-                if c['finger'] not in ('L.index', 'R.index'):
+                if c['finger'] not in allowed_fingers:
                     return bad
                 if not any(lo - 1e-7 <= c['startMs'] <= c['endMs'] <= hi + 1e-7 for lo, hi in windows):
                     return bad
@@ -140,7 +193,7 @@ def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prep
             for key in ('finger', 'startMs', 'endMs', 'pressSource', 'sources'):
                 if a.get(key) != b.get(key):
                     topo_changed = True
-                    if a['finger'] not in ('L.index', 'R.index') or b['finger'] not in ('L.index', 'R.index'):
+                    if a['finger'] not in allowed_fingers or b['finger'] not in allowed_fingers:
                         return bad
                     if key == 'sources':
                         if not any(a['startMs'] <= hi and a['endMs'] >= lo for lo, hi in windows):
@@ -162,13 +215,13 @@ def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prep
         # padded. Contact geometry above is checked against unpadded windows.
         padded = list(windows)
         for plan in (before, after):
-            for finger in ('L.index', 'R.index'):
+            for finger in allowed_fingers:
                 cs = sorted((c for c in plan['contacts'] if c['finger']==finger), key=lambda c:c['startMs'])
                 for a,b in zip(cs,cs[1:]):
                     if (a in changed and inside_eco(a['endMs'])) or (b in changed and inside_eco(b['startMs'])):
                         padded.append((a['endMs'], b['startMs']))
         regions = list(before.get('executionQualityMeasurements', {}).get('motionReview', {}).get('yellowRegions', []))
-        regions.extend(dict(finger=f,startMs=lo,endMs=hi) for lo,hi in padded for f in ('L.index','R.index'))
+        regions.extend(dict(finger=f,startMs=lo,endMs=hi) for lo,hi in padded for f in allowed_fingers)
         # Route-only records preserve the real knots and transfers while giving
         # normal_motion_audit identical topology for its independent comparison.
         fingers = sorted({c['finger'] for c in before['contacts']} & {c['finger'] for c in after['contacts']})
@@ -179,7 +232,26 @@ def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prep
                 if not path:
                     continue
                 contacts.append(dict(id=finger,finger=finger,startMs=0,endMs=0,path=path))
-            return dict(contacts=contacts,executionQualityMeasurements=dict(motionReview=dict(yellowRegions=regions)))
+            return dict(contacts=contacts,executionQualityMeasurements=dict(motionReview=dict(before.get("executionQualityMeasurements", {}).get("motionReview", {}), yellowRegions=regions)))
+        if layered:
+            # The shared comparator freezes auxiliary *records*. Here topology
+            # has already been checked, so compare each actual digit's route
+            # independently through its base-route comparison primitive.
+            audits = []
+            old_routes, new_routes = route_plan(before), route_plan(after)
+            for finger in fingers:
+                def one_route(value):
+                    contact = next(c for c in value['contacts'] if c['finger'] == finger)
+                    contact = dict(contact, finger='L.index')
+                    scoped = [dict(r, finger='L.index') for r in regions if r['finger'] == finger]
+                    return dict(contacts=[contact], executionQualityMeasurements=dict(motionReview=dict(before.get("executionQualityMeasurements", {}).get("motionReview", {}), yellowRegions=scoped)))
+                audits.append(normal_motion_audit(one_route(old_routes), one_route(new_routes)))
+            return dict(normalGeometryChanged=any(a['normalGeometryChanged'] for a in audits),
+                        outsideSpeedIncreased=any(a['outsideSpeedIncreased'] for a in audits),
+                        outsideMotionBefore=sum(a.get('outsideMotionBefore', 0) for a in audits),
+                        outsideMotionAfter=sum(a.get('outsideMotionAfter', 0) for a in audits),
+                        maximumOutsideSpeedIncrease=max((a.get('maximumOutsideSpeedIncrease', 0) for a in audits), default=0),
+                        auditedFingers=fingers)
         return normal_motion_audit(route_plan(before), route_plan(after))
     reference = dict(before)
     quality = dict(before.get('executionQualityMeasurements', {}))

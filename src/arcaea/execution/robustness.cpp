@@ -1,3 +1,4 @@
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include <cmath>
 #include <map>
@@ -74,7 +75,10 @@ bool failed_probe_non_regression(const json &candidate,const json &baseline,json
   if(reason)*reason=nullptr;
   return true;
 }
-bool outside_physics_contract(const json &old,const json &next,const std::string &finger,const json &scope,json &evidence){
+bool outside_physics_contract(const json &raw_old,const json &raw_next,const std::string &finger,const json &scope,json &evidence){
+  auto old=raw_old,next=raw_next;
+  if(!old.is_null()&&old.contains("path"))old["path"]=screen_motion_path(old.at("path"));
+  if(!next.is_null()&&next.contains("path"))next["path"]=screen_motion_path(next.at("path"));
   constexpr double eps=1e-7;
   auto distance=[](Point a,Point b){return compat::hypot(a[0]-b[0],a[1]-b[1]);};
   if(old.is_null()||next.is_null()||old.at("path").empty()||next.at("path").empty())return false;

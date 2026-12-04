@@ -354,7 +354,7 @@ json score(const json &record,const json &bundle,bool include_series) {
     if(it==axes.end()||*it=="endurance"||!per_axis||mechanism_response!="power"||presence)throw std::invalid_argument("Invalid finite-slope axis");
     auto k=std::size_t(it-axes.begin());if(finite_slope[k])throw std::invalid_argument("Duplicate finite-slope axis");finite_slope[k]=true;
   }
-  if(facts.at("version")!=facts_version || pars.size()!=(spline?34:per_axis?20:14)+int(independent_density))
+  if(facts.at("version")!=facts_version || pars.size()!=std::size_t((spline?34:per_axis?20:14)+int(independent_density)))
     throw std::invalid_argument("Risk facts or parameter count mismatch; re-extract AFF");
   std::array<double,8> weights{},refs{},scales{};scales.fill(1);
   for(std::size_t k=0;k<8;++k) {

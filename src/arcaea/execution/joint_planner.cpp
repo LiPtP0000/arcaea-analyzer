@@ -296,7 +296,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
     std::sort(events.begin(),events.end());std::vector<std::pair<double,double>> clusters;
     for(double t:events){if(clusters.empty()||t-clusters.back().second>600)clusters.emplace_back(t,t);else clusters.back().second=t;}
     clusterCount+=int(clusters.size());
-    for(int ci=0;ci<std::min(maxClustersPerRound,int(clusters.size()))&&totalReplays<replay_limit;++ci){repair_checkpoint();auto [cl,ch]=clusters[ci];
+    for(int ci=0;ci<std::min(maxClustersPerRound,int(clusters.size()))&&totalReplays<replay_limit;++ci){repair_checkpoint();auto cl=clusters[ci].first,ch=clusters[ci].second;
       for(int tier=0;tier<3&&totalReplays<replay_limit;++tier){if(tier)++escalations;
         const auto old=plan.at("report");const double maxSpan=std::array<double,3>{2400,4800,10500}[tier];
         double lo=cl-120,hi=ch+120;
@@ -1736,7 +1736,8 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
             for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))if(d.time>=w[0]-1e-7&&d.time<=w[1]+1e-7){
               double l=std::max(a,w[0]+phase),h=std::min(b,w[1]-phase);if(l>h)continue;
               t=std::clamp(d.time-phase,l,h);found=true;break;
-            }if(!found)return false;
+            }
+            if(!found)return false;
           }
           auto target=frame(s.target(o,t));auto &box=anchors[t];
           Point low,high;
@@ -1934,7 +1935,8 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
         if(v.time_ms<a||u.time_ms>b||v.time_ms<=u.time_ms)continue;
         const auto p=frame(u.point),q=frame(v.point);
         if(std::abs(q[0]-p[0])>.6&&compat::hypot(q[0]-p[0],q[1]-p[1])*1000/(v.time_ms-u.time_ms)>trigger)cut=std::min(cut,std::max(a,u.time_ms));
-      }if(cut==b)continue;
+      }
+      if(cut==b)continue;
       State exchanged;bool valid=true;int moved[2]={0,0};
       ++record["suffixPairsTried"].get_ref<json::number_integer_t&>();
       for(int side=0;side<2&&valid;++side){const auto index=side?j:i;const auto &old=contacts[index],&other=contacts[side?i:j];auto changed=old;

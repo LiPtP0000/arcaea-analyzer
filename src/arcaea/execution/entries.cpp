@@ -210,7 +210,8 @@ std::vector<judgment::Point> input_entry_points(const judgment::Object &o,judgme
     judgment::Point q{original[0]+xf*(projected[0]-original[0]),original[1]+yf*(projected[1]-original[1])};
     auto near=[&](judgment::Point p){return std::hypot(q[0]-p[0],q[1]-p[1])<=1e-7;};
     if(!near(original)&&std::none_of(out.begin(),out.end(),near))out.push_back(q);
-  }return out;
+  }
+  return out;
 }
 json optimize_deferred_entry(const judgment::Source &s,const json &input){
   const auto settings=judgment::definition("execution").at("search").value("entryOptimization",json::object());

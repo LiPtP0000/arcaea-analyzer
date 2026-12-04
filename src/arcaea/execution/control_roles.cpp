@@ -1,3 +1,4 @@
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -864,7 +865,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           }
         }
         if(progress)break;
-        if(boundary.hasExtras)for(const std::string f:{required_arc_hand(int(o.arc.color))+".index"}){
+        if(boundary.hasExtras)for(const std::string &f:{required_arc_hand(int(o.arc.color))+".index"}){
           double begin=o.time,finish=o.end+phase+4;
           bool free=std::none_of(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &peer){return peer.at("finger")==f&&peer.at("startMs").get<double>()<finish&&peer.at("endMs").get<double>()>begin;});
           if(!free)continue;auto p=best;std::string id="required-owner-"+o.id;
@@ -1110,7 +1111,8 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
                 auto original=*calendar;double until=std::min(finish,start+2*phase);
                 *calendar=stage2_util::overlay_fn(original,start,until,[&](double t){auto q=stage2_util::path_at(original,t);
                   for(auto peer:peers)if(s.present(*peer,t)){auto center=s.target(*peer,t),own=s.target(s.objects[ordered.front()],std::min(start+phase,s.objects[ordered.front()].end));auto reference=s.target(*peer,std::min(start+phase,peer->end));
-                    double direction=own[0]>=reference[0]?1.:-1.,edge=center[0]+direction*(1.9/8.5+.005);q[0]=direction>0?std::max(q[0],edge):std::min(q[0],edge);}return q;},phase,false);
+                    double direction=own[0]>=reference[0]?1.:-1.,edge=center[0]+direction*(1.9/8.5+.005);q[0]=direction>0?std::max(q[0],edge):std::min(q[0],edge);}
+                  return q;},phase,false);
               }
               // The helper's real down must not consume a pre-existing
               // Tap/Sky, even before the new Source itself appears.
@@ -1168,6 +1170,7 @@ double continuous_judgment_lateness(const judgment::Source &s,const json &report
   }return seconds;
 }
 json execution_quality_measurements(const judgment::Source &s,const json &plan,const json &report){
+  MotionFrame motion_frame(s);
   std::map<std::string,std::string> kinds;for(const auto &o:s.objects)kinds[o.id]=o.kind;
   std::size_t continuous=0;for(const auto &h:report.at("judgmentHits")){auto k=kinds.at(h.at("source"));if(k=="arc"||k=="hold")++continuous;}
   auto hand_violations=arc_hand_violations(s,plan,report),color_roles=color_role_model(s,plan,report).serialize(plan);color_roles["hardRuleViolations"]=hand_violations.size();

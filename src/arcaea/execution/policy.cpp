@@ -1,4 +1,6 @@
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/local_roles.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/policy.hpp"
@@ -116,7 +118,8 @@ void forced_touch_certificates(const judgment::Source &s,Necessity &result){
     return std::array<double,4>{p[0]-rx-eps,p[0]+rx+eps,p[1]-ry-eps,
       p[1]<=sky+eps&&p[1]+ry+eps>=sky?std::numeric_limits<double>::infinity():p[1]+ry+eps};
   };
-  for(const auto &[t,rows]:forced){
+  for(const auto &entry:forced){
+    const auto &t=entry.first;const auto &rows=entry.second;
     std::vector<std::pair<std::size_t,std::size_t>> clique,best;
     // The clique cardinality is a lower bound even with completely colorless
     // dye. Export the entire incompatibility graph, not an arbitrarily chosen
@@ -188,7 +191,8 @@ bool shiki_compatible(const judgment::Source &s,const judgment::Object &a,const 
     if(xl>xh||yl>yh)return false;
     double cy=std::isfinite(yh)?(yl+yh)/2:yl;
     judgment::Point q{(xl+xh)/2,cy};if(!s.accepts(a,q,t)||!s.accepts(b,q,t))return false;
-  }return true;
+  }
+  return true;
 }
 std::vector<std::vector<std::size_t>> shiki_cells(const judgment::Source &s,const std::vector<std::size_t> &active,double lo,double hi,Necessity &result){
   std::vector<std::vector<std::size_t>> cells;
@@ -256,7 +260,8 @@ bool same_hand_geometry(const json &plan){
       bool index_active=false;if(independent)for(const auto *c:indices[f[0]])if(c->at("startMs").get<double>()<=mid&&c->at("endMs").get<double>()>mid){index_active=true;break;}
       for(double t:{times[k-1],times[k]})if(!pair_geometry(f,point(left,t),g,point(right,t),index_active))return false;
     }
-  }return true;
+  }
+  return true;
 }
 void dual_arc_certificates(const judgment::Source &s,Necessity &result){
   json special=json::array();
@@ -658,7 +663,8 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
         auto key=h?std::make_pair(last.first,k):std::make_pair(k,last.second);State n{v.cost+c,red,v.minimumRed+red-v.red};auto it=next.find(key);
         int minimumRed=it==next.end()?n.minimumRed:std::min(n.minimumRed,it->second.minimumRed);
         if(it==next.end()||n.cost<it->second.cost-eps||(std::abs(n.cost-it->second.cost)<=eps&&n.red<it->second.red))next[key]=n;next[key].minimumRed=minimumRed;
-      }dp=std::move(next);
+      }
+      dp=std::move(next);
     }
     int minimumRed=1000000;for(const auto &[k,v]:dp)minimumRed=std::min(minimumRed,v.minimumRed);
     State optimal{1e99,0,0};for(const auto &[k,v]:dp)if(v.cost<optimal.cost-eps||(std::abs(v.cost-optimal.cost)<=eps&&v.red<optimal.red))optimal=v;
@@ -672,7 +678,8 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
         if(prev>=0){const auto &q=s.objects[run[prev]];if(o.time-q.time<=e3.at("maximumGapMs").get<double>()&&compat::hypot(o.point[0]-q.point[0],o.point[1]-q.point[1])>=e3.at("jackDistance").get<double>())continue;c=edge(q,o,h);}
         if(f>=2)c+=cost.at("extraPressCost").get<double>();auto key=last;key[f]=k;auto it=next.find(key);
         if(it==next.end()||v.cost+c<it->second.cost){auto owners=v.owners;owners.push_back(f);next[key]={v.cost+c,std::move(owners)};}
-      }rolls=std::move(next);
+      }
+      rolls=std::move(next);
     }
     Roll chosen{1e99,{}};for(const auto &[k,v]:rolls)if(v.cost<chosen.cost)chosen=v;
     json contacts=json::array(),ids=json::array();bool safe=!chosen.owners.empty();double overhead=0;
@@ -717,7 +724,8 @@ bool same_hand_techniques_compliant(const judgment::Source &s,const json &plan){
       if(carrier[0]!=finger[0]||carrier.substr(2)!="thumb")continue;
       for(const auto &g:grounds)if(g.contact->at("finger")==std::string(1,finger[0])+".index"&&std::max(lo,g.lo)<std::min(hi,g.hi))return false;
     }
-  }return true;
+  }
+  return true;
 }
 bool same_hand_pair_geometry_compliant(const std::string &f,const judgment::Point &a,
     const std::string &g,const judgment::Point &b,bool index_active){return pair_geometry(f,a,g,b,index_active);}
@@ -1167,7 +1175,8 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       for(const auto &choice:suffix_choices)for(const std::string suffix:{".thumb",".middle",".ring"}){
         if(suffix!=".thumb"&&proof.value("basis","")=="ergonomic")continue;
         auto v=choice;v.push_back(suffix);next.push_back(std::move(v));
-      }suffix_choices=std::move(next);
+      }
+      suffix_choices=std::move(next);
     }
     auto priority=[](const std::vector<std::string> &v){return std::pair{std::count(v.begin(),v.end(),".ring"),std::count(v.begin(),v.end(),".middle")};};
     std::stable_sort(suffix_choices.begin(),suffix_choices.end(),[&](const auto &a,const auto &b){return priority(a)<priority(b);});
@@ -1490,7 +1499,8 @@ Necessity finger_necessity(const judgment::Source &s){
     for(const auto *group:locked){int col=group->anchor.color;bool earlier=false;
       for(const auto &g:s.color_groups)if(g.color==col){
         if(g.end<=support+eps)earlier=true;
-      }tokens+=earlier;
+      }
+      tokens+=earlier;
     }if(!sound)continue;
     struct Packet {double a,b;int multiplicity=1;};std::vector<Packet> packets;json downs=json::array();
     for(auto oi:s.discrete_order){const auto &o=s.objects[oi];double lo=o.time-25,hi=o.time+25;
@@ -1539,9 +1549,15 @@ Necessity finger_necessity(const judgment::Source &s){
     for(const auto &packet:packets){
       if(!lifts(packet))continue;
       json witness=json::array();
-      if(selected){for(const auto *g:locked)for(auto [w0,w1]:g->windows)if(w0>prev.b+eps&&w1<packet.a-eps){
-        witness.push_back({{"color",g->anchor.color},{"windowMs",{w0,w1}}});break;
-      }if(witness.size()!=locked.size())continue;separators.push_back(witness);}
+      if(selected){
+        for(const auto *g:locked){
+          for(auto [w0,w1]:g->windows)if(w0>prev.b+eps&&w1<packet.a-eps){
+            witness.push_back({{"color",g->anchor.color},{"windowMs",{w0,w1}}});break;
+          }
+        }
+        if(witness.size()!=locked.size())continue;
+        separators.push_back(witness);
+      }
       ++count;required_lifts+=lifts(packet);multiplicities.push_back(packet.multiplicity);prev=packet;selected=true;
     }
     int replenishments=0;
@@ -1842,6 +1858,7 @@ void release_incidental_head_press(const judgment::Source &s,json &best,const Ne
 }
 }
 json apply_ergonomic_candidates(const judgment::Source &s,const json &input,const Necessity &necessity){
+  MotionFrame motion_frame(s);
   auto best=input;
   try{release_incidental_head_press(s,best,necessity);}catch(const RepairDeadlineReached &){}
   {WorkSlice work_slice(.12);RepairBudget budget(2.);
@@ -1860,7 +1877,6 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
   auto hitset=[](const json &r){std::set<std::string> v;for(const auto &h:r.at("judgmentHits"))v.insert(h.at("judgment"));return v;};
   auto failures=[](const json &r){auto v=stable_rule_keys(r);auto a=stable_event_keys(r.at("timelineAudit").at("ambiguities"));v.insert(a.begin(),a.end());return v;};
   auto risks=[](const json &r){std::set<std::string> v;if(red_repair_phase)return v;for(const auto &w:r.at("warnings"))if(w.at("rule")=="T002"||w.at("rule")=="T003")v.insert(stable_event_key(w));return v;};
-  const auto ergonomic_started=std::chrono::steady_clock::now();
   // Hold activation has an interval and must not enter Tap/Sky-only packet
   // builders, which place their discrete down at the exact nominal onset.
   auto input_sources=[](const json &proof){auto ids=proof.value("downSources",json::array());
@@ -1963,7 +1979,39 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
           routes.push_back(c);trial.push_back(f);match(k+1,cost+extra);trial.pop_back();routes.erase(routes.size()-1);
         }
       };match(0,0.);
-      if(owners.empty()){audit.push_back({{"certificateId",proof.at("id")},{"status","no-legal-color-hand-matching"}});continue;}
+      if(owners.empty()){
+        double lo=proof.at("startMs"),hi=proof.at("endMs");
+        // Candidate extent follows the actual continuous Source support;
+        // fresh finger_policy below still decides every object's permission.
+        for(auto oi:objects){lo=std::min(lo,s.objects[oi].time);hi=std::max(hi,s.objects[oi].end);}
+        auto alternatives=local_layer_candidates(s,best,necessity,lo,hi);
+        const auto oldhits=hitset(best.at("report")),oldfail=failures(best.at("report")),oldrisks=risks(best.at("report"));
+        std::set<std::string> oldinputs;for(const auto &v:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))oldinputs.insert(v.at("source"));
+        auto valid=[&](json &q){
+          if(!same_hand_geometry(q)||!same_hand_techniques_compliant(s,q))return false;
+          q["report"]=check(s,q);const auto &r=q.at("report");auto h=hitset(r),f=failures(r),w=risks(r);
+          std::set<std::string> inputs;for(const auto &v:r.at("timelineAudit").at("physicalInputConsumptions"))inputs.insert(v.at("source"));
+          if(!std::includes(h.begin(),h.end(),oldhits.begin(),oldhits.end())||!std::includes(oldfail.begin(),oldfail.end(),f.begin(),f.end())||!std::includes(oldrisks.begin(),oldrisks.end(),w.begin(),w.end())||!std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end()))return false;
+          if(r.at("physicalContactPeak").get<int>()>std::max(best.at("report").at("physicalContactPeak").get<int>(),proof.at("minimumDistinctFingers").get<int>()))return false;
+          q["fingerPolicy"]=finger_policy(s,q,necessity);return q.at("fingerPolicy").at("fingerScopeSupported").get<bool>();
+        };
+        std::size_t tried=0;bool applied=false;
+        for(auto &q:alternatives){repair_checkpoint();++tried;
+          if(measure_route_speed_excess(q)>=measure_route_speed_excess(best)-eps||!valid(q))continue;
+          bool robust=true;
+          for(double delta:endpoint_shifts(robustness_settings().at("phaseMs").get<double>(),false)){
+            OuterNominalReplay probe(delta!=0);auto v=q;
+            for(auto &c:v["contacts"]){auto original=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &x){return x.at("id")==c.at("id");});
+              if(original!=best.at("contacts").end()&&*original==c)continue;
+              if(c.at("pressSource").is_null()){if(!ergonomic_endpoints(c,delta)){robust=false;break;}}
+              else {c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}
+            }
+            if(!robust||!valid(v)){robust=false;break;}
+          }
+          if(robust){best=std::move(q);best["measurements"]=demands(s,best);applied=true;}
+        }
+        audit.push_back({{"certificateId",proof.at("id")},{"status",applied?"local-takeover-applied":"local-takeover-unresolved"},{"candidates",tried},{"usedInPlan",applied}});continue;
+      }
       for(std::size_t j=0;j<objects.size();++j)additions.push_back(ergonomic_contact(s,objects[j],owners[j]));
       // Discrete downs remain on their original base contacts. Full replay
       // rejects busy-finger collisions instead of silently moving other inputs.
@@ -2247,7 +2295,7 @@ static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
     for(std::size_t i=0;i<holds.size();++i)for(std::size_t j=0;j<i;++j)
       if(!ergonomic_separate(s,*objects.at(holds[i]),*objects.at(holds[j]),lo,hi))valid=false;
     if(!valid)continue;
-    for(const auto &id:holds){const auto found=objects.find(id);
+    for(const auto &id:holds){
       std::string owner;for(const auto &h:hits)if(h.at("source")==id&&h.at("timeMs").get<double>()>=lo+phase&&h.at("timeMs").get<double>()<=hi-phase){
         auto cid=h.at("contact").get<std::string>();if(!owner.empty()&&owner!=cid){valid=false;break;}owner=cid;}
       if(!valid||owner.empty()||!contacts.count(owner)){valid=false;break;}owners[id]=owner;
@@ -2403,8 +2451,12 @@ json finger_policy(const judgment::Source &s,const json &plan,const Necessity &s
     for(const auto &k:c.at("path"))if(k.at("point")!=c.at("path").front().at("point"))stationary=false;
     if(stationary&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()-c.at("startMs").get<double>()<=short_press+eps){
       auto down=c.at("pressSource").get<std::string>();auto found=source_kinds.find(down);
-      if(unique.count(down)&&found!=source_kinds.end()&&(found->second=="tap"||found->second=="sky"))
-        for(auto it=unique.begin();it!=unique.end();)if(source_kinds.at(*it)!="tap"&&source_kinds.at(*it)!="sky"){incidental.insert(*it);it=unique.erase(it);}else ++it;
+      if(unique.count(down)&&found!=source_kinds.end()&&(found->second=="tap"||found->second=="sky")){
+        for(auto it=unique.begin();it!=unique.end();){
+          if(source_kinds.at(*it)!="tap"&&source_kinds.at(*it)!="sky"){incidental.insert(*it);it=unique.erase(it);}
+          else ++it;
+        }
+      }
     }
     // A physical auxiliary episode can serve adjacent certificates. Merge
     // their closed certified spans, never bridge an uncertified time gap.

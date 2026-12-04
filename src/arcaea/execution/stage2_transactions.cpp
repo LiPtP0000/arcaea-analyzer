@@ -1,4 +1,6 @@
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/local_roles.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/stage2_j010.hpp"
@@ -571,7 +573,8 @@ bool run_joint_fused_visit_calendar(
         }
         if (!owner_id.empty()) e006_by_owner[{owner_id, col}].push_back(&m);
       }
-      for (const auto &[key, group] : e006_by_owner) {
+      for (const auto &entry : e006_by_owner) {
+        const auto &key = entry.first;const auto &group = entry.second;
         if (step_improved) break;
         const auto &[owner_id, col] = key;
         std::size_t oi = cs.size();
@@ -1057,7 +1060,8 @@ static json repair_acquisition_packets_with_windows(const judgment::Source &s,co
   std::vector<std::pair<double,int>> variants;
   const std::vector<int> modes=full_windows_first?std::vector<int>{0,4,1,5,2,6,3,7}:std::vector<int>{4,0,5,1,6,2,7,3};
   for(double dx:{.24,.18,.12,.30})for(int mode:modes)variants.push_back({dx,mode});
-  for(const auto &packet:packets)for(auto [dx,mode]:variants){
+  for(const auto &packet:packets)for(const auto &variant:variants){
+    auto dx=variant.first;auto mode=variant.second;
     if(packet.size()==1){double at=packet.front().first+120;bool unresolved=false;
       for(const auto &e:best.at("report").at("timelineAudit").at("ambiguities"))if(std::abs(e.at("timeMs").get<double>()-at)<kEps)unresolved=true;
       for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E007"&&std::abs(e.at("startMs").get<double>()-at)<kEps)unresolved=true;
@@ -1181,6 +1185,46 @@ static void missing_down_window_pass(const judgment::Source &s,const Necessity &
       if(oi->time+phase<window[1])times.push_back(oi->time+phase);
       if(oi->time-phase>window[0])times.push_back(oi->time-phase);
     }
+    // Reassign a simultaneous discrete packet together. The free opposite
+    // index may be the legal owner of the existing down, rather than of the
+    // missing down (particularly under a carried same-hand colored Arc).
+    for(double time:times)for(int side:{0,1}){
+      const std::string finger=(side^int(mirror))?"R.index":"L.index";
+      for(const auto &peer:std::vector<std::string>{opp_index(finger),opp_index(finger).substr(0,2)+"thumb",finger.substr(0,2)+"thumb"})
+      for(std::size_t ci=0;ci<best.at("contacts").size();++ci){const auto original=best.at("contacts")[ci];
+        double start=original.at("startMs"),end=original.at("endMs");
+        if(original.at("finger")!=finger||original.at("pressSource").is_null()||end-start>phase||start>time+phase||end<time-phase)continue;
+        bool free=true;for(const auto &c:best.at("contacts"))if(c.at("finger")==peer&&c.at("startMs").get<double>()<end+phase&&c.at("endMs").get<double>()>start-phase)free=false;
+        if(!free)continue;
+        if(certify_and_apply(s,nec,best,history,audit,"E001JointDiscreteRoleExchange",[&](double a,double b)->std::optional<json>{
+          auto q=best;auto &moved=q["contacts"][ci];moved["finger"]=peer;moved["startMs"]=start+b;moved["endMs"]=end+b;
+          for(auto &k:moved["path"])k["timeMs"]=k.at("timeMs").get<double>()+b;
+          std::string id="joint-down/"+oi->id;
+          if(std::any_of(q.at("contacts").begin(),q.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))return std::nullopt;
+          double down=time+a;q["contacts"].push_back({{"id",id},{"finger",finger},{"startMs",down},{"endMs",down+8},{"pressSource",oi->id},{"sources",{oi->id}},{"judgmentHits",json::array()},
+            {"path",{{{"timeMs",down},{"point",oi->point}},{{"timeMs",down+8},{"point",oi->point}}}}});
+          if(review_route_motion(q).at("yellowRegionCount").get<std::size_t>()>review_route_motion(best).at("yellowRegionCount").get<std::size_t>())return std::nullopt;
+          return q;
+        },true))return;
+      }
+    }
+    // Search authorized joint duties before cutting an occupied index path.
+    for(double time:times){
+      auto candidates=local_layer_candidates(s,best,nec,time-4*phase,time+8+4*phase);
+      std::stable_sort(candidates.begin(),candidates.end(),[](const json &a,const json &b){return measure_route_speed_excess(a)<measure_route_speed_excess(b);});
+      for(const auto &candidate:candidates){
+        if(measure_route_speed_excess(candidate)>measure_route_speed_excess(best)+kEps)continue;
+        if(certify_and_apply(s,nec,best,history,audit,"E001JointLocalGroundTakeover",[&](double a,double)->std::optional<json>{
+          auto q=candidate;
+          for(auto &c:q["contacts"])if(c.value("method","")=="local-ground-takeover"&&c.at("pressSource")==oi->id){
+            c["startMs"]=c.at("startMs").get<double>()+a;c["endMs"]=c.at("endMs").get<double>()+a;
+            for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+a;
+          }
+          if(measure_route_speed_excess(q)>measure_route_speed_excess(best)+kEps)return std::nullopt;
+          return q;
+        },false))return;
+      }
+    }
     for(double time:times)for(int side:{0,1}){
       const std::string finger=(side^int(mirror))?"R.index":"L.index";
       bool free=true;
@@ -1224,7 +1268,10 @@ static void missing_down_window_pass(const judgment::Source &s,const Necessity &
           suffix["path"]=std::move(path);
           auto candidate=best;
           candidate["contacts"][ci]=clip_contact(original,original.at("startMs"),up);
-          candidate["contacts"].push_back(std::move(suffix));return candidate;
+          candidate["contacts"].push_back(std::move(suffix));
+          if(review_route_motion(candidate).at("yellowRegionCount").get<std::size_t>()>
+             review_route_motion(best).at("yellowRegionCount").get<std::size_t>())return std::nullopt;
+          return candidate;
         },true))return;
       }
     }

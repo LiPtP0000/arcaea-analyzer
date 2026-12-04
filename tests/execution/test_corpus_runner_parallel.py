@@ -797,3 +797,57 @@ def test_partial_ta_rounds_keep_progress_without_premature_acceptance(tmp_path,m
     assert len(calls)==(3 if proved else 1)
     assert row['softwareAccepted'] is proved
     assert row['minTouchAreaStability']==(1 if proved else 0)
+
+
+def test_local_layer_reassignment_audits_auxiliary_exterior_and_scope():
+    import copy
+    def contact(cid, finger, lo, hi, x):
+        return dict(id=cid, finger=finger, startMs=lo, endMs=hi,
+                    sources=[], pressSource=None,
+                    path=[dict(timeMs=lo, point=[x,0]), dict(timeMs=hi, point=[x,0])])
+    before = dict(contacts=[contact('index','L.index',20,80,.2),
+                            contact('thumb','L.thumb',20,80,.4),
+                            contact('outside','L.thumb',100,200,.4)])
+    after = copy.deepcopy(before)
+    after['contacts'][0]['finger'] = 'L.thumb'
+    after['contacts'][1]['finger'] = 'L.index'
+    after['fingerPolicy'] = dict(fingerScopeSupported=True)
+    move = dict(kind='eco-local-layer-reassignment', contacts=['index','thumb'], windowMs=[20,80])
+    audit = runner.refinement_shape_audit(before,after,[move])
+    assert not audit['normalGeometryChanged']
+    assert not audit['outsideSpeedIncreased']
+    escaped = copy.deepcopy(after)
+    escaped['contacts'][2]['path'][1]['point'][0] = .8
+    assert runner.refinement_shape_audit(before,escaped,[move])['normalGeometryChanged']
+    assert runner.refinement_shape_audit(before,after,[dict(move,windowMs=[30,80])])['normalGeometryChanged']
+    after['fingerPolicy']['fingerScopeSupported'] = False
+    assert runner.refinement_shape_audit(before,after,[move])['normalGeometryChanged']
+
+
+def test_exterior_motion_uses_verified_camera_without_allowing_geometry_edits():
+    def sample(end):
+        return dict(contacts=[dict(id='index', finger='L.index', startMs=0, endMs=100,
+                                  path=[dict(timeMs=0,point=[1.,0.]),dict(timeMs=100,point=[end,0.])])],
+                    executionQualityMeasurements=dict(motionReview=dict(
+                        motionProjection=dict(frame='fixed-screen-enwidencamera/1',keys=[[0.,0.],[100.,1.]]))))
+    before, after = sample(1.), sample(1.25)
+    audit = runner.normal_motion_audit(before,after)
+    # (x-.5)/(1+.005*t) is constant for the second world path. Its screen
+    # motion is zero, but changing healthy exterior geometry remains forbidden.
+    assert audit['normalGeometryChanged']
+    assert not audit['outsideSpeedIncreased']
+    assert audit['outsideMotionAfter'] < 1e-12
+    assert audit['outsideMotionBefore'] > 0
+    after['executionQualityMeasurements']['motionReview']['motionProjection']['keys'] = []
+    assert runner.normal_motion_audit(before,after)['outsideSpeedIncreased']
+
+
+def test_exterior_motion_full_enwiden_preserves_the_physical_energy_scale():
+    def sample(end):
+        return dict(contacts=[dict(id='index',finger='L.index',startMs=0,endMs=100,
+                                  path=[dict(timeMs=0,point=[0.,0.]),dict(timeMs=100,point=[end,0.])])],
+                    executionQualityMeasurements=dict(motionReview=dict(
+                        motionProjection=dict(frame='fixed-screen-enwidencamera/1',keys=[[0.,1.]]))))
+    audit = runner.normal_motion_audit(sample(1.),sample(.75))
+    assert abs(audit['outsideMotionBefore']-10*4/9) < 1e-10
+    assert abs(audit['outsideMotionAfter']-10*.75**2*4/9) < 1e-10
