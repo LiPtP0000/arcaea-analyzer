@@ -1132,6 +1132,33 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       out.push_back(std::move(blended));
     }
   }
+  // Keep short-controller placement proposals out of the composition,
+  // pairing and reference-blend portfolios, after all incumbent fits.
+  if(exclusive_phase)for(std::size_t i=0;i<scope.size();++i){
+    const auto &region=scope[i];if(!region.contains("seedWindowMs"))continue;
+    const std::string finger=region.at("finger");if(finger!="L.index"&&finger!="R.index")continue;
+    // A short controller entirely inside the seed may have inherited a
+    // needless entry jump. The preceding real endpoint is a finite physical
+    // placement proposal; moving Arc clocks remain actual replay witnesses.
+    for(const auto &c:p.at("contacts")){
+      if(c.at("finger")!=finger||!c.at("pressSource").is_null()||c.at("startMs").get<double>()<region.at("seedWindowMs")[0].get<double>()||c.at("endMs").get<double>()>region.at("seedWindowMs")[1].get<double>())continue;
+      bool only_arcs=true;std::set<std::string> sources;
+      for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")){
+        const auto &o=*objects.at(h.at("source"));only_arcs&=o.kind=="arc"&&arc_hand_allowed(o,finger);sources.insert(o.id);
+      }
+      if(!only_arcs||sources.size()<2)continue;
+      const json *previous=nullptr;
+      for(const auto &other:p.at("contacts"))if(other.at("finger")==finger&&other.at("endMs")<=c.at("startMs")&&(!previous||other.at("endMs")>previous->at("endMs")))previous=&other;
+      if(!previous)continue;
+      const Point point=at(*previous,previous->at("endMs"));const double a=c.at("startMs"),b=c.at("endMs");
+      Recipe stationary;stationary.family="seed-stationary-entry";stationary.first=i+1;stationary.targets={i+1};stationary.id=c.at("id");stationary.time=a;stationary.end_time=b;
+      stationary.edits.push_back({c.at("id"),stationary.family,a,b,json::array({{{"timeMs",a},{"point",point}},{{"timeMs",b},{"point",point}}})});
+      auto next=apply_recipe(p,stationary,contact_index(p));json evidence;
+      if(local_physics_contract(routes.at(finger),finger_route(next,finger),stationary,scope,evidence)){
+        stationary.gain=evidence.at("localMotionBefore").get<double>()-evidence.at("localMotionAfter").get<double>();out.push_back(std::move(stationary));
+      }
+    }
+  }
   return out;
 }
 

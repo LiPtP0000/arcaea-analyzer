@@ -492,6 +492,23 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
     require(used,"The actual accepted transaction uses independent per-judgment clocks");
   }
+  // Three short moving Sources admit a common physical placement. The
+  // original down followed the first Source head, creating a needless jump
+  // from the previous controller and preserving that bad entry in box fits.
+  const auto seed_entry_source=parse_aff("AudioOffset:0\n-\ntiming(0,165,4);arc(45,46,.5,.5,s,1,1,0,none,true)[arctap(45)];arc(227,500,.5,.5,s,1,1,0,none,false);arc(500,530,0,1,s,1,1,0,none,false);arc(530,561,1,.38,s,1,1,0,none,false);arc(561,591,.38,.63,s,1,1,0,none,false);\n");
+  auto seed_entry_plan=plan(contact("seed-previous","L.index",{{45,{.5,y}},{460,{.5,y}}}));
+  seed_entry_plan["contacts"].push_back(contact("seed-controller","L.index",{{480,{0,y}},{500,{0,y}},{520,{2./3,y}},{530,{1,y}},{540,{.8,y}},{550,{.6,y}},{560,{.4,y}},{561,{.38,y}},{580,{.5383333333333333,y}},{581,{.5466666666666666,y}},{591,{.63,y}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(seed_entry_source):seed_entry_source,false);
+    auto initial=mirrored_case?reflected(seed_entry_plan):seed_entry_plan;
+    for(const auto &o:prepared.judgments->objects)if(o.kind=="sky"){initial["contacts"][0]["pressSource"]=o.id;initial["contacts"][0]["sources"].push_back(o.id);}
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial))&&schedule::review_route_motion(initial)["yellowLineClear"]==false,"A short multi-Arc controller begins red legal with a yellow entry and fast source-following motion");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"maximumReplayChecks",64}});const auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"The real previous endpoint clears the short controller under full mirrored admission");
+    require(result["contacts"][0]==initial["contacts"][0]&&result["contacts"][1]["startMs"]==480&&result["contacts"][1]["endMs"]==591&&result["trajectoryRefinement"]["ecoRoundsTriggered"]==0,"The old controller, physical down/up clocks and ECO allowance remain intact");
+    bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])used|=a.value("family",std::string{})=="seed-stationary-entry"&&a.value("status",std::string{})=="accepted";
+    require(used,"The bounded seed placement is the actual accepted transaction");
+  }
   // Three adjacent tight transfers share one connected bounded proof,
   // retaining the ordinary opposite controller throughout the long block.
   std::string connected_aff="AudioOffset:0\n-\ntiming(0,600,4);arc(0,5000,-1,-1,s,1,1,0,none,false);";
