@@ -21,6 +21,30 @@ void prefix_replay_regressions(){
   using namespace arcaea;
   schedule::WorkOperation independent_operation;
   auto require=[](bool value,const char *message){if(!value)throw std::runtime_error(message);};
+  for(bool mirrored:{false,true}){
+    schedule::WorkOperation operation;
+    auto chart=execution::prepare(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,170,4);arc(200,288,")+
+      (mirrored?"1,0":"0,1")+",s,1,0,"+(mirrored?"1":"0")+",none,false);"),false);
+    const auto &source=*chart.judgments;const auto &arc=source.objects.front();
+    json path=json::array();for(double t=200;t<288;t+=4)path.push_back({{"timeMs",t},{"point",source.target(arc,t)}});
+    path.push_back({{"timeMs",288.},{"point",source.target(arc,288)}});
+    json input={{"format","execution-plan/2"},{"contacts",json::array({json{{"id","short-arc"},{"finger",mirrored?"R.index":"L.index"},
+      {"startMs",200.},{"endMs",288.},{"pressSource",nullptr},{"sources",json::array({arc.id})},{"path",path}}})}};
+    input["report"]=schedule::check(source,input);
+    require(arc.ticks.size()==1&&schedule::refinement_nominal_clean(input.at("report")),("Short Arc fixture is a complete real input before motion refinement: "+input.at("report").at("issues").dump()).c_str());
+    require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"Following the entire unscored short Arc tail triggers the motion ruler");
+    json audit=json::array();auto result=schedule::replan_window(source,schedule::replan_contacts(input),input,input.at("report"),{200,288,120,false},schedule::ReplanReason::Motion,audit);
+    require(result.has_value()&&audit.back().value("shortArcHeadRelease",false),"A standalone Arc can receive a real early release even without discrete/Hold reassignment tasks");
+    require(schedule::refinement_nominal_clean(result->report)&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"Head release preserves the full judgment ledger and clears the actual route motion");
+    require(schedule::measure_touch_area_stability(source,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The shortened real Arc contact retains the required touch-area margin");
+    const auto windows=schedule::changed_motion_windows(input,result->plan);
+    for(auto offset:schedule::coherent_offsets()){
+      auto probe=schedule::coherent_local_perturb(result->plan,windows,offset);
+      schedule::OuterNominalReplay nominal_only;
+      auto replay=schedule::check(source,probe);
+      require(schedule::refinement_nominal_clean(replay),("Short Arc release coherent replay "+json(offset).dump()+": "+replay.at("issues").dump()).c_str());
+    }
+  }
   std::vector<std::vector<double>> phase_clocks;
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;

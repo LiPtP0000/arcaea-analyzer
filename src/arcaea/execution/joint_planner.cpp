@@ -1261,10 +1261,11 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   });
   if(tasks.size()>24)tasks.resize(24);
   record["tasks"]=tasks.size();
-  if(tasks.empty()){record["beamExpansions"]=0;audit.push_back(std::move(record));return {};}
+  if(tasks.empty()&&reason!=ReplanReason::Motion){record["beamExpansions"]=0;audit.push_back(std::move(record));return {};}
   struct State {
     std::map<std::size_t,ReplanContact> edits;std::vector<ReplanContact> added;std::vector<ReplanAssignment> assignments;
     int missing=0,conflicts=0,fast=0,rapid=0;double excess=0,work=0;
+    bool short_arc_release=false;
     auto rank()const{return std::tuple{missing+conflicts,fast,excess,rapid,work};}
   };
   auto get=[&](const State &n,std::size_t i)->const ReplanContact&{auto it=n.edits.find(i);return it==n.edits.end()?contacts[i]:it->second;};
@@ -1601,6 +1602,33 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
   std::vector<State> finalists=beam;
   if(reason==ReplanReason::Motion){
     std::vector<State> handoffs;
+    // A standalone one-tick Arc need not retain its unscored authored tail.
+    // Keep a real down before its head and a full phase shoulder afterwards.
+    // Coupled heads are proposed together: changing only one crossing Arc
+    // can change the other controller's acquisition order. These are only
+    // candidates; the normal replay, motion and outer refinement gates remain
+    // responsible for accepting their actual input and local topology.
+    std::vector<std::pair<std::size_t,std::size_t>> short_arcs;
+    for(std::size_t i=0;i<contacts.size();++i){const auto &c=contacts[i];
+      if(c.press_source||c.sources.size()!=1||!objects.count(c.sources.front())||
+          (c.finger!="L.index"&&c.finger!="R.index")||c.begin_ms<lo||c.end_ms>hi||
+          c.end_ms<window.region_start||c.begin_ms>window.region_end)continue;
+      const auto oi=objects.at(c.sources.front());const auto &o=s.objects[oi];
+      if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.finger)||
+          o.end-o.time<phase+4||o.time-phase<lo||o.time+phase+4>=c.end_ms)continue;
+      short_arcs.emplace_back(i,oi);
+    }
+    if(!short_arcs.empty()&&short_arcs.size()<=4)for(double scale:{0.,.6,.8}){
+      State released;released.short_arc_release=true;
+      for(auto [i,oi]:short_arcs){const auto &o=s.objects[oi];auto c=contacts[i];
+        c.begin_ms=std::min(c.begin_ms,o.time-phase);c.end_ms=o.time+phase+4;
+        const auto head=s.target(o,o.time),tail=s.target(o,c.end_ms);
+        Point endpoint{};for(int axis=0;axis<2;++axis)endpoint[axis]=head[axis]+scale*(tail[axis]-head[axis]);
+        c.knots={{c.begin_ms,head},{o.time,head},{c.end_ms,endpoint}};
+        released.assignments.push_back({oi,i,c.finger,c.begin_ms,c.end_ms});released.edits[i]=std::move(c);
+      }
+      evaluate(released);if(!released.conflicts&&!released.missing)handoffs.push_back(std::move(released));
+    }
     for(const auto &task:tasks)if(task.shared&&s.objects[task.object].kind=="hold"){
       bool fast_seam=false;const auto &c=contacts[task.donor];
       std::set<std::size_t> continuous;for(const auto &d:duties[c.id])continuous.insert(d.object);
@@ -1698,6 +1726,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
     json candidate={{"format","execution-plan/2"},{"contacts",json::array()}};std::vector<ReplanContact> result;
     auto append=[&](const ReplanContact &c){json v=c.original_index?native_plan.at("contacts").at(*c.original_index):json::object();
       v["id"]=c.id;v["finger"]=c.finger;v["startMs"]=c.begin_ms;v["endMs"]=c.end_ms;v["sources"]=c.sources;v["pressSource"]=c.press_source?json(*c.press_source):json(nullptr);v["path"]=json::array();
+      if(n.short_arc_release&&c.original_index&&n.edits.count(*c.original_index))v.erase("sourceWindowExclusive");
       for(const auto &k:c.knots)v["path"].push_back({{"timeMs",k.time_ms},{"point",k.point}});
       candidate["contacts"].push_back(std::move(v));result.push_back(c);};
     for(std::size_t i=0;i<contacts.size();++i)append(get(n,i));
@@ -1720,7 +1749,7 @@ std::optional<ReplanResult> replan_window(const judgment::Source &s,const std::v
       if(reason==ReplanReason::Motion&&!handoff&&!finalists.empty()&&finalists.size()>beam.size()&&review.at("yellowRegionCount")>=old_review.at("yellowRegionCount")){
         deferred=std::move(accepted);continue;
       }
-      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;audit.push_back(record);return accepted;
+      record["nativeReplays"]=replays;record["accepted"]=true;record["continuousHandoff"]=handoff;record["shortArcHeadRelease"]=n.short_arc_release;audit.push_back(record);return accepted;
     }
   }
   record["nativeReplays"]=replays;record["accepted"]=bool(deferred);audit.push_back(std::move(record));return deferred;
