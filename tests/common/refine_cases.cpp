@@ -54,6 +54,28 @@ void trajectory_refinement_regressions(){
     auto exhausted=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});
     require(exhausted["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&exhausted["trajectoryRefinement"]["appliedEcoMoves"].empty()&&exhausted["contacts"][0]["endMs"]==914,"An exhausted cumulative ECO allowance cannot release an otherwise useful idle tail");
   }
+  // A short last Source can be nominally caught at its head while a later
+  // smoothed shared pose needs a real clock shoulder before the next down.
+  std::string phase_aff="AudioOffset:0\n-\ntiming(0,190,4);arc(0,100,1,1,s,1,1,1,none,false);arc(0,500,-1,-1,s,1,1,0,none,false);";
+  std::vector<std::pair<double,Point>> phase_path{{0,{1,5.5/8.5}},{80,{1,5.5/8.5}}};
+  const Point head{.75,3.25/8.5},tip{1,5.5/8.5};
+  for(int t:{100,153,206,259,312}){
+    phase_aff+="arc("+std::to_string(t)+","+std::to_string(t+52)+",.75,1,s,.5,1,1,none,false);";
+    if(t>259)continue;phase_path.push_back({double(t),head});const double travel=t==259?13:40;
+    phase_path.push_back({t+travel,{head[0]+travel/52*(tip[0]-head[0]),head[1]+travel/52*(tip[1]-head[1])}});
+  }
+  auto phase_source=parse_aff(phase_aff+"\n");auto phase_plan=plan(contact("terminal-phase","R.index",phase_path));
+  phase_plan["contacts"].push_back(contact("phase-following","R.index",{{292,head},{312,head},{364,tip},{384,tip}}));
+  phase_plan["contacts"].push_back(contact("phase-normal","L.index",{{0,{-1,5.5/8.5}},{500,{-1,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(phase_source):phase_source,false);auto initial=mirrored_case?reflected(phase_plan):phase_plan;
+    for(const auto &o:prepared.judgments->objects){std::size_t i=o.arc.color==(mirrored_case?1:0)?2:o.time>=312?1:0;initial["contacts"][i]["sources"].push_back(o.id);}
+    require(schedule::refinement_nominal_clean(schedule::check(*prepared.judgments,initial)),"A short final Source is initially legal on its actual head pose");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",7}});auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"A genuine terminal Source shoulder lets the joint path fit pass native, coherent and TA gates");
+    const auto &a=result["trajectoryRefinement"];require(a["ecoRoundsTriggered"]==8&&a["appliedEcoMoves"].size()==1&&a["appliedEcoMoves"][0].value("terminalArcPhaseExtension",false),"Terminal phase reconstruction consumes the single remaining ECO without resetting its allowance");
+    require(result["contacts"][0]["endMs"]>272&&result["contacts"][1]["startMs"]==292&&result["contacts"][2]==initial["contacts"][2],"The real terminal up moves while the following down clock and healthy opposite controller stay fixed");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){

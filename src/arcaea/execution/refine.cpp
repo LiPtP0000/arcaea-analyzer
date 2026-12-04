@@ -895,7 +895,7 @@ struct CachedRecipe {std::optional<Recipe> recipe;json detail;std::string system
 using RecipeMemo=std::map<json,CachedRecipe>;
 std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false){
   const WindowCredits credits(report);
-  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases;auto review=review_route_motion(p);std::size_t index=0;
+  std::vector<std::vector<Recipe>> alternatives;std::vector<Recipe> independent_choices,tail_releases,terminal_extensions;auto review=review_route_motion(p);std::size_t index=0;
   std::map<std::string,json> routes;for(const std::string finger:{"L.index","R.index"})routes[finger]=finger_route(p,finger);
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -983,6 +983,24 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
     for(const auto &h:report.at("judgmentHits"))if(members.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)witnesses.push_back(h);
     const auto &route=routes.at(region.at("finger"));
+    if(!fallback&&!tightened&&!exclusive_phase)for(const auto &c:p.at("contacts")){
+      if(!members.count(c.at("id"))||!contact_clocks.count(c.at("id")))continue;
+      const auto &hit=contact_clocks.at(c.at("id")).second;const auto &o=*objects.at(hit.at("source"));
+      const double edge=hit.at("timeMs").get<double>()+phase+4,old_end=c.at("endMs");
+      if(o.kind!="arc"||edge<=old_end+eps||edge>hi||old_end<lo)continue;
+      const json *next=nullptr;for(const auto &n:p.at("contacts"))if(n.at("finger")==c.at("finger")&&n.at("id")!=c.at("id")&&n.at("startMs").get<double>()>=old_end-eps&&(!next||n.at("startMs")<next->at("startMs")))next=&n;
+      if(!next||edge>next->at("startMs").get<double>()-8||next->at("startMs").get<double>()>hi)continue;
+      auto calendar=bare(p);auto &extended=calendar["contacts"].at(contact_index(p).at(c.at("id")));extended["endMs"]=edge;extended["path"].push_back({{"timeMs",edge},{"point",at(c,old_end)}});
+      construction.push_back({{"region",index},{"family","terminal-arc-phase-extension"},{"contact",c.at("id")},{"lastActualMs",hit.at("timeMs")},{"oldUpMs",old_end},{"candidateUpMs",edge}});
+      const std::string family="safe-box-transit-amplitude-smoothing-eco-safety";json detail;
+      auto fit=window_recipe(s,calendar,report,region,index,family,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,false,&credits);
+      if(!fit)fit=window_recipe(s,calendar,report,region,index,family,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,true,&credits);
+      construction.back()["fit"]=std::move(detail);if(!fit)continue;
+      auto r=*fit;r.family="eco-task-replan";r.urgency=severity;r.eco=apply_recipe(calendar,*fit,contact_index(calendar));r.edits.clear();json changed=json::array();
+      const auto pi=contact_index(p);for(const auto &n:r.eco.at("contacts"))if(n!=p.at("contacts").at(pi.at(n.at("id")))){r.edits.push_back({n.at("id"),"terminal-arc-phase-extension",r.time,r.end_time,json::array()});changed.push_back(n.at("id"));}
+      r.eco_window={{"startMs",r.time},{"endMs",r.end_time},{"finger",region.at("finger")},{"region",region},{"contacts",changed},{"terminalArcPhaseExtension",true}};
+      terminal_extensions.push_back(std::move(r));break;
+    }
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
     for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"})for(int clock:(family.find("independent-arc-clock-relaxation")!=std::string::npos||family.find("interleaved-clock-relaxation")!=std::string::npos)?std::vector<int>{0,1,2,3}:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
@@ -1054,6 +1072,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
   }
   std::sort(alternatives.begin(),alternatives.end(),[](const auto &a,const auto &b){return std::tuple{-a.front().urgency,-a.front().gain,a.front().first}<std::tuple{-b.front().urgency,-b.front().gain,b.front().first};});
   std::vector<Recipe> out=std::move(tail_releases);
+  out.insert(out.end(),std::make_move_iterator(terminal_extensions.begin()),std::make_move_iterator(terminal_extensions.end()));
   // A physically clearing static candidate may still fail actual red replay.
   // Keep smoothing and both Source clock alternatives in the same bounded
   // search, rather than letting the first geometric proposal suppress them.
