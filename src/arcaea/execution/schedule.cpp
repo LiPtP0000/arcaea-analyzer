@@ -2428,6 +2428,15 @@ static json solve_impl(const Source &s,const json &settings) {
       // Route screening does not include the independently measured TA meter.
       auto ta=measure_touch_area_stability(s,plan,plan.at("report"));
       ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
+      if(!ta_clear&&!solve_expired(2)){
+        // A legal gray touch can consume a tick before its stable declared
+        // controller arrives. Restore physical placement under the same
+        // remaining solve budget before fitting that incidental trajectory.
+        {WorkSlice margin_work(.10);plan=repair_incidental_gray_margins(s,plan);}
+        motion=review_route_motion(plan);ta=measure_touch_area_stability(s,plan,plan.at("report"));
+        ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
+        timings.mark("incidental-gray-margin-placement");
+      }
       if(motion.at("yellowLineClear").get<bool>()&&ta_clear){
         plan["trajectoryRefinement"]={{"status","early-accept"},{"completed",true},{"reason","independently-replayable-clean-input-with-clear-motion-screen"},{"replayChecks",0}};return plan;
       }

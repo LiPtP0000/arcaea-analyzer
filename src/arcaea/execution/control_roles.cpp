@@ -883,6 +883,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
       if(!progress)break;
     }
   }catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  if(best.at("contacts")!=input.at("contacts"))best["measurements"]=demands(s,best);
   audit.push_back({{"method","gray-margin-proposal-summary"},{"proposals",proposals},{"rejections",rejections}});best["incidentalGrayMarginAudit"]=std::move(audit);return best;
 }
 double continuous_judgment_lateness(const judgment::Source &s,const json &report){
