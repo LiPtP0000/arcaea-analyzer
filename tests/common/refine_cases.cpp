@@ -345,6 +345,25 @@ void trajectory_refinement_regressions(){
     auto lost_hit=failed_probe;lost_hit["judgmentHits"]=json::array();
     require(!schedule::failed_probe_non_regression(lost_hit,failed_probe),"Relative coherent probes retain every baseline judgment identity");
   }
+  // A freely movable edge hit can be repaired while later hits are pinned
+  // by touching physical episode boundaries. Retain the independent repair
+  // without misreporting the remaining TA failures as a completed solution.
+  auto partial_source=parse_aff("AudioOffset:0\n-\ntiming(0,120,4);(0,2);(2492,2);(2500,2);(2508,2);\n");
+  auto partial_plan=plan(contact("partial-free","L.index",{{0,{.49,0}},{50,{.49,0}}}));
+  for(int t:{2492,2500,2508})partial_plan["contacts"].push_back(contact("partial-pinned-"+std::to_string(t),"L.index",{{double(t),{.49,0}},{double(t+8),{.49,0}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(partial_source):partial_source,false);auto initial=mirrored_case?reflected(partial_plan):partial_plan;
+    for(const auto &o:prepared.judgments->objects)for(auto &c:initial["contacts"])if(c.at("startMs")==o.time){c["pressSource"]=o.id;c["sources"]={o.id};}
+    auto before=schedule::check(*prepared.judgments,initial);const auto before_ta=schedule::measure_touch_area_stability(*prepared.judgments,initial,before);
+    require(schedule::refinement_nominal_clean(before)&&before_ta["belowThresholdCount"]==4,"Partial TA fixture begins legal with four edge hits");
+    auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});const auto after=schedule::check(*prepared.judgments,polished);const auto ta=schedule::measure_touch_area_stability(*prepared.judgments,polished,after);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&ta["belowThresholdCount"].get<int>()<4&&ta["belowThresholdCount"].get<int>()>0,"A safe partial TA correction passes full mirrored/coherent admission while retaining unresolved failures");
+    require(schedule::refinement_touch_area_admitted(*prepared.judgments,initial,before,polished,after)&&schedule::stable_event_rows(before["timelineAudit"]["physicalInputConsumptions"])==schedule::stable_event_rows(after["timelineAudit"]["physicalInputConsumptions"]),"Partial progress retains every existing per-judgment TA and physical input ledger gate");
+    bool accepted=false;for(const auto &a:polished["trajectoryRefinement"]["audit"])accepted|=a.value("family",std::string{})=="ta-polish"&&a.value("status",std::string{})=="accepted"&&a.at("taProgress").value("partial",false);
+    require(accepted&&polished["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&polished["trajectoryRefinement"]["appliedEcoMoves"].empty(),"Partial TA acceptance neither spends nor resets the exhausted ECO allowance");
+    const auto &progress=polished["trajectoryRefinement"]["taProgress"];require(progress["partial"]==true&&progress["beforeBelowThresholdCount"]==4&&progress["afterBelowThresholdCount"]==ta["belowThresholdCount"],"Partial TA metadata agrees with the independent actual count and leaves the final threshold unchanged");
+    for(int i=1;i<4;++i)require(polished["contacts"][i]==initial["contacts"][i],"Unresolved pinned physical episodes remain exact");
+  }
   // A legitimate down can be recorded one ULP before its stored contact
   // start. TA construction must use the same physical boundary, and moving
   // that boundary point must not accelerate the incoming free transfer.

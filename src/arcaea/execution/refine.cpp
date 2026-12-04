@@ -1972,7 +1972,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     }
     return int(connected.size()-1);
   };
-  std::vector<std::size_t> active_attempts;
+  std::vector<std::size_t> active_attempts;json ta_progress=nullptr;
   // Historical failed proofs describe the old physical input. They remain
   // in the audit, while each invocation searches its current checkpoint.
   // Committed ECO overlap/round caps below remain cumulative and unchanged.
@@ -1991,7 +1991,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     struct Timer{double &seconds;std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();~Timer(){seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();}} timer{stage_seconds[stage]};
     return function();
   };
-  auto finish=[&](const char *status){if(!eco_moves.empty())eco_moves.back()["regionAttempts"]=eco_attempts;if(!construction.empty()&&construction.back().value("status",std::string())=="constructing")construction.back()["status"]="interrupted";best["trajectoryRefinement"]={{"method","local-yellow-trajectory-refinement/3"},{"status",status},{"completed",completed&&red_complete&&yellow_complete},{"searchCompleted",completed&&search_started},{"redLineClear",red_complete},{"yellowLineClear",yellow_complete},{"strength",strength},{"appliedTransactions",applied},{"nominalProposals",proposals},{"replayChecks",budget.replays},{"maximumReplayChecks",std::max(1,budget.limit)},{"nativeReplayCalls",budget.native_calls},{"cachedReplayChecks",budget.cache_hits},{"audit",audit},{"candidateConstruction",construction},{"elapsedSeconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()},{"stageSeconds",stage_seconds},{"nativeReplaySeconds",budget.total_replay_seconds},{"peakNativeReplaySeconds",budget.peak_replay_seconds},{"inputMetrics",initial_metrics},{"outputMetrics",final_metrics},{"ecoRoundsTriggered",eco_rounds},{"regionAttempts",eco_attempts},{"unreachableRegionsDetected",unreachable_regions},{"appliedEcoMoves",eco_moves},{"ecoAudit",{{"ecoRoundsTriggered",eco_rounds},{"unreachableRegionsDetected",unreachable_regions},{"appliedEcoMoves",eco_moves},{"windowReplans",window_replans}}},{"fixedTopology",eco_moves.empty()},{"fixedDownClocks",eco_moves.empty()},{"normalMotionFrozen",true},{"windowSelection","idle-boundary-dependency-closure"},{"taPolishWindows",best.value("taPolishWindows",json::array())},{"localShapeExemptions",caller_scope},{"constructionScope",local_scope},{"constructionScopeGridMs",eps},{"operators",{"stationary-placement","amplitude-smoothing","transition-widening"}},{"releaseChanges",release_changes},{"clockProbeScope",robustness_settings().value("localRefinementProbes",false)?"Actual cumulative edited motion windows only; coherent shift with monotone boundary taper, both orientations, inner nominal replay only":"Global coherent shifts, both orientations, inner nominal replay only; independent endpoint stress disabled"},{"baselineMirrorChecked",mirror_checked},{"acceptedTransactionsHaveMirroredFullReplay",true},{"absoluteRobustnessClaim",false},{"globalOptimalityClaim",false},{"difficultyFeedback",false},{"motionUnit","analyzer coordinate squared per second; free transfers are lower bounds"}};return best;};
+  auto finish=[&](const char *status){if(!eco_moves.empty())eco_moves.back()["regionAttempts"]=eco_attempts;if(!construction.empty()&&construction.back().value("status",std::string())=="constructing")construction.back()["status"]="interrupted";best["trajectoryRefinement"]={{"method","local-yellow-trajectory-refinement/3"},{"status",status},{"completed",completed&&red_complete&&yellow_complete},{"searchCompleted",completed&&search_started},{"redLineClear",red_complete},{"yellowLineClear",yellow_complete},{"strength",strength},{"appliedTransactions",applied},{"nominalProposals",proposals},{"replayChecks",budget.replays},{"maximumReplayChecks",std::max(1,budget.limit)},{"nativeReplayCalls",budget.native_calls},{"cachedReplayChecks",budget.cache_hits},{"audit",audit},{"candidateConstruction",construction},{"elapsedSeconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()},{"stageSeconds",stage_seconds},{"nativeReplaySeconds",budget.total_replay_seconds},{"peakNativeReplaySeconds",budget.peak_replay_seconds},{"inputMetrics",initial_metrics},{"outputMetrics",final_metrics},{"ecoRoundsTriggered",eco_rounds},{"regionAttempts",eco_attempts},{"unreachableRegionsDetected",unreachable_regions},{"appliedEcoMoves",eco_moves},{"ecoAudit",{{"ecoRoundsTriggered",eco_rounds},{"unreachableRegionsDetected",unreachable_regions},{"appliedEcoMoves",eco_moves},{"windowReplans",window_replans}}},{"fixedTopology",eco_moves.empty()},{"fixedDownClocks",eco_moves.empty()},{"normalMotionFrozen",true},{"windowSelection","idle-boundary-dependency-closure"},{"taPolishWindows",best.value("taPolishWindows",json::array())},{"localShapeExemptions",caller_scope},{"constructionScope",local_scope},{"constructionScopeGridMs",eps},{"operators",{"stationary-placement","amplitude-smoothing","transition-widening"}},{"releaseChanges",release_changes},{"clockProbeScope",robustness_settings().value("localRefinementProbes",false)?"Actual cumulative edited motion windows only; coherent shift with monotone boundary taper, both orientations, inner nominal replay only":"Global coherent shifts, both orientations, inner nominal replay only; independent endpoint stress disabled"},{"baselineMirrorChecked",mirror_checked},{"acceptedTransactionsHaveMirroredFullReplay",true},{"absoluteRobustnessClaim",false},{"globalOptimalityClaim",false},{"difficultyFeedback",false},{"motionUnit","analyzer coordinate squared per second; free transfers are lower bounds"}};if(!ta_progress.is_null())best["trajectoryRefinement"]["taProgress"]=ta_progress;return best;};
   if(!settings.at("enabled").get<bool>())return finish("disabled-by-rule");
   if(!s.issues.empty())return finish("unsupported-source");
   if(input.at("contacts").empty())return finish("empty-plan");
@@ -2008,11 +2008,13 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     const auto burst_windows=idle_index_burst_windows(s,best);
     for(const auto &w:burst_windows)caller_scope.push_back(w);
     auto polish_clear=[&](){
-      if(measure_touch_area_stability(s,best,nominal).at("belowThresholdCount")==0)return;
+      const auto before_ta=measure_touch_area_stability(s,best,nominal);
+      if(before_ta.at("belowThresholdCount")==0)return;
       Reflection reflection(s);bool flip=source_search_mirror(s);const auto &cs=flip?*reflection.source:s;
       auto canonical=flip?reflection.plan(best):bare(best);
       auto n=finger_necessity(s),mn=finger_necessity(*reflection.source);
       auto r=reference(s,best,nominal,n);auto old_b=reflection.plan(best);auto old_br=budget.replay(*reflection.source,old_b);auto mr=reference(*reflection.source,old_b,old_br,mn);
+      const auto before_mirror_ta=measure_touch_area_stability(*reflection.source,old_b,old_br);
       const auto original_index=contact_index(best);
       // Keep every TA-only support within the independent audit bounds;
       // the wider fit is split into two authorized hit-centered supports.
@@ -2038,8 +2040,17 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         }
         auto b=reflection.plan(a);
         auto ar=budget.replay(s,a),br=budget.replay(*reflection.source,b);
-        audit.back()["reason"]="remaining-TA";audit.back()["ta"]=measure_touch_area_stability(s,a,ar);
-        if(audit.back()["ta"].at("belowThresholdCount")!=0||measure_touch_area_stability(*reflection.source,b,br).at("belowThresholdCount")!=0)continue;
+        audit.back()["reason"]="no-TA-progress";audit.back()["ta"]=measure_touch_area_stability(s,a,ar);
+        const auto mirror_ta=measure_touch_area_stability(*reflection.source,b,br);audit.back()["mirrorTa"]=mirror_ta;
+        const auto old_bad=before_ta.at("belowThresholdCount").get<std::size_t>(),old_mirror_bad=before_mirror_ta.at("belowThresholdCount").get<std::size_t>();
+        const auto bad=audit.back()["ta"].at("belowThresholdCount").get<std::size_t>(),mirror_bad=mirror_ta.at("belowThresholdCount").get<std::size_t>();
+        if(bad>old_bad||mirror_bad>old_mirror_bad||(bad==old_bad&&mirror_bad==old_mirror_bad))continue;
+        // Unchanged unstable hits may remain for a later Source-role repair.
+        // Every edited hit/phase still meets the original TA floor, and every
+        // unedited judgment retains its old stability in both orientations.
+        audit.back()["reason"]="touch-area-ledger";json ta_reason;
+        if(!refinement_touch_area_admitted(s,best,nominal,a,ar,&ta_reason)||!refinement_touch_area_admitted(*reflection.source,old_b,old_br,b,br,&ta_reason)){audit.back()["witness"]=ta_reason;continue;}
+        audit.back()["taProgress"]={{"beforeBelowThresholdCount",old_bad},{"afterBelowThresholdCount",bad},{"beforeMirrorBelowThresholdCount",old_mirror_bad},{"afterMirrorBelowThresholdCount",mirror_bad},{"partial",bad!=0||mirror_bad!=0}};
         auto motion=review_route_motion(a);
         audit.back()["reason"]="motion";if(!motion.at("yellowLineClear").get<bool>()||motion.at("route").at("peakSpeed").get<double>()>route_peak_speed_trigger()+eps)continue;
         audit.back()["reason"]="nominal-replay";json reason; if(!admission(s,a,ar,r,n,&reason)||!admission(*reflection.source,b,br,mr,mn,&reason)){audit.back()["witness"]=reason;continue;}
@@ -2063,7 +2074,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         auto committed=best;committed["contacts"]=a.at("contacts");committed["report"]=ar;committed["measurements"]=demands(s,a);
         committed["fingerPolicy"]=finger_policy(s,committed,n);final_metrics=summary(metrics(s,a));best=std::move(committed);
         for(auto &w:windows)if(flip){auto f=w.at("finger").get<std::string>();f[0]=f[0]=='L'?'R':'L';w["finger"]=f;}
-        best["taPolishWindows"]=windows;mirror_checked=true;++applied;audit.back()["status"]="accepted";audit.back().erase("reason");
+        best["taPolishWindows"]=windows;ta_progress=audit.back().at("taProgress");mirror_checked=true;++applied;audit.back()["status"]="accepted";audit.back().erase("reason");
         return;
       }
     };
