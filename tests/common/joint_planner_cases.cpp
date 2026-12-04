@@ -30,6 +30,62 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // Legal gray sharing can score a moving branch on the other branch's
+  // controller. TA follows that actual consumer, so restore the declared
+  // owner's first window instead of manufacturing a wrong-hand violation.
+  for(bool reflected:{false,true})for(bool delayed_arrival:{false,true}){
+    auto aff=parse_aff(delayed_arrival?
+      "AudioOffset:0\n-\ntiming(0,174,4);(828,5);(914,0);arc(1000,1690,.5,0,si,1,1,0,none,false);arc(1000,1690,.5,1,si,1,1,1,none,false);":
+      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,sisi,1,0,0,none,false);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;json cs=json::array();
+    for(const auto &o:source.objects)if(o.kind=="arc"){
+      bool left=reflected?o.arc.color==1:o.arc.color==0;
+      double start=delayed_arrival?(left?914:828):(left?900:1075),arrival=o.time;
+      judgment::Point down=source.target(o,o.time);
+      const judgment::Object *tap=nullptr;
+      if(delayed_arrival){for(const auto &unit:source.objects)if(unit.kind=="tap"&&unit.time==start)tap=&unit;
+        require(tap!=nullptr,"Gray arrival fixture retains its real original Tap");down=source.target(*tap,start);
+        if(left)arrival=source.ticks[o.ticks.at(1)].time;}
+      auto at=[&](double t){if(!delayed_arrival||t>=arrival)return source.target(o,t);
+        if(t<=start+8)return down;double f=(t-start-8)/(arrival-start-8);auto q=source.target(o,arrival);return judgment::Point{down[0]+f*(q[0]-down[0]),down[1]+f*(q[1]-down[1])};};
+      std::set<double> clocks{start,o.time,o.end,arrival};if(delayed_arrival)clocks.insert(start+8);
+      for(double t=start;t<o.end;t+=delayed_arrival?20:4)clocks.insert(t);
+      json path=json::array();for(double t:clocks)if(t>=start&&t<=o.end)path.push_back({{"timeMs",t},{"point",at(t)}});
+      auto c=fixture_contact(left?"left-branch":"right-branch",o.arc.color==0?"L.index":"R.index",start,o.end,path);c["sources"]={o.id};
+      if(tap){c["pressSource"]=tap->id;c["sources"].push_back(tap->id);}cs.push_back(c);
+    }
+    auto input=plan(cs);input["report"]=schedule::check(source,input);
+    require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Incidental gray scoring is legal and completely covered");
+    auto old_ta=schedule::measure_touch_area_stability(source,input,input.at("report"));
+    require(old_ta.at("belowThresholdCount")==1,"The actual incidental consumer has one deficient moving margin");
+    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
+    require(replay==fixed.at("report")&&replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Gray margin construction retains independently replayed legality and every score");
+    require(schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"The physical gray consumer margin clears in either reflection");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Gray margin construction retains every genuine input identity and clock");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Gray margin recovery preserves native and whole-route motion gates");
+    const char *method=delayed_arrival?"gray-margin-incidental-owner-exclusion":"gray-margin-first-source-window-entry";bool used=false;
+    for(const auto &a:fixed.at("incidentalGrayMarginAudit"))used|=a.value("method",std::string{})==method;
+    require(used,"Gray margin fixture exercises the intended physical construction");
+    auto stable=schedule::repair_incidental_gray_margins(source,fixed);
+    require(stable.at("contacts")==fixed.at("contacts"),"A margin-complete legal gray share remains unchanged");
+  }
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const auto &o=source.objects.front();json path=json::array();
+    for(double t=o.time;t<o.end;t+=4)path.push_back({{"timeMs",t},{"point",source.target(o,t)}});
+    path.push_back({{"timeMs",o.end},{"point",source.target(o,o.end)}});
+    auto c=fixture_contact("forged-gray",reflected?"R.index":"L.index",o.time,o.end,path);c["sources"]={o.id};auto input=plan(json::array({c}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Isolated wrong-hand Arc has real colored acquisitions");
+    input["report"]["issues"]=json::array();input["report"]["status"]="valid";for(auto &h:input["report"]["judgmentHits"])h["nativeColorReleased"]=true;
+    auto fixed=schedule::repair_incidental_gray_margins(source,input);
+    require(fixed.at("contacts")==input.at("contacts")&&schedule::actual_arc_hand_event_count(source,fixed,fixed.at("report"))>0,"Forged supplied gray hits cannot disguise actual nongray E007 or open the legal-margin repair");
+    for(const auto &h:fixed.at("report").at("judgmentHits"))require(!h.value("nativeColorReleased",false),"Margin repair restores the independent producer bit");
+  }
   // A Sky at a closed Arc endpoint must not take back its already-scored
   // color after the proper owner lifts. Otherwise the short Sky up poisons
   // the following Arc until its final, marginless judgment.

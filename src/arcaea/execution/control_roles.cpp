@@ -801,6 +801,90 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   audit.push_back({{"method","arc-hand-proposal-summary"},{"proposals",proposals},{"rejections",rejected}});
   best["arcHandRepairAudit"]=std::move(audit);return best;
 }
+json repair_incidental_gray_margins(const judgment::Source &s,const json &input){
+  RepairBudget budget(2.);auto best=input;json audit=json::array(),rejections=json::object();int proposals=0;
+  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+  const double transfer=1000*judgment::definition("execution").at("cost").at("minimumTransferSeconds").get<double>();
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  auto physical=[](const json &r){std::set<std::string> rows;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))rows.insert(json({e.at("source"),e.at("contact"),e.at("targetJudgmentHit")}).dump());return rows;};
+  auto hit_ids=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("judgmentHits"))ids.insert(h.at("judgment"));return ids;};
+  auto includes=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
+  try{
+    repair_checkpoint();best["report"]=check(s,best);
+    // These are legal gray judgments, so ordinary red repair has no target.
+    // Derive targets only from the fresh native ledger, never supplied bits.
+    if(!refinement_nominal_clean(best.at("report")))return best;
+    auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)return best;
+    auto necessity=boundary.hasExtras?boundary.necessity:Necessity{};
+    for(int round=0;round<6&&proposals<12;++round){
+      auto failed=failing_touch_area_witnesses(s,best,best.at("report"));bool progress=false;
+      for(const auto &w:failed){
+        if(progress||proposals>=12)break;
+        const auto &o=*objects.at(w.at("source"));if(o.kind!="arc"||!w.value("nativeColorReleased",false))continue;
+        auto stolen=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==w.at("contact");});
+        if(stolen==best.at("contacts").end()||arc_hand_color_preferred(o,stolen->at("finger")))continue;
+        const double actual=w.at("timeMs");
+        auto admit=[&](json candidate,const char *method){
+          repair_checkpoint();if(proposals>=12)return false;++proposals;
+          auto reject=[&](const char *why){auto &v=rejections[std::string(method)+":"+why];v=v.is_number()?v.get<int>()+1:1;return false;};
+          auto old_motion=measure_route_motion(best),motion=measure_route_motion(candidate);
+          if(motion.at("peakSpeed").is_null()||(!old_motion.at("peakSpeed").is_null()&&motion.at("peakSpeed").get<double>()>old_motion.at("peakSpeed").get<double>()+1e-7)||!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("motion");
+          if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("geometry");
+          auto r=check(s,candidate);const auto &old=best.at("report");
+          if(!refinement_nominal_clean(r)||!includes(hit_ids(r),hit_ids(old))||physical(r)!=physical(old)||!preserves_actual_arc_hand_events(s,best,old,candidate,r)||r.at("physicalContactPeak").get<int>()>old.at("physicalContactPeak").get<int>())return reject("native-ledger");
+          if(!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
+          if(!refinement_touch_area_admitted(s,best,old,candidate,r))return reject("touch-area");
+          auto next_failed=failing_touch_area_witnesses(s,candidate,r);
+          for(const auto &e:next_failed)if(e.at("judgment")==w.at("judgment"))return reject("target-margin");
+          std::map<std::string,double> old_failed;for(const auto &e:failed)old_failed[e.at("judgment")]=e.at("stability");
+          for(const auto &e:next_failed){auto it=old_failed.find(e.at("judgment"));if(it==old_failed.end()||e.at("stability").get<double>()+1e-14<it->second)return reject("other-margin");}
+          auto precision=[](const json &report){std::set<std::string> ids;for(const auto &e:report.at("warnings"))if(e.at("rule")=="T002")ids.insert(e.at("judgment"));return ids;};
+          if(!includes(precision(old),precision(r)))return reject("precision");
+          auto old_review=review_route_motion(best),review=review_route_motion(candidate);
+          if(review.at("yellowRegionCount").get<int>()>old_review.at("yellowRegionCount").get<int>())return reject("yellow-motion");
+          candidate["report"]=r;auto policy=finger_policy(s,candidate,necessity);
+          if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())return reject("scope");
+          audit.push_back({{"method",method},{"judgment",w.at("judgment")},{"source",o.id},{"incidentalContact",w.at("contact")},{"beforeStability",w.at("stability")},{"remainingUnstable",next_failed.size()}});
+          candidate["fingerPolicy"]=std::move(policy);best=std::move(candidate);progress=true;return true;
+        };
+        for(std::size_t i=0;i<best.at("contacts").size()&&!progress&&proposals<12;++i){
+          const auto carrier=best.at("contacts")[i];
+          if(!arc_hand_color_preferred(o,carrier.at("finger"))||std::find(carrier.at("sources").begin(),carrier.at("sources").end(),json(o.id))==carrier.at("sources").end())continue;
+          if(carrier.at("startMs").get<double>()>actual){
+            double free=-std::numeric_limits<double>::infinity(),start=carrier.at("startMs");
+            for(const auto &peer:best.at("contacts"))if(peer.at("finger")==carrier.at("finger")&&peer.at("id")!=carrier.at("id")&&peer.at("startMs").get<double>()<start)free=std::max(free,peer.at("endMs").get<double>()+transfer);
+            if(auto early=source_window_early_entry(s,carrier,o,actual,free)){auto p=best;p["contacts"][i]=std::move(*early);if(admit(std::move(p),"gray-margin-first-source-window-entry"))break;}
+          }else if(carrier.at("endMs").get<double>()>=actual+phase){
+            // The declared owner may already be down for an earlier real Tap.
+            // Advance only its idle arrival, retaining that down and all credit.
+            double begin=std::max({o.time,actual-phase,carrier.at("startMs").get<double>()+(carrier.at("pressSource").is_null()?0:8.)});
+            double end=std::min(o.end,actual+4*phase);
+            if(begin>actual||end<actual+phase)continue;
+            auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},2*phase);
+            if(admit(std::move(p),"gray-margin-declared-owner-arrival"))break;
+          }
+        }
+        if(!progress){
+          // A physical owner already en route need not be accelerated. Keep
+          // the incidental hand just outside the stolen Source's box until
+          // its ordinary owner arrives. Its own scored duties remain native
+          // replay and TA constraints, including the original real down.
+          const auto carrier=*stolen;std::size_t index=stolen-best.at("contacts").begin();
+          double begin=std::max(o.time,actual-phase),end=std::min(o.end,actual+phase);
+          for(int axis=0;axis<2&&!progress&&proposals<12;++axis){
+            double radius=axis?2.5/8.5:1.9/8.5;
+            auto q=stage2_util::path_at(carrier,actual),target=s.target(o,actual);
+            double direction=q[axis]>=target[axis]?1.:-1.;
+            auto p=best;p["contacts"][index]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){auto at=stage2_util::path_at(carrier,t),center=s.target(o,t);at[axis]=direction>0?std::max(at[axis],center[axis]+radius+.005):std::min(at[axis],center[axis]-radius-.005);return at;},2*phase);
+            if(admit(std::move(p),"gray-margin-incidental-owner-exclusion"))break;
+          }
+        }
+      }
+      if(!progress)break;
+    }
+  }catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  audit.push_back({{"method","gray-margin-proposal-summary"},{"proposals",proposals},{"rejections",rejections}});best["incidentalGrayMarginAudit"]=std::move(audit);return best;
+}
 double continuous_judgment_lateness(const judgment::Source &s,const json &report){
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
   double seconds=0;for(const auto &h:report.at("judgmentHits")){auto t=ticks.find(h.at("judgment"));if(t==ticks.end())continue;
