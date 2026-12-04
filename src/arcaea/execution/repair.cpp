@@ -74,6 +74,56 @@ bool replay_constraint_preservation(const json &old,const json &r,const std::set
 bool strict_progress(const json &old,const json &r,const std::set<std::string> &nominal){
   return replay_constraint_preservation(old,r,nominal)&&nominal_repair_progress(old,r);
 }
+// A real short down can legitimately score an Arc head as well as its Sky.
+// Keep its original dwell and extend the stationary tail into the free index
+// calendar. Following the moving Arc immediately after the dwell can instead
+// introduce a free-transfer spike. Admit only a complete nominal closure.
+std::optional<json> short_down_head_margin(const judgment::Source &s,const json &plan){
+  const auto &old=plan.at("report");
+  if(old.at("issues").empty()||!old.at("timelineAudit").at("ambiguities").empty())return {};
+  for(const auto &issue:old.at("issues"))
+    if(issue.at("rule")!="T003"||issue.at("reason")!="Stationary shortcut depends on insufficient margin")return {};
+  auto boundary=freeze_extra_boundary(s,plan);if(!boundary.supported)return {};
+  auto inputs=stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"));
+  auto old_peak=measure_route_motion(plan).at("peakSpeed");
+  const double phase=transition_span();int proposals=0;
+  for(const auto &issue:old.at("issues")){
+    if(issue.at("sources").size()!=2)continue;
+    auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==issue.at("sources")[0];});
+    if(object==s.objects.end()||object->kind!="arc")continue;
+    for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &c=plan.at("contacts")[i];
+      if(c.at("id")!=issue.at("sources")[1]||c.at("pressSource").is_null()||
+         (c.at("finger")!="L.index"&&c.at("finger")!="R.index")||!arc_hand_allowed(*object,c.at("finger")))continue;
+      double start=c.at("startMs"),end=c.at("endMs"),t=issue.at("startMs");
+      if(end-start>8+eps||t<start-eps||t>=end||t>object->time+eps)continue;
+      auto press=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==c.at("pressSource");});
+      if(press==s.objects.end()||(press->kind!="tap"&&press->kind!="sky"))continue;
+      auto point=at(c,end);bool stationary=true;
+      for(const auto &k:c.at("path"))if(k.at("point").get<Point>()!=point)stationary=false;
+      if(!stationary)continue;
+      const double finish=t+phase+4;if(finish<=end+eps)continue;
+      bool free=true;
+      for(std::size_t j=0;j<plan.at("contacts").size();++j)if(i!=j){const auto &other=plan.at("contacts")[j];
+        if(other.at("finger")==c.at("finger")&&other.at("startMs").get<double>()<finish&&other.at("endMs").get<double>()>end)free=false;
+      }
+      if(!free)continue;repair_checkpoint();if(++proposals>4)return {};
+      auto candidate=plan;auto &changed=candidate["contacts"][i];changed["endMs"]=finish;knot(changed["path"],finish,point);changed.erase("sourceWindowExclusive");
+      if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,plan,candidate))continue;
+      auto peak=measure_route_motion(candidate).at("peakSpeed");if(peak.is_null()||(!old_peak.is_null()&&peak.get<double>()>old_peak.get<double>()+eps))continue;
+      auto report=check(s,candidate);
+      if(!report.at("issues").empty()||!report.at("timelineAudit").at("ambiguities").empty()||!strict_progress(old,report,hit_ids(old))||
+         stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"))!=inputs||
+         !preserves_actual_arc_hand_events(s,plan,old,candidate,report)||!preserves_extra_boundary(s,boundary,candidate,report,false))continue;
+      auto policy=finger_policy(s,candidate,boundary.hasExtras?boundary.necessity:Necessity{});
+      if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+      candidate["report"]=std::move(report);candidate["fingerPolicy"]=std::move(policy);
+      candidate["replayRepairs"]=json::array({{{"method","short-down-source-head-margin"},{"source",object->id},{"contact",c.at("id")},
+        {"actualDownMs",start},{"oldUpMs",end},{"upMs",finish},{"peakBefore",old_peak},{"peakAfter",peak},{"completeNominalClosure",true}}});
+      return candidate;
+    }
+  }
+  return {};
+}
 std::optional<json> reassign_rolled_standalone_down(const judgment::Source &s,const json &plan,json &audit){
   const auto &old=plan.at("report");
   if(std::none_of(old.at("issues").begin(),old.at("issues").end(),[](const json &e){return e.at("rule")=="T001";}))return {};
@@ -2612,6 +2662,11 @@ void reserved_multifinger_stage_two(const judgment::Source &s,json &plan,const N
 }
 json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_expensive_reentry){
   RepairBudget total_budget(judgment::definition("execution").at("search").at("replayRepair").value("maximumSeconds",18.));
+  // This complete closure is restricted to an explicit repair request. It
+  // cannot change native draft ownership or preempt a partial legacy chain.
+  if(input.contains("repairOptions")&&!repair_work_exhausted()){
+    try{if(auto closed=short_down_head_margin(s,input))return *closed;}catch(const RepairDeadlineReached &){}
+  }
   const auto outer_deadline=repair_deadline;
   const double entry_seconds=std::max(0.,64.);
   const double stage_two_reserve=std::min(3.,entry_seconds*.30);

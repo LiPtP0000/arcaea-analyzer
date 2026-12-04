@@ -1,6 +1,7 @@
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/repair.hpp"
 #include "joint_planner_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
@@ -29,6 +30,30 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A genuine Sky down also scores a moving Arc head. Its untouched dwell
+  // needs a stationary temporal tail, rather than an immediate moving chase.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(1000,1187,0,1,s,1,0,1,none,false)[arctap(1000)];");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    const char *finger=reflected?"L.index":"R.index";
+    auto down=fixture_contact("genuine-sky-head",finger,1000,1008,{k(1000,0,y),k(1008,0,y)});
+    auto continuation=fixture_contact("later-continuation",finger,1093.5,1191,{k(1093.5,.582,.38235294117647056),k(1187,1,1./8.5),k(1191,1,1./8.5)});
+    auto transfer=fixture_contact("original-transfer",finger,2000,2100,{k(2000,0,y),k(2100,1,y)});
+    for(const auto &o:source.objects){down["sources"].push_back(o.id);if(o.kind=="sky")down["pressSource"]=o.id;else continuation["sources"].push_back(o.id);}
+    auto input=plan(json::array({down,continuation,transfer}));input["report"]=schedule::check(source,input);input["repairOptions"]=json::object();
+    require(input.at("report").at("issues").size()==1&&input.at("report").at("issues")[0].at("rule")=="T003","Genuine short down reproduces only the moving-head temporal margin defect");
+    auto boundary=schedule::freeze_extra_boundary(source,input);
+    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Stationary down tail fully closes the real moving-head margin in both frames");
+    require(fixed.at("contacts")[0].at("startMs")==1000&&fixed.at("contacts")[0].at("endMs")==1024&&fixed.at("contacts")[0].at("pressSource")==down.at("pressSource"),"Margin tail retains the actual down and extends only its up");
+    require(fixed.at("contacts")[0].at("path")[0]==down.at("path")[0]&&fixed.at("contacts")[0].at("path")[1]==down.at("path")[1]&&fixed.at("contacts")[1]==continuation&&fixed.at("contacts")[2]==transfer,"Real dwell and all other controller paths remain exact");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Short down tail preserves actual input and extra-finger state");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Short down tail retains the original physical peak");
+    require(fixed.at("replayRepairs")[0].at("method")=="short-down-source-head-margin","Both frames exercise the stationary temporal-tail closure");
+  }
   // A late incidental hit must not push the proper hand's up onto its next
   // real down. Taking the Source head leaves the original transfer available.
   for(bool reflected:{false,true}){
