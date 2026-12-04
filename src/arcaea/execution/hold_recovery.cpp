@@ -145,6 +145,92 @@ void recover_stacked_heads(const judgment::Source &s,json &best,const Necessity 
     }
   }
 }
+// A single-tick Hold can fit between two real Arc judgments even when an
+// index stays down across the whole region in the incoming calendar. Keep its
+// scored prefix and suffix and budget travel separately on each side.
+void visit_short_holds(const judgment::Source &s,json &best,const Necessity &necessity,
+    const std::vector<std::size_t> &pending,int &probes,int limit,json &audit,double phase,double dwell){
+  for(auto oi:pending){const auto &o=s.objects[oi];
+    if(o.ticks.size()!=1||probes>=limit)continue;
+    const auto &old=best.at("report");
+    const auto &tick=s.ticks[o.ticks.front()];
+    const auto was=hits(old);if(was.count(tick.id))continue;
+    const double down=o.time+phase+dwell/2,up=down+dwell;
+    if(!s.present(o,down)||!s.present(o,up+phase))continue;
+    auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)continue;
+    struct Visit{std::size_t index;double release,back,distance;judgment::Point ground;};
+    std::vector<Visit> visits;
+    for(std::size_t i=0;i<best.at("contacts").size();++i){const auto &c=best.at("contacts")[i];
+      if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;
+      if(c.at("startMs").get<double>()>=down||c.at("endMs").get<double>()<=up)continue;
+      double last=-std::numeric_limits<double>::infinity(),next=std::numeric_limits<double>::infinity();
+      for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id")){
+        double t=h.at("timeMs");if(t<down)last=std::max(last,t);else next=std::min(next,t);
+      }
+      double release=last+phase+dwell,back=next-phase-dwell/2;
+      if(!std::isfinite(release)||!std::isfinite(back)||release>=down||back<=up)continue;
+      auto ground=o.point,air=point_at(c,down);
+      if(air[1]<=ground[1]||s.accepts(o,air,down))continue;
+      // Approach the lane from its nearest edge with a complete calibrated
+      // touch disk still inside the box. This also bounds the reach from an
+      // unchanged thumb that continues following its own Arc.
+      const double radius=judgment::definition("execution").at("motionReview").at("touchAreaStability").at("radiusFraction");
+      for(int axis:{0,1}){
+        const double origin=ground[axis];double low=0.,high=1.;
+        for(int it=0;it<20;++it){double mid=(low+high)/2;auto p=ground;p[axis]=origin+mid*(air[axis]-origin);
+          if(s.accepts(o,p,down)&&touch_area_stability(s,o,p,down,radius)>=1.-1e-14)low=mid;else high=mid;}
+        ground[axis]=origin+low*(air[axis]-origin);
+      }
+      auto from=point_at(c,release),to=point_at(c,back);
+      double speed=std::max(std::hypot(from[0]-ground[0],from[1]-ground[1])*1000/(down-release),
+                            std::hypot(to[0]-ground[0],to[1]-ground[1])*1000/(back-up));
+      visits.push_back({i,release,back,speed,ground});
+    }
+    std::stable_sort(visits.begin(),visits.end(),[](const auto &a,const auto &b){return a.distance<b.distance;});
+    if(visits.empty())continue;
+    auto input_rows=[](const json &r){const auto &v=r.at("timelineAudit").at("physicalInputConsumptions");
+      return std::multiset<json>(v.begin(),v.end());};
+    const auto old_inputs=input_rows(old);
+    std::map<std::string,double> old_stability;
+    for(const auto &w:failing_touch_area_witnesses(s,best,old))old_stability[w.at("judgment")]=w.at("stability");
+    for(const auto &v:visits){if(probes>=limit)break;repair_checkpoint();++probes;
+      auto trial=best;const auto &c=best.at("contacts")[v.index];auto prefix=clip(c,c.at("startMs"),v.release),suffix=clip(c,v.back,c.at("endMs"));
+      suffix["pressSource"]=nullptr;suffix.erase("sourceWindowExclusive");prefix.erase("sourceWindowExclusive");
+      json earlier=json::array(),remaining=json::array();
+      for(const auto &id:c.at("sources")){
+        auto source=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &obj){return obj.id==id;});
+        if(source==s.objects.end())continue;
+        if(source->time<=v.release)earlier.push_back(id);
+        if(source->end>=v.back)remaining.push_back(id);
+      }
+      prefix["sources"]=std::move(earlier);suffix["sources"]=std::move(remaining);
+      auto fresh=[&](std::string id){while(std::any_of(trial.at("contacts").begin(),trial.at("contacts").end(),[&](const auto &v){return v.at("id")==id;}))id+="-next";return id;};
+      std::string resumed=fresh(c.at("id").get<std::string>()+"/after-"+o.id);suffix["id"]=resumed;
+      trial["contacts"][v.index]=std::move(prefix);trial["contacts"].push_back(std::move(suffix));
+      trial["contacts"].push_back({{"id",fresh("hold-visit-"+o.id)},{"finger",c.at("finger")},{"pressSource",nullptr},{"sources",json::array({o.id})},
+        {"startMs",down},{"endMs",up},{"method","hold-activation-visit"},{"path",{{{"timeMs",down},{"point",v.ground}},{{"timeMs",up},{"point",v.ground}}}}});
+      auto aliases=best.value("holdActivationContactAliases",json::object());aliases[resumed]=aliases.value(c.at("id").get<std::string>(),c.at("id").get<std::string>());
+      auto r=check(s,trial),before=comparison_report(old,aliases),after=comparison_report(r,aliases);
+      auto now=hits(after),old_risks=risks(before),new_risks=risks(after);
+      if(!now.count(tick.id)||!replay_repair_progress(before,after,was,false)||
+         old_inputs!=input_rows(r)||
+         !std::includes(old_risks.begin(),old_risks.end(),new_risks.begin(),new_risks.end())||
+         !preserves_extra_boundary(s,boundary,trial,r,false)||!continuous_red_repair_admitted(s,best,trial))continue;
+      bool stable=true;
+      for(const auto &w:failing_touch_area_witnesses(s,trial,r)){
+        auto prior=old_stability.find(w.at("judgment"));
+        if(prior==old_stability.end()||w.at("stability").get<double>()+1e-14<prior->second){stable=false;break;}
+      }
+      if(!stable)continue;
+      auto policy=finger_policy(s,trial,necessity);
+      if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+      trial["report"]=std::move(r);trial["fingerPolicy"]=std::move(policy);trial["measurements"]=demands(s,trial);
+      trial["holdActivationContactAliases"]=std::move(aliases);
+      audit.push_back({{"method","between-judgment-hold-visit"},{"source",o.id},{"finger",c.at("finger")},{"downMs",down},{"applied",true}});
+      best=std::move(trial);break;
+    }
+  }
+}
 // A pure Hold return has no authored down clock. Its required scoring windows,
 // rather than the end of the preceding input plus one millisecond, bound entry.
 // This spends the activation recovery's existing proposal allowance.
@@ -260,6 +346,8 @@ json recover_hold_activations(const judgment::Source &s,const json &input,const 
     }
   }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   try{best=defer_pure_hold_returns(s,best,necessity,probes,limit,audit,phase,dwell);}
+  catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
+  try{visit_short_holds(s,best,necessity,pending,probes,limit,audit,phase,dwell);}
   catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   best["holdActivationRecoveryAudit"]=audit;return best;
 }

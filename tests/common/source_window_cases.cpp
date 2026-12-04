@@ -17,6 +17,29 @@ void source_window_regressions(){
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
   auto plan=[](const json &c){return json{{"format","execution-plan/2"},{"contacts",{c}}};};
+  for(bool right:{false,true}){
+    schedule::WorkOperation work;
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(0,300,.25,.25,s,1.6,1.6,0,none,false);"
+      "hold(380,530,2);arc(620,920,.25,.25,s,1.6,1.6,0,none,false);");
+    if(right)for(auto &e:parsed["events"]){
+      if(e.at("kind")=="arc"){e["x0"]=.75;e["x1"]=.75;e["color"]=1;}
+      if(e.at("kind")=="hold")e["lane"]=3;
+    }
+    auto chart=execution::prepare(parsed,false);const auto &source=*chart.judgments;
+    const auto &first=source.objects[source.arc_objects.front()],&last=source.objects[source.arc_objects.back()];
+    auto position=source.target(first,first.time);
+    auto controller=make({{first.time,position},{last.end,position}});controller["finger"]=right?"R.index":"L.index";
+    controller["sources"]={first.id,last.id};
+    auto seed=plan(controller);seed["report"]=schedule::check(source,seed);
+    require(seed.at("report").at("issues").size()==1,"a held Arc controller has not activated the lower lane");
+    auto need=schedule::finger_necessity(source);
+    auto repaired=schedule::recover_hold_activations(source,seed,need);
+    auto replay=schedule::check(source,repaired);
+    require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("physicalContactPeak")==1&&
+            repaired.at("holdActivationRecoveryAudit").front().value("method","")=="between-judgment-hold-visit",
+            "one index may activate the short Hold between scored visits and return for its next Arc");
+  }
   {
     schedule::WorkOperation work;
     auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,240,4);"
