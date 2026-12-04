@@ -453,7 +453,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       for(auto oi:local_arcs){const auto &other=src.objects[oi];if(other.auxiliary||other.arc.color==o.arc.color)continue;
         double first_hit=1e30;if(ta_clock)if(auto it=first_hits.find(other.id);it!=first_hits.end())first_hit=it->second;
         const std::vector<double> box_offsets=(!tightened&&relaxed&&other.end-other.time<2*ph)?std::vector<double>{0.}:std::vector<double>{-ph,0.,ph};
-        for(double dt:box_offsets)if(tightened?competing(src,other,t+dt,t):(src.present(other,t+dt)&&(!ta_clock||t+dt<=first_hit))){
+        for(double dt:box_offsets)if(!src.color_released(other,t+dt)&&(tightened?competing(src,other,t+dt,t):(src.present(other,t+dt)&&(!ta_clock||t+dt<=first_hit)))){
           auto q=src.target(other,t+dt);double l=q[0]-1.9/8.5-dx,h=q[0]+1.9/8.5+dx;
           if(bound.low[0]<=std::min(bound.high[0],l)&&(src.target(o,t)[0]<q[0]||std::max(bound.low[0],h)>bound.high[0]))bound.high[0]=std::min(bound.high[0],l);
           else if(std::max(bound.low[0],h)<=bound.high[0])bound.low[0]=std::max(bound.low[0],h);
@@ -473,7 +473,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     for(const auto &c:p.at("contacts"))if(c.at("finger")==finger&&c.at("endMs").get<double>()>=a&&c.at("endMs").get<double>()<=b){
       bool member=false;for(const auto &id:region.at("contacts"))member|=id==c.at("id");if(!member)continue;
       for(const auto &id:c.at("sources"))if(objects.count(id)){const auto &o=*objects.at(id);
-        if(o.kind!="arc"||o.end-o.time>=2*phase||o.end-o.time<=0||!arc_hand_allowed(o,finger)||std::abs(o.end-c.at("endMs").get<double>())>eps)continue;
+        if(o.kind!="arc"||o.end-o.time>=2*phase||o.end-o.time<=0||!arc_hand_candidate_allowed(s,o,finger,(o.time+o.end)/2)||std::abs(o.end-c.at("endMs").get<double>())>eps)continue;
         const double middle=(o.time+o.end)/2;bool legal=false;for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))legal|=middle>=w[0]&&middle<=w[1];
         if(legal&&middle>a&&o.end+phase<=region.at("endMs").get<double>()+eps){b=o.end+phase;release_source=&o;break;}
       }if(release_source)break;
@@ -519,13 +519,13 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     if(transit&&!relaxed){
       for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>a&&t<b)node(t);}
       for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||arc_hand_allowed(o,finger))continue;
-        for(double edge:{o.time,o.end})for(double dt:{-phase-5,-phase,0.,phase,phase+5}){double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end)node(t);}
+        for(double edge:{o.time,o.end})for(double dt:{-phase-5,-phase,0.,phase,phase+5}){double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!arc_hand_candidate_allowed(s,o,finger,t))node(t);}
       }
     }else if(transit&&relaxed){
       if(exclusive)for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>a&&t<b)node(t);}
       for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||arc_hand_allowed(o,finger))continue;
         for(double edge:{o.time,o.end})for(double dt:(tightened||exclusive)?std::vector<double>{-phase-4,-phase,0.,phase,phase+4}:std::vector<double>{0.}){
-          double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!(release_source&&std::abs(t-release_source->end)<=eps))node(t);
+          double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!(release_source&&std::abs(t-release_source->end)<=eps)&&!arc_hand_candidate_allowed(s,o,finger,t))node(t);
         }
       }
     }
@@ -559,7 +559,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     for(auto oi:s.arc_objects){const auto &own=s.objects[oi];if(own.auxiliary||!arc_hand_allowed(own,finger)||own.end<a||own.time>b)continue;
       for(auto oj:s.arc_objects){const auto &other=s.objects[oj];if(other.auxiliary||arc_hand_allowed(other,finger)||other.end<=own.time||other.time>=own.end)continue;
         double mid=(std::max(own.time,other.time)+std::min(own.end,other.end))/2;
-        if(mid>=a&&mid<=b){cross_sum+=(s.target(own,mid)[0]+s.target(other,mid)[0])/2;++cross_count;}
+        if(mid>=a&&mid<=b&&!arc_hand_candidate_allowed(s,other,finger,mid)){cross_sum+=(s.target(own,mid)[0]+s.target(other,mid)[0])/2;++cross_count;}
       }
     }
     if(!cross_count)return reject("no-opposite-crossing-arcs");
@@ -571,7 +571,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       std::vector<Incursion> raw_inc;
       for(auto oj:s.arc_objects){const auto &other=s.objects[oj];if(other.auxiliary||arc_hand_allowed(other,finger)||other.end<a||other.time>b)continue;
         double t0=1e100,t1=-1e100,ymin=1e100;const double span=std::max(0.,other.end-other.time);
-        for(int k=0;k<=64;++k){double t=other.time+span*k/64.;auto q=s.target(other,t);
+        for(int k=0;k<=64;++k){double t=other.time+span*k/64.;if(arc_hand_candidate_allowed(s,other,finger,t))continue;auto q=s.target(other,t);
           if(std::abs(q[0]-home_x)<=thresh){t0=std::min(t0,t);t1=std::max(t1,t);ymin=std::min(ymin,q[1]);}
         }
         if(t0<=t1)raw_inc.push_back({t0,t1,ymin});
@@ -603,7 +603,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   // Route that obligation through its real same-color episode instead of
   // forcing the wrong acquisition back into the repair proposal.
   for(auto i:local_credits){const auto &h=report.at("judgmentHits").at(i);
-    auto oi=objects.find(h.at("source"));if(oi==objects.end()||oi->second->kind!="arc"||!arc_hand_allowed(*oi->second,finger))continue;
+    auto oi=objects.find(h.at("source"));if(oi==objects.end()||oi->second->kind!="arc"||!arc_hand_candidate_allowed(s,*oi->second,finger,h.at("timeMs")))continue;
     if(contacts.count(h.at("contact")))continue;
     for(const auto &[id,c]:contacts){double t=h.at("timeMs");if(t<c->at("startMs").get<double>()||t>c->at("endMs").get<double>()||t<a||t>b)continue;
       auto routed=h;routed["contact"]=id;routed_credits.push_back(std::move(routed));credited.push_back(&routed_credits.back());break;
@@ -611,7 +611,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   }
   ArcClockPattern arc_clocks;
   if(independent_arc){std::vector<ArcClockDuty> duties;
-    for(const auto *credit:credited){const auto &h=*credit;const auto &o=*objects.at(h.at("source"));if(o.kind!="arc"||!arc_hand_allowed(o,finger))continue;
+    for(const auto *credit:credited){const auto &h=*credit;const auto &o=*objects.at(h.at("source"));if(o.kind!="arc"||!arc_hand_candidate_allowed(s,o,finger,h.at("timeMs")))continue;
       const auto &c=*contacts.at(h.at("contact"));ArcClockDuty duty;duty.judgment=h.at("judgment");duty.source=o.id;duty.preferred=h.at("timeMs");duty.preserveEntry=duty.preferred-c.at("startMs").get<double>()<=phase+8;
       for(auto w:s.windows(*ticks.at(duty.judgment))){double lo=std::max({a,c.at("startMs").get<double>(),w[0]}),hi=std::min({b,c.at("endMs").get<double>(),w[1]});if(!duty.preserveEntry&&hi-lo>=2*phase){lo+=phase;hi-=phase;}if(lo<=hi)duty.windows.push_back({lo,hi});}
       duties.push_back(std::move(duty));
@@ -623,7 +623,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   for(const auto *credit:credited){const auto &h=*credit;
     auto ci=contacts.find(h.at("contact"));if(ci==contacts.end())continue;double old=h.at("timeMs");if(old<a||old>b)continue;
     const auto &o=*objects.at(h.at("source"));if(o.kind!="arc"&&o.kind!="hold")continue;
-    if(o.kind=="arc"&&!arc_hand_allowed(o,finger))continue;
+    if(o.kind=="arc"&&!arc_hand_candidate_allowed(s,o,finger,old))continue;
     auto tick=ticks.find(h.at("judgment"));if(tick==ticks.end())continue;
     double chosen=old,best=1e100;bool found=false;
     for(auto w:s.windows(*tick->second)){
@@ -664,6 +664,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
           if(deviation<best_x-eps){best_x=deviation;t=probe;}
         }score=best_x;
       }
+      if(!arc_hand_candidate_allowed(s,o,finger,t))continue;
       if(score<best-eps){chosen=t;best=score;found=true;}
     }
     if(!found)return reject("no-source-window-inside-contact");
@@ -752,7 +753,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       for(auto &[t,n]:nodes)if(!n.fixed)for(const auto &[id,c]:contacts){
         if(t<c->at("startMs").get<double>()||t>c->at("endMs").get<double>())continue;
         for(auto oi:local_arcs){const auto &other=s.objects[oi];
-          if(other.auxiliary||arc_hand_allowed(other,finger)||!s.present(other,t)||s.color_released(other,t))continue;
+          if(other.auxiliary||arc_hand_candidate_allowed(s,other,finger,t)||!s.present(other,t))continue;
           preserve_exclusive_side(n,at(route,t),s.target(other,t));
         }
       }
@@ -761,12 +762,12 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       double preferred=n.point[0],sum=0;int active=0;
       if(transit&&relaxed&&!n.constrained){preferred=finger.empty()||finger[0]=='L'?0.:1.;}
       else{
-        for(auto oi:local_arcs){const auto &own=s.objects[oi];if(!own.auxiliary&&arc_hand_allowed(own,finger)&&s.present(own,t)){sum+=s.target(own,t)[0];++active;}}
+        for(auto oi:local_arcs){const auto &own=s.objects[oi];if(!own.auxiliary&&arc_hand_candidate_allowed(s,own,finger,t)&&s.present(own,t)){sum+=s.target(own,t)[0];++active;}}
         if(active)preferred=sum/active;
       }
       for(auto oi:local_arcs){const auto &other=s.objects[oi];if(other.auxiliary||arc_hand_allowed(other,finger))continue;
         const std::vector<double> offsets=(!tightened&&relaxed&&other.end-other.time<2*phase)?std::vector<double>{0.}:std::vector<double>{-phase-5,-phase,0.,phase,phase+5};
-        for(double dt:offsets)if(tightened?competing(s,other,t+dt,t):s.present(other,t+dt)){
+        for(double dt:offsets)if(!arc_hand_candidate_allowed(s,other,finger,t+dt)&&(tightened?competing(s,other,t+dt,t):s.present(other,t+dt))){
           auto q=s.target(other,t+dt);const double dx=1.9/8.5+(transit?.025:1.9/8.5*.1),dy=2.5/8.5+(transit?.025:2.5/8.5*.1);
           // Preserve the original separation axis in the canonical frame.
           if(n.point[1]<q[1]-2.5/8.5&&n.low[1]<=q[1]-dy)n.high[1]=std::min(n.high[1],q[1]-dy);
@@ -1144,7 +1145,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       if(c.at("finger")!=finger||!c.at("pressSource").is_null()||c.at("startMs").get<double>()<region.at("seedWindowMs")[0].get<double>()||c.at("endMs").get<double>()>region.at("seedWindowMs")[1].get<double>())continue;
       bool only_arcs=true;std::set<std::string> sources;
       for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")){
-        const auto &o=*objects.at(h.at("source"));only_arcs&=o.kind=="arc"&&arc_hand_allowed(o,finger);sources.insert(o.id);
+        const auto &o=*objects.at(h.at("source"));only_arcs&=o.kind=="arc"&&arc_hand_candidate_allowed(s,o,finger,h.at("timeMs"));sources.insert(o.id);
       }
       if(!only_arcs||sources.size()<2)continue;
       const json *previous=nullptr;
@@ -1545,7 +1546,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
       auto it=index.find(w.at("contact"));if(it==index.end())continue;
       const auto &c=candidate.at("contacts").at(it->second);if(!base(c))continue;
       const auto &o=*objects.at(w.at("source"));
-      if(o.kind=="arc"&&!arc_hand_allowed(o,c.at("finger")))continue;
+      if(o.kind=="arc"&&!arc_hand_candidate_allowed(s,o,c.at("finger"),w.at("witnessTimeMs")))continue;
       eligible.push_back(std::move(w));
     }
     if(eligible.empty())break;
@@ -1611,7 +1612,7 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
           // after the scored color ends; a tiny upward fit can otherwise
           // acquire the overlapping opposite color at that exact boundary.
           for(auto oi:s.arc_objects){const auto &other=s.objects[oi];
-            if(other.auxiliary||arc_hand_allowed(other,c.at("finger"))||!s.present(other,t)||s.color_released(other,t))continue;
+            if(other.auxiliary||arc_hand_candidate_allowed(s,other,c.at("finger"),t)||!s.present(other,t))continue;
             preserve_exclusive_side(n,q,s.target(other,t));
           }
           if((t==lo&&(lo>c.at("startMs").get<double>()||has_before))||(t==hi&&(hi<c.at("endMs").get<double>()||has_after))){n.low=n.high=q;n.fixed=true;}
@@ -1978,11 +1979,11 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         for(const auto &c:canonical.at("contacts")){
           if(!base(c)||c.at("finger")!=region.at("finger")||!c.at("pressSource").is_null()||c.at("sources").size()!=1||c.at("endMs")<region.at("startMs")||c.at("startMs")>region.at("endMs"))continue;
           auto oi=short_arc_objects.find(c.at("sources")[0].get<std::string>());if(oi==short_arc_objects.end())continue;const auto &o=*oi->second;
-          if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||!arc_hand_allowed(o,c.at("finger"))||o.end<=o.time||o.end-o.time>2*phase||c.at("startMs").get<double>()<=o.time)continue;
+          if(o.kind!="arc"||o.auxiliary||o.ticks.size()!=1||o.end<=o.time||o.end-o.time>2*phase||c.at("startMs").get<double>()<=o.time)continue;
           bool room=false;double last=-1e30;for(auto w:proposal_source.windows(proposal_source.ticks[o.ticks.front()])){last=std::max(last,w[1]);room|=c.at("startMs").get<double>()+phase<=w[1];}
           if(room)continue;bool yellow=false,credited=false,other_credit=false;
           for(const auto &event:live_review.at("yellowEvents"))for(const auto &id:event.at("contacts"))yellow|=id==c.at("id");
-          for(const auto &h:proposal_report.at("judgmentHits"))if(h.at("contact")==c.at("id")){credited|=h.at("source")==o.id;other_credit|=h.at("source")!=o.id;}
+          for(const auto &h:proposal_report.at("judgmentHits"))if(h.at("contact")==c.at("id")){credited|=h.at("source")==o.id&&arc_hand_candidate_allowed(proposal_source,o,c.at("finger"),h.at("timeMs"));other_credit|=h.at("source")!=o.id;}
           if(yellow&&credited&&!other_credit)evidence.push_back({{"contact",c.at("id")},{"source",o.id},{"actualDownMs",c.at("startMs")},{"sourceHeadMs",o.time},{"sourceEndMs",o.end},{"latestSourceWindowMs",last}});
         }return evidence;
       };

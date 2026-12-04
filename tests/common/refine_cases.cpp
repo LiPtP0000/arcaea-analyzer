@@ -16,6 +16,23 @@ void trajectory_refinement_regressions(){
   auto reflect=[](json parsed){for(auto &e:parsed["events"]){if(e["kind"]=="tap"||e["kind"]=="hold")e["lane"]=5-e["lane"].template get<double>();if(e["kind"]=="arc"){for(const char *k:{"x0","x1"})e[k]=1-e[k].template get<double>();if(e["color"]==0||e["color"]==1)e["color"]=1-e["color"].template get<double>();}}return parsed;};
   auto reflected=[](json p){for(auto &c:p["contacts"]){auto f=c["finger"].template get<std::string>();f[0]=f[0]=='L'?'R':'L';c["finger"]=f;for(auto &k:c["path"])k["point"][0]=1-k["point"][0].template get<double>();}return p;};
   auto split=[](json p){for(auto &c:p["contacts"]){json result=json::array();const auto path=c["path"];for(std::size_t i=1;i<path.size();++i){double a=path[i-1]["timeMs"],b=path[i]["timeMs"];auto x=path[i-1]["point"].template get<Point>(),y=path[i]["point"].template get<Point>();for(int j=0;j<7;++j){double r=j/7.;result.push_back({{"timeMs",a+r*(b-a)},{"point",Point{x[0]+r*(y[0]-x[0]),x[1]+r*(y[1]-x[1])}}});}}result.push_back(path.back());c["path"]=result;}return p;};
+  // A released pair has independent Source boxes even when one physical
+  // controller scores both colors. Candidate constraints must retain both
+  // per-clock obligations without reimposing fixed-hand separation.
+  auto shared_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.6,.6,s,1,1,0,none,false);arc(0,1000,.82,.82,s,1,1,1,none,false);");
+  auto shared_plan=plan(contact("released-controller","R.index",{{0,{.71,5.5/8.5}},{400,{.71,5.5/8.5}},{405,{.82,5.5/8.5}},{410,{.63,5.5/8.5}},{415,{.71,5.5/8.5}},{1000,{.71,5.5/8.5}}}));
+  for(bool mirrored_case:{false,true}){
+    auto prepared=execution::prepare(mirrored_case?reflect(shared_source):shared_source,false);
+    auto initial=mirrored_case?reflected(shared_plan):shared_plan;
+    for(const auto &o:prepared.judgments->objects)initial["contacts"][0]["sources"].push_back(o.id);
+    auto before=schedule::check(*prepared.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&!schedule::review_route_motion(initial)["yellowLineClear"].get<bool>(),"A released shared-color controller begins fully covered with a real yellow detour");
+    for(const auto &h:before["judgmentHits"])require(h.value("nativeColorReleased",false),"Shared-color refinement starts from actual native release evidence");
+    auto result=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"},{"ecoRoundsUsed",8}});
+    auto after=schedule::check(*prepared.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,result,after)["belowThresholdCount"]==0,"Per-visit gray permission retains both Source ledgers through complete mirrored/coherent trajectory admission");
+    require(result["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&result["trajectoryRefinement"]["appliedEcoMoves"].empty(),"Gray path fitting preserves the already consumed cumulative ECO allowance");
+  }
   // Rounded scope boundaries may differ from a real knot by sub-epsilon
   // milliseconds. Ignore only that sliver, retaining real exterior motion.
   for(bool mirrored_case:{false,true}){
