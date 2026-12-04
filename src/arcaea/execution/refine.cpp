@@ -2325,7 +2325,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
     if(red_complete&&yellow_complete&&measure_touch_area_stability(s,best,nominal).at("belowThresholdCount")!=0){
       // TA recovery has its own bounded supports and complete admission.
       // Idle-index burst exploration must not consume its replay budget.
-      search_started=true;polish_clear();return finish(applied?"refined":"early-accept");
+      search_started=true;polish_clear();return finish(applied?"refined":"no-clearing-local-candidate");
     }
     if(red_complete&&yellow_complete&&burst_windows.empty()){search_started=true;polish_clear();return finish(applied?"refined":"early-accept");}
     std::unique_ptr<Reflection> reflected_source;

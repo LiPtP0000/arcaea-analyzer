@@ -1170,7 +1170,7 @@ static std::vector<Interval> coarse_windows(const Source &s,const Necessity &nec
   return windows;
 }
 
-static json search_with_proposals(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft,double *repair_seconds,bool hand_safety_fallback) {
+static json search_with_proposals(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft,double *repair_seconds,bool hand_safety_fallback,bool prefer_fixed_arc_hands=false) {
   const auto search_started=std::chrono::steady_clock::now();
   DiagnosticTimings timings(settings,"search",mode);
   ScheduleSolveReserve optional_reserve(hand_safety_fallback?1.:2.);
@@ -1797,6 +1797,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         if(budget.source_states[oi]>=source_limit)return;
         try{PlanningCandidateBudget candidate_budget(budget,joint_seconds,chart_joint_max);++budget.source_states[oi];++joint_proposals;
           for(int f:work_cache.fingers){planning_checkpoint();if(f>=2||!schedule_hand_allowed(s,o,owners[f],std::max(start,o.time)))continue;
+            if(prefer_fixed_arc_hands&&!arc_hand_allowed(o,owners[f]))continue;
             if(state.active[f]&&state.active[f]->end>start)continue;
             Contact c;c.owner=f;c.start=start;c.end=o.end;c.objects={oi};c.ticks=o.ticks;c.point=o.point;c.offset=offset;
             if(c.end<=c.start||!valid(s,c)||!stable(s,c)||!reserves_connected_control(s,c))continue;
@@ -1907,6 +1908,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           return down_safe(s,v,c)&&holds_activated(s,v,c)&&scoped_contact(v,c);
         };
         for(int f:work_cache.fingers) {
+        if(prefer_fixed_arc_hands&&!arc_hand_allowed(o,owners[f]))continue;
         // An Arc may become colorless at its actual visit. valid() checks
         // every constructed hit clock after its contact has been built.
         if(o.kind!="arc"&&!schedule_hand_allowed(s,o,owners[f],o.time))continue;
@@ -2543,7 +2545,20 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
 }
 json search(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft=nullptr,double *repair_seconds=nullptr) {
   MotionFrame motion_frame(s);
-  return search_with_proposals(s,settings,mode,necessity,native_draft,repair_seconds,false);
+  const bool fixed_arc_hands=mode==0&&settings.value("fixedArcHandProposals",false);
+  return search_with_proposals(s,settings,mode,necessity,native_draft,repair_seconds,false,fixed_arc_hands);
+}
+
+static bool has_incidental_gray_ta_failure(const Source &s,const json &plan){
+  const auto failed=failing_touch_area_witnesses(s,plan,plan.at("report"));
+  for(const auto &w:failed){
+    if(!w.value("nativeColorReleased",false))continue;
+    const auto o=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &object){return object.id==w.at("source");});
+    const auto &contacts=plan.at("contacts");
+    const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &contact){return contact.at("id")==w.at("contact");});
+    if(o!=s.objects.end()&&c!=contacts.end()&&!arc_hand_allowed(*o,c->at("finger")))return true;
+  }
+  return false;
 }
 static json solve_impl(const Source &s,const json &settings) {
   WholePlanningBudget planning_budget;
@@ -2842,6 +2857,51 @@ static json solve_impl(const Source &s,const json &settings) {
   auto finish_optional=[&](json plan){
     auto result=finish(std::move(plan));
     result["search"]["firstStrategy"]=strategy;
+    if(first_mode==0&&!settings.value("fixedArcHandProposals",false)&&
+       result.at("fingerPolicy").value("accepted",false)&&
+       result.at("fingerPolicy").at("extraEpisodes").empty()&&
+       !solve_expired(4.)&&has_incidental_gray_ta_failure(s,result)){
+      MotionFrame frame(s);
+      auto alternate=[&]{
+        WorkSlice work_slice(.50);
+        return search_with_proposals(s,bounded_settings,0,necessity,nullptr,nullptr,false,true);
+      }();
+      auto evaluate=[&]{
+        const auto &report=alternate.at("report");
+        auto policy=finger_policy(s,alternate,necessity);
+        const auto ta=measure_touch_area_stability(s,alternate,report);
+        const auto motion=review_route_motion(alternate);
+        const bool clean=alternate.at("search").value("generationCompleted",false)&&
+          policy.value("accepted",false)&&policy.at("extraEpisodes").empty()&&
+          report.at("coverage")==1.&&constraint_errors(report)==0;
+        alternate["fingerPolicy"]=std::move(policy);
+        return json{{"redLineClear",clean},{"coverage",report.at("coverage")},
+          {"constraintErrors",constraint_errors(report)},{"belowThresholdCount",ta.at("belowThresholdCount")},
+          {"minimumStability",ta.at("minimumStability")},{"yellowRegions",motion.at("yellowRegionCount")},
+          {"yellowLineClear",motion.at("yellowLineClear")}};
+      };
+      auto passes=[](const json &m){
+        return m.at("redLineClear").get<bool>()&&m.at("yellowLineClear").get<bool>()&&m.at("belowThresholdCount")==0;
+      };
+      const auto before=evaluate();
+      auto after=before;
+      if(before.at("redLineClear").get<bool>()&&!passes(before)&&!solve_expired(2.)){
+        WorkSlice work_slice(.30);
+        alternate=refine_trajectory(s,alternate,{{"strength","deep"},{"workScale",settings.value("workScale",1)}});
+        alternate["report"]=check(s,alternate);
+        after=evaluate();
+      }
+      const bool admitted=passes(after);
+      json audit={{"admitted",admitted},{"beforeRefinement",before},{"afterRefinement",after}};
+      if(alternate.contains("trajectoryRefinement"))audit["refinementStatus"]=alternate.at("trajectoryRefinement").at("status");
+      if(admitted){
+        alternate[attempt_field]=result.at(attempt_field);
+        alternate["selection"]="fixed-arc-hand-touch-area-recovery";
+        result=finish(std::move(alternate));
+        result["search"]["firstStrategy"]=strategy;
+      }
+      result["fixedArcHandRecovery"]=audit;
+    }
     return result;
   };
   base["fingerPolicy"]=finger_policy(s,base,necessity);

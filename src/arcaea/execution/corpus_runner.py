@@ -782,7 +782,21 @@ def replay_input(plan, **options):
     return dict(payload, **options)
 
 
-def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1):
+def incidental_gray_ta_failure(source, plan):
+    ta = plan['executionQualityMeasurements']['touchAreaStability']
+    witness = ta.get('worstWitness')
+    if not witness or not witness.get('nativeColorReleased'):
+        return False
+    object_row = next((o for o in source['objects'] if o['id'] == witness['source']), None)
+    contact = next((c for c in plan['contacts'] if c['id'] == witness['contact']), None)
+    if object_row is None or object_row['kind'] != 'arc' or contact is None:
+        return False
+    hands = rule_definitions()['execution.json']['arcHandAssignment']['colorToHand']
+    required = hands.get(str(int(object_row['geometry']['color'])))
+    return bool(required) and not contact['finger'].startswith(required + '.')
+
+
+def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1,fixed_arc_hands=False):
     """AFF, rules and explicit manifest tool declarations are the only inputs."""
     clamp_threads(threads_per_job)
     start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
@@ -793,6 +807,8 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
         native_started=time.monotonic();stage='nativeSolve'
         settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True)
+        if fixed_arc_hands:
+            settings['fixedArcHandProposals'] = True
         if 'supplement' in item:
             settings['supplement']=item['supplement']
         plan=native('solve',aff,settings=settings,timeout=timeout,work=work)
@@ -850,9 +866,9 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         stages.append(motion_snapshot('before-local-refinement',checked))
         stage_dir=out/'stages';stage_dir.mkdir(exist_ok=True)
         atomic_gzip(stage_dir/(slug+'.before-refine.json.gz'),checked)
-        if is_clean(checked) and motion_clear(checked):
+        if is_clean(checked) and motion_clear(checked) and ta_clear(checked):
             lineage['trajectoryRefinement']=dict(status='early-accept',completed=True,replayChecks=0,
-                reason='independent-replay-and-motion-screen-clear')
+                reason='independent-replay-motion-and-touch-area-clear')
         elif not is_clean(checked):
             lineage['trajectoryRefinement']=dict(status='requires-unambiguous-legal-input',completed=False,replayChecks=0)
         else:
@@ -907,6 +923,27 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         lineage['generation']['motionStages']=stages
         lineage['generation']['freshRefinementAudit']=refinement_audit
         checked.update(lineage)
+        # External repair can reveal a legal gray hit only after native search
+        # has returned. Give its physical role allocation one fresh AFF retry.
+        if (not fixed_arc_hands and not item.get('supplement') and is_clean(checked) and
+                motion_clear(checked) and not ta_clear(checked) and
+                not checked['fingerPolicy'].get('extraEpisodes') and incidental_gray_ta_failure(source, checked)):
+            alternate_out = out / 'fixed-arc-hand-candidates'
+            alternate_row = process_chart(item, alternate_out, beam_width=beam_width, timeout=timeout,
+                maximum_seconds=maximum_seconds, repair_seconds=requested_repair_seconds, repair_rounds=repair_rounds,
+                refine_rounds=refine_rounds, threads_per_job=threads_per_job, work_scale=work_scale, fixed_arc_hands=True)
+            audit = dict(admitted=False, result=chart_record(alternate_row))
+            if alternate_row.get('softwareAccepted'):
+                with gzip.open(alternate_out / 'plans' / (slug + '.json.gz'), 'rt') as stream:
+                    alternate = json.load(stream)
+                # A complete alternative still has to retain every physical
+                # Source obligation and stay inside the original two-index scope.
+                old_inputs = {e['source'] for e in checked['report']['timelineAudit']['physicalInputConsumptions']}
+                new_inputs = {e['source'] for e in alternate['report']['timelineAudit']['physicalInputConsumptions']}
+                if old_inputs == new_inputs and not alternate['fingerPolicy'].get('extraEpisodes'):
+                    checked = alternate
+                    audit['admitted'] = True
+            checked['lateFixedArcHandRecovery'] = audit
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)
