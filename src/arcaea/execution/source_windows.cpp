@@ -67,7 +67,7 @@ Point source_control_point(const Source &s,const std::vector<SourceControlClock>
 std::optional<json> source_window_calendar(const Source &s,const json &original,const std::vector<std::size_t> &objects,double entry_shift,double exit_shift){
   double start=original.at("startMs"),end=original.at("endMs");bool pressed=!original.at("pressSource").is_null();double dwell=start+(pressed?8:0);
   std::vector<std::size_t> ticks;
-  for(auto oi:objects){if(!arc_hand_allowed(s.objects[oi],original.at("finger")))return {};for(auto ti:s.objects[oi].ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=start&&w[0]<=end){ticks.push_back(ti);break;}}
+  for(auto oi:objects)for(auto ti:s.objects[oi].ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=start&&w[0]<=end){ticks.push_back(ti);break;}
   auto clocks=source_control_clocks(s,objects,ticks,start,end,dwell,0);if(clocks.empty())return {};
   bool entry_hot=false;auto review=review_route_motion({{"contacts",{original}}});
   for(const auto &r:review.at("yellowRegions"))if(r.at("startMs").get<double>()<=dwell+2*phase())entry_hot=true;
@@ -94,6 +94,11 @@ std::optional<json> source_window_calendar(const Source &s,const json &original,
   for(std::size_t i=1;i<clocks.size();++i){clocks[i].arrive+=entry_shift;clocks[i-1].depart+=exit_shift;}
   for(auto &c:clocks){c.source_begin=std::max(c.source_begin,std::min(s.objects[c.object].end,start));c.source_end=std::min(c.source_end,std::max(s.objects[c.object].time,end));c.arrive=std::max(start,c.arrive);c.depart=std::min(end,c.depart);if(c.depart<c.arrive)return {};}
   for(std::size_t i=1;i<clocks.size();++i)if(clocks[i].arrive<clocks[i-1].depart-eps)return {};
+  for(const auto &c:clocks)for(auto ti:s.objects[c.object].ticks){double source_time=s.ticks[ti].time;
+    if(source_time<c.source_begin||source_time>c.source_end)continue;
+    double t=c.arrive+(c.depart-c.arrive)*(source_time-c.source_begin)/std::max(eps,c.source_end-c.source_begin);
+    if(!arc_hand_candidate_allowed(s,s.objects[c.object],original.at("finger"),t))return {};
+  }
   std::vector<double> times{start,end};if(pressed)times.push_back(dwell);
   for(double t=start+phase()/5;t<end;t+=phase()/5)times.push_back(t);
   for(const auto &c:clocks){times.push_back(c.arrive);times.push_back(c.depart);}
@@ -105,7 +110,7 @@ std::optional<json> source_window_calendar(const Source &s,const json &original,
   auto out=original;out["path"]=std::move(path);out["method"]="source-window-control-calendar";return out;
 }
 std::optional<json> source_window_early_entry(const Source &s,const json &original,const Object &o,double actual,double free_begin){
-  if(o.kind!="arc"||!arc_hand_allowed(o,original.at("finger"))||!original.at("pressSource").is_null())return {};
+  if(o.kind!="arc"||!arc_hand_candidate_allowed(s,o,original.at("finger"),actual)||!original.at("pressSource").is_null())return {};
   if(std::find(original.at("sources").begin(),original.at("sources").end(),json(o.id))==original.at("sources").end())return {};
   double old=original.at("startMs");if(actual>=old)return {};
   bool window=false;for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))if(actual>=w[0]-eps&&actual<=w[1]+eps)window=true;
@@ -121,7 +126,6 @@ std::optional<json> source_window_stitch(const Source &s,const json &a,const jso
   for(std::size_t oi=0;oi<s.objects.size();++oi){const auto &o=s.objects[oi];if(o.kind!="arc"&&o.kind!="hold")continue;
     bool in_a=std::find(a.at("sources").begin(),a.at("sources").end(),json(o.id))!=a.at("sources").end();
     bool in_b=std::find(b.at("sources").begin(),b.at("sources").end(),json(o.id))!=b.at("sources").end();
-    if((in_a||in_b)&&!arc_hand_allowed(o,a.at("finger")))return {};
     if(in_a&&(!last||o.end>last->end)){last=&o;last_index=oi;}
     if(in_b&&(!first||o.time<first->time)){first=&o;first_index=oi;}
   }
@@ -132,6 +136,10 @@ std::optional<json> source_window_stitch(const Source &s,const json &a,const jso
   double begin=std::max(dwell,last->time),tail=std::min(last->end,a.at("endMs").get<double>()),head=std::max(first->time,b.at("startMs").get<double>()),end=std::min(first->end,finish);
   double depart=clocks[0].depart,arrive=clocks[1].arrive;
   if(tail<=begin||end<=head||depart<=begin||arrive>=end||arrive<=depart)return {};
+  for(auto ti:last->ticks){double t=s.ticks[ti].time;if(t>=begin&&t<=tail&&
+      !arc_hand_candidate_allowed(s,*last,a.at("finger"),begin+(t-begin)*(depart-begin)/(tail-begin)))return {};}
+  for(auto ti:first->ticks){double t=s.ticks[ti].time;if(t>=head&&t<=end&&
+      !arc_hand_candidate_allowed(s,*first,b.at("finger"),arrive+(t-head)*(end-arrive)/(end-head)))return {};}
   json path=json::array();
   auto add=[&](double t,Point q){if(!path.empty()){
       double previous=path.back().at("timeMs");if(t<previous)return false;
@@ -151,16 +159,16 @@ std::optional<json> source_window_stitch(const Source &s,const json &a,const jso
   return out;
 }
 std::vector<SourceExclusiveCurve> source_window_exclusive_curves(const Source &s,const json &c,const Object &own,const std::vector<std::size_t> &duties,bool whole_contact){
-  if(own.kind!="arc"||!arc_hand_allowed(own,c.at("finger"))||
+  if(own.kind!="arc"||
       (c.at("finger")!="L.index"&&c.at("finger")!="R.index"))return {};
   double start=c.at("startMs"),finish=c.at("endMs");
   double begin=std::max(start,own.time),end=std::min(finish,own.end);
   double before=start+(c.at("pressSource").is_null()?0:8),after=finish;
   if(end<=begin||(!whole_contact&&begin<before))return {};
+  for(auto ti:own.ticks){double t=s.ticks[ti].time;if(t>=begin&&t<=end&&!arc_hand_candidate_allowed(s,own,c.at("finger"),t))return {};}
   // Only actual idle time is borrowable. Another normal Source responsibility
   // blocks replacement, including duties present in the replay but undeclared.
   if(!whole_contact)for(auto oi:duties){const auto &o=s.objects[oi];if(o.id==own.id)continue;
-    if(o.kind=="arc"&&!arc_hand_allowed(o,c.at("finger")))continue;
     if(o.kind!="arc"&&o.kind!="hold")continue;
     if(o.end<=begin)before=std::max(before,o.end);
     else if(o.time>=end)after=std::min(after,o.time);
@@ -318,7 +326,7 @@ std::optional<json> source_window_exclusive_acquisition(const judgment::Source &
     for(const auto &id:original.at("sources"))if(objects.count(id))duty_set.insert(objects.at(id));
     for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==original.at("id"))duty_set.insert(objects.at(h.at("source")));
     std::vector<std::size_t> duties(duty_set.begin(),duty_set.end()),targets;
-    for(auto oi:duties){const auto &o=s.objects[oi];if(o.kind=="arc"&&arc_hand_allowed(o,original.at("finger"))&&s.present(o,e.at("timeMs")))targets.push_back(oi);}
+    for(auto oi:duties){const auto &o=s.objects[oi];if(o.kind=="arc"&&arc_hand_candidate_allowed(s,o,original.at("finger"),e.at("timeMs"))&&s.present(o,e.at("timeMs")))targets.push_back(oi);}
     std::stable_sort(targets.begin(),targets.end(),[&](auto a,auto b){return source_search_key(s.objects[a],mirror)<source_search_key(s.objects[b],mirror);});
     for(auto oi:targets){const auto &own=s.objects[oi];
       if(!attempted.emplace(original.at("id"),own.id).second)continue;

@@ -86,9 +86,9 @@ void source_window_regressions(){
   auto placed=schedule::source_window_calendar(*entry.judgments,carrier,{1});
   require(bool(placed)&&schedule::check(*entry.judgments,plan(*placed))["status"]=="valid","Real input placement and return share the actual scoring window");
   require(schedule::review_route_motion(plan(*placed))["yellowLineClear"].get<bool>(),"Four-millisecond sample spacing never becomes the real return clock");
-  // Released geometry may score before the planned proper controller starts.
-  // Moving its actual down into a free prefix must repair both handed cases;
-  // changing a source declaration cannot make an absent hand hit a judgment.
+  // Released geometry can be consumed by either actual hand. A separately
+  // constructed early entry remains a real path operation, not a requirement
+  // for making an already valid gray shared judgment appear hand-correct.
   auto released=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,.5,.5,s,1,1,0,none,false);arc(200,1000,.51,.51,s,1,1,1,none,false);");
   for(bool flip:{false,true}){
     auto input=released;if(flip)for(auto &e:input["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
@@ -96,23 +96,60 @@ void source_window_regressions(){
     auto late=make({{260,target.point},{340,target.point}});late["id"]="late-controller";late["finger"]=flip?"R.index":"L.index";late["sources"]={target.id};
     auto wrong=make({{0,peer.point},{1020,peer.point}});wrong["id"]="proper-peer";wrong["finger"]=flip?"L.index":"R.index";wrong["sources"]={peer.id};
     auto before=plan(late);before["contacts"].push_back(wrong);before["report"]=schedule::check(*fixture.judgments,before);
-    require(before["report"]["coverage"]==1&&schedule::arc_hand_violations(*fixture.judgments,before,before["report"]).size()==1,"Released first-control fixture earns every score but uses the wrong actual hand");
+    require(before["report"]["coverage"]==1&&schedule::arc_hand_violations(*fixture.judgments,before,before["report"]).empty(),"Released first-control geometry earns every score with either actual hand under the user's E007 rule");
     require(!schedule::source_window_early_entry(*fixture.judgments,late,target,200,201),"Occupied prefix cannot be borrowed as a free first-control window");
+    auto early=schedule::source_window_early_entry(*fixture.judgments,late,target,200,0);
+    require(early&&early->at("startMs").get<double>()<200,"A requested early entry really moves the contact before its selected Source clock");
+    for(const auto &k:late["path"]){bool exact=false;for(const auto &q:early->at("path"))if(q==k)exact=true;require(exact,"The original continuous trajectory remains exact after explicitly advancing its prefix");}
     auto repaired=schedule::repair_arc_hand_controls(*fixture.judgments,before);
-    require(repaired["report"]["status"]=="valid"&&schedule::arc_hand_violations(*fixture.judgments,repaired,repaired["report"]).empty(),"Early physical arrival repairs released first-control responsibility in both orientations");
-    require(repaired["contacts"][0]["startMs"].get<double>()<200,"Correct hand is physically present before the first judgment");
-    for(const auto &k:late["path"]){bool exact=false;for(const auto &q:repaired["contacts"][0]["path"])if(q==k)exact=true;require(exact,"The original continuous trajectory remains exact after advancing its prefix");}
+    require(repaired["report"]["status"]=="valid"&&repaired.at("contacts")==before.at("contacts"),"Hand repair preserves an already valid released shared controller in both orientations");
     require(repaired["report"]["timelineAudit"]["physicalInputConsumptions"]==before["report"]["timelineAudit"]["physicalInputConsumptions"],"First-control entry preserves actual discrete input consumption");
     auto integrated=schedule::repair_dye_tracks(*fixture.judgments,before,false);
-    require(integrated["report"]["status"]=="valid"&&integrated["replayRepairs"].empty()&&!integrated["arcHandRepairAudit"].empty(),"Actual native hand repair can clear E007 while legacy operator history remains empty");
+    require(integrated["report"]["status"]=="valid"&&integrated.at("contacts")==before.at("contacts"),"The production dye repair path does not manufacture a handed repair for released geometry");
     auto admission=schedule::review_repair_admission(before,integrated);
-    require(admission["contactsChanged"].get<bool>()&&admission["admitted"].get<bool>(),"The production finalist/winner admission contract retains the actual empty-history repair in either orientation");
+    require(!admission["contactsChanged"].get<bool>(),"The production admission audit records that the valid released path was unchanged");
+  }
+  for(bool mirror:{false,true}){
+    auto isolated=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,.5,.5,s,1,1,0,none,false);");
+    if(mirror)for(auto &e:isolated["events"])if(e["kind"]=="arc")e["color"]=1;
+    auto fixture=execution::prepare(isolated,false);const auto &s=*fixture.judgments;const auto &o=s.objects.front();
+    auto wrong=make({{0,{.73,y}},{200,{.73,y}},{220,{.51,y}},{340,{.51,y}}});wrong["id"]="late-wrong-controller";wrong["finger"]=mirror?"L.index":"R.index";wrong["sources"]={o.id};
+    auto late=make({{260,o.point},{340,o.point}});late["id"]="proper-late-controller";late["finger"]=mirror?"R.index":"L.index";late["sources"]={o.id};
+    auto input=plan(late);input["contacts"].push_back(wrong);input["report"]=schedule::check(s,input);
+    require(input["report"].at("coverage")==1.&&schedule::arc_hand_violations(s,input,input["report"]).size()==1,"A fully scored non-released Arc still rejects the wrong hand in either orientation");
+    auto early=schedule::source_window_early_entry(s,late,o,200,0);require(bool(early),"The non-gray control has a real free-prefix early-entry candidate");
+    auto manual=input;manual["contacts"][0]=*early;auto rr=schedule::check(s,manual);
+    require(rr.at("status")=="valid"&&schedule::arc_hand_violations(s,manual,rr).empty(),"An actual required-hand early entry covers the non-gray Source without weakening E007");
+    for(bool integrated:{false,true}){
+      auto repaired=integrated?schedule::repair_dye_tracks(s,input,false):schedule::repair_arc_hand_controls(s,input);
+      require(repaired["report"]["status"]=="valid"&&schedule::arc_hand_violations(s,repaired,repaired["report"]).empty(),"Production required-hand repair advances a real non-gray first-control entry in both orientations");
+      const auto &fixed=repaired["contacts"][0];require(fixed["startMs"].get<double>()<200,"Required-hand repair really advances the previously late physical down");
+      for(const auto &k:late["path"]){bool exact=false;for(const auto &q:fixed["path"])if(k==q)exact=true;require(exact,"Non-gray first-control repair preserves every original late-controller knot");}
+      require(repaired["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"Required-hand first-control repair preserves actual physical input consumption");
+    }
+  }
+
+  // A gray prefix does not exempt the later colored visits of the same Source.
+  for(bool mirror:{false,true}){
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,1000,.5,.5,s,1,1,0,none,false);arc(200,450,.51,.51,s,1,1,1,none,false);");
+    if(mirror)for(auto &e:parsed["events"])if(e["kind"]=="arc")e["color"]=1-e["color"].get<int>();
+    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;const judgment::Object *blue=nullptr;
+    for(const auto &o:s.objects)if(o.kind=="arc"&&o.end==1000)blue=&o;
+    require(blue!=nullptr,"Mixed gray/colored Source fixture retains its complete control");
+    auto c=make({{900,blue->point},{1040,blue->point}});c["finger"]=mirror?"L.index":"R.index";c["sources"]={blue->id};
+    require(bool(schedule::source_window_early_entry(s,c,*blue,400,0)),"The actual gray-prefix visit permits either physical hand");
+    require(!schedule::source_window_early_entry(s,c,*blue,800,0),"Separation restores required hand at a later visit of the same Source");
+    auto whole=make({{200,blue->point},{1040,blue->point}});whole["finger"]=c["finger"];whole["sources"]=c["sources"];
+    auto oi=std::size_t(blue-s.objects.data());
+    require(!schedule::source_window_calendar(s,whole,{oi}),"A single released prefix cannot exempt a whole Source calendar");
   }
 
   // One wrong hand/color pair can contain independently repairable scoring
   // episodes. Clearing the first episode leaves the public E007 count at1.
   // The internal actual-event ledger must nevertheless retain that progress.
-  auto repeated=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,.5,.5,s,1,1,0,none,false);arc(600,700,.5,.5,s,1,1,0,none,false);arc(200,1000,.51,.51,s,1,1,1,none,false);");
+  // The two scored episodes are colored. A genuine scored gray pair in
+  // their gap resets the first owner so the second episode stays independent.
+  auto repeated=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,.5,.5,s,1,1,0,none,false);arc(600,700,.5,.5,s,1,1,0,none,false);arc(350,450,.51,.51,s,1,1,0,none,false);arc(350,450,.52,.52,s,1,1,1,none,false);");
   json left_checkpoint;
   for(bool flip:{false,true}){
     auto input=repeated;if(flip)for(auto &e:input["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
@@ -123,6 +160,10 @@ void source_window_regressions(){
     for(const auto &o:fixture.judgments->objects)if(o.kind=="arc"){auto &c=int(o.arc.color)==(flip?1:0)?idle:peer;c["sources"].push_back(o.id);}
     auto before=plan(idle);before["contacts"].push_back(peer);before["report"]=schedule::check(*fixture.judgments,before);
     require(before["report"]["coverage"]==1&&schedule::arc_hand_violations(*fixture.judgments,before,before["report"]).size()==1,"Repeated episodes initially collapse to one public hand/color issue");
+    bool native_reset=false;int gray_hits=0;
+    for(const auto &e:before["report"]["timelineAudit"]["dye"])if(e["kind"]=="proximity-release"&&e["timeMs"]==350)native_reset=true;
+    for(const auto &h:before["report"]["judgmentHits"])if(h.value("nativeColorReleased",false))++gray_hits;
+    require(native_reset&&gray_hits==2,"Independent episodes have a real native dye release and two actual gray shared judgments");
     auto partial=before;const judgment::Object *first_blue=nullptr;
     for(const auto &o:fixture.judgments->objects)if(o.kind=="arc"&&o.time==200&&schedule::arc_hand_allowed(o,idle["finger"]))first_blue=&o;
     require(first_blue!=nullptr,"Partial ledger regression has a real first blue Source");

@@ -23,6 +23,12 @@ namespace arcaea::schedule {
 namespace {
 constexpr double eps=1e-7;
 bool discrete(const judgment::Object &o){return o.kind=="tap"||o.kind=="sky";}
+// Whole-control proposals retain their hand restriction at every required tick.
+// Local visits below check their own actual candidate clock instead.
+bool arc_candidate_span(const judgment::Source &s,const judgment::Object &o,const std::string &finger,double begin,double end){
+  for(auto ti:o.ticks){double t=s.ticks[ti].time;if(t>=begin&&t<=end&&!arc_hand_candidate_allowed(s,o,finger,t))return false;}
+  return true;
+}
 struct Anchor {int color;double a,b,first_possible;std::size_t first,last;std::vector<std::size_t> sources;json geometry;bool global=true;};
 std::array<double,4> box(const judgment::Source &s,const judgment::Object &o,double a,double b){
   // Supported easing functions are monotone on each AFF coordinate. Outside
@@ -786,7 +792,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       // one connected tail; a second control still keeps its old closure.
       for(const auto &id:pending)if(std::none_of(chain.begin(),chain.end(),[&](auto member){return s.objects[member].id==id;}))linear=false;
       for(std::size_t ci=0;linear&&ci<old.at("contacts").size()&&local_checks<8;++ci){const auto &c=old.at("contacts")[ci];auto finger=c.at("finger").get<std::string>();
-        if((finger!="L.thumb"&&finger!="R.thumb")||!c.at("pressSource").is_null()||!arc_hand_allowed(o,finger))continue;
+        if((finger!="L.thumb"&&finger!="R.thumb")||!c.at("pressSource").is_null()||std::any_of(chain.begin(),chain.end(),[&](auto member){const auto &a=s.objects[member];return !arc_candidate_span(s,a,finger,a.time,a.end);}))continue;
         double end=c.at("endMs");if(end<o.time-phase-4||end>o.time+phase+4||end>=o.end)continue;
         auto endpoint=c.at("path").back().at("point").get<judgment::Point>();
         const auto head=s.target(o,o.time);
@@ -834,7 +840,6 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       }return false;
     };
     for(const std::string f:{reflected?"R.index":"L.index",reflected?"L.index":"R.index"}){
-      if(o.kind=="arc"&&!arc_hand_allowed(o,f))continue;
       for(auto ti:o.ticks){if(oldhits.count(s.ticks[ti].id))continue;
         for(auto window:s.windows(s.ticks[ti])){
           const double dwell=8;
@@ -847,7 +852,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
           starts.erase(std::unique(starts.begin(),starts.end()),starts.end());
           for(double begin:starts){
             double end=begin+dwell;
-            if(begin<window[0]||end>window[1]||local_checks>=8)continue;
+            if(begin<window[0]||end>window[1]||local_checks>=8||!arc_hand_candidate_allowed(s,o,f,begin))continue;
             // A locally earned Arc must not buy a short up whose published
             // cooldown blocks unresolved judgments on that same control or
             // its connected continuation. Keep the existing-owner candidates
@@ -873,7 +878,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     bool continued=false;
     if(proof&&o.kind=="arc")for(std::size_t ci=0;ci<old.at("contacts").size();++ci){
       const auto &c=old.at("contacts")[ci];double start=c.at("startMs");
-      if(!c.at("pressSource").is_null()||!arc_hand_allowed(o,c.at("finger"))||start<o.time||start>o.end+phase+4)continue;
+      if(!c.at("pressSource").is_null()||!arc_candidate_span(s,o,c.at("finger"),o.time,o.end)||start<o.time||start>o.end+phase+4)continue;
       bool connected=false;
       for(auto successor:o.successors)if(std::find(c.at("sources").begin(),c.at("sources").end(),json(s.objects[successor].id))!=c.at("sources").end())connected=true;
       if(!connected)continue;
@@ -903,8 +908,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
       const bool dedicated=ci>=old.at("contacts").size();
       if(dedicated&&!proof)continue;
       if(!dedicated){const auto &c=old.at("contacts")[ci];
-        if(c.at("endMs").get<double>()<=o.time+phase+4||c.at("startMs").get<double>()>=o.end-phase-4||
-           (o.kind=="arc"&&!arc_hand_allowed(o,c.at("finger"))))continue;
+        if(c.at("endMs").get<double>()<=o.time+phase+4||c.at("startMs").get<double>()>=o.end-phase-4)continue;
       }
       auto make=[&](double delta){auto p=old;
         if(dedicated){auto hand=o.kind=="arc"?required_arc_hand(int(o.arc.color)):(o.point[0]<.5?"L":"R");
@@ -915,9 +919,8 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
           if(!ergonomic_endpoints(c,delta))return json(nullptr);p["contacts"].push_back(std::move(c));return p;
         }
         auto &c=p["contacts"][ci];auto f=c.at("finger").get<std::string>();
-        if(o.kind=="arc"&&!arc_hand_allowed(o,f))return json(nullptr);
         double lo=std::max(o.time,c.at("startMs").get<double>()+phase+4),hi=std::min(o.end,c.at("endMs").get<double>()-phase-4);
-        if(lo>=hi)return json(nullptr);
+        if(lo>=hi||!arc_candidate_span(s,o,f,lo,hi))return json(nullptr);
         const auto original=c;json path=json::array();double a=lo-phase-4+delta,b=hi+phase+4-delta;
         for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()<a)path.push_back(k);
         path.push_back({{"timeMs",a},{"point",point_at(original,a)}});
@@ -936,7 +939,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
             for(auto window:s.windows(s.ticks[ti])){
               double a=std::max(window[0],carrier.at("startMs").get<double>()+phase+4),b=std::min(window[1],carrier.at("endMs").get<double>()-phase-4);
               if(a>b)continue;
-              for(double t:{a,(a+b)/2,b}){if(local_checks>=8)break;auto visit=old;
+              for(double t:{a,(a+b)/2,b}){if(local_checks>=8)break;if(!arc_hand_candidate_allowed(s,o,carrier.at("finger"),t))continue;auto visit=old;
                 visit["contacts"][ci]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});
                 if(admissible(visit)){best=std::move(visit);visited=true;break;}
               }if(visited)break;
@@ -1581,13 +1584,13 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
       std::stable_sort(objects.begin(),objects.end(),[&](auto i,auto j){return source_search_key(s.objects[i],reflected)<source_search_key(s.objects[j],reflected);});
       // Sorting sources by x does not assign physical color roles: a blue
       // source can be to the right of red. Enumerate the small role matching
-      // with fixed arc hands and exact whole-contact same-hand geometry.
+      // with native-dye-conditioned hands at each tick and exact same-hand geometry.
       std::vector<std::string> fingers{"L.index","R.index","L.thumb","R.thumb"};
       if(reflected)for(auto &f:fingers)f[0]=f[0]=='L'?'R':'L';
       std::vector<std::string> owners,trial;json routes=json::array();double minimum_cost=std::numeric_limits<double>::infinity();
       std::function<void(std::size_t,double)> match=[&](std::size_t k,double cost){
         if(k==objects.size()){if(cost<minimum_cost-eps&&same_hand_geometry(json{{"contacts",routes}})){minimum_cost=cost;owners=trial;}return;}
-        for(const auto &f:fingers){if(std::find(trial.begin(),trial.end(),f)!=trial.end()||!arc_hand_allowed(s.objects[objects[k]],f))continue;
+        for(const auto &f:fingers){if(std::find(trial.begin(),trial.end(),f)!=trial.end()||!arc_candidate_span(s,s.objects[objects[k]],f,s.objects[objects[k]].time,s.objects[objects[k]].end))continue;
           auto c=ergonomic_contact(s,objects[k],f);double extra=f.substr(2)=="index"?0.:1.;
           if(s.objects[objects[k]].kind=="arc"&&extra)extra+=1.;
           routes.push_back(c);trial.push_back(f);match(k+1,cost+extra);trial.pop_back();routes.erase(routes.size()-1);
