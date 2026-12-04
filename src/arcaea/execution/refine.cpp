@@ -1141,6 +1141,45 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
     for(const auto &h:report.at("judgmentHits"))if(members.count(h.at("contact"))&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi)witnesses.push_back(h);
     const auto &route=routes.at(region.at("finger"));
+    // Terminal singleton Arcs may first receive credit at a crossing while
+    // their continuations diverge. Keep the two colors in the same replay
+    // transaction and give each its own stationary approach to the tail.
+    if(!fallback&&!tightened&&!exclusive_phase&&region.contains("seedWindowMs")&&
+       region.at("seedWindowMs")[1]>=route.at("path").back().at("timeMs")){
+      const auto last_knot=route.at("path").back().at("timeMs").get<double>();
+      std::vector<const json*> terminal;
+      for(const auto &c:p.at("contacts")){
+        if(!base(c)||!c.at("pressSource").is_null()||c.at("sources").size()!=1||
+           actual_by_contact[c.at("id")].size()!=1||std::abs(c.at("endMs").get<double>()-last_knot)>eps)continue;
+        const auto &hit=*actual_by_contact.at(c.at("id")).front();const auto &o=*objects.at(hit.at("source"));
+        const double down=c.at("startMs"),up=c.at("endMs");
+        if(o.kind!="arc"||o.ticks.size()!=1||o.end<=o.time||o.id!=c.at("sources")[0]||
+           std::abs(o.end-up)>eps||down<=o.time||std::abs(hit.at("timeMs").get<double>()-down)>eps||
+           down<region.at("seedWindowMs")[0].get<double>()||up>region.at("seedWindowMs")[1].get<double>())continue;
+        if(routes.at(c.at("finger")).at("path").back().at("timeMs")!=up)continue;
+        terminal.push_back(&c);
+      }
+      if(terminal.size()==2&&terminal[0]->at("finger")!=terminal[1]->at("finger")){
+        auto candidate=bare(p);json changed=json::array();
+        for(auto c:terminal){
+          const auto &o=*objects.at(c->at("sources")[0]);const double up=c->at("endMs");
+          const double down=up-phase-4;bool room=false;
+          for(auto w:s.windows(s.ticks[o.ticks.front()]))room|=down-phase>=w[0]&&up<=w[1]+eps;
+          if(!room||down<=c->at("startMs").get<double>())continue;
+          auto a=s.target(o,down),b=s.target(o,up);
+          Point q{(a[0]+b[0])/2,(a[1]+b[1])/2};
+          auto &tail=candidate["contacts"].at(indices.at(c->at("id")));
+          tail["startMs"]=down;tail["path"]={{{"timeMs",down},{"point",q}},{{"timeMs",up},{"point",q}}};
+          changed.push_back(c->at("id"));
+        }
+        if(changed.size()==2){
+          Recipe r;r.family="eco-task-replan";r.id=changed[0];r.first=index;r.targets={index};r.time=lo;r.end_time=hi;r.urgency=severity;r.eco=std::move(candidate);
+          for(const auto &id:changed)r.edits.push_back({id,"paired-singleton-tail-entry",lo,hi,json::array()});
+          r.eco_window={{"startMs",lo},{"endMs",hi},{"finger",region.at("finger")},{"region",region},{"contacts",changed},{"pairedSingletonTailEntry",true}};
+          terminal_extensions.push_back(std::move(r));
+        }
+      }
+    }
     // A short Arc-only touch may already score at its real down, then race
     // toward its authored tail. Retain the scoring pose and complete path,
     // using the reconstructed real up shoulder to finish that recovery.

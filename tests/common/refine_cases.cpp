@@ -667,6 +667,25 @@ void trajectory_refinement_regressions(){
     bool used=false;for(const auto &a:result["trajectoryRefinement"]["audit"])if(a.value("status",std::string{})=="accepted")for(const auto &family:a.value("operatorFamilies",json::array()))used|=family.get<std::string>().find("independent-arc-clock-relaxation")!=std::string::npos;
     require(used,"The actual accepted transaction uses independent per-judgment clocks");
   }
+  // Both final arcs score at their crossing. The last part of each Arc
+  // offers a distinct scoring region after the colors have separated.
+  auto divergent_source=parse_aff("AudioOffset:0\n-\ntiming(0,170,4);arc(400,488,0,1,s,1,0,0,none,false);arc(400,488,1,0,s,1,0,1,none,false);");
+  auto divergent=plan(contact("left-tail","L.index",{{444,{.5,3.25/8.5}},{488,{1,1./8.5}}}));
+  divergent["contacts"].push_back(contact("right-tail","R.index",{{444,{.5,3.25/8.5}},{488,{0,1./8.5}}}));
+  for(bool mirror:{false,true}){
+    auto chart=execution::prepare(mirror?reflect(divergent_source):divergent_source,false);
+    auto initial=mirror?reflected(divergent):divergent;
+    for(auto &c:initial["contacts"])for(const auto &o:chart.judgments->objects)
+      if((o.arc.color==0)==(c["finger"]=="L.index"))c["sources"]={o.id};
+    const auto before=schedule::check(*chart.judgments,initial);
+    require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowRegionCount"]==2,"Both crossing singletons are covered before their rapid terminal sweeps");
+    const auto result=schedule::refine_trajectory(*chart.judgments,initial,{{"strength","deep"}});
+    const auto after=schedule::check(*chart.judgments,result);
+    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(result)["yellowLineClear"].get<bool>()&&
+      schedule::measure_touch_area_stability(*chart.judgments,result,after)["belowThresholdCount"]==0,"Two separate terminal entries preserve the stable Arc judgments and clear both sweeps");
+    bool paired=false;for(const auto &move:result["trajectoryRefinement"]["appliedEcoMoves"])paired|=move.value("pairedSingletonTailEntry",false);
+    require(paired&&result["contacts"][0]["startMs"]>444&&result["contacts"][1]["startMs"]>444,"The coupled candidate retimes both real terminal downs together");
+  }
   // An isolated speed spike on an otherwise reachable Arc needs a new
   // knot clock. The original spatial samples, down and up can all stay.
   auto uneven_source=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,200,0,1,s,0,0,0,none,false);");
