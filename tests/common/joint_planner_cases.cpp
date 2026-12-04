@@ -30,6 +30,29 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // A brief native gray head can credit the idle wrong carrier, which then
+  // acquires color after the peer ends. Preserve the old correct owner and
+  // append its real successor; the idle carrier starts at its own red duty.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,1000,0,.88,s,1,0,0,none,false)[arctap(0)];timinggroup(noinput){arc(800,1001,1.13,.88,s,0,0,1,none,false);};arc(1000,1400,.88,0,si,0,0,0,none,false);arc(1200,1400,1,0,sisi,1,0,1,none,false);arc(1400,1600,0,1,s,0,0,1,none,false);arc(2000,2100,0,1,s,1,1,1,none,false);");
+    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *parent=nullptr,*branch=nullptr,*next=nullptr,*press=nullptr,*reference=nullptr;
+    for(const auto &o:source.objects){if(o.kind=="sky")press=&o;if(o.kind!="arc"||o.auxiliary)continue;if(o.time==0)parent=&o;if(o.time==1000)branch=&o;if(o.time==1400)next=&o;if(o.time==2000)reference=&o;}
+    require(parent&&branch&&next&&press&&reference,"Ownership calendar fixture has the native gray seam and real original input");
+    auto curve=[&](const char *id,const char *finger,double a,double b,const auto &at){json path=json::array();for(double t=a;t<b;t+=4)path.push_back({{"timeMs",t},{"point",at(t)}});path.push_back({{"timeMs",b},{"point",at(b)}});return fixture_contact(id,finger,a,b,path);};
+    auto owner=curve("old-correct-owner",reflected?"R.index":"L.index",0,1000,[&](double t){return source.target(*parent,t);});owner["pressSource"]=press->id;owner["sources"]={parent->id,press->id};
+    auto wrong=curve("idle-gray-carrier",reflected?"L.index":"R.index",980,1600,[&](double t){return t<=1400?source.target(*branch,t):source.target(*next,t);});
+    for(const auto &o:source.objects)if(o.kind=="arc"&&!o.auxiliary&&o.time>=1000&&o.time<2000)wrong["sources"].push_back(o.id);
+    auto peak=curve("original-reference",reflected?"L.index":"R.index",2000,2100,[&](double t){return source.target(*reference,t);});peak["sources"]={reference->id};
+    auto input=plan(json::array({owner,wrong,peak}));input["report"]=schedule::check(source,input);
+    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"The old gray carrier acquires the wrong color only after native head sharing");
+    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    if(!replay.at("issues").empty())std::cerr<<json{{"calendarMirror",reflected},{"issues",replay.at("issues")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"The physical Source ownership calendar clears delayed nongray acquisition in both frames");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Appending the proper Source preserves the real original Sky identity and clock");
+    bool used=false;for(const auto &a:fixed.at("arcHandRepairAudit"))used|=a.value("method",std::string{})=="actual-source-owner-calendar"||a.value("method",std::string{})=="actual-source-owner-short-tail";require(used,"The brief-gray seam exercises the actual ownership constructor");
+  }
   // Legal gray sharing can score a moving branch on the other branch's
   // controller. TA follows that actual consumer, so restore the declared
   // owner's first window instead of manufacturing a wrong-hand violation.

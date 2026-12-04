@@ -230,7 +230,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   auto violations=[&](const json &p,const json &r){return arc_hand_observations(s,p,r);};
   auto preserves=[&](const json &p,const json &r,const json &old_plan,const json &old){return contains(hits(r),hits(old))&&contains(failures(old),failures(r))&&contains(risks(old),risks(r))&&physical(r)==physical(old)&&contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(r.at("timelineAudit").at("ambiguities")))&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>()&&preserves_actual_arc_hand_events(s,old_plan,old,p,r);};
   auto shifted=[](json p,double delta){for(auto &c:p["contacts"]){if(c.at("finger")!="L.index"&&c.at("finger")!="R.index")continue;c["startMs"]=c.at("startMs").get<double>()+delta;c["endMs"]=c.at("endMs").get<double>()+delta;for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;}return p;};
-  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0,single_gray_proposals=0;json rejected=json::object();
+  int proposals=0,paired_proposals=0,corridor_proposals=0,terminal_proposals=0,head_terminal_proposals=0,entry_proposals=0,age_proposals=0,weave_proposals=0,visible_proposals=0,single_gray_proposals=0,ownership_proposals=0;json rejected=json::object();
   std::set<std::pair<std::string,std::string>> attempted;
   // Composite acquisition can spend the entire nested budget before the
   // first E007 proposal. Give certified multi-finger controls their own
@@ -258,13 +258,15 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       double peak_limit=route_peak_speed_trigger();
       if(!old_peak.is_null())peak_limit=std::max(peak_limit,old_peak.get<double>());
       bool progress=false;
-      auto admit=[&](json candidate,const char *method,bool freeze_extras=false,bool preserve_peak=false,bool preserve_touch_area=false){
+      auto admit=[&](json candidate,const char *method,bool freeze_extras=false,bool preserve_peak=false,bool preserve_touch_area=false,bool exact_inputs=false,bool preserve_yellow=false){
         repair_checkpoint();if(proposals>=proposal_limit)return false;++proposals;
         auto reject=[&](const char *why){auto &n=rejected[std::string(method)+":"+why];n=n.is_number()?n.get<int>()+1:1;return false;};
         if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("transition-motion");
         auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7||(preserve_peak&&!old_peak.is_null()&&peak.get<double>()>old_peak.get<double>()+1e-7))return reject("route-motion");
         if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
         auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return reject("replay-ledgers");
+        if(exact_inputs){auto rows=[](const json &r){std::multiset<std::string> out;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))out.insert(e.dump());return out;};if(rows(r)!=rows(best.at("report")))return reject("physical-input-rows");}
+        if(preserve_yellow&&review_route_motion(candidate).at("yellowRegionCount").get<int>()>review_route_motion(best).at("yellowRegionCount").get<int>())return reject("yellow-motion");
         if(freeze_extras&&!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
         if(preserve_touch_area){
           // A real handoff changes topology; compare native per-judgment TA
@@ -288,6 +290,37 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
+      if(!deferred_gray_only)for(const auto &v:bad){
+        if(progress||ownership_proposals>=4||proposals>=proposal_limit)break;
+        if(v.at("source").is_null()||v.at("evidence")!="actual-dye-acquisition")continue;
+        const auto &o=*objects.at(v.at("source"));double time=v.at("timeMs");if(o.kind!="arc"||o.auxiliary||time<o.time-1e-7||time>o.end+1e-7)continue;
+        auto wi=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(wi==best.at("contacts").end()||!wi->at("pressSource").is_null())continue;
+        const auto wrong=*wi;auto index=std::size_t(wi-best.at("contacts").begin());bool ordinary=true;
+        for(const auto &row:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))if(row.at("contact")==wrong.at("id"))ordinary=false;
+        std::set<std::size_t> owned;
+        auto add_owned=[&](const std::string &id){const auto &unit=*objects.at(id);if(unit.kind=="hold")ordinary=false;if(unit.kind=="arc"&&!unit.auxiliary&&arc_hand_color_preferred(unit,wrong.at("finger"))&&unit.end>=wrong.at("startMs").get<double>()&&unit.time<=wrong.at("endMs").get<double>())owned.insert(std::size_t(&unit-s.objects.data()));};
+        for(const auto &id:wrong.at("sources"))add_owned(id);
+        for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==wrong.at("id")){const auto &unit=*objects.at(h.at("source"));if(unit.kind!="arc"||(!arc_hand_color_preferred(unit,wrong.at("finger"))&&unit.id!=o.id))ordinary=false;add_owned(unit.id);}
+        if(!ordinary||owned.empty())continue;std::vector<std::size_t> units(owned.begin(),owned.end());std::sort(units.begin(),units.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
+        double last=-1e30;for(auto oi:units)last=std::max(last,s.objects[oi].end);std::optional<json> own_calendar;
+        if(last<=o.time+1e-7)own_calendar=stage2_util::clip_contact(wrong,wrong.at("startMs"),std::min(last,wrong.at("endMs").get<double>()));
+        else{double start=std::max(wrong.at("startMs").get<double>(),s.objects[units.front()].time),finish=std::min(last,wrong.at("endMs").get<double>());if(start>=finish)continue;auto c=stage2_util::clip_contact(wrong,start,finish);c["sources"].erase(std::remove(c["sources"].begin(),c["sources"].end(),json(o.id)),c["sources"].end());own_calendar=source_window_calendar(s,c,units);}
+        if(!own_calendar||own_calendar->at("endMs").get<double>()<=own_calendar->at("startMs").get<double>())continue;
+        auto proper=required_arc_hand(int(o.arc.color))+".index";double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+        // Keep the old proper owner's complete prefix. Only append the
+        // missing Source, or use a true later down if its old up precedes
+        // the gray head. The idle wrong carrier starts at its own duties.
+        for(std::size_t pi=0;pi<best.at("contacts").size()&&!progress&&ownership_proposals<4&&proposals<proposal_limit;++pi){const auto peer=best.at("contacts")[pi];double tail=peer.at("endMs");if(pi==index||peer.at("finger")!=proper||peer.at("startMs").get<double>()>=o.time||tail<o.time-phase||tail>o.time+phase)continue;
+          for(bool short_tail:{false,true}){if(progress||ownership_proposals>=4||proposals>=proposal_limit)break;double finish=o.end;
+            if(short_tail){finish=o.time+phase;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("source")==o.id)finish=std::max(finish,h.at("timeMs").get<double>()+phase);finish=std::min(finish,o.end);if(finish>=o.end-1e-7)continue;}
+            auto p=best;p["contacts"][index]=*own_calendar;
+            if(tail<o.time-1e-7){double down=std::max(o.time,tail+quantum);if(down+phase>finish)continue;json helper={{"id",wrong.at("id").get<std::string>()+"/proper-source/"+o.id},{"finger",proper},{"startMs",down},{"endMs",finish},{"pressSource",nullptr},{"sources",{o.id}},{"path",{{{"timeMs",down},{"point",s.target(o,down)}},{{"timeMs",finish},{"point",s.target(o,finish)}}}}};auto path=source_window_calendar(s,helper,{std::size_t(&o-s.objects.data())});if(!path)continue;p["contacts"].push_back(std::move(*path));}
+            else{if(finish<=tail)continue;auto c=peer;auto a=stage2_util::path_at(peer,tail),b=s.target(o,tail);if(std::hypot(a[0]-b[0],a[1]-b[1])>1e-6)continue;c["endMs"]=finish;c["sources"].push_back(o.id);for(double t=std::max(tail,o.time);t<finish;t+=4)if(t>tail)stage2_util::push_knot(c["path"],t,s.target(o,t));stage2_util::push_knot(c["path"],finish,s.target(o,finish));p["contacts"][pi]=std::move(c);}
+            ++ownership_proposals;if(admit(std::move(p),short_tail?"actual-source-owner-short-tail":"actual-source-owner-calendar",true,true,true,true,true))break;
+          }
+        }
+      }
+      if(progress)continue;
       // A lone gray carrier can exit into the other hand's ordinary color.
       // Preserve its genuine opening down, let the idle proper index earn
       // the next duty, and return only at another actual native gray witness.
