@@ -30,6 +30,36 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
+  // An already live proper controller must visit the actual short Arc, while
+  // its peer clears only through the witnessed one-millisecond color reset.
+  for(bool reflected:{false,true}){
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,139,4);(0,2);arc(569,1000,.5,.5,s,0,0,1,none,false);arc(893,1001,-.25,-.25,s,0,0,0,none,false);arc(1000,1431,.5,.5,s,0,0,0,none,false);arc(1001,1324,.5,1,sisi,0,1,1,none,false);arc(1324,1432,1,1,s,1,1,1,none,false);");
+    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
+      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
+    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
+    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
+    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
+    auto origin=fixture_contact("clock-origin",reflected?"R.index":"L.index",0,8,{k(0,.25,0),k(8,.25,0)});
+    for(const auto &o:source.objects)if(o.kind=="tap"){origin["pressSource"]=o.id;origin["sources"].push_back(o.id);}
+    json path=json::array();std::set<double> clocks{500,569,980,1000,1001,1324,1432,1500};
+    for(double t=1005;t<1324;t+=4)clocks.insert(t);
+    for(double t:clocks){double v=std::sin(std::clamp((t-1001)/323,0.,1.)*std::acos(-1.)/2);path.push_back(k(t,.5+.5*v,1./8.5+4.5/8.5*v+.2019781));}
+    auto wrong=fixture_contact("incidental",reflected?"L.index":"R.index",500,1500,path);
+    auto proper=fixture_contact("proper",reflected?"R.index":"L.index",500,1500,{k(500,-.25,1./8.5),k(1500,-.25,1./8.5)});
+    auto peak=fixture_contact("existing-peak",reflected?"L.index":"R.index",3000,3020,{k(3000,0,y),k(3020,.725,y)});
+    auto input=plan(json::array({origin,wrong,proper,peak}));input["report"]=schedule::check(source,input);input["repairOptions"]=json::object();
+    require(input.at("report").at("issues").size()==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==1,"Coupled reset fixture reproduces only the incidental wrong-hand head");
+    auto boundary=schedule::freeze_extra_boundary(source,input);
+    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Coupled reset visit fully clears the actual wrong head in both Source frames");
+    require(fixed.at("contacts")[0]==origin&&fixed.at("contacts")[3]==peak,"Coupled reset visit freezes the true input and unrelated transfer");
+    for(std::size_t i:{1,2})require(fixed.at("contacts")[i].at("startMs")==500&&fixed.at("contacts")[i].at("endMs")==1500&&fixed.at("contacts")[i].at("pressSource").is_null(),"Coupled visit retains both real controller clocks without another down");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Coupled visit preserves the complete actual input and extra boundary");
+    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=36.25+1e-7,"Coupled reset visit preserves the original physical peak");
+    bool used=false;for(const auto &step:fixed.at("replayRepairs"))if(step.at("method")=="paired-reset-source-window-visit"){
+      used=true;require(step.at("actualResetMs")==1001&&step.at("visitDelayMs")==40,"Actual reset permits a delayed correct-hand visit without stealing the next red head");}
+    require(used,"Both frames exercise the coupled reset visit after the whole legacy pipeline");
+  }
   // A genuine Sky down also scores a moving Arc head. Its untouched dwell
   // needs a stationary temporal tail, rather than an immediate moving chase.
   for(bool reflected:{false,true}){

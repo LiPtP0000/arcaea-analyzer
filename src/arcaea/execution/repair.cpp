@@ -124,6 +124,59 @@ std::optional<json> short_down_head_margin(const judgment::Source &s,const json 
   }
   return {};
 }
+// A proper live controller may miss a short Source window while its peer
+// scores the head incidentally. Couple the visit with clearance through the
+// next actual proximity reset; either edit alone can transfer the same steal.
+std::optional<json> paired_reset_window_visit(const judgment::Source &s,const json &plan){
+  const auto &old=plan.at("report");
+  auto bad=arc_hand_violations(s,plan,old);if(bad.empty())return {};
+  auto boundary=freeze_extra_boundary(s,plan);if(!boundary.supported)return {};
+  auto inputs=stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"));
+  auto old_peak=measure_route_motion(plan).at("peakSpeed");
+  const double phase=transition_span();int proposals=0;
+  for(const auto &event:bad){
+    if(event.at("source").is_null()||event.at("evidence")!="actual-arc-judgment")continue;
+    auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==event.at("source");});
+    if(object==s.objects.end()||object->kind!="arc"||object->auxiliary||object->ticks.size()!=1)continue;
+    double time=event.at("timeMs"),release=1e30;
+    for(const auto &e:old.at("timelineAudit").at("dye"))
+      if(e.at("kind")=="proximity-release"&&e.at("color")==int(object->arc.color)&&e.at("timeMs").get<double>()>time&&e.at("timeMs").get<double>()<=time+4*phase)
+        release=std::min(release,e.at("timeMs").get<double>());
+    if(release==1e30)continue;
+    for(std::size_t i=0;i<plan.at("contacts").size();++i){const auto &wrong=plan.at("contacts")[i];
+      if(wrong.at("id")!=event.at("contact")||(wrong.at("finger")!="L.index"&&wrong.at("finger")!="R.index")||wrong.at("startMs").get<double>()>time-3*phase||wrong.at("endMs").get<double>()<=release+2*phase)continue;
+      auto point=at(wrong,time),target=s.target(*object,time);
+      for(std::size_t j=0;j<plan.at("contacts").size();++j){const auto &proper=plan.at("contacts")[j];
+        if((proper.at("finger")!="L.index"&&proper.at("finger")!="R.index")||!arc_hand_allowed(*object,proper.at("finger"))||proper.at("startMs").get<double>()>time-6*phase||proper.at("endMs").get<double>()<=time+8*phase)continue;
+        for(double delay:{0.,phase,2*phase})for(int axis:{1,0})for(double sign:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
+          repair_checkpoint();if(proposals>=12)return {};
+          const double radius=(axis?2.5:1.9)/8.5;double need=0;
+          for(double clock=time-phase;clock<=release;clock+=1){auto q=at(wrong,clock);
+            for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||o.arc.color!=object->arc.color||!s.accepts(o,q,clock))continue;
+              auto aim=s.target(o,clock);need=std::max(need,radius*1.01-sign*(q[axis]-aim[axis]));}
+          }
+          if(need<=0)continue;++proposals;double offset=sign*need;auto candidate=plan;
+          candidate["contacts"][i]=stage2_util::overlay_fn(wrong,time-phase,release,[&](double clock){auto p=at(wrong,clock);p[axis]+=offset;return p;},2*phase);
+          candidate["contacts"][j]=stage2_util::overlay_fn(proper,time+delay,time+delay+2*phase,[&](double clock){return s.target(*object,clock);},4*phase);
+          candidate["contacts"][i].erase("sourceWindowExclusive");candidate["contacts"][j].erase("sourceWindowExclusive");
+          if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,plan,candidate))continue;
+          auto peak=measure_route_motion(candidate).at("peakSpeed");if(peak.is_null()||(!old_peak.is_null()&&peak.get<double>()>old_peak.get<double>()+eps))continue;
+          auto report=check(s,candidate);
+          if(!report.at("issues").empty()||!report.at("timelineAudit").at("ambiguities").empty()||!strict_progress(old,report,hit_ids(old))||
+             stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"))!=inputs||
+             !preserves_actual_arc_hand_events(s,plan,old,candidate,report)||!preserves_extra_boundary(s,boundary,candidate,report,false))continue;
+          auto policy=finger_policy(s,candidate,boundary.hasExtras?boundary.necessity:Necessity{});
+          if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>())continue;
+          candidate["report"]=std::move(report);candidate["fingerPolicy"]=std::move(policy);
+          candidate["replayRepairs"].push_back({{"method","paired-reset-source-window-visit"},{"source",object->id},{"properContact",proper.at("id")},{"incidentalContact",wrong.at("id")},
+            {"actualWrongMs",time},{"actualResetMs",release},{"visitDelayMs",delay},{"axis",axis},{"offset",offset},{"peakBefore",old_peak},{"peakAfter",peak},{"completeNominalClosure",true}});
+          return candidate;
+        }
+      }
+    }
+  }
+  return {};
+}
 std::optional<json> reassign_rolled_standalone_down(const judgment::Source &s,const json &plan,json &audit){
   const auto &old=plan.at("report");
   if(std::none_of(old.at("issues").begin(),old.at("issues").end(),[](const json &e){return e.at("rule")=="T001";}))return {};
@@ -3329,6 +3382,10 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
         candidate["replayRepairs"].push_back({{"method","deferred-paired-gray-reentry"}});ergonomic=std::move(candidate);
       }
     }catch(const RepairDeadlineReached &){}
+    // Preserve the entire old closure and the existing gray fallback first.
+    // This final coupled visit must close the remaining plan in one replay.
+    if(ergonomic.at("contacts")==input.at("contacts")&&!repair_work_exhausted())
+      try{if(auto closed=paired_reset_window_visit(s,ergonomic))ergonomic=std::move(*closed);}catch(const RepairDeadlineReached &){}
   }
   return ergonomic;
 }
