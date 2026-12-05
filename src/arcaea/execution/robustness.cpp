@@ -250,34 +250,5 @@ json changed_motion_windows(const json &baseline,const json &candidate){
     }
   }return windows;
 }
-json coherent_local_perturb(json p,const json &windows,PhysicalOffset offset){
-  const auto &cfg=robustness_settings();double slope=cfg.at("maximumLocalClockSlopeChange"),minimum_ramp=cfg.at("minimumLocalRampMs");
-  if(!(slope>0&&slope<1&&minimum_ramp>0))throw std::invalid_argument("Invalid coherent local perturbation configuration");
-  std::map<std::string,std::vector<const json*>> by_contact;for(const auto &w:windows)by_contact[w.at("contact")].push_back(&w);
-  for(auto &c:p["contacts"]){
-    auto found=by_contact.find(c.at("id"));if(found==by_contact.end())continue;
-    struct Window{double a,b,dt,ramp;};std::vector<Window> local;
-    const auto &original=c;double start=c.at("startMs"),end=c.at("endMs");std::vector<double> cuts;
-    for(const auto &k:c.at("path"))cuts.push_back(k.at("timeMs"));
-    for(auto w:found->second){double a=w->at("startMs"),b=w->at("endMs"),span=b-a;
-      double dt=std::copysign(((a==start&&b==end)?std::abs(offset[2]):std::min(std::abs(offset[2]),span*slope/2)),offset[2]);
-      double ramp=std::min(span/2,std::max(minimum_ramp,std::abs(dt)/slope));local.push_back({a,b,dt,ramp});cuts.insert(cuts.end(),{a,b,a+ramp,b-ramp});
-    }
-    std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());json path=json::array();
-    const auto &raw=original.at("path");std::size_t cursor=0;
-    for(double t:cuts){
-      while(cursor+1<raw.size()&&raw[cursor+1].at("timeMs").get<double>()<=t)++cursor;
-      auto point=raw[cursor].at("point").get<Point>();
-      if(t>raw[cursor].at("timeMs").get<double>()&&cursor+1<raw.size()){
-        double f=(t-raw[cursor].at("timeMs").get<double>())/(raw[cursor+1].at("timeMs").get<double>()-raw[cursor].at("timeMs").get<double>());auto q=raw[cursor+1].at("point").get<Point>();point={point[0]+f*(q[0]-point[0]),point[1]+f*(q[1]-point[1])};
-      }
-      double shifted=t;
-      for(auto w:local){if(t<w.a||t>w.b)continue;double weight=1;if(w.a>start)weight=std::min(weight,(t-w.a)/w.ramp);if(w.b<end)weight=std::min(weight,(w.b-t)/w.ramp);weight=std::clamp(weight,0.,1.);
-        shifted+=w.dt*weight;point[0]+=offset[0]*weight;point[1]+=offset[1]*weight;break;
-      }
-      path.push_back({{"timeMs",shifted},{"point",point}});
-    }
-    c["path"]=std::move(path);c["startMs"]=c.at("path").front().at("timeMs");c["endMs"]=c.at("path").back().at("timeMs");
-  }return p;
-}
+
 }
