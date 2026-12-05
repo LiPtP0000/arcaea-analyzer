@@ -566,7 +566,7 @@ void trajectory_refinement_regressions(){
   require(capped_swap["contacts"]==swap_plan["contacts"]&&capped_swap["trajectoryRefinement"]["ecoRoundsTriggered"]==8&&capped_swap["trajectoryRefinement"]["appliedEcoMoves"].empty(),"The per-chart ECO cap survives repeated outer refinement calls");
   auto swap_reflected=schedule::refine_trajectory(*swap_mirror.judgments,reflected(swap_plan),{{"strength","deep"}});
   require(reflected(swapped)["contacts"]==swap_reflected["contacts"]&&schedule::check(*swap_mirror.judgments,swap_reflected)["status"]=="valid","ECO canonical candidates and complete commits have exact mirror symmetry");
-  auto calendar=schedule::source_window_calendar(*bounded.judgments,narrow["contacts"][0],{1});
+  auto calendar=schedule::eda::route_macro_contact(*bounded.judgments,narrow["contacts"][0],{1});
   require(bool(calendar),"The same AFF still has a wider Source-window control calendar");
   auto reachable=plan(*calendar);
   require(schedule::check(*bounded.judgments,reachable)["status"]=="valid"&&schedule::review_route_motion(reachable)["yellowLineClear"].get<bool>(),"Fixed-clock obstruction is not chart infeasibility: an actual Source calendar clears red and yellow");

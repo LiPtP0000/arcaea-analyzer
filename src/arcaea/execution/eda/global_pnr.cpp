@@ -21,7 +21,7 @@
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/joint_planner.hpp"
-#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/terminal_motion.hpp"
 #include "arcaea/execution/stage2_historical_integration.hpp"
@@ -121,7 +121,7 @@ struct Contact {
     double start,end,entry;
     bool pressed;
     std::vector<std::size_t> objects,ticks;
-    std::vector<SourceControlClock> clocks;
+    std::vector<eda::MacroRouteClock> clocks;
     bool ordered_departures=false;
   };
   int owner=-1;
@@ -219,7 +219,7 @@ double entry_time(const Source &s,const Contact &c){
   c.entry_cache=Contact::EntryCache{c.start,c.end,c.entry_return,c.point,c.ticks.front(),result};
   return result;
 }
-using ControlClock=SourceControlClock;
+using ControlClock=eda::MacroRouteClock;
 const std::vector<ControlClock> &control_clocks(const Source &s,const Contact &c){
   const double entry=entry_time(s,c);
   const auto &cached=c.control_cache;
@@ -227,7 +227,7 @@ const std::vector<ControlClock> &control_clocks(const Source &s,const Contact &c
      cached->pressed!=bool(c.press)||cached->objects!=c.objects||cached->ticks!=c.ticks){
     auto value=std::make_shared<Contact::ControlCache>(Contact::ControlCache{
       c.start,c.end,entry,bool(c.press),c.objects,c.ticks,
-      source_control_clocks(s,c.objects,c.ticks,c.start,c.end,c.start+(c.press?8.:0.),entry)});
+      eda::macro_route_clocks(s,c.objects,c.ticks,c.start,c.end,c.start+(c.press?8.:0.),entry)});
     value->ordered_departures=std::is_sorted(value->clocks.begin(),value->clocks.end(),
       [](const auto &a,const auto &b){return a.depart<b.depart;});
     c.control_cache=std::move(value);
@@ -253,7 +253,7 @@ Point unshifted_at(const Source &s,const Contact &c,double t,bool entry=true) {
     // Preserve the calendar evaluator's arithmetic and boundary ownership.
     // A long connected chain used to scan every earlier unit at every probe.
     // Near-overlapping departures admitted by its epsilon retain that scan.
-    if(!c.control_cache->ordered_departures)return source_control_point(s,clocks,t);
+    if(!c.control_cache->ordered_departures)return eda::macro_route_point(s,clocks,t);
     auto it=std::lower_bound(clocks.begin(),clocks.end(),t,
       [](const auto &clock,double time){return clock.depart<time;});
     if(it==clocks.end())return s.target(s.objects[clocks.back().object],clocks.back().source_end);

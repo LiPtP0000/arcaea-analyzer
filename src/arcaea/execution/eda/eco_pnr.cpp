@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/corner_suite.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
@@ -805,6 +806,16 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
   RepairBudget deadline(std::max(0.,std::min(maximum_seconds,std::chrono::duration<double>(solve_deadline-std::chrono::steady_clock::now()).count())));
   try {
     auto original=bare(input);auto nominal=budget.replay(s,original);
+    if(!refinement_nominal_clean(nominal)||!finger_policy(s,input,finger_necessity(s)).value("fingerScopeSupported",false)){
+      auto design=elaborate(s,explicit_tool_request(validated_technique_invocations(s,input)));
+      std::vector<EcoWindow> write;for(const auto &c:original.at("contacts"))write.push_back({c.at("id"),c.at("finger"),c.at("startMs"),c.at("endMs")});
+      LayoutSeed seed;seed.physical_layout=original;PnrBudget quota;quota.maximum_states=std::min<std::size_t>(64,budget.limit-budget.replays);
+      auto eco=repair_layout_seed(design,synthesize_macros(design),seed,write,quota);
+      budget.replays+=int(quota.states);proposals+=int(quota.states);applied+=eco.improved;best=eco.seed.physical_layout;
+      best["edaEco"]={{"cone",eco.cone.describe()},{"attempts",eco.attempts},{"improved",eco.improved},{"signoffIssued",false}};
+      original=bare(best);nominal=budget.replay(s,original);
+      if(!refinement_nominal_clean(nominal)){best["report"]=nominal;return finish("unresolved-EDA-defects");}
+    }
     best["report"]=nominal;
     if(nominal.at("status")!="valid"||!nominal.at("timelineAudit").at("ambiguities").empty())return finish("requires-unambiguous-legal-input");
     auto input_policy=finger_policy(s,best,finger_necessity(s));

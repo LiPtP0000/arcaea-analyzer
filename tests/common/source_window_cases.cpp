@@ -273,29 +273,29 @@ void source_window_regressions(){
   auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,400,.1,.1,s,1,1,0,none,false);arc(500,900,.9,.9,s,1,1,0,none,false);");
   auto chart=execution::prepare(parsed,false);
   auto old=make({{0,{.1,y}},{440,{.1,y}},{460,{.9,y}},{940,{.9,y}}});
-  auto route=schedule::source_window_calendar(*chart.judgments,old,{0,1});
+  auto route=schedule::eda::route_macro_contact(*chart.judgments,old,{0,1});
   require(bool(route),"Serial Source windows provide a joint control calendar");
   require(schedule::check(*chart.judgments,plan(*route))["status"]=="valid","Shared Source calendar retains actual scoring and dye legality");
   auto motion=schedule::review_route_motion(plan(*route));
   require(motion["yellowLineClear"].get<bool>()&&motion["route"]["peakSpeed"].get<double>()<2,"Use actual first/last Source-window slack instead of a fixed20ms seam");
   auto left=make({{0,{.1,y}},{440,{.1,y}}}),right=make({{460,{.9,y}},{940,{.9,y}}});
   left["sources"]={chart.judgments->objects[0].id};right["sources"]={chart.judgments->objects[1].id};right["id"]="next";
-  auto joined=schedule::source_window_stitch(*chart.judgments,left,right);
+  auto joined=schedule::eda::stitch_macro_contacts(*chart.judgments,left,right);
   require(bool(joined)&&schedule::check(*chart.judgments,plan(*joined))["status"]=="valid","LNS seam uses the shared Source-window planner and retains full actual legality");
   require(schedule::review_route_motion(plan(*joined))["yellowLineClear"].get<bool>(),"Real LNS stitch spends the available gap rather than waiting for the next head");
   auto mirror_parsed=parsed;for(auto &e:mirror_parsed["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1;}
   auto mirror=execution::prepare(mirror_parsed,false);auto mirrored=old;mirrored["finger"]="R.index";for(auto &k:mirrored["path"])k["point"][0]=1-k["point"][0].get<double>();
-  auto other=schedule::source_window_calendar(*mirror.judgments,mirrored,{0,1});
+  auto other=schedule::eda::route_macro_contact(*mirror.judgments,mirrored,{0,1});
   require(bool(other)&&schedule::check(*mirror.judgments,plan(*other))["status"]=="valid","Required-hand joint clocks are legal in both orientations");
   require(other->at("path").size()==route->at("path").size(),"Mirroring preserves calendar knots");
   for(std::size_t i=0;i<route->at("path").size();++i){auto a=route->at("path")[i],b=other->at("path")[i];require(a["timeMs"]==b["timeMs"]&&std::abs(1-a["point"][0].get<double>()-b["point"][0].get<double>())<1e-10&&a["point"][1]==b["point"][1],"Source-window geometry is handed mirror symmetric");}
   auto normal=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.2,.8,s,1,1,0,none,false);"),false);
-  auto healthy=make({{0,{.2,y}},{1000,{.8,y}}});auto preserved=schedule::source_window_calendar(*normal.judgments,healthy,{0});
+  auto healthy=make({{0,{.2,y}},{1000,{.8,y}}});auto preserved=schedule::eda::route_macro_contact(*normal.judgments,healthy,{0});
   require(bool(preserved),"Healthy snake has a Source calendar");
   for(const auto &k:preserved->at("path")){auto q=normal.judgments->target(normal.judgments->objects[0],k["timeMs"]);require(std::hypot(q[0]-k["point"][0].get<double>(),q[1]-k["point"][1].get<double>())<1e-10,"Normal moving Source keeps its complete geometry");}
   auto entry=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,2);arc(0,400,.2,.2,s,1,1,0,none,false);"),false);
   auto carrier=make({{0,{.25,0}},{8,{.25,0}},{12,{.2,y}},{400,{.2,y}}});carrier["pressSource"]=entry.judgments->objects[0].id;
-  auto placed=schedule::source_window_calendar(*entry.judgments,carrier,{1});
+  auto placed=schedule::eda::route_macro_contact(*entry.judgments,carrier,{1});
   require(bool(placed)&&schedule::check(*entry.judgments,plan(*placed))["status"]=="valid","Real input placement and return share the actual scoring window");
   require(schedule::review_route_motion(plan(*placed))["yellowLineClear"].get<bool>(),"Four-millisecond sample spacing never becomes the real return clock");
   // Released geometry can be consumed by either actual hand. A separately
@@ -309,8 +309,8 @@ void source_window_regressions(){
     auto wrong=make({{0,peer.point},{1020,peer.point}});wrong["id"]="proper-peer";wrong["finger"]=flip?"L.index":"R.index";wrong["sources"]={peer.id};
     auto before=plan(late);before["contacts"].push_back(wrong);before["report"]=schedule::check(*fixture.judgments,before);
     require(before["report"]["coverage"]==1&&schedule::arc_hand_violations(*fixture.judgments,before,before["report"]).empty(),"Released first-control geometry earns every score with either actual hand under the user's E007 rule");
-    require(!schedule::source_window_early_entry(*fixture.judgments,late,target,200,201),"Occupied prefix cannot be borrowed as a free first-control window");
-    auto early=schedule::source_window_early_entry(*fixture.judgments,late,target,200,0);
+    require(!schedule::eda::advance_macro_entry(*fixture.judgments,late,target,200,201),"Occupied prefix cannot be borrowed as a free first-control window");
+    auto early=schedule::eda::advance_macro_entry(*fixture.judgments,late,target,200,0);
     require(early&&early->at("startMs").get<double>()<200,"A requested early entry really moves the contact before its selected Source clock");
     for(const auto &k:late["path"]){bool exact=false;for(const auto &q:early->at("path"))if(q==k)exact=true;require(exact,"The original continuous trajectory remains exact after explicitly advancing its prefix");}
     auto repaired=schedule::repair_arc_hand_controls(*fixture.judgments,before);
@@ -329,7 +329,7 @@ void source_window_regressions(){
     auto late=make({{260,o.point},{340,o.point}});late["id"]="proper-late-controller";late["finger"]=mirror?"R.index":"L.index";late["sources"]={o.id};
     auto input=plan(late);input["contacts"].push_back(wrong);input["report"]=schedule::check(s,input);
     require(input["report"].at("coverage")==1.&&schedule::arc_hand_violations(s,input,input["report"]).size()==1,"A fully scored non-released Arc still rejects the wrong hand in either orientation");
-    auto early=schedule::source_window_early_entry(s,late,o,200,0);require(bool(early),"The non-gray control has a real free-prefix early-entry candidate");
+    auto early=schedule::eda::advance_macro_entry(s,late,o,200,0);require(bool(early),"The non-gray control has a real free-prefix early-entry candidate");
     auto manual=input;manual["contacts"][0]=*early;auto rr=schedule::check(s,manual);
     require(rr.at("status")=="valid"&&schedule::arc_hand_violations(s,manual,rr).empty(),"An actual required-hand early entry covers the non-gray Source without weakening E007");
     for(bool integrated:{false,true}){
@@ -349,11 +349,11 @@ void source_window_regressions(){
     for(const auto &o:s.objects)if(o.kind=="arc"&&o.end==1000)blue=&o;
     require(blue!=nullptr,"Mixed gray/colored Source fixture retains its complete control");
     auto c=make({{900,blue->point},{1040,blue->point}});c["finger"]=mirror?"L.index":"R.index";c["sources"]={blue->id};
-    require(bool(schedule::source_window_early_entry(s,c,*blue,400,0)),"The actual gray-prefix visit permits either physical hand");
-    require(!schedule::source_window_early_entry(s,c,*blue,800,0),"Separation restores required hand at a later visit of the same Source");
+    require(bool(schedule::eda::advance_macro_entry(s,c,*blue,400,0)),"The actual gray-prefix visit permits either physical hand");
+    require(!schedule::eda::advance_macro_entry(s,c,*blue,800,0),"Separation restores required hand at a later visit of the same Source");
     auto whole=make({{200,blue->point},{1040,blue->point}});whole["finger"]=c["finger"];whole["sources"]=c["sources"];
     auto oi=std::size_t(blue-s.objects.data());
-    require(!schedule::source_window_calendar(s,whole,{oi}),"A single released prefix cannot exempt a whole Source calendar");
+    require(!schedule::eda::route_macro_contact(s,whole,{oi}),"A single released prefix cannot exempt a whole Source calendar");
   }
 
   // Four real Hold controls can use two ground-sharing Arc indices and two
@@ -436,7 +436,7 @@ void source_window_regressions(){
     auto input=plan(first);input["contacts"].push_back(down);input["contacts"].push_back({{"id","sv-future-control"},{"finger",first["finger"]},{"startMs",880},{"endMs",1220},{"pressSource",nullptr},{"sources",ids},{"path",path}});input["report"]=schedule::check(s,input);
     bool blocked=false,actual_old_duty=false;for(const auto &e:input["report"]["issues"])blocked|=e["rule"]=="E006";for(const auto &h:input["report"]["judgmentHits"])if(h["contact"]==down["id"]&&h["source"]==past->id)actual_old_duty=true;
     require(blocked&&actual_old_duty==genuine_duty,"The SV fixture contains a real native cooldown and accurately distinguishes a scored old Arc duty");
-    json audit=json::array();int proposals=0;auto fixed=schedule::source_window_exclusive_acquisition(s,input,audit,proposals);
+    json audit=json::array();int proposals=0;auto fixed=schedule::eda::propose_acquisition_eco(s,input,audit,proposals);
     require(bool(fixed)==!genuine_duty,"Only an actually pure discrete input can avoid an unserved post-tail acquisition; real continuous scores remain protected in both orientations");
     if(fixed){require(fixed->at("report")["status"]=="valid"&&fixed->at("report")["coverage"]==1.&&fixed->at("report")["physicalContactPeak"]==input["report"]["physicalContactPeak"],"Source-window input placement clears actual cooldown without a larger physical peak");
       require(fixed->at("report")["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"Exclusive Sky placement preserves the exact real input identity and timestamp");
@@ -508,7 +508,7 @@ void source_window_regressions(){
       }
       before["contacts"].push_back(c);
       if(older){auto wrong=std::find_if(fixture.judgments->objects.begin(),fixture.judgments->objects.end(),[&](const auto &peer){return peer.kind=="arc"&&peer.time==o.time&&peer.arc.color!=o.arc.color;});
-        require(wrong!=fixture.judgments->objects.end()&&schedule::source_window_exclusive_curves(*fixture.judgments,c,*wrong,{}).empty(),"Exclusive construction cannot follow the opposite-color Source along its wrong actual owner");}
+        require(wrong!=fixture.judgments->objects.end()&&schedule::eda::macro_translations(*fixture.judgments,c,*wrong,{}).empty(),"Exclusive construction cannot follow the opposite-color Source along its wrong actual owner");}
     }
     std::sort(before["contacts"].begin(),before["contacts"].end(),[](const json &a,const json &b){return a.at("id")<b.at("id");});
     before["report"]=schedule::check(*fixture.judgments,before);
@@ -546,7 +546,7 @@ void source_window_regressions(){
   std::vector<std::size_t> same_hand;const judgment::Object *own=nullptr;
   for(std::size_t i=0;i<overlap.judgments->objects.size();++i){const auto &o=overlap.judgments->objects[i];if(o.kind=="arc"&&o.arc.color==1){same_hand.push_back(i);if(o.time==100)own=&o;}}
   auto occupied=make({{40,{.5,y}},{120,{.5,y}},{500,{1,y}},{540,{1,y}}});occupied["finger"]="R.index";
-  require(own&&schedule::source_window_exclusive_curves(*overlap.judgments,occupied,*own,same_hand).empty(),"Another overlapping normal Source duty blocks replacement rather than being flattened by acquisition repair");
+  require(own&&schedule::eda::macro_translations(*overlap.judgments,occupied,*own,same_hand).empty(),"Another overlapping normal Source duty blocks replacement rather than being flattened by acquisition repair");
 
   // A shareable extra Arc can overlap either of two Holds without making the
   // three spatially separated Holds one two-finger control. Its calendar cuts

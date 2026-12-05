@@ -12,7 +12,7 @@
 #include "arcaea/execution/recovery.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/motion.hpp"
 #include <algorithm>
 #include <map>
@@ -483,7 +483,7 @@ std::optional<json> unified_window_visits(const judgment::Source &s,const json &
         }
       }
       for(const auto &[ci,owned]:duties){if(std::none_of(owned.begin(),owned.end(),[&](auto oi){return missing.count(s.objects[oi].id);}))continue;
-        std::vector<std::size_t> objects(owned.begin(),owned.end());auto scheduled=source_window_calendar(s,cs[ci],objects,shift,tail);if(!scheduled)return json(nullptr);
+        std::vector<std::size_t> objects(owned.begin(),owned.end());auto scheduled=eda::route_macro_contact(s,cs[ci],objects,shift,tail);if(!scheduled)return json(nullptr);
         out["contacts"][ci]=std::move(*scheduled);
       }return out;};
     if(auto fixed=admit(make,"RuleDirectedSourceWindowClosure",seed.id))return fixed;
@@ -3086,7 +3086,7 @@ json repair_dye_tracks(const judgment::Source &s,const json &input,bool allow_ex
         best_errors=errors;best_work=work;improved=std::move(candidate);winner_family=current_family;
       }
     };
-    if(allow_expensive_reentry&&!improved){auto telemetry=trace_legacy("source_window_exclusive_acquisition",true);auto fixed=source_window_exclusive_acquisition(s,best,continuity_audit,exclusive_proposals);
+    if(allow_expensive_reentry&&!improved){auto telemetry=trace_legacy("eda::propose_acquisition_eco",true);auto fixed=eda::propose_acquisition_eco(s,best,continuity_audit,exclusive_proposals);
       // A complete shape-preserving Source transaction takes precedence over
       // legacy fixed detours. Commit its proven local progress in this same
       // bounded loop before attempting the next independent packet.

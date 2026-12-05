@@ -10,7 +10,7 @@
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/timeline.hpp"
 #include <algorithm>
 #include <array>
@@ -1777,7 +1777,7 @@ static void paired_source_span_pass(const judgment::Source &s, const Necessity &
         const double delta = sign < 0 ? std::min(0., edge - point[axis]) : std::max(0., edge - point[axis]);
         if (certify_and_apply(s, nec, best, history, audit, "RequiredControllerAcquisitionComponent",
             [&](double arrival, double departure) -> std::optional<json> {
-              auto early = source_window_early_entry(s, peer, *source, time + arrival, free);
+              auto early = eda::advance_macro_entry(s, peer, *source, time + arrival, free);
               if (!early) return std::nullopt;
               json candidate = best;
               candidate["contacts"][j] = std::move(*early);
@@ -1872,7 +1872,7 @@ static void residual_box_clearance_pass(const judgment::Source &s,const Necessit
             if(peer.at("finger")!=opp_index(original.at("finger"))||peer.at("startMs").get<double>()<=time||peer.at("startMs").get<double>()>oi->end)continue;
             double free=oi->time-4*phase;
             for(const auto &previous:best.at("contacts"))if(previous.at("finger")==peer.at("finger")&&previous.at("endMs").get<double>()<=peer.at("startMs").get<double>())free=std::max(free,previous.at("endMs").get<double>()+phase);
-            auto early=source_window_early_entry(s,peer,*oi,time+a,free);
+            auto early=eda::advance_macro_entry(s,peer,*oi,time+a,free);
             if(early)candidate["contacts"][j]=std::move(*early);
           }
           if(e.at("rule")=="E007"){
@@ -2013,7 +2013,7 @@ static void residual_cooldown_batch_pass(const judgment::Source &s,const Necessi
             auto next=std::find_if(candidate["contacts"].begin(),candidate["contacts"].end(),[&](const json &c){return c.at("id")==seam.suffix;});
             if(next==candidate["contacts"].end())continue;
             if(mode==0){fuse_by_ids(candidate,{seam.prefix,seam.suffix});changed=true;}
-            else if(auto joined=source_window_stitch(s,*first,*next)){
+            else if(auto joined=eda::stitch_macro_contacts(s,*first,*next)){
               *first=std::move(*joined);
               auto &contacts=candidate["contacts"];
               contacts.erase(std::remove_if(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==seam.suffix;}),contacts.end());changed=true;

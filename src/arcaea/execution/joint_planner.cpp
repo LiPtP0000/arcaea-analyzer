@@ -3,7 +3,7 @@
 #include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/roles.hpp"
-#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -875,7 +875,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             if(offsets.size()>4)offsets.resize(4);
           };
           for(auto oi:duties)if(s.objects[oi].kind=="arc"&&arc_hand_allowed(s.objects[oi],c.at("finger")))for(bool whole:{false,true}){
-            for(const auto &curve:source_window_exclusive_curves(s,c,s.objects[oi],duties,whole))if(auto v=source_window_exclusive_variant(s,c,s.objects[oi],curve)){ContactPatch patch{{{index,*v}},{},{},"source-window-exclusive"};patch.work=(whole?1.:0.)+std::nearbyint(std::hypot(curve.offset[0],curve.offset[1])/1e-7)*1e-7;add_patch(std::move(patch));}
+            for(const auto &curve:eda::macro_translations(s,c,s.objects[oi],duties,whole))if(auto v=eda::translate_macro_contact(s,c,s.objects[oi],curve)){ContactPatch patch{{{index,*v}},{},{},"source-window-exclusive"};patch.work=(whole?1.:0.)+std::nearbyint(std::hypot(curve.offset[0],curve.offset[1])/1e-7)*1e-7;add_patch(std::move(patch));}
             // Direct orthogonal projection, including strict gray-release avoidance.
             const auto &own=s.objects[oi];double a=std::max(c.at("startMs").get<double>(),own.time),b=std::min(c.at("endMs").get<double>(),own.end);
             std::vector<std::pair<std::tuple<bool,double,int,int>,json>> projected;
@@ -893,8 +893,8 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
               }
               if(delta!=0)delta=(delta<0?std::floor(delta/1e-7)-1:std::ceil(delta/1e-7)+1)*1e-7;
               valid=valid&&std::abs(delta)<=limit;
-              if(valid&&delta!=0){Point d{};d[axis]=delta;if(mirror&&axis==0)d[0]=-d[0];SourceExclusiveCurve curve{d,c.at("startMs").get<double>()+(c.at("pressSource").is_null()?0:8),a,b,c.at("endMs"),whole};
-                if(auto v=source_window_exclusive_variant(s,c,own,curve))projected.emplace_back(std::tuple{whole,std::nearbyint(std::abs(delta)/1e-7),axis,raw_sign},std::move(*v));}
+              if(valid&&delta!=0){Point d{};d[axis]=delta;if(mirror&&axis==0)d[0]=-d[0];eda::MacroTranslation curve{d,c.at("startMs").get<double>()+(c.at("pressSource").is_null()?0:8),a,b,c.at("endMs"),whole};
+                if(auto v=eda::translate_macro_contact(s,c,own,curve))projected.emplace_back(std::tuple{whole,std::nearbyint(std::abs(delta)/1e-7),axis,raw_sign},std::move(*v));}
             }
             std::stable_sort(projected.begin(),projected.end(),[](const auto &a,const auto &b){return a.first<b.first;});
             for(const auto &[delta,v]:projected){retain_offset(delta,v);}
@@ -1038,7 +1038,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
                     }
                   }
                 }
-                if(ok)if(auto bridge=source_window_stitch(s,prev,next)){patch.replace.emplace_back(pi,std::move(*bridge));patch.erase.push_back(ni);add_patch(std::move(patch));}
+                if(ok)if(auto bridge=eda::stitch_macro_contacts(s,prev,next)){patch.replace.emplace_back(pi,std::move(*bridge));patch.erase.push_back(ni);add_patch(std::move(patch));}
                 break;
               }
             }
@@ -1118,7 +1118,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
             if(!candidate_duties_hand(s,v,old,duties,finger(h)))continue;
             if(interior&&v.at("pressSource").is_null()&&node.state.active[h]>=0){auto previous=node.contact(plan.at("contacts"),node.state.active[h]);
               if(previous&&previous->at("startMs").get<double>()>=lo)
-                if(auto joined=source_window_stitch(s,*previous,v)){Node stitched=node;auto erased=std::size_t(node.state.active[h]);stitched.erased.push_back(erased);
+                if(auto joined=eda::stitch_macro_contacts(s,*previous,v)){Node stitched=node;auto erased=std::size_t(node.state.active[h]);stitched.erased.push_back(erased);
                   stitched.edits.erase(std::remove_if(stitched.edits.begin(),stitched.edits.end(),[&](const auto &v){return v.first==erased;}),stitched.edits.end());stitched.set(index,*joined);stitched.state.active[h]=int(index);stitched.end[h]=b;stitched.last[h]=point(*joined,b);
                   for(auto oi:duties)if(s.objects[oi].kind=="arc"&&s.objects[oi].arc.color>=0&&s.objects[oi].arc.color<2){int color=s.objects[oi].arc.color;if(stitched.state.colorOwner[color]>=0&&stitched.state.colorOwner[color]!=h)++stitched.violations;stitched.state.colorOwner[color]=h;}
                   stitched.violations+=wrong_hand_geometry(s,*joined);

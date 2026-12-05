@@ -5,7 +5,7 @@
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/source_windows.hpp"
+#include "arcaea/execution/eda/macro_routes.hpp"
 #include <algorithm>
 #include <chrono>
 #include <set>
@@ -57,7 +57,7 @@ Point chain_point(const judgment::Source &s,const Job &job,double t){
   }return s.target(*previous,t);
 }
 std::optional<json> stitch(const judgment::Source &s,const json &a,const json &b){
-  return source_window_stitch(s,a,b);
+  return eda::stitch_macro_contacts(s,a,b);
 }
 struct State{json contacts=json::array();std::map<std::string,json> originals;double end[2]={-1e30,-1e30};double cost=0;};
 }

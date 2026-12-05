@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_pnr.hpp"
 #include "eco_closure_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/eco_closure.hpp"
@@ -15,6 +16,10 @@ void eco_closure_regressions(){
  require(cone.describe()["write"]==wider.describe()["write"],"Preparation grew write permissions");
  plan["contacts"][1]["finger"]="L.index";
  require(derive_eco_cone(design,plan,write).components.size()==1,"Same-Finger state and transfer must not split");
+ LayoutSeed seed;seed.physical_layout=plan;seed.drc_assessment={{"forged",true}};PnrBudget budget;budget.maximum_states=2;
+ auto eco=repair_layout_seed(design,synthesize_macros(design),seed,write,budget);
+ require(eco.seed.drc_assessment.contains("coverage")&&!eco.seed.drc_assessment.contains("forged"),"ECO trusted a producer assessment");
+ require(!eco.attempts.empty(),"Invalid seed returned no searchable or unsupported reason");
  auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
  require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
  require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
