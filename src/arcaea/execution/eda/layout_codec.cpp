@@ -61,3 +61,13 @@ json explicit_tool_request(const json &rows){
   return {{"supplement",{{"tools",std::move(tools)}}}};
 }
 }
+
+namespace arcaea::schedule::eda {
+json physical_layout(const json &input){
+ json out={{"format",input.value("format",std::string())},{"contacts",json::array()}};
+ for(const auto &c:input.at("contacts"))out["contacts"].push_back({{"id",c.at("id")},{"finger",c.at("finger")},{"startMs",c.at("startMs")},{"endMs",c.at("endMs")},{"path",c.at("path")},{"sources",json::array()},{"pressSource",nullptr}});
+ if(input.contains("techniqueInvocations"))out["techniqueInvocations"]=input.at("techniqueInvocations");
+ else if(input.contains("supplement"))out["supplement"]=input.at("supplement");
+ return out;
+}
+}

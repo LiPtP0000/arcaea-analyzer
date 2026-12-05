@@ -88,9 +88,9 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   if(r.at("sourceIssues")!=old.report.at("sourceIssues"))return fail("changed-source-issues");
   if(!includes(old.rule_events,stable_rule_events(r)))return fail("new-rule-issue");
   if(!includes(old.ambiguities,stable_event_rows(r.at("timelineAudit").at("ambiguities"))))return fail("new-dye-ambiguity");
-  auto input_duties=[&](const json &report){auto rows=report.at("timelineAudit").at("physicalInputConsumptions");if(strict_eco)for(auto &row:rows){row.erase("contact");row.erase("finger");}return stable_event_rows(rows);};
-  if(input_duties(r)!=(strict_eco?old.eco_input_duties:old.input_duties))return fail("changed-physical-inputs");
-  if(r.at("physicalContactPeak").get<int>()>old.report.at("physicalContactPeak").get<int>())return fail("increased-contact-peak");
+  auto input_duties=[&](const json &report){auto rows=report.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");}return stable_event_rows(rows);};
+  if(input_duties(r)!=old.eco_input_duties)return fail("changed-physical-inputs");
+  if(r.at("physicalContactPeak").get<int>()>old.report.at("physicalContactPeak").get<int>()&&!checked_policy().value("fingerScopeSupported",false))return fail("increased-contact-peak-without-native-scope");
   // Fixed topology/fingers make ordinary two-index scope invariant. Rebuild
   // Source certificates only when actual auxiliary contacts require them.
   if(old.extra_ids.empty()){
@@ -158,11 +158,21 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
   if(allowed&&changed){repair_checkpoint();auto before=oracle.assess(out.layout),after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
    bool accepted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);
-   accepted&=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&reason);
+   const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&reason);accepted&=ta_admitted;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
-   accepted&=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>();
+   const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>();accepted&=motion_admitted;
+   evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;
+   evidence["beforeYellowCount"]=a.at("yellowRegionCount");evidence["afterYellowCount"]=b.at("yellowRegionCount");
+   evidence["beforePeakSpeed"]=a.at("route").at("peakSpeed");evidence["afterPeakSpeed"]=b.at("route").at("peakSpeed");
    auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,oracle.responsibility(next).at("violations"));
    if(ref.policy.value("fingerScopeSupported",false))accepted&=policy.value("fingerScopeSupported",false);
+   // An already invalid seed may be inspected and reduced, but it cannot
+   // authorize a new or changed auxiliary Finger episode.
+   if(!policy.value("fingerScopeSupported",false))for(const auto &c:next.at("contacts")){
+    const auto finger=c.at("finger").get<std::string>();if(finger=="L.index"||finger=="R.index")continue;
+    auto original=std::find_if(out.layout.at("contacts").begin(),out.layout.at("contacts").end(),[&](const json &v){return v.at("id")==c.at("id");});
+    if(original==out.layout.at("contacts").end()||*original!=c){accepted=false;reason="unlicensed-auxiliary-edit";}
+   }
    evidence["reason"]=reason.is_null()?json(accepted?"fresh-full-replay":"physical-regression"):reason;evidence["accepted"]=accepted;evidence["beforeIssues"]=before.at("issues").size();evidence["afterIssues"]=after.at("issues").size();evidence["nativeReplayRebuilt"]=true;
    if(accepted){next["report"]=after;out.layout=std::move(next);++out.committed;}
   }

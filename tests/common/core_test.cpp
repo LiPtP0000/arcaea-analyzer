@@ -1,3 +1,4 @@
+#include "signoff_cases.hpp"
 #include "eco_closure_cases.hpp"
 #include "action_synthesis_cases.hpp"
 #include "arcaea/aff/parse.hpp"
@@ -524,6 +525,7 @@ static void execution_tail_regressions() {
 }
 static void planning_budget_regressions(){
   using namespace schedule;
+  WorkOperation independent_work;
   WholePlanningBudget whole;
   auto &window=planning_windows[7];window.limit=2;window.maximum=1;
   {PlanningCandidateBudget candidate(window,planning_chart_seconds,1);planning_checkpoint();}
@@ -535,14 +537,16 @@ static void planning_budget_regressions(){
   check(planning_windows.at(7).states==2&&planning_chart_seconds==saved,"Nested solve restores outer planning budget");
   auto prior=planning_deadline;planning_deadline=std::chrono::steady_clock::time_point::min();
   stopped=false;try{planning_checkpoint();}catch(const PlanningBudgetExpired &){stopped=true;}
-  planning_deadline=prior;check(!stopped,"Elapsed deadlines do not truncate joint candidates");
+  planning_deadline=prior;check(stopped,"An expired emergency deadline rejects the joint candidate without admitting a partial result");
   window.states=0;window.seconds=0;planning_chart_seconds=1;
   stopped=false;try{PlanningCandidateBudget candidate(window,planning_chart_seconds,1);}catch(const PlanningBudgetExpired &){stopped=true;}
-  check(!stopped&&window.states==1,"Elapsed chart time does not reject another joint state");
+  check(stopped&&window.states==0,"The chart emergency time cap rejects new work before consuming a deterministic state");
 }
 bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
+    if(argc==2&&std::string(argv[1])=="--eda-signoff"){signoff_regressions();std::cout<<"native EDA Signoff: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-pnr"){pnr_regressions();std::cout<<"native EDA PnR: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-eco"){eco_closure_regressions();std::cout<<"native EDA ECO: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-synthesis"){action_synthesis_regressions();std::cout<<"native EDA synthesis: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-oracle"){
@@ -550,13 +554,15 @@ int main(int argc,char **argv) {
       std::cout<<"native EDA oracle: passed\n";
       return 0;
     }
-    drc_oracle_regressions();
-    prefix_replay_regressions();
-    sprint3_multi_finger_regressions();
+    bool group_failure=false;
+    auto run_group=[&](const char *name,auto function){try{function();}catch(const std::exception &e){group_failure=true;std::cerr<<"GROUP FAIL "<<name<<": "<<e.what()<<'\n';}};
+    run_group("drc_oracle_regressions",[&]{drc_oracle_regressions();});
+    run_group("prefix_replay_regressions",[&]{prefix_replay_regressions();});
+    run_group("sprint3_multi_finger_regressions",[&]{sprint3_multi_finger_regressions();});
     if(argc==2&&std::string(argv[1])=="--joint-planner"){
-      joint_planner_regressions();
+      run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
       std::cout<<"native joint planner: passed\n";
-      return 0;
+      return group_failure?1:0;
     }
     if(argc==2&&std::string(argv[1])=="--execution-judgment"){
       planning_budget_regressions();
@@ -571,18 +577,18 @@ int main(int argc,char **argv) {
       thumb_identity_regressions();
       source_geometry_regressions();
       execution_tail_regressions();
-      source_window_regressions();
-      joint_planner_regressions();
-      trajectory_refinement_regressions();
-      std::cout<<"native execution/judgment: 13 groups passed, 0 failures\n";
-      return 0;
+      run_group("region_macro_regressions",[&]{region_macro_regressions();});
+      run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
+      run_group("trajectory_refinement_regressions",[&]{trajectory_refinement_regressions();});
+      std::cout<<(group_failure?"native execution/judgment: failed\n":"native execution/judgment: passed\n");
+      return group_failure?1:0;
     }
     sprint2c_regressions();
     discrete_mirror_regressions();
     arc_acquisition_regressions();
-    source_window_regressions();
-    joint_planner_regressions();
-    trajectory_refinement_regressions();
+    run_group("region_macro_regressions",[&]{region_macro_regressions();});
+    run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
+    run_group("trajectory_refinement_regressions",[&]{trajectory_refinement_regressions();});
     std::vector<int> fingers{0,2,1,3};
     std::vector<geometry::Point> slow{{0,0},{.1,0},{0,0},{0,0}},fast_other=slow;
     fast_other[2]=fast_other[3]={5,0};
@@ -687,8 +693,8 @@ int main(int argc,char **argv) {
       db.annotate({{"taskId", "task"}, {"definitionVersion", "wrong"}, {"answer", "left"}});
     });
     sprint3_dye_cases();
-    std::cout << "native core: passed\n";
-    return 0;
+    std::cout << (group_failure?"native core: failed\n":"native core: passed\n");
+    return group_failure?1:0;
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

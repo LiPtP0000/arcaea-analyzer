@@ -60,14 +60,15 @@ struct SupportTrace::Impl:TimelineObserver {
 };
 SupportTrace::SupportTrace(const judgment::Source &s,const json &plan):impl_(std::make_shared<Impl>(s,plan)){}
 const json &SupportTrace::native_report() const{return impl_->report;}
+bool SupportTrace::hold_activated(std::size_t object) const{return !impl_->slices.empty()&&impl_->slices.back().holds.at(object);}
 bool SupportTrace::eligible(std::size_t tick,const json &c,double time,bool window) const{return impl_->eligible(tick,c,time,window);}
-SupportWitness SupportTrace::best(std::size_t index,double radius,double sufficient) const {
+SupportWitness SupportTrace::best(std::size_t index,double radius,double sufficient,const std::string &fixed_contact,bool phase_check) const {
   const auto &s=impl_->source;const auto &tick=s.ticks.at(index);const auto &o=s.objects[tick.object];
   SupportWitness best,hint;
   double hint_area=-1;
   if(o.kind=="tap"||o.kind=="sky"){
     for(const auto &h:impl_->report.at("judgmentHits"))if(h.at("judgment")==tick.id)
-      for(auto c:impl_->contacts)if(c->at("id")==h.at("contact")){
+      for(auto c:impl_->contacts)if(c->at("id")==h.at("contact")&&(fixed_contact.empty()||c->at("id")==fixed_contact)){
         double t=h.at("timeMs");return {touch_area_stability(s,o,at(*c,t),t,radius),t,c->at("id"),c->at("finger"),true};
       }
     return best;
@@ -75,13 +76,14 @@ SupportWitness SupportTrace::best(std::size_t index,double radius,double suffici
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const bool moving=o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1);
   for(auto c:impl_->contacts){
+    if(!fixed_contact.empty()&&c->at("id")!=fixed_contact)continue;
     const double down=c->at("startMs"),up=c->at("endMs");
     const bool sustained=moving&&std::min(o.end,up)-std::max(o.time,down)>=phase;
     auto evaluate=[&](double t){
       if(!eligible(index,*c,t))return;
       double value=touch_area_stability(s,o,at(*c,t),t,radius);
       bool phase_eligible=true;
-      if(sustained)for(double side:{t-phase,t+phase})if(s.present(o,side)&&side>=down&&side<up){
+      if(sustained&&phase_check)for(double side:{t-phase,t+phase})if(s.present(o,side)&&side>=down&&side<up){
         phase_eligible=eligible(index,*c,side,false)&&phase_eligible;
         value=std::min(value,touch_area_stability(s,o,at(*c,side),side,radius));
       }

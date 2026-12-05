@@ -397,6 +397,9 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         lineage['generation']['motionStages']=stages
         lineage['generation']['freshRefinementAudit']=refinement_audit
         checked.update(lineage)
+        stage='absoluteSignoff'
+        signed=native('signoff',aff,plan=replay_input(checked),timeout=timeout,work=work)
+        checked['signoff']=signed['signoff']
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)

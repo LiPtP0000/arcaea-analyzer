@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
@@ -50,17 +51,19 @@ int main(int argc,char **argv) {
                       {"reading",reading::analyze(chart)},{"executionSearchUsed",false}}).dump()<<'\n';
       return 0;
     }
-    if(command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
+    if(command=="signoff"||command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);schedule::MotionFrame motion_frame(*chart.judgments);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
       const auto scale=request.value("workScale",1u);
       if(scale<1||scale>16)throw std::invalid_argument("workScale must be in [1,16]");
-      const auto quotas=judgment::definition("execution").at("search").at("workBudget");
+      auto quotas=judgment::definition("execution").at("search").at("workBudget");
+      if(request.contains("workBudget"))quotas.update(request.at("workBudget"));
       schedule::WorkLimits limits;
       limits.replayChecks=quotas.at("maximumReplayChecks").get<std::size_t>()*scale;
       limits.stageReplayChecks=quotas.at("maximumStageReplayChecks").get<std::size_t>()*scale;
       limits.probeChecks=quotas.at("maximumProbeChecks").get<std::size_t>()*scale;
       limits.checkpoints=quotas.at("maximumCheckpoints").get<std::size_t>()*scale;
+      if(!limits.replayChecks||!limits.stageReplayChecks||!limits.probeChecks||!limits.checkpoints)throw std::invalid_argument("Work quotas must be positive");
       schedule::WorkOperation work_operation(limits);
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
@@ -105,6 +108,7 @@ int main(int argc,char **argv) {
       if(command=="solve")plan["generation"]={{"method","aff-only-native-search/1"},{"historicalContactsRead",false},{"frozenOutputFallback",false},{"executionRevision",judgment::definition("execution").at("revision")}};
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
+      if(command=="signoff"){plan["signoff"]=schedule::eda::signoff(*chart.judgments,request);plan["softwareAccepted"]=plan.at("signoff").at("passed");}
       plan["inputProfile"]=judgment::definition("execution").at("profile");
       if(command!="solve")plan["workBudget"]={{"mode","operation-count"},{"wallClockStops",false},{"replayChecks",schedule::work_usage.replayChecks},{"checkpoints",schedule::work_usage.checkpoints},{"optionalWorkExhausted",schedule::optional_work_exhausted()}};
       if(command=="boundary-state"){

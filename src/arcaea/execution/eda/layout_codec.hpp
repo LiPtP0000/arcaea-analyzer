@@ -22,5 +22,6 @@ judgment::Point path_at(const json &,double);
 }
 
 namespace arcaea::schedule::eda {
+json physical_layout(const json &);
 json explicit_tool_request(const json &validated_invocations);
 }

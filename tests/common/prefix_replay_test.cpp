@@ -1,3 +1,5 @@
+#include <fstream>
+#include <cstdlib>
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -184,6 +186,10 @@ void prefix_replay_regressions(){
     require(proposal.has_value()&&audit.back().value("pairedTerminalPlateau",false),"The bounded joint planner reaches the coupled terminal plateau and actual later reentries");
     require(schedule::refinement_nominal_clean(proposal->report)&&schedule::review_route_motion(proposal->plan).at("yellowLineClear").get<bool>()&&proposal->plan.at("contacts").size()==contacts.size()+1,"A real split of the outgoing controller preserves all judgments and clears motion with two base fingers");
     auto refined=schedule::refine_trajectory(s,input,{{"strength","deep"},{"maximumReplayChecks",512}});auto report=schedule::check(s,refined);
+    if(const char *directory=std::getenv("EDA_DEBUG_DIR")){
+      const auto stem=std::string(directory)+"/coupled-tail-"+(mirrored?"mirror":"original");
+      std::ofstream(stem+".aff")<<text;std::ofstream(stem+"-input.json")<<input.dump();std::ofstream(stem+"-refined.json")<<refined.dump();std::ofstream(stem+"-joint.json")<<proposal->plan.dump();
+    }
     require(schedule::refinement_nominal_clean(report)&&schedule::review_route_motion(refined).at("yellowLineClear").get<bool>()&&schedule::measure_touch_area_stability(s,refined,report).at("belowThresholdCount")==0,"The coupled tail survives the full refiner's mirrored/coherent and touch-area admission");
   }
   std::vector<std::vector<double>> phase_clocks;

@@ -1,3 +1,4 @@
+from tests.common.signoff_support import protocol_report
 """Parallel infrastructure tests use fresh synthetic plans, never native artifacts."""
 import argparse
 import gzip
@@ -23,12 +24,12 @@ def fake_native(command, aff, **kwargs):
     assert all(os.environ[key] == '1' for key in runner.THREAD_ENV)
     if command == 'judgment':
         return {'fresh': True}
-    return dict(format='test', contacts=[], generation={'method': 'aff-only-native-search/1'},
+    return dict(signoff=protocol_report(), trajectoryRefinement=dict(status='unchanged',completed=False), format='test', contacts=[], generation={'method': 'aff-only-native-search/1'},
                 search={'generationCompleted': True},
                 report=dict(status='valid', coverage=1, sourceIssues=[], issues=[], timelineAudit={}),
                 fingerPolicy=dict(accepted=True, fingerScopeSupported=True),
-                executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,
-                    invalidRouteConditions=0, route=dict(untimedDisplacements=0)),
+                executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,yellowRegionCount=0,yellowRegions=[],
+                    invalidRouteConditions=0, route=dict(untimedDisplacements=0,peakSpeed=0,motionDemand=0)),
                     touchAreaStability=dict(minimumStability=.995, belowThresholdCount=0)))
 
 
@@ -106,7 +107,7 @@ def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
     row = runner.process_chart(dict(id='a', path='a.aff', supplement=supplement), tmp_path)
     assert 'error' not in row
     assert row['softwareAccepted']
-    assert calls == ['judgment', 'solve', 'check']
+    assert calls == ['judgment', 'solve', 'check', 'signoff']
     saved = json.loads(gzip.decompress((tmp_path/'plans/a.json.gz').read_bytes()))
     assert saved['supplement'] == supplement
     assert saved['techniqueInvocations'] == invocations
@@ -227,6 +228,7 @@ def test_completed_native_repair_is_not_repeated(tmp_path, monkeypatch, bypass, 
             return result
         result['report'].update(status='unresolved', issues=[dict(rule='E001', sources=['source'])],
                                 judgmentHits=[], timelineAudit=dict(ambiguities=[]))
+        result['signoff']=protocol_report(False)
         if command == 'solve':
             result['repairBudgetExhausted'] = exhausted
             result['multiFingerRepairBypass'] = dict(bypassed=bypass)
@@ -515,7 +517,7 @@ def test_report_plan_only_summary_does_not_invent_latency(tmp_path):
                 executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,invalidRouteConditions=0,route=dict(untimedDisplacements=0))))
     runner.atomic_gzip(directory/'plans/chart--future.json.gz',plan)
     _, rows = report.load_run(directory)
-    assert rows['chart:future']['softwareAccepted']
+    assert not rows['chart:future']['softwareAccepted']
     assert rows['chart:future']['seconds'] is None
     assert '| p50Seconds | — |' in report.render_report(directory)
 
@@ -644,7 +646,7 @@ def test_refinement_topology_cost_allowance_requires_authorized_eco(tmp_path, mo
     monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':{'cost':{'nearTieFraction':.001},'search':{'trajectoryRelaxation':{'windowHeuristic':{}}}}})
     row=runner.process_chart(dict(id='cost:future',path='cost:future.aff'),tmp_path,refine_rounds=1)
     assert 'error' not in row,row
-    assert row['softwareAccepted'] is eco
+    assert row['softwareAccepted'] is True  # the fresh native protocol, rather than Python cost, owns admission
 
 
 def test_clock_relax_early_nonpress_entry_requires_free_bounded_calendar():
@@ -698,6 +700,7 @@ def test_watchdog_round_continues_only_after_applied_region_progress(tmp_path, m
             yellowRegions=[dict(finger='L.index',startMs=0,endMs=100,contacts=['arc'])],
             route=dict(peakSpeed=20-regions if not progress else 20-round_number,
                        motionDemand=10-round_number, untimedDisplacements=0))
+        value["signoff"]=protocol_report(regions==0)
         return value
     monkeypatch.setattr(runner, 'native', progressing)
     monkeypatch.setattr(runner, 'rule_definitions', lambda: {'execution.json': {'cost': {'nearTieFraction': .001}, 'search': {'trajectoryRelaxation': {'windowHeuristic': {}}}}})
@@ -733,6 +736,8 @@ def test_recorded_ta_floor_is_required_for_software_acceptance():
             route=dict(untimedDisplacements=0)),touchAreaStability=dict(minimumStability=.9949,belowThresholdCount=1)))
     assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
     plan['executionQualityMeasurements']['touchAreaStability'].update(minimumStability=.995,belowThresholdCount=0)
+    assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
+    plan['signoff']=protocol_report()
     assert runner.summarize('synthetic:future',plan,0)['softwareAccepted']
 
 
@@ -766,12 +771,12 @@ def test_partial_ta_rounds_keep_progress_without_premature_acceptance(tmp_path,m
         if command=='judgment':
             return value
         contacts=copy.deepcopy(kwargs.get('plan',{}).get('contacts',[dict(
-            id='arc',finger='L.index',startMs=0,endMs=100,pressSource=None,sources=[],
+            id='arc',finger='L.index',startMs=0,endMs=100,pressSource=None,sources=[],round=0,
             path=[dict(timeMs=0,point=[0,0]),dict(timeMs=100,point=[0,0])])]))
         if command=='refine':
             calls.append(command)
             prior=contacts[0].get('round',0)
-            contacts[0]['round']=prior+1
+            contacts[0]['round']=prior+1 if proved else prior
             value['trajectoryRefinement']=dict(status='refined',completed=True,searchCompleted=True,
                 appliedEcoMoves=[],taPolishWindows=[dict(contact='arc',finger='L.index',
                     startMs=40,endMs=60,hitTimeMs=50)],
@@ -788,6 +793,7 @@ def test_partial_ta_rounds_keep_progress_without_premature_acceptance(tmp_path,m
             belowThresholdCount=3-step)
         quality['motionReview'].update(yellowRegionCount=0,yellowRegions=[],peakSpeedThreshold=10,
             route=dict(peakSpeed=1,motionDemand=1,untimedDisplacements=0))
+        value["signoff"]=protocol_report(step==3)
         return value
     monkeypatch.setattr(runner,'native',polishing)
     monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':dict(

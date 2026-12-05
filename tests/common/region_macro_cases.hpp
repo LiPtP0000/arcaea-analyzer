@@ -7,4 +7,4 @@
 #include <limits>
 #include "arcaea/execution/robustness.hpp"
 
-void source_window_regressions();
+void region_macro_regressions();

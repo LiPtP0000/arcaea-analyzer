@@ -54,6 +54,7 @@ struct ScheduleSolveReserve {
   ~ScheduleSolveReserve(){schedule_solve_reserve=previous;}
 };
 struct ScheduleProbeLimit {bool deadline;};
+thread_local PnrBudget *mapped_budget=nullptr;
 struct ScheduleProbeBudget;
 thread_local ScheduleProbeBudget *schedule_probe_budget=nullptr;
 struct ScheduleProbeBudget {
@@ -66,6 +67,7 @@ struct ScheduleProbeBudget {
   ~ScheduleProbeBudget(){schedule_probe_budget=previous;}
 };
 void schedule_checkpoint(){
+  if(mapped_budget&&!mapped_budget->spend())throw ScheduleProbeLimit{false};
   if(!schedule_probe_budget)return;
   auto &n=schedule_probe_budget->probes;
   if((++work_usage.probeChecks,++n)>ScheduleProbeBudget::maximum_probes)throw ScheduleProbeLimit{false};
@@ -188,6 +190,7 @@ struct State {
   std::shared_ptr<const std::string> actual_state_key;
   std::shared_ptr<const TimelineReplayState> replay_checkpoint;
   std::size_t dye_history=0;
+  bool used_dwell=false;
   BeamPool pool=BeamPool::Shared;
   std::set<std::size_t> covered_press;
   std::map<std::size_t,double> started_hold_times;
@@ -1016,13 +1019,35 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::stable_sort(mapping_order.begin(),mapping_order.end(),[](auto a,auto b){
     return (a->kind==MacroKind::Dwell?a->sources.size():0)>(b->kind==MacroKind::Dwell?b->sources.size():0);
   });
+  // A stationary macro must have geometric room for the actual Signoff
+  // offsets as well as the unchanged TA disk. Nominal keep-in alone can put
+  // a shared Dwell exactly against a corner's touch-area boundary.
+  const auto &ta_rules=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");
+  auto robust_dwell=[&](const RegionMacro &macro){
+    for(auto ti:macro.covers){const auto &tick=s.ticks[ti];const auto &o=s.objects[tick.object];
+      for(auto offset:coherent_offsets()){if(offset[2]!=0)continue;Point point=*macro.dwell_point;point[0]+=offset[0];point[1]+=offset[1];bool supported=false;
+        for(auto window:s.windows(tick))for(int sample=0;sample<=16&&!supported;++sample){
+          double t=window[0]+(window[1]-window[0])*sample/16.;
+          supported=touch_area_stability(s,o,point,t,ta_rules.at("radiusFraction"))>=ta_rules.at("minimumStability").get<double>();
+        }
+        if(!supported)return false;
+      }
+    }return true;
+  };
   for(const auto *mapped_macro:mapping_order){const auto &macro=*mapped_macro;
     if(macro.kind==MacroKind::Down||macro.kind==MacroKind::Corridor)
       for(auto oi:macro.sources)if(!s.objects[oi].ticks.empty()&&seen_sources.insert(oi).second)mapped_order.push_back(oi);
-    if(macro.kind!=MacroKind::Dwell||!macro.dwell_point)continue;
-    for(auto oi:macro.sources){auto &choices=mapped[oi];
-      if(choices.size()>=12)continue;
-      for(double release:macro.exit.time.choices()){
+    if(macro.kind!=MacroKind::Dwell||!macro.dwell_point||!robust_dwell(macro))continue;
+    for(auto oi:macro.sources){
+      if(macro.sources.size()>1&&oi!=macro.sources.front())continue;
+      auto &choices=mapped[oi];
+      // Share finite beam work between action shapes. Enumerating every
+      // release clock at every Dwell point can starve ordinary Corridors
+      // before the native timeline reaches the next real input.
+      if(choices.size()>=4)continue;
+      for(double release:{macro.exit.time.preferred,macro.exit.time.earliest}){
+        if(choices.size()>=4)break;
+        if(std::any_of(choices.begin(),choices.end(),[&](const auto &p){return p.macro==macro.id&&p.release==release;}))continue;
         MappedPlacement choice(*macro.dwell_point);choice.dwell=true;choice.macro=macro.id;choice.release=release;
         choices.push_back(choice);
       }
@@ -1249,12 +1274,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     try {
     const auto &o=s.objects[oi];
     for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];
-      if(o.kind=="arc"||o.kind=="hold")points=mapped[oi];
       for(auto point:press_points(o)){
         MappedPlacement corridor(point);
         for(const auto &macro:macro_graph.macros)if((macro.kind==MacroKind::Corridor||macro.kind==MacroKind::Down)&&macro.sources==std::vector<std::size_t>{oi}){corridor.macro=macro.id;break;}
         points.push_back(corridor);
       }
+      if(o.kind=="arc"||o.kind=="hold")points.insert(points.end(),mapped[oi].begin(),mapped[oi].end());
       if(discrete(o)&&(f<2||(mode==1&&necessity.eligible_extra_sources.count(oi)))){
       for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(s,arc,owners[f],std::max(o.time,arc.time)))continue;
         bool ongoing=arc.time<o.time-margin_ms();if(ongoing&&!s.present(arc,o.time))continue;
@@ -1555,9 +1580,16 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       const auto best_prefix=best.prefix_hand_events,best_fixed=best.fixed_prefix_errors;
       const auto best_touches=best.wrong_hand_touches;
       const int minimum_unresolved=best.unresolved;
+      // Retain one feasible ordinary-macro history alongside composite Dwell
+      // histories. This is beam diversity within the same MacroGraph search,
+      // with the same native checks, rather than a second fallback engine.
+      for(std::size_t i=0;i<next.size();++i)if(!next[i].used_dwell&&next[i].fixed_prefix_errors==best_fixed&&next[i].unresolved==minimum_unresolved){
+        states.insert(signature(next[i]));routes.insert(allocation_signature(next[i]));take(i);break;
+      }
       if(in_multi_region){
         std::set<std::string> layers;
         for(std::size_t i=0;i<next.size()&&diverse.size()<std::max<std::size_t>(1,limit/2);++i){
+          if(used[i])continue;
           if(next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
           std::string key;
           for(const auto &c:next[i].active)
@@ -1724,6 +1756,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }
     for(const auto &state:hand_safety_fallback?ownership:beam) {
       if(discrete(o)&&state.covered_press.count(oi)){next.push_back(state);continue;}
+      if(!discrete(o)){
+        auto covered=[&](const Contact &c){return c.macro<macro_graph.macros.size()&&macro_graph.macros[c.macro].kind==MacroKind::Dwell&&std::find(c.objects.begin(),c.objects.end(),oi)!=c.objects.end()&&std::all_of(o.ticks.begin(),o.ticks.end(),[&](auto ti){return std::find(c.ticks.begin(),c.ticks.end(),ti)!=c.ticks.end();});};
+        bool mapped=false;for(const auto &c:state.active)if(c)mapped|=covered(*c);
+        for(auto t=state.trace;!mapped&&t;t=t->previous)mapped|=covered(t->contact);
+        if(mapped){next.push_back(state);continue;}
+      }
       std::vector<double> starts{o.time};double required=o.time,last_end=o.end;
       if(!discrete(o)) {
         auto first=s.windows(s.ticks[o.ticks.front()]);auto last=s.windows(s.ticks[o.ticks.back()]);
@@ -1733,6 +1771,13 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         starts.push_back(std::min(first.front()[0]+margin_ms(),first.front()[1]));
         starts.push_back((first.front()[0]+first.front()[1])/2);
         required=last.front()[0];last_end=last.back()[1];
+        if(o.kind=="hold"){
+          const double earliest=o.time+margin_ms(),latest=std::min(o.end,first.front()[1])-margin_ms();
+          // Search the real activation clock inside its two-sided native
+          // phase shoulder when that domain exists. Very short unsatisfied
+          // duties remain unresolved seeds rather than changing game rules.
+          if(earliest<=latest){starts.push_back(earliest);starts.erase(std::remove_if(starts.begin(),starts.end(),[&](double a){return a<earliest||a>latest;}),starts.end());}
+        }
       }
       // A certified extra carrier cannot defer onset into a shared color
       // box: an already-down opposite-hand index would judge that color first.
@@ -1805,8 +1850,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           if(c.end<=c.start+eps)continue;
           c.macro=placement.macro;
           c.objects={oi};c.ticks=discrete(o)?std::vector<std::size_t>{}:o.ticks;c.point=placement;c.stationary=o.kind!="arc"||placement.dwell;
+          if(placement.dwell&&placement.macro<macro_graph.macros.size()){
+            const auto &macro=macro_graph.macros[placement.macro];c.objects=macro.sources;c.ticks=macro.covers;
+          }
           if(discrete(o))c.press=oi;
-          State candidate=state;
+          // Retain a clock shoulder for a mapped Dwell, using the unchanged
+          // native margin probes. A cheaper but fragile prefix must not evict
+          // the viable parent of a later real down/Hold continuation.
+          if(placement.dwell&&!stable(s,c))continue;
+          State candidate=state;candidate.used_dwell|=placement.dwell;
           if(candidate.active[f]) {
             auto old=*candidate.active[f];bool applied=false;
             // A continuous source need not own this index as one indivisible
@@ -2457,9 +2509,12 @@ public:
     for(const auto &proof:design.finger_grants().certificates)
       partition|=proof.at("minimumDistinctFingers").get<int>()>=3&&proof.value("basis","necessary")!="ergonomic";
     json settings={{"beamWidth",12},{"nativeDraftOnly",true},{"deferTrajectoryRefinement",true}};
-    auto plan=global_detail::search(design.source(),settings,partition?1:0,design.finger_grants());
+    struct Scope {PnrBudget *previous=global_detail::mapped_budget;Scope(PnrBudget &b){global_detail::mapped_budget=&b;}~Scope(){global_detail::mapped_budget=previous;}} scope(budget);
+    json plan;
+    try{plan=global_detail::search(design.source(),settings,partition?1:0,design.finger_grants());}
+    catch(const global_detail::ScheduleProbeLimit &){plan={{"format","execution-plan/2"},{"contacts",json::array()},{"search",{{"generationCompleted",false},{"reason","mapped-PnR-probe-budget"}}}};}
     auto assessment=oracle.assess(plan);
-    budget.states=plan.value("search",json::object()).value("candidates",std::size_t(0));
+
     return {std::move(plan),json::array(),assessment,assessment.at("issues"),json{{"sharedTimeline",true},{"nativeReplayRebuilt",true}}};
   }
 };

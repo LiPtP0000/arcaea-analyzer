@@ -349,3 +349,41 @@ def nominal_repair_progress(before,after):
         repair_peak_admissible(before,after))
 
 
+
+
+def _complete_native_signoff(report):
+    """Read-only structural audit; native() must supply this fresh report."""
+    if not isinstance(report, dict) or report.get('format') != 'eda-signoff/1' or report.get('protocol') != 'absolute-native-multicorner/1':
+        return False
+    if not (report.get('passed') is True and report.get('complete') is True and report.get('producerReportsTrusted') is False and report.get('relativeBaselineWaiver') is False):
+        return False
+    domains, rows = report.get('domains'), report.get('scenarios')
+    if not isinstance(domains, list) or not isinstance(rows, list):
+        return False
+    count = report.get('domainCount')
+    if type(count) is not int or count != len(domains) or [d.get('id') for d in domains] != list(range(count)):
+        return False
+    expected = {(view, True, None, None) for view in ('original', 'mirror')}
+    expected |= {(view, False, d, direction) for view in ('original', 'mirror') for d in range(count) for direction in range(6)}
+    actual = [(r.get('view'), r.get('nominal'), r.get('domain'), r.get('direction')) for r in rows]
+    threshold = rule_definitions()['execution.json']['motionReview']['touchAreaStability']['minimumStability']
+    def physical(row):
+        native, scope, ta, motion = (row.get(k, {}) for k in ('native','scope','touchArea','motion'))
+        value=ta.get('minimumStability')
+        return (native.get('status') == 'valid' and native.get('coverage') == 1 and native.get('issues') == []
+                and native.get('sourceIssues') == [] and native.get('timelineAudit',{}).get('ambiguities') == []
+                and scope.get('accepted') is True and scope.get('fingerScopeSupported') is True
+                and row.get('responsibility',{}).get('violations') == [] and ta.get('failed') == []
+                and ta.get('fixedResponsibility') is True and ta.get('threshold') == threshold
+                and type(value) in (int,float) and math.isfinite(value) and value >= threshold
+                and motion.get('yellowLineClear') is True and motion.get('invalidRouteConditions') == 0)
+    return (len(rows) == report.get('expectedScenarios') == report.get('actualScenarios') == 2+12*count
+            and len(actual) == len(set(actual)) and set(actual) == expected
+            and all(r.get('passed') is True and r.get('complete') is True and physical(r) for r in rows))
+
+
+def native_signoff_complete(report):
+    try:
+        return _complete_native_signoff(report)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False

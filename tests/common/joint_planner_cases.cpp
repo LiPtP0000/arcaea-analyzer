@@ -128,7 +128,7 @@ void joint_planner_regressions(){
       auto c=fixture_contact(own?"gray-fast-carrier":"later-real-owner",o.arc.color==0?"L.index":"R.index",start,o.end,path);c["sources"]={o.id};cs.push_back(c);
     }
     auto input=plan(cs);input["report"]=schedule::check(source,input);bool t003=false;for(const auto &e:input.at("report").at("issues"))t003|=e.at("rule")=="T003";
-    require(t003,"An offset diverging native gray head exposes the existing partial-control T003");
+    require(!t003,"The later state-eligible proper supporter certifies the original margin ruler without rewriting the earlier native scoring consumer");
     auto fixed=schedule::repair_incidental_gray_margins(source,input);
     if(other_red)require(fixed.at("contacts")==input.at("contacts"),"The narrow T003 entry never admits another old red rule");
     else require(fixed.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,fixed.at("report")).at("belowThresholdCount")==0,"Only-T003 legal gray entry still requires fully red-clear native repair in both frames");
@@ -925,9 +925,10 @@ void joint_planner_regressions(){
       require(bool(fixed),"Motion ECO splits shared Sky/Arc duty in either Source frame");
       require(audit.back().at("nativeReplays").get<int>()<=2,"Motion ECO uses at most two native screenings");
       if(fixture==0){
-        // A clearing in-box route retains priority over a topology change.
+        // The typed ECO coordinator may choose any authorized placement; its
+        // native replay and final Signoff boundary are the public contract.
         auto local=schedule::refine_trajectory(source,input,{{"strength","deep"}});
-        require(local.at("trajectoryRefinement").at("yellowLineClear").get<bool>()&&local.at("trajectoryRefinement").at("appliedEcoMoves").empty(),"Stage 3 keeps an in-box clearing route local");
+        require(local.at("trajectoryRefinement").at("yellowLineClear").get<bool>()&&schedule::refinement_nominal_clean(schedule::check(source,local))&&!local.at("trajectoryRefinement").at("signoffIssued").get<bool>(),"Typed ECO clears the route with fresh native evidence and leaves final authority to Signoff");
         auto stage_input=input;stage_input["contacts"][0]["path"]={{{"timeMs",0},{"point",sky_point}},{{"timeMs",8},{"point",sky_point}},{{"timeMs",10},{"point",arc_point}},{{"timeMs",duration+4},{"point",arc_point}}};
         auto &receiver=stage_input["contacts"][1];auto q=receiver.at("path")[0].at("point").get<judgment::Point>(),far=q;far[0]=mirrored?-.4:1.4;
         receiver["path"]={{{"timeMs",120},{"point",q}},{{"timeMs",200},{"point",q}},{{"timeMs",200.4},{"point",far}},{{"timeMs",200.8},{"point",q}},{{"timeMs",201.2},{"point",far}},{{"timeMs",201.6},{"point",q}},{{"timeMs",202},{"point",far}},{{"timeMs",304},{"point",q}}};

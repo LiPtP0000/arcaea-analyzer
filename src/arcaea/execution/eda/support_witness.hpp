@@ -28,7 +28,8 @@ class SupportTrace {
 public:
   SupportTrace(const judgment::Source &,const json &physical_plan);
   const json &native_report() const;
+  bool hold_activated(std::size_t object) const;
   bool eligible(std::size_t tick,const json &contact,double time,bool in_tick_window=true) const;
-  SupportWitness best(std::size_t tick,double radius,double sufficient=1.) const;
+  SupportWitness best(std::size_t tick,double radius,double sufficient=1.,const std::string &fixed_contact="",bool phase_check=true) const;
 };
 }

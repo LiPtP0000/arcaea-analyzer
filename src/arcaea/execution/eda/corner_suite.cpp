@@ -1,34 +1,17 @@
 #include "arcaea/execution/eda/corner_suite.hpp"
-#include "arcaea/execution/eda/pnr_constraints.hpp"
-#include "arcaea/execution/motion_frame.hpp"
-#include "arcaea/execution/repair_windows.hpp"
-#include "arcaea/execution/robustness.hpp"
-#include "arcaea/execution/event_identity.hpp"
-#include "arcaea/execution/refine.hpp"
-#include "arcaea/execution/local_roles.hpp"
-#include "arcaea/execution/joint_planner.hpp"
-#include "arcaea/execution/window_replan.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/planner.hpp"
-#include "arcaea/execution/repair_budget.hpp"
-#include "arcaea/execution/roles.hpp"
-#include "arcaea/execution/schedule.hpp"
-#include "arcaea/execution/motion.hpp"
-#include "arcaea/execution/entries.hpp"
-#include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/arc_clock_phases.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <deque>
-#include <map>
-#include <memory>
-#include <optional>
 #include <set>
-#include <tuple>
-
 namespace arcaea::schedule::eda {
-using namespace pnr_detail;
+using judgment::Source;
+namespace {
+bool base(const json &c){return c.at("finger")=="L.index"||c.at("finger")=="R.index";}
+json bare(const json &p){json out={{"format","execution-plan/2"},{"contacts",p.at("contacts")}};if(p.contains("techniqueInvocations"))out["techniqueInvocations"]=p.at("techniqueInvocations");else if(p.contains("supplement"))out["techniqueInvocations"]=supplement_invocations(p);return out;}
+}
 // Pair identities through Source geometry, never through supplied labels. The
 // original and reflected AFF each build their own connection and tick clocks.
 std::string object_key(const judgment::Object &o,bool flip){

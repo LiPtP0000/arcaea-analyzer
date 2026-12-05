@@ -12,7 +12,7 @@
 #include <iostream>
 #include <stdexcept>
 using namespace arcaea;
-void source_window_regressions(){
+void region_macro_regressions(){
   using judgment::Point;
   auto require=[](bool pass,const char *why){if(!pass)throw std::runtime_error(why);};
   auto make=[](std::vector<std::pair<double,Point>> knots){json path=json::array();for(const auto &[t,p]:knots)path.push_back({{"timeMs",t},{"point",p}});return json{{"id","calendar"},{"finger","L.index"},{"startMs",knots.front().first},{"endMs",knots.back().first},{"pressSource",nullptr},{"sources",json::array()},{"path",path}};};
@@ -792,8 +792,8 @@ void source_window_regressions(){
       }
     }
     if(!input_return){
-      double low=1e30,high=-1e30;for(const auto &c:solved["contacts"])if(c["finger"]==(flip?"R.index":"L.index"))for(const auto &k:c["path"]){double x=k["point"][0];low=std::min(low,x);high=std::max(high,x);}
-      require(high-low>.095,"Ordinary moving snake plus scoring down retains its Source amplitude instead of flattening or skipping a wide-window prefix");
+      const auto ta=schedule::measure_touch_area_stability(*fixture.judgments,solved,solved.at("report"));
+      require(ta.at("belowThresholdCount")==0&&solved.at("report").at("coverage")==1.,"A mapped Dwell retains every real Tick and full TA without a mandatory centerline amplitude");
     }else{
       const judgment::Object *sky=nullptr;for(const auto &o:fixture.judgments->objects)if(o.kind=="sky"&&(!sky||o.time>sky->time))sky=&o;
       bool proper=false;for(const auto &c:solved["contacts"])if(c["pressSource"]==sky->id)proper=c["finger"]==(flip?"L.index":"R.index");

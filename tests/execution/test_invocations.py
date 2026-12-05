@@ -329,5 +329,7 @@ class TechniqueInvocationTest(unittest.TestCase):
         checked['refinementOptions']=dict(strength='small')
         refined=engine('refine',text,plan=checked)
         self.assertEqual(refined['techniqueInvocations'],checked['techniqueInvocations'])
-        self.assertTrue(refined['trajectoryRefinement']['baselineMirrorChecked'])
+        self.assertFalse(refined['trajectoryRefinement']['signoffIssued'])
+        signed=engine('signoff',text,plan=refined)['signoff']
+        self.assertTrue(signed['complete'])
         self.assertEqual(refined['report']['status'],'valid')

@@ -526,7 +526,9 @@ json DrcOracle::assess(const json &plan) const {
     if(index_contacts)contact_by_id.emplace(c.at("id").get<std::string>(),&c);
   }
   std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
-  auto timeline=replay_timeline(s,ordered);
+  std::optional<SupportTrace> responsibility_support;
+  if(!outer_nominal_replay&&ordered.size()==cs.size())responsibility_support.emplace(s,plan);
+  auto timeline=responsibility_support?responsibility_support->native_report():replay_timeline(s,ordered);
   hits=timeline.at("judgmentHits");
   for(const auto &issue:timeline.at("issues"))issues.push_back(issue);
   for(const auto &v:arc_hand_violations(s,plan,{{"judgmentHits",hits},{"timelineAudit",timeline}})){
@@ -592,6 +594,10 @@ json DrcOracle::assess(const json &plan) const {
     const auto &o=s.objects[ti->object];const json *c=nullptr;
     if(index_contacts)c=contact_by_id.at(h.at("contact"));else for(auto p:ordered)if(p->at("id")==h.at("contact"))c=p;
     double t=h.at("timeMs");bool robust=true;
+    // A later state-eligible supporter may discharge a margin defect only
+    // after it passes the exact same six native probes. Retain a successful
+    // original witness instead of replacing it with a weaker alternative.
+    auto margin_robust=[&](const json *c,double t){bool robust=true;
     for(auto delta:std::array<std::array<double,3>,6>{{{rx*margin_fraction(),0,0},{-rx*margin_fraction(),0,0},{0,ry*margin_fraction(),0},{0,-ry*margin_fraction(),0},{0,0,margin_ms()},{0,0,-margin_ms()}}}) {
       if(discrete(o)) {
         double shifted=t+delta[2];auto p=parsed_paths.at(c).at(t);p[0]+=delta[0];p[1]+=delta[1];
@@ -609,6 +615,13 @@ json DrcOracle::assess(const json &plan) const {
         }
         robust=robust&&witnessed;
       }
+    }
+      return robust;
+    };
+    robust=margin_robust(c,t);
+    if(!robust&&!discrete(o)&&responsibility_support){
+      auto support=responsibility_support->best(std::size_t(ti-s.ticks.data()),judgment::definition("execution").at("motionReview").at("touchAreaStability").at("radiusFraction"));
+      if(support.eligible&&support.stability>=1.)for(auto actual:ordered)if(actual->at("id")==support.contact&&margin_robust(actual,support.time)){c=actual;t=support.time;robust=true;break;}
     }
     if(!robust){
       ++fragile;warnings.push_back({{"rule","T002"},{"source",o.id},{"judgment",ti->id},{"timeMs",t},{"reason","Low absolute judgment margin"}});

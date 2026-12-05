@@ -11,4 +11,11 @@ struct Reflection {
 };
 using Offset=std::array<double,3>;
 json perturb(json,Offset,bool include_extras=false);
+struct SignoffCorner {
+  int view=0;
+  std::size_t domain=0,direction=0;
+  bool nominal=true;
+  json windows=json::array();
+  Offset offset{};
+};
 }

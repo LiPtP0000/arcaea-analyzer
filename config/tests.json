@@ -5,9 +5,11 @@
     "tests/common/sprint3_packet_test.cpp",
     "tests/common/refine_cases.cpp",
     "tests/common/joint_planner_cases.cpp",
-    "tests/common/source_window_cases.cpp",
+    "tests/common/region_macro_cases.cpp",
     "tests/common/drc_oracle_cases.cpp",
-    "tests/common/action_synthesis_cases.cpp"
+    "tests/common/action_synthesis_cases.cpp",
+    "tests/common/eco_closure_cases.cpp",
+    "tests/common/signoff_cases.cpp"
   ],
   "product": [
     "tests/app/test_independent_frontend.py",
@@ -17,7 +19,8 @@
     "tests/execution/test_schedule.py",
     "tests/execution/test_invocations.py",
     "tests/execution/test_aff_identify.py",
-    "tests/execution/test_support_witness.py"
+    "tests/execution/test_support_witness.py",
+    "tests/execution/test_eda_flow.py"
   ],
   "product-pytest": [
     "tests/execution/test_corpus_runner_parallel.py",

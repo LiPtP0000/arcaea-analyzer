@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/global_pnr.hpp"
 #include "arcaea/execution/eda/pnr_cost.hpp"
 #include "arcaea/execution/motion_frame.hpp"
@@ -500,6 +501,8 @@ json run_eda_flow(const Source &s,const json &settings) {
   struct Progress{bool previous=work_progress;~Progress(){work_progress=previous;}} progress;
   work_progress=settings.value("diagnosticTimings",false);
   auto result=eda::construct_layout(s,settings);
+  result["signoff"]=signoff(s,result);
+  result["softwareAccepted"]=result.at("signoff").at("passed");
   if(settings.contains("supplement"))result["supplement"]=settings.at("supplement");
   // Some structural finalists intentionally rebuild a minimal plan. Retain
   // the independent pre-search facts even when that strips presentation data.

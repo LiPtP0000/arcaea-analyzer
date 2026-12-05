@@ -1,3 +1,4 @@
+#include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "eco_closure_cases.hpp"
@@ -29,4 +30,35 @@ void eco_closure_regressions(){
  auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
  require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
  require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
+ auto episode=[](const char *id,const char *finger,double a,double b,judgment::Point point){return json{{"id",id},{"finger",finger},{"sources",json::array()},{"pressSource",nullptr},{"startMs",a},{"endMs",b},{"path",json::array({{{"timeMs",a},{"point",point}},{{"timeMs",b},{"point",point}}})}};};
+ auto linked=[&](const std::string &notes,json contacts,DependencyKind kind){
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"+notes));auto spec=elaborate(source);
+  auto facts=physical_dependencies(spec,json{{"format","execution-plan/2"},{"contacts",contacts}});
+  require(std::any_of(facts.edges.begin(),facts.edges.end(),[&](const auto &edge){return edge.kind==kind;}),"A real state dependency was absent from physical cone facts");
+  require(facts.domains.size()==1,"A dependent pair was falsely separated into independently committable domains");
+ };
+ linked("",json::array({episode("a","L.index",0,50,{0,0}),episode("b","L.index",100,150,{0,0})}),DependencyKind::FingerTrack);
+ linked("",json::array({episode("a","L.index",0,100,{0,0}),episode("b","L.thumb",0,100,{0,0})}),DependencyKind::SameHand);
+ linked("",json::array({episode("a","L.thumb",0,100,{0,0}),episode("b","R.thumb",0,100,{0,0})}),DependencyKind::GrantQuota);
+ linked("(0,1);",json::array({episode("a","L.index",0,10,{-.25,0}),episode("b","R.index",0,10,{-.23,0})}),DependencyKind::DiscretePacket);
+ linked("hold(0,1000,2);",json::array({episode("a","L.index",0,50,{.25,0}),episode("b","R.index",100,1000,{.25,0})}),DependencyKind::HoldActivation);
+ linked("arc(0,1000,.5,.5,s,1,1,0,none,false);arc(0,1000,.5,.5,s,1,1,1,none,false);",json::array({episode("a","L.index",0,1000,{.28,5.5/8.5}),episode("b","R.index",100,1000,{.5,5.5/8.5})}),DependencyKind::SharedDuty);
+ linked("arc(0,400,.2,.2,s,1,1,0,none,false);arc(1500,1900,.8,.8,s,1,1,0,none,false);",json::array({episode("a","L.index",0,400,{.2,5.5/8.5}),episode("b","R.index",1500,1900,{.8,5.5/8.5})}),DependencyKind::DyeState);
+
+ // Exhaust optional work after a real accepted edit. Return that freshly
+ // committed component rather than losing it during stack unwinding.
+ auto marginal=json{{"format","execution-plan/2"},{"contacts",json::array({contact("left","L.index",0,-.01),contact("right","R.index",1000,1.49)})}};
+ bool retained_partial=false;
+ for(std::size_t quota:{8,12,16,24,32}){
+  schedule::WorkOperation operation({quota,quota,1000000,1000000});
+  LayoutSeed original;original.physical_layout=marginal;PnrBudget proposals;proposals.maximum_states=64;
+  EcoResult tested;
+  try{schedule::RepairBudget optional(1);tested=repair_layout_seed(design,synthesize_macros(design),original,write,proposals);}catch(const schedule::RepairDeadlineReached &){continue;}
+  if(tested.search_exhausted&&tested.improved){
+   require(tested.committed_components>0&&tested.seed.physical_layout.at("contacts")!=marginal.at("contacts"),"Budget unwinding lost an accepted physical component");
+   retained_partial=true;break;
+  }
+ }
+ require(retained_partial,"No interrupted ECO retained its independently accepted partial repair");
+
 }

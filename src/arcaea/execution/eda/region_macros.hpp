@@ -52,5 +52,7 @@ struct TransferAssessment {
 TransferAssessment assess_air_transfer(const DesignSpec &,const AirTransfer &);
 bool macro_supports(const DesignSpec &,const RegionMacro &,std::size_t tick,double time,judgment::Point);
 std::optional<double> geometric_support_clock(const judgment::Source &,std::size_t tick,judgment::Point);
+struct HandoffRealization {json before,after;HandoffMode mode;std::optional<AirTransfer> air;};
+std::optional<HandoffRealization> realize_handoff(const DesignSpec &,const RegionMacro &,const json &before,const json &after,double clock,double separation_ms=0);
 MacroGraph synthesize_macros(const DesignSpec &);
 }

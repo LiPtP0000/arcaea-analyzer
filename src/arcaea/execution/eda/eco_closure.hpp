@@ -1,10 +1,10 @@
 #pragma once
 #include "arcaea/execution/eda/techfile.hpp"
 #include <set>
+#include "arcaea/execution/eda/layout_dependencies.hpp"
 #include "arcaea/execution/timeline.hpp"
 namespace arcaea::schedule::eda {
 enum class ConeStatus { Closed,NeedsWiderCone,Unsupported };
-enum class DependencyKind { FingerTrack,DiscretePacket,HoldActivation,SharedDuty,DyeState,GrantQuota,SameHand };
 enum class EditPermission { PhysicalEdit,RemoveOnly };
 struct EcoWindow {
   std::string contact,finger;
@@ -17,7 +17,7 @@ struct StateFrontier {
   bool complete=false;
   std::shared_ptr<const TimelineReplayState> native_checkpoint;
 };
-struct EcoDependency {std::size_t from,to;DependencyKind kind;};
+using EcoDependency=PhysicalDependency;
 struct EcoComponent {
   std::size_t id=0;
   std::vector<std::size_t> contacts,ticks;

@@ -73,8 +73,6 @@ inline bool refinement_yellow_progress(const json &before,const json &after){
   auto severity=[](const json &r){return std::max({r.at("peakSpeedRatio").get<double>(),r.at("maximumDisplacementRatio").get<double>(),r.at("maximumReversalRatio").get<double>()});};
   return after.at("yellowRegionCount")<before.at("yellowRegionCount")||severity(after)<severity(before)-1e-7;
 }
-// Relative admission is available only when this exact baseline probe fails.
-bool failed_probe_non_regression(const json &candidate,const json &baseline,json *reason=nullptr);
 bool outside_physics_contract(const json &old,const json &next,const std::string &finger,const json &scope,json &evidence);
 json changed_motion_windows(const json &baseline,const json &candidate);
 json coherent_local_perturb(json plan,const json &windows,PhysicalOffset offset);

@@ -38,20 +38,7 @@ std::pair<double,double> best_hit_touch_area_stability(const eda::SupportTrace &
   return {w.stability,w.time};
 }
 }
-bool failed_probe_non_regression(const json &candidate,const json &baseline,json *reason){
-  auto fail=[&](const char *why){if(reason)*reason=why;return false;};
-  if(refinement_nominal_clean(baseline))return fail("baseline-probe-valid");
-  if(candidate.at("sourceIssues")!=baseline.at("sourceIssues"))return fail("changed-source-issues");
-  if(candidate.at("physicalContactPeak").get<int>()>baseline.at("physicalContactPeak").get<int>())return fail("increased-contact-peak");
-  std::set<std::string> old_hits,new_hits;
-  for(const auto &h:baseline.at("judgmentHits"))old_hits.insert(h.at("judgment"));
-  for(const auto &h:candidate.at("judgmentHits"))new_hits.insert(h.at("judgment"));
-  if(!std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end()))return fail("lost-probe-judgments");
-  if(candidate.at("issues").size()>baseline.at("issues").size())return fail("more-probe-issues");
-  if(candidate.at("timelineAudit").at("ambiguities").size()>baseline.at("timelineAudit").at("ambiguities").size())return fail("more-probe-ambiguities");
-  if(reason)*reason=nullptr;
-  return true;
-}
+
 bool outside_physics_contract(const json &raw_old,const json &raw_next,const std::string &finger,const json &scope,json &evidence){
   auto old=raw_old,next=raw_next;
   if(!old.is_null()&&old.contains("path"))old["path"]=screen_motion_path(old.at("path"));
@@ -165,16 +152,17 @@ bool refinement_touch_area_admitted(const judgment::Source &s,const json &before
   // A newly lowered index changes its entire physical episode. Compare
   // retained paths with their real predecessors and test the new path over
   // its whole down/up interval under the same hit and moving-phase checks.
-  json windows;
-  if(added_contact){
-    if(old_contacts.count(added_contact->at("id")))return false;
-    json retained={{"contacts",json::array()}};
-    for(const auto &c:candidate.at("contacts"))
-      if(c.at("id")!=added_contact->at("id"))retained["contacts"].push_back(c);
-    windows=changed_motion_windows(before,retained);
-    windows.push_back({{"contact",added_contact->at("id")},{"finger",added_contact->at("finger")},
-      {"startMs",added_contact->at("startMs")},{"endMs",added_contact->at("endMs")}});
-  }else windows=changed_motion_windows(before,candidate);
+  json windows=json::array();
+  if(added_contact&&old_contacts.count(added_contact->at("id")))return false;
+  for(const auto &[id,c]:contacts){
+    auto old=old_contacts.find(id);
+    if(old==old_contacts.end())windows.push_back({{"contact",id},{"finger",c->at("finger")},{"startMs",c->at("startMs")},{"endMs",c->at("endMs")}});
+    else {
+      auto local=changed_motion_windows(json{{"contacts",json::array({*old->second})}},json{{"contacts",json::array({*c})}});
+      for(const auto &w:local)windows.push_back(w);
+    }
+  }
+  for(const auto &[id,c]:old_contacts)if(!contacts.count(id))windows.push_back({{"contact",id},{"finger",c->at("finger")},{"startMs",c->at("startMs")},{"endMs",c->at("endMs")}});
   std::map<std::string,std::vector<std::pair<double,double>>> by_contact;
   for(const auto &w:windows)by_contact[w.at("contact")].push_back({w.at("startMs"),w.at("endMs")});
   auto overlaps_changed=[&](const std::string &id,double a,double b){

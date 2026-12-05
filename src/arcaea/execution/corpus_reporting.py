@@ -1,3 +1,4 @@
+from arcaea.execution.signoff_audit import native_signoff_complete
 """Parallel AFF-only B validation. Historical contacts never enter generation."""
 import argparse
 import bisect
@@ -74,7 +75,7 @@ def summarize(cid,plan,seconds):
         rules=dict(Counter(x['rule'] for x in r.get('issues',[]))),motionStatus=m.get('status','not-measured'),
         shortWideTransitions=m.get('shortWideTransitions'),microWideTransitions=m.get('microWideTransitions'),routeMotion=m.get('route'),refinementStatus=t.get('status'),
         refinementCompleted=t.get('completed',False),freshReplayCovered=is_clean(plan),
-        softwareAccepted=bool(complete and is_clean(plan) and refined and motion_clear(plan) and ta_clear(plan)),
+        softwareAccepted=native_signoff_complete(plan.get("signoff")),
         humanFeasibilityCertified=False,seconds=round(seconds,3))
 
 

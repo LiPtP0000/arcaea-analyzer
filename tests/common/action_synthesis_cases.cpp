@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/global_pnr.hpp"
 #include "action_synthesis_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/region_macros.hpp"
@@ -23,4 +24,21 @@ void action_synthesis_regressions(){
   require(!transfer.zero_time_displacement&&transfer.speed>0,"Air transfer must account for physical speed and time");
   judgment::Source noinput(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);timinggroup(noinput){arc(0,1000,.5,.5,s,1,1,0,none,false);};"));
   auto hidden=synthesize_macros(elaborate(noinput));require(hidden.macros.empty(),"NoInput geometry created a new input obligation");
+}
+
+void pnr_regressions(){
+ using namespace arcaea;using namespace schedule::eda;
+ auto require=[](bool x,const char *m){if(!x)throw std::runtime_error(m);};
+ judgment::Source s(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,500,.5,.5,s,1,1,0,none,false);arc(500,1000,.5,.5,s,1,1,0,none,false);"));auto design=elaborate(s);auto graph=synthesize_macros(design);
+ DrcOracle oracle(design.source());PnrBudget zero;zero.maximum_states=0;
+ auto unresolved=global_pnr_strategy().place_and_route(design,graph,oracle,zero);
+ require(zero.states==0&&!unresolved.violations.empty(),"A zero PnR budget fabricated a complete physical layout");
+ json before={{"id","before"},{"finger","L.index"},{"startMs",0},{"endMs",600},{"path",json::array({{{"timeMs",0},{"point",{.5,5.5/8.5}}},{{"timeMs",600},{"point",{.5,5.5/8.5}}}})}};
+ auto after=before;after["id"]="after";after["finger"]="R.index";after["startMs"]=400;after["endMs"]=1000;after["path"][0]["timeMs"]=400;after["path"][1]["timeMs"]=1000;
+ bool overlap=false,gap=false;
+ for(const auto &macro:graph.macros)if(macro.kind==MacroKind::Handoff){auto realized=realize_handoff(design,macro,before,after,500);require(bool(realized),"A native connected Arc boundary lost its Handoff mode");
+  if(macro.handoff==HandoffMode::Overlap){overlap=true;require(realized->after["startMs"]<realized->before["endMs"],"Overlap Handoff did not lower the new Finger first");}
+  else {gap=true;require(realized->before["endMs"]<realized->after["startMs"],"Gap Handoff did not lift the old Finger first");}
+ }
+ require(overlap&&gap,"Both Handoff modes must reach physical search candidates");
 }
