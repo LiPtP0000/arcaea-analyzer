@@ -12,3 +12,10 @@ json gate_same_hand_geometry(const json &);
 Reference reference(const Source &,const json &,json,const Necessity &);
 bool admission(const Source &,const json &,const json &,const Reference &,const Necessity &,json *reason=nullptr,bool strict_eco=false);
 }
+
+#include "arcaea/execution/eda/eco_closure.hpp"
+namespace arcaea::schedule::eda {
+struct EcoCommitResult {json layout,components=json::array();std::size_t committed=0;};
+EcoCommitResult commit_eco_components(const DesignSpec &,const json &baseline,
+                                    const json &proposal,const EcoCone &);
+}

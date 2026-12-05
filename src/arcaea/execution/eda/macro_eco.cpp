@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
@@ -35,7 +36,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   bool admitted=preserve&&policy.value("fingerScopeSupported",false)&&quality(s,candidate,report)<quality(s,result.seed.physical_layout,old);
   json reason;admitted&=refinement_touch_area_admitted(s,result.seed.physical_layout,old,candidate,report,&reason);
   result.attempts.push_back({{"operation",operation},{"admitted",admitted},{"issues",report.at("issues")},{"taWitness",reason}});
-  if(admitted){candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;}
+  if(admitted){auto committed=commit_eco_components(design,result.seed.physical_layout,candidate,result.cone);admitted=committed.committed>0;result.attempts.back()["components"]=committed.components;result.attempts.back()["admitted"]=admitted;if(!admitted)return;candidate=std::move(committed.layout);report=oracle.assess(candidate);candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;}
  };
  for(const auto &window:result.cone.write){
   auto &contacts=result.seed.physical_layout.at("contacts");auto it=std::find_if(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==window.contact;});if(it==contacts.end())continue;

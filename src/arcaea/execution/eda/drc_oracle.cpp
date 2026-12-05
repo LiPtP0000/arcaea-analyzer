@@ -52,13 +52,13 @@ NativeObservation DrcOracle::observe(const std::vector<const json*> &contacts) c
 #include <optional>
 namespace arcaea::schedule::eda {
 static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
-    const judgment::Source &s,const json &plan,const Necessity &necessity){
+    const judgment::Source &s,const json &plan,const Necessity &necessity,const json &native_report){
   using namespace grant_detail;
   std::map<std::string,std::set<std::string>> result;
   if(std::none_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")=="L.middle"||c.at("finger")=="R.middle";}))return result;
   std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  const auto &hits=plan.at("report").at("judgmentHits");
+  const auto &hits=native_report.at("judgmentHits");
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const double minimum=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
   auto point=[](const json &c,double t){const auto &path=c.at("path");auto it=std::upper_bound(path.begin(),path.end(),t,[](double t,const json &k){return t<k.at("timeMs").get<double>();});
@@ -113,14 +113,14 @@ static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
 }
 json assess_finger_scope(const judgment::Source &s,const json &plan,const Necessity &source_necessity,const json &native_report,const json &hand_violations){
   using namespace grant_detail;
-  const auto invoked=invocation_certificates(s,plan);
+  const auto invoked=invocation_certificates(s,plan,native_report);
   std::optional<Necessity> extended;
   if(!invoked.empty()){
     extended=source_necessity;
     for(const auto &proof:invoked)extended->certificates.push_back(proof);
   }
   const auto &necessity=extended?*extended:source_necessity;
-  const auto shared_middles=shared_four_hold_middles(s,plan,necessity);
+  const auto shared_middles=shared_four_hold_middles(s,plan,necessity,native_report);
   json episodes=json::array(),family_issues=json::array();bool all=true;std::map<std::string,std::vector<std::string>> actual;
   std::map<std::string,std::string> judgment_contact;
   const bool has_extras=std::any_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")!="L.index"&&c.at("finger")!="R.index";});

@@ -165,9 +165,9 @@ bool invoked_arc_hand(const json &rows,const json &source,const std::string &fin
   return false;
 }
 
-json invocation_certificates(const judgment::Source &s,const json &plan){
+json invocation_certificates(const judgment::Source &s,const json &plan,const json &native_report){
   json result=json::array();
-  for(const auto &r:witnessed_technique_invocations(s,plan,plan.at("report"))){
+  for(const auto &r:witnessed_technique_invocations(s,plan,native_report)){
     json sources=json::array();for(const auto &b:r.at("bindings"))for(const auto &id:invocation_sources(b))sources.push_back(id);
     // This is an optional technique contract, not a Source necessity proof.
     result.push_back({{"id","invocation/"+r.at("id").get<std::string>()},{"kind","invoked-single-hand-dual-arc"},
@@ -180,3 +180,5 @@ json invocation_certificates(const judgment::Source &s,const json &plan){
 }
 
 }
+
+namespace arcaea::schedule { json invocation_certificates(const judgment::Source &s,const json &plan){return invocation_certificates(s,plan,plan.at("report"));} }

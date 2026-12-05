@@ -127,3 +127,47 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
 }
 
 }
+
+#include "arcaea/execution/eda/drc_oracle.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
+namespace arcaea::schedule::eda {
+namespace {
+bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindow> &windows){
+ auto writable=[&](double t){return std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&t>=w.begin&&t<=w.end;});};
+ std::vector<double> clocks;for(auto p:{&old,&next}){clocks.push_back(p->at("startMs"));clocks.push_back(p->at("endMs"));for(const auto &k:p->at("path"))clocks.push_back(k.at("timeMs"));}
+ for(const auto &w:windows){clocks.push_back(w.begin);clocks.push_back(w.end);}
+ std::sort(clocks.begin(),clocks.end());const auto ends=clocks;for(std::size_t i=1;i<ends.size();++i)clocks.push_back((ends[i-1]+ends[i])/2);
+ for(double t:clocks){if(writable(t))continue;bool a=t>=old.at("startMs").get<double>()&&t<=old.at("endMs").get<double>(),b=t>=next.at("startMs").get<double>()&&t<=next.at("endMs").get<double>();
+  if(a!=b||(a&&(old.at("finger")!=next.at("finger")||layout_detail::path_at(old,t)!=layout_detail::path_at(next,t))))return false;
+ }
+ return true;
+}
+}
+EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone){
+ EcoCommitResult out;out.layout=baseline;DrcOracle oracle(design.source());
+ if(cone.status!=ConeStatus::Closed){out.components.push_back({{"accepted",false},{"reason","cone-not-closed"}});return out;}
+ std::map<std::string,const json*> old,candidate;for(const auto &c:baseline.at("contacts"))old[c.at("id")]=&c;for(const auto &c:proposal.at("contacts"))candidate[c.at("id")]=&c;
+ for(const auto &component:cone.components){
+  std::map<std::string,std::vector<EcoWindow>> authorized;for(const auto &w:component.write)authorized[w.contact].push_back(w);
+  auto next=out.layout;bool allowed=true,changed=false;std::set<std::string> handled;
+  for(auto it=next["contacts"].begin();it!=next["contacts"].end();){auto id=it->at("id").get<std::string>();if(!authorized.count(id)){++it;continue;}handled.insert(id);
+   if(!candidate.count(id)){bool all=std::any_of(authorized[id].begin(),authorized[id].end(),[&](const auto &w){return w.begin<=it->at("startMs").template get<double>()&&w.end>=it->at("endMs").template get<double>();});if(!all){allowed=false;break;}it=next["contacts"].erase(it);changed=true;continue;}
+   const auto &c=*candidate.at(id);if(c!=*it){if(!frozen_exterior(*it,c,authorized[id])){allowed=false;break;}*it=c;changed=true;}++it;
+  }
+  for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
+  json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
+  if(allowed&&changed){repair_checkpoint();auto before=oracle.assess(out.layout),after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
+   bool accepted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);
+   accepted&=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&reason);
+   auto a=review_route_motion(out.layout),b=review_route_motion(next);
+   accepted&=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>();
+   auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,oracle.responsibility(next).at("violations"));
+   if(ref.policy.value("fingerScopeSupported",false))accepted&=policy.value("fingerScopeSupported",false);
+   evidence["reason"]=reason.is_null()?json(accepted?"fresh-full-replay":"physical-regression"):reason;evidence["accepted"]=accepted;evidence["beforeIssues"]=before.at("issues").size();evidence["afterIssues"]=after.at("issues").size();evidence["nativeReplayRebuilt"]=true;
+   if(accepted){next["report"]=after;out.layout=std::move(next);++out.committed;}
+  }
+  out.components.push_back(evidence);
+ }
+ out.layout["report"]=oracle.assess(out.layout);return out;
+}
+}

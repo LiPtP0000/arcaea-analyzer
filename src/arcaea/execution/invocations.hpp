@@ -27,3 +27,5 @@ bool invoked_arc_hand(const json &invocations, const json &source,
                       const std::string &finger, double time);
 json invocation_certificates(const judgment::Source &, const json &plan);
 }
+
+namespace arcaea::schedule { json invocation_certificates(const judgment::Source &,const json &,const json &fresh_native_report); }

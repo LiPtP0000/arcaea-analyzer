@@ -144,29 +144,21 @@ bool preserves_shape(const json &p,const std::vector<ShapePoint> &shape){
   return true;
 }
 
-std::optional<Recipe> without_failed_region(const Recipe &recipe,const json &witness,const json &scope,double phase){
+std::optional<Recipe> independent_recipe_remainder(const Source &s,const json &plan,const Recipe &recipe,const json &witness,const json &scope,double phase){
   if(recipe.targets.size()<2)return {};
-  const json failures=witness.is_array()?witness:json::array({witness});
-  std::set<std::size_t> removed;
-  for(const auto &failure:failures){
-  if(!failure.contains("contact")||!failure.contains("sampleTimeMs"))continue;
-  const std::string id=failure.at("contact");double time=failure.at("sampleTimeMs");
-  // A coherent contact shift also moves its unchanged down boundary. A
-  // failing hit may precede the edited suffix, but still implicates that
-  // contact's target regions. Retain all such witnesses across composition.
-  for(auto target:recipe.targets){const auto &r=scope.at(target-1);
-    for(const auto &member:r.at("contacts"))if(member==id)removed.insert(target);
+  std::vector<EcoWindow> write;for(const auto &e:recipe.edits)write.push_back({e.id,"",e.a,e.b});
+  auto design=elaborate(s,explicit_tool_request(validated_technique_invocations(s,plan)));auto cone=derive_eco_cone(design,plan,write);
+  if(cone.status!=ConeStatus::Closed)return {};
+  const json failures=witness.is_array()?witness:json::array({witness});std::set<std::string> excluded;
+  for(const auto &failure:failures){if(!failure.contains("contact"))return {};
+    for(const auto &component:cone.components){bool linked=false;for(auto i:component.contacts)linked|=plan.at("contacts").at(i).at("id")==failure.at("contact");
+      if(linked)for(const auto &w:component.write)excluded.insert(w.contact);
+    }
   }
-  if(removed.empty())for(auto target:recipe.targets){const auto &r=scope.at(target-1);if(time>=r.at("startMs").get<double>()-phase&&time<=r.at("endMs").get<double>()+phase)removed.insert(target);}
-  }
-  // Cross-contact acquisition can move a hit witness away from the edited
-  // support. Partition the proposal rather than guessing that contact's role.
-  if(removed.empty())for(std::size_t i=recipe.targets.size()/2;i<recipe.targets.size();++i)removed.insert(recipe.targets[i]);
-  if(removed.size()==recipe.targets.size())return {};
-  auto out=recipe;out.targets.clear();out.edits.clear();out.gain=0;
-  for(auto target:recipe.targets)if(!removed.count(target))out.targets.push_back(target);
-  for(const auto &e:recipe.edits){bool keep=false;for(auto target:out.targets){const auto &r=scope.at(target-1);if(e.a>=r.at("startMs").get<double>()-eps&&e.b<=r.at("endMs").get<double>()+eps)for(const auto &member:r.at("contacts"))if(member==e.id)keep=true;}if(keep)out.edits.push_back(e);}
-  if(out.edits.empty())return {};out.first=out.targets.front();out.id=out.edits.front().id;return out;
+  if(excluded.empty())return {};
+  auto out=recipe;out.edits.erase(std::remove_if(out.edits.begin(),out.edits.end(),[&](const LocalEdit &e){return excluded.count(e.id);}),out.edits.end());
+  if(out.edits.empty())return {};out.targets.clear();for(auto target:recipe.targets){const auto &r=scope.at(target-1);bool touched=false;for(const auto &e:out.edits)for(const auto &id:r.at("contacts"))touched|=id==e.id;if(touched)out.targets.push_back(target);}
+  if(out.targets.empty())return {};out.first=out.targets.front();out.id=out.edits.front().id;return out;
 }
 
 std::vector<Recipe> eco_recipes(const Source &s,const json &p,const json &report,const json &region,std::size_t index,double phase,double speed_limit,json *audit=nullptr){
@@ -1142,10 +1134,10 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
             json failures=json::array();for(auto target:recipe.targets)if(composition_excluded_targets.count(target)){
               const auto &r=local_scope.at(target-1);for(const auto &id:r.at("contacts"))failures.push_back({{"contact",id},{"sampleTimeMs",r.at("startMs")}});
             }
-            if(!failures.empty()){auto remainder=without_failed_region(recipe,failures,local_scope,phase);if(!remainder)continue;recipe=std::move(*remainder);}
+            if(!failures.empty()){auto remainder=independent_recipe_remainder(cs,canonical,recipe,failures,local_scope,phase);if(!remainder)continue;recipe=std::move(*remainder);}
           }
           auto targets=recipe.targets;for(auto target:targets){if(std::find(recipe.targets.begin(),recipe.targets.end(),target)==recipe.targets.end())continue;auto known=rejected_local_windows.find(window_signature(recipe,target));if(known==rejected_local_windows.end())continue;
-          auto remainder=without_failed_region(recipe,known->second,local_scope,phase);if(!remainder){known_failure=true;break;}recipe=std::move(*remainder);
+          auto remainder=independent_recipe_remainder(cs,canonical,recipe,known->second,local_scope,phase);if(!remainder){known_failure=true;break;}recipe=std::move(*remainder);
         }}
         if(known_failure)continue;
         json local_paths=json::array();for(const auto &e:recipe.edits)local_paths.push_back({e.id,e.a,e.b,e.path});
@@ -1382,7 +1374,7 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
               for(const auto &issue:pair_report->at("issues"))for(const auto &source:issue.at("sources"))
                 for(const auto &h:ref.at("judgmentHits"))if(h.at("source")==source||h.at("judgment")==source||h.at("contact")==source){failure.push_back({{"contact",h.at("contact")},{"sampleTimeMs",issue.at("startMs")}});break;}
             }
-            if(!failure.empty()){witness["nominalFailureWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=without_failed_region(recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
+            if(!failure.empty()){witness["nominalFailureWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=independent_recipe_remainder(cs,canonical,recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
           }
           queue_tightened();audit.push_back(std::move(witness));continue;
         }
@@ -1429,7 +1421,7 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
           // rejected region must not force a full-chart proof per healthy region.
           if(!eco&&!ta_nudged){const auto &canonical_failure=ta_failure; // Contact IDs and clocks survive reflection.
             remember_failure(recipe,canonical_failure);
-            if(auto remainder=without_failed_region(recipe,canonical_failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
+            if(auto remainder=independent_recipe_remainder(cs,canonical,recipe,canonical_failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
           queue_tightened();audit.push_back(std::move(witness));continue;
         }
         auto am=cm,bm=metrics(ms,b);
@@ -1440,7 +1432,7 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
             for(const auto &warning:ar.at("warnings"))if(!old_risks.count(warning.at("rule").get<std::string>()+":"+warning.at("judgment").get<std::string>())){
               for(const auto &h:ar.at("judgmentHits"))if(h.at("judgment")==warning.at("judgment")){failure.push_back({{"contact",h.at("contact")},{"sampleTimeMs",warning.at("timeMs")}});break;}
             }
-            if(!failure.empty()){witness["nominalFailureWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=without_failed_region(recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
+            if(!failure.empty()){witness["nominalFailureWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=independent_recipe_remainder(cs,canonical,recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
           }
           queue_tightened();audit.push_back(std::move(witness));continue;}
         const bool local_probes=robustness_settings().value("localRefinementProbes",false);
@@ -1552,7 +1544,7 @@ json refine_layout_seed(const Source &s,const json &input,const json &options){
               for(const auto &issue:failed.at("issues")){if(stable_rule_events(ref).count(stable_event_key(issue)))continue;
                 for(const auto &source:issue.at("sources"))for(const auto &h:ref.at("judgmentHits"))if(h.at("source")==source||h.at("judgment")==source||h.at("contact")==source){failure.push_back({{"contact",h.at("contact")},{"sampleTimeMs",issue.at("startMs")}});break;}
               }
-              if(!failure.empty()){witness["failedProbe"]["sourceWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=without_failed_region(recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
+              if(!failure.empty()){witness["failedProbe"]["sourceWitness"]=failure;remember_failure(recipe,failure);if(auto remainder=independent_recipe_remainder(cs,canonical,recipe,failure,local_scope,phase))pool.insert(pool.begin()+pi+1,std::move(*remainder));}
             }
           }
         }

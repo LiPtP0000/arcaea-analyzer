@@ -19,7 +19,7 @@ json EcoCone::describe() const {
     {"read",windows_json(read)},{"write",windows_json(write)},{"components",groups},{"dependencies",edges},
     {"entry",{{"timeMs",entry.time},{"complete",entry.complete},{"native",entry.native}}},
     {"exit",{{"timeMs",exit.time},{"complete",exit.complete},{"native",exit.native}}},
-    {"authorizationGrewWithPreparation",false},{"defects",defects}};
+    {"authorizationGrewWithPreparation",false},{"requiresFullReplayCommit",true},{"defects",defects}};
 }
 EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vector<EcoWindow> &requested,double preparation){
   EcoCone cone;const auto &s=design.source();const auto &contacts=plan.at("contacts");
@@ -106,8 +106,8 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
     for(auto c:ordered){finish=std::max(finish,c->at("endMs").get<double>());
       for(const auto &k:c->at("path")){double t=k.at("timeMs");if(t<write_begin-std::max(0.,preparation))entry=std::max(entry,t);}}
     if(entry>=write_begin)cone.entry={first,json{{"kind","native-initial-state"},{"actualContactsBefore",0}},true};
-    else {auto snapshot=replay_timeline(s,ordered,entry,true).at("boundaryState");cone.entry={entry,snapshot,snapshot.value("planningBoundaryComplete",false)};}
-    auto snapshot=replay_timeline(s,ordered,finish,true).at("boundaryState");cone.exit={finish,snapshot,snapshot.value("planningBoundaryComplete",false)};
+    else {auto snapshot=replay_timeline(s,ordered,entry,true).at("boundaryState");cone.entry={entry,snapshot,false};cone.entry.native_checkpoint=replay_timeline_incremental(s,ordered,entry).checkpoint;cone.entry.complete=bool(cone.entry.native_checkpoint);}
+    auto snapshot=replay_timeline(s,ordered,finish,true).at("boundaryState");cone.exit={finish,snapshot,false};cone.exit.native_checkpoint=replay_timeline_incremental(s,ordered,finish).checkpoint;cone.exit.complete=bool(cone.exit.native_checkpoint);
     if(!cone.entry.complete||!cone.exit.complete){cone.status=ConeStatus::NeedsWiderCone;cone.defects.push_back({{"reason","incomplete-native-state-frontier"}});}
   }
   return cone;

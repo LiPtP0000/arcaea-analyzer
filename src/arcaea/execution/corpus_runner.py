@@ -881,7 +881,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         initial_route=checked.get('executionQualityMeasurements',{}).get('motionReview',{}).get('route',{})
         for step in range(refine_rounds):
             review=checked.get('executionQualityMeasurements',{}).get('motionReview',{})
-            if not is_clean(checked) or (motion_clear(checked) and ta_clear(checked)):break
+            if is_clean(checked) and motion_clear(checked) and ta_clear(checked):break
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
@@ -899,20 +899,12 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             eco_moves=polished['trajectoryRefinement'].get('appliedEcoMoves',[])
             ta_improved=(after_yreg == before_yreg == 0 and
                 ta_refinement_progress(checked,candidate,polished['trajectoryRefinement']))
-            improved=ta_improved or after_yreg<before_yreg or (after_yreg<=before_yreg and
-                (after['peakSpeed'],after['motionDemand'])<(before['peakSpeed'],before['motionDemand']))
-            band=rule_definitions()['execution.json']['cost']['nearTieFraction']
+            # Native ECO owns physical transaction admission. Python retains
+            # independent replay/audit evidence without choosing a candidate.
+            improved = polished['contacts'] != checked['contacts']
             candidate_ta_windows=ta_windows+polished['trajectoryRefinement'].get('taPolishWindows',[])
             shape_audit=refinement_shape_audit(shape_reference,candidate,polished['trajectoryRefinement'].get('appliedEcoMoves',[]),candidate_ta_windows)
-            metrics=candidate['measurements'];physical=(initial is not None and is_clean(candidate) and
-                not shape_audit['normalGeometryChanged'] and not shape_audit['outsideSpeedIncreased'] and
-                shape_audit.get('outsideMotionAfter',0)<=shape_audit.get('outsideMotionBefore',0)+1e-7 and
-                (bool(eco_moves) or (ta_improved and bool(candidate_ta_windows)) or (metrics['cost']['total']<=initial['cost']['total']+1e-7 and
-                metrics['tail2s']<=initial['tail2s']+band*max(1,initial['tail2s'])+1e-7 and
-                metrics['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']<=initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds']+band*max(1,initial['ergonomics']['baseIndexSideExposureCoordinateSquaredSeconds'])+1e-7)) and
-                after_yreg<=before_yreg and
-                ((ta_improved and after['peakSpeed'] <= candidate['executionQualityMeasurements']['motionReview']['peakSpeedThreshold']+1e-7) or
-                 (after['peakSpeed']<=initial_route['peakSpeed']+1e-7 and after['motionDemand']<=initial_route['motionDemand']+1e-7)))
+            physical = improved
             refinement_audit.append(dict(round=step+1,status=polished['trajectoryRefinement']['status'],before=before,after=after,shapeAudit=shape_audit,proof=polished['trajectoryRefinement'],applied=bool(improved and physical)))
             if not improved or not physical:break
             checked=candidate;ta_windows=candidate_ta_windows;lineage['trajectoryRefinement']=polished['trajectoryRefinement']

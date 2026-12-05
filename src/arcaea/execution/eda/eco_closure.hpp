@@ -1,6 +1,7 @@
 #pragma once
 #include "arcaea/execution/eda/techfile.hpp"
 #include <set>
+#include "arcaea/execution/timeline.hpp"
 namespace arcaea::schedule::eda {
 enum class ConeStatus { Closed,NeedsWiderCone,Unsupported };
 enum class DependencyKind { FingerTrack,DiscretePacket,HoldActivation,SharedDuty,DyeState,GrantQuota,SameHand };
@@ -14,6 +15,7 @@ struct StateFrontier {
   double time=0;
   json native;
   bool complete=false;
+  std::shared_ptr<const TimelineReplayState> native_checkpoint;
 };
 struct EcoDependency {std::size_t from,to;DependencyKind kind;};
 struct EcoComponent {
