@@ -61,7 +61,7 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   out.hit_ids=hits(out.report);out.risk_ids=risks(out.report);
   out.rule_events=stable_rule_events(out.report);out.ambiguities=stable_event_rows(out.report.at("timelineAudit").at("ambiguities"));
   auto inputs=out.report.at("timelineAudit").at("physicalInputConsumptions");out.input_duties=stable_event_rows(inputs);
-  for(auto &row:inputs){row.erase("contact");row.erase("finger");}out.eco_input_duties=stable_event_rows(inputs);
+  for(auto &row:inputs){row.erase("contact");row.erase("finger");row.erase("timeMs");}out.eco_input_duties=stable_event_rows(inputs);
   out.policy=finger_policy(s,checked,necessity);
   for(const auto &c:p.at("contacts"))if(!base(c)){out.extra_ids.insert(c.at("id"));out.extras[c.at("id").get<std::string>()]=c;}
   if(!out.extra_ids.empty()){
@@ -88,7 +88,7 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   if(r.at("sourceIssues")!=old.report.at("sourceIssues"))return fail("changed-source-issues");
   if(!includes(old.rule_events,stable_rule_events(r)))return fail("new-rule-issue");
   if(!includes(old.ambiguities,stable_event_rows(r.at("timelineAudit").at("ambiguities"))))return fail("new-dye-ambiguity");
-  auto input_duties=[&](const json &report){auto rows=report.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");}return stable_event_rows(rows);};
+  auto input_duties=[&](const json &report){auto rows=report.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
   if(input_duties(r)!=old.eco_input_duties)return fail("changed-physical-inputs");
   if(r.at("physicalContactPeak").get<int>()>old.report.at("physicalContactPeak").get<int>()&&!checked_policy().value("fingerScopeSupported",false))return fail("increased-contact-peak-without-native-scope");
   // Fixed topology/fingers make ordinary two-index scope invariant. Rebuild

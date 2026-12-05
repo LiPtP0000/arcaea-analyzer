@@ -68,7 +68,7 @@ class DiagnosticTimings {
   bool enabled;std::string operation;int mode;Clock::time_point previous=Clock::now();json stages=json::array();
 public:
   DiagnosticTimings(const json &settings,std::string name,int search_mode=-1):enabled(settings.value("diagnosticTimings",false)),operation(std::move(name)),mode(search_mode){}
-  void mark(const char *name){if(!enabled)return;auto now=Clock::now();stages.push_back({{"stage",name},{"seconds",std::chrono::duration<double>(now-previous).count()}});previous=now;}
+  void mark(const char *name){if(!enabled)return;auto now=Clock::now();json row={{"stage",name},{"seconds",std::chrono::duration<double>(now-previous).count()}};stages.push_back(row);std::cerr<<json{{"format","execution-diagnostic-stage/1"},{"operation",operation},{"progress",row}}.dump()<<'\n';previous=now;}
   ~DiagnosticTimings(){if(enabled)std::cerr<<json{{"format","execution-diagnostic-timings/1"},{"operation",operation},{"searchMode",mode},{"stages",stages}}.dump()<<'\n';}
 };
 static json solve_impl(const Source &s,const json &settings) {
@@ -253,7 +253,7 @@ static json solve_impl(const Source &s,const json &settings) {
       auto policy=finger_policy(s,candidate,necessity);
       if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>())plan=std::move(candidate);
     }
-    if(!solve_expired(2))plan=apply_ergonomic_candidates(s,plan,necessity);
+    if(!solve_expired(2)){timings.mark("winner-ergonomic-start");plan=apply_ergonomic_candidates(s,plan,necessity);timings.mark("winner-ergonomic-end");}
     plan=complete_certified(std::move(plan));
     auto is_ready=[&]{return plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);};
     auto ready=is_ready();
@@ -294,6 +294,7 @@ static json solve_impl(const Source &s,const json &settings) {
     if(!phases&&plan.value("entryOptimization",json::object()).value("appliedSplits",0)==0&&judgment::definition("execution").at("search").value("handoffOptimization",json::object()).value("applyDuringSolve",false)){
       plan=optimize_role_handoff(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("verified-handoff-selection");
     }
+    timings.mark("legal-trajectory-relaxation-start");
     plan=refine_trajectory(s,plan,{{"workScale",settings.value("workScale",1)}});timings.mark("legal-trajectory-relaxation");
     return plan;
   };
@@ -311,6 +312,7 @@ static json solve_impl(const Source &s,const json &settings) {
       slice.emplace(std::max(6.,remaining-std::min(11.,0.40*remaining)));
     return generate(bounded_settings,first_mode,&native_draft);
   }();
+  timings.mark("primary-pnr-complete");
   base["search"]["firstStrategy"]=strategy;
   native_draft["search"]["firstStrategy"]=strategy;
   if(settings.value("nativeDraftOnly",false)){base["nativeInitialDraft"]=native_draft;base["affIdentification"]=aff_identification;return base;}
@@ -384,6 +386,7 @@ static json solve_impl(const Source &s,const json &settings) {
     {"dyeAcquisitionAmbiguities",base.at("report").at("timelineAudit").at("ambiguities").size()},
     {"status",base.at("fingerPolicy").at("status")},{"failureIsNecessityProof",false}};
   if(!solve_expired(2)){
+    timings.mark("primary-ergonomic-start");
     const double remaining=64.;
     if(reserve_for_mode1&&remaining>14.&&base.at("report").at("status")!="valid"){
       const double seconds=std::max(0.,remaining-std::min(11.,0.40*remaining));

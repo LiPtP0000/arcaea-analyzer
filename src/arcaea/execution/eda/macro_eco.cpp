@@ -64,7 +64,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   auto report=oracle.assess(candidate);auto old=result.seed.drc_assessment;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
-  auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");}return stable_event_rows(rows);};
+  auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
   preserve&=input_duties(old)==input_duties(report);
   auto policy=assess_finger_scope(s,candidate,design.finger_grants(),report,oracle.responsibility(candidate).at("violations"));
   std::optional<decltype(reference_quality)> candidate_quality;
@@ -98,23 +98,17 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  try {
  bool partial_write=false;
  for(const auto &w:result.cone.write)for(const auto &c:input.physical_layout.at("contacts"))if(c.at("id")==w.contact)partial_write|=w.begin>c.at("startMs").get<double>()||w.end<c.at("endMs").get<double>();
- if(!partial_write&&budget.states<budget.maximum_states){
-  auto motion=review_route_motion(result.seed.physical_layout);
-  for(const auto &region:motion.at("yellowRegions")){
-   bool writable=false;for(const auto &w:result.cone.write)if(!w.contact.empty()&&w.begin<=region.at("endMs").get<double>()&&w.end>=region.at("startMs").get<double>())for(const auto &id:region.value("contacts",json::array()))writable|=id==w.contact;
-   if(!writable)continue;
-   if(budget.states>=budget.maximum_states)break;json audit=json::array();
-   auto proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},ReplanReason::Motion,audit);
-   if(proposal)try_candidate(proposal->plan,"macro-joint-placement-timing-route");
-   result.attempts.push_back({{"operation","joint-proposal"},{"audit",audit},{"signoffIssued",false}});
-  }
- }
+ // Cheap isolated proposals run first. Reserve a bounded final share for
+ // coupled replanning only on the hotspots that actually remain afterwards.
+ const auto available=budget.maximum_states-budget.states;
+ const auto joint_reserve=!partial_write&&available>=64?std::min<std::size_t>(16,available/4):0;
+ const auto local_end=budget.maximum_states-joint_reserve;
  std::size_t remaining_windows=0;
  for(const auto &w:result.cone.write)remaining_windows+=std::any_of(result.seed.physical_layout.at("contacts").begin(),result.seed.physical_layout.at("contacts").end(),[&](const auto &c){return c.at("id")==w.contact;});
  for(const auto &window:result.cone.write){
   auto &contacts=result.seed.physical_layout.at("contacts");auto it=std::find_if(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==window.contact;});if(it==contacts.end())continue;
   const std::size_t index=std::size_t(it-contacts.begin());const auto original=*it;
-  const auto remaining=budget.maximum_states-budget.states;
+  const auto remaining=local_end-budget.states;
   proposal_end=budget.states+(remaining+remaining_windows-1)/remaining_windows;
   --remaining_windows;
   active_contact=window.contact;
@@ -162,6 +156,46 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(within(window,original,replacement)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-free-corridor");}
   }
   using namespace pnr_detail;
+  if(window.permission==EditPermission::PhysicalEdit&&!original.at("pressSource").is_null()){
+   // Logical down identity is fixed; its clock and placement are searchable
+   // inside the coordinator's write domain and native Down macro clock range.
+   std::optional<std::size_t> down;
+   for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(event.at("contact")==window.contact)
+    for(std::size_t oi=0;oi<s.objects.size();++oi)if(event.at("source")==s.objects[oi].id)down=oi;
+   bool stationary=true;for(const auto &k:original.at("path"))stationary&=k.at("point")==original.at("path").front().at("point");
+   if(down&&stationary){
+    const auto &o=s.objects[*down];const double duration=original.at("endMs").get<double>()-original.at("startMs").get<double>();
+    const json *previous=nullptr,*following=nullptr;
+    for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==original.at("finger")&&c.at("id")!=original.at("id")){
+     if(c.at("endMs")<=original.at("startMs")&&(!previous||c.at("endMs")>previous->at("endMs")))previous=&c;
+     if(c.at("startMs")>=original.at("endMs")&&(!following||c.at("startMs")<following->at("startMs")))following=&c;
+    }
+    std::vector<double> clocks{original.at("startMs")};
+    for(const auto &macro:graph.macros)if(macro.kind==MacroKind::Down&&std::find(macro.presses.begin(),macro.presses.end(),*down)!=macro.presses.end())for(double t:macro.entry.time.choices())clocks.push_back(t);
+    std::vector<std::pair<double,json>> choices;
+    for(double start:clocks){
+     if(start<window.begin||start+duration>window.end)continue;
+     WindowNode box;if(!source_box(s,o,start,0,box,false))continue;
+     auto project=[&](judgment::Point point){for(int d=0;d<2;++d)point[d]=std::clamp(point[d],box.low[d],box.high[d]);return point;};
+     judgment::Point desired=original.at("path").front().at("point");
+     if(previous&&following){
+      auto a=previous->at("path").back().at("point").get<judgment::Point>(),b=following->at("path").front().at("point").get<judgment::Point>();
+      const double before=std::max(0.,start-previous->at("endMs").get<double>()),after=std::max(0.,following->at("startMs").get<double>()-start-duration),sum=before+after;
+      if(sum>0)desired={a[0]+(b[0]-a[0])*before/sum,a[1]+(b[1]-a[1])*before/sum};
+     }else if(previous)desired=previous->at("path").back().at("point");else if(following)desired=following->at("path").front().at("point");
+     for(auto point:{project(desired),project(o.point)}){
+      auto replacement=original;replacement["startMs"]=start;replacement["endMs"]=start+duration;
+      replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",start+duration},{"point",point}}});
+      double peak=0;
+      if(previous)peak=std::max(peak,assess_air_transfer(design,{window.finger,previous->at("path").back().at("point"),point,previous->at("endMs"),start}).speed);
+      if(following)peak=std::max(peak,assess_air_transfer(design,{window.finger,point,following->at("path").front().at("point"),start+duration,following->at("startMs")}).speed);
+      choices.push_back({peak,std::move(replacement)});
+     }
+    }
+    std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+    for(auto &choice:choices){if(budget.states>=proposal_end)break;auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(choice.second);try_candidate(std::move(candidate),"macro-down-clock-and-placement");}
+   }
+  }
   if(window.permission==EditPermission::PhysicalEdit&&!duties.empty()){
    std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
    std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
@@ -268,14 +302,39 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   active_contact.clear();
  }
  proposal_end=budget.maximum_states;
+ if(!partial_write&&budget.states<budget.maximum_states){
+  auto motion=review_route_motion(result.seed.physical_layout);
+  for(const auto &region:motion.at("yellowRegions")){
+   bool writable=false;for(const auto &w:result.cone.write)if(!w.contact.empty()&&w.begin<=region.at("endMs").get<double>()&&w.end>=region.at("startMs").get<double>())for(const auto &id:region.value("contacts",json::array()))writable|=id==w.contact;
+   if(!writable)continue;
+   if(budget.states>=budget.maximum_states)break;json audit=json::array();
+   auto proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},ReplanReason::Motion,audit);
+   if(proposal)try_candidate(proposal->plan,"macro-joint-placement-timing-route");
+   result.attempts.push_back({{"operation","joint-proposal"},{"audit",audit},{"signoffIssued",false}});
+  }
+ }
  // A Gap may split one existing physical episode. Its two real clocks are
  // searched separately from the preferred Source seam, including the native
  // phase shoulder; no fifth action primitive or extra Finger grant is added.
+ std::size_t indexed_version=std::numeric_limits<std::size_t>::max();
+ std::map<std::string,std::set<std::string>> actual_sources,actual_contacts;
+ auto index_consumers=[&]{
+  if(indexed_version==result.committed_components)return;
+  actual_sources.clear();actual_contacts.clear();
+  for(const auto &hit:result.seed.drc_assessment.at("judgmentHits")){
+   const std::string contact=hit.at("contact"),source=hit.at("source");
+   actual_sources[contact].insert(source);actual_contacts[source].insert(contact);
+  }
+  indexed_version=result.committed_components;
+ };
  for(const auto &macro:graph.macros)if(allow_topology&&macro.kind==MacroKind::Handoff&&macro.handoff==HandoffMode::Gap&&budget.states<budget.maximum_states){
   const auto &prior=s.objects[macro.sources[0]],&next=s.objects[macro.sources[1]];
-  for(std::size_t ci=0;ci<result.seed.physical_layout.at("contacts").size();++ci){auto original=result.seed.physical_layout.at("contacts")[ci];bool a=false,b=false;
-   for(const auto &h:result.seed.drc_assessment.at("judgmentHits"))if(h.at("contact")==original.at("id")){a|=h.at("source")==prior.id;b|=h.at("source")==next.id;}
-   if(!a||!b)continue;
+  for(std::size_t ci=0;ci<result.seed.physical_layout.at("contacts").size();++ci){
+   if(budget.states>=budget.maximum_states)break;index_consumers();
+   const std::string id=result.seed.physical_layout.at("contacts")[ci].at("id");
+   auto found=actual_sources.find(id);
+   if(found==actual_sources.end()||!found->second.count(prior.id)||!found->second.count(next.id))continue;
+   auto original=result.seed.physical_layout.at("contacts")[ci];
    const double q=design.techfile().judgment_rules().at("dye").at("replayStepMs"),phase=design.techfile().technique_rules().at("margin").at("phaseMs");
    for(double spread:{q,phase+q})for(double clock:macro.entry.time.choices()){
     if(budget.states>=budget.maximum_states)break;auto suffix=original;suffix["id"]=original.at("id").get<std::string>()+"/gap-"+std::to_string(macro.id);suffix["pressSource"]=nullptr;
@@ -294,9 +353,13 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   }
  }
  for(const auto &macro:graph.macros)if(macro.kind==MacroKind::Handoff&&budget.states<budget.maximum_states){
-  std::set<std::string> before_ids,after_ids;for(const auto &h:result.seed.drc_assessment.at("judgmentHits")){if(h.at("source")==s.objects[macro.sources[0]].id)before_ids.insert(h.at("contact"));if(h.at("source")==s.objects[macro.sources[1]].id)after_ids.insert(h.at("contact"));}
-  for(std::size_t a=0;a<result.seed.physical_layout.at("contacts").size();++a)for(std::size_t b=0;b<result.seed.physical_layout.at("contacts").size();++b){if(a==b)continue;auto old=result.seed.physical_layout.at("contacts")[a],next=result.seed.physical_layout.at("contacts")[b];if(!before_ids.count(old.at("id"))||!after_ids.count(next.at("id")))continue;
+  index_consumers();const auto before_ids=actual_contacts[s.objects[macro.sources[0]].id],after_ids=actual_contacts[s.objects[macro.sources[1]].id];
+  for(std::size_t a=0;a<result.seed.physical_layout.at("contacts").size();++a){
+   if(!before_ids.count(result.seed.physical_layout.at("contacts")[a].at("id")))continue;
+   for(std::size_t b=0;b<result.seed.physical_layout.at("contacts").size();++b){if(a==b||!after_ids.count(result.seed.physical_layout.at("contacts")[b].at("id")))continue;
+   auto old=result.seed.physical_layout.at("contacts")[a],next=result.seed.physical_layout.at("contacts")[b];
    for(double spread:{design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>(),design.techfile().technique_rules().at("margin").at("phaseMs").get<double>()+design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>()})for(double t:macro.entry.time.choices())if(auto handoff=realize_handoff(design,macro,old,next,t,spread)){auto p=result.seed.physical_layout;p["contacts"][a]=handoff->before;p["contacts"][b]=handoff->after;try_candidate(std::move(p),handoff->mode==HandoffMode::Overlap?"macro-overlap-handoff":"macro-gap-handoff");}
+  }
   }
  }
  }catch(const NominalClear &){
