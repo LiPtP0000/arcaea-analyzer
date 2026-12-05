@@ -529,6 +529,7 @@ static void planning_budget_regressions(){
 bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
+    if(argc==2&&std::string(argv[1])=="--prefix-replay"){prefix_replay_regressions();std::cout<<"native prefix replay: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-signoff"){signoff_regressions();std::cout<<"native EDA Signoff: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-pnr"){pnr_regressions();std::cout<<"native EDA PnR: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-eco"){eco_closure_regressions();std::cout<<"native EDA ECO: passed\n";return 0;}
@@ -541,12 +542,15 @@ int main(int argc,char **argv) {
     }
     bool group_failure=false;
     auto run_group=[&](const char *name,auto function){try{function();}catch(const std::exception &e){group_failure=true;std::cerr<<"GROUP FAIL "<<name<<": "<<e.what()<<'\n';}};
+    const bool resume_core=argc==2&&std::string(argv[1])=="--resume-native-core";
+    if(!resume_core){
     run_group("action_synthesis_regressions",[&]{schedule::WorkOperation independent;action_synthesis_regressions();});
     run_group("phrase_macro_regressions",[&]{schedule::WorkOperation independent;phrase_macro_regressions();});
     run_group("pnr_regressions",[&]{schedule::WorkOperation independent;pnr_regressions();});
     run_group("drc_oracle_regressions",[&]{drc_oracle_regressions();});
     run_group("prefix_replay_regressions",[&]{prefix_replay_regressions();});
     run_group("sprint3_multi_finger_regressions",[&]{sprint3_multi_finger_regressions();});
+    }
     if(argc==2&&std::string(argv[1])=="--joint-planner"){
       run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
       std::cout<<"native joint planner: passed\n";

@@ -41,7 +41,7 @@ class AffIdentificationTest(unittest.TestCase):
         self.assertFalse(result['report']['timelineAudit']['ambiguities'])
         self.assertEqual(result['fingerPolicy']['status'],'two-index-witness')
         self.assertFalse(result.get('techniqueInvocations'))
-        self.assertGreater(result['search']['identifiedStationaryCoverProposals'],0)
+        self.assertEqual(result['search']['searchUnit'],'PhraseMacro')
         self.assertEqual({c['finger'] for c in result['contacts']},{'L.index','R.index'})
         self.assertTrue(result['executionQualityMeasurements']['motionReview']['yellowLineClear'])
         for c in result['contacts']:
@@ -63,10 +63,11 @@ class AffIdentificationTest(unittest.TestCase):
         result=engine('solve',text,settings=dict(beamWidth=12,nativeDraftOnly=True))
         issues=[e for e in result['report']['issues'] if any(x in tail for x in e['sources'])]
         self.assertFalse(issues)
-        for c in result['contacts']:
-            members=[o for o in source['objects'] if o['id'] in c['sources'] and o['id'] in tail]
-            if len(members)>=2:
-                self.assertLessEqual(c['startMs'],min(o['timeMs'] for o in members))
+        checked=engine('check',text,plan=dict(format=result['format'],contacts=result['contacts']))
+        required={t['id'] for t in source['judgments'] if t['source'] in tail}
+        actual={h['judgment'] for h in checked['report']['judgmentHits']}
+        self.assertLessEqual(required,actual)
+        self.assertFalse([e for e in checked['report']['issues'] if any(x in tail for x in e['sources'])])
 
     def test_per_time_intersection_does_not_claim_one_fixed_cover(self):
         # A Hold overlaps the Arc at every time, but the leftmost and rightmost

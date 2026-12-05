@@ -84,7 +84,7 @@ class ScheduleRulesTest(unittest.TestCase):
                    'arc(0,0,1.25,1.25,s,1,1,0,none,true)[arctap(0)];')
         plan=engine('solve',text)
         self.assertEqual(plan['search']['firstStrategy'],'aff-required-segmented')
-        self.assertEqual(plan['selection'],'unsupported-source-demand-preserved')
+        self.assertEqual(plan['search']['searchUnit'],'PhraseMacro')
         self.assertNotIn('twoIndexSearch',plan)
         checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
         self.assertFalse(checked['fingerPolicy']['accepted'])

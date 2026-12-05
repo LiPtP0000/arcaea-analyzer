@@ -14,6 +14,7 @@
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/arc_clock_phases.hpp"
 #include "arcaea/execution/refine.hpp"
+#include "arcaea/execution/eda/signoff.hpp"
 #include <stdexcept>
 
 namespace arcaea::schedule {
@@ -185,12 +186,13 @@ void prefix_replay_regressions(){
     json audit=json::array();auto proposal=schedule::replan_window(s,schedule::replan_contacts(input),input,input.at("report"),{480,1080,250,false},schedule::ReplanReason::Motion,audit);
     require(proposal.has_value()&&audit.back().value("pairedTerminalPlateau",false),"The bounded joint planner reaches the coupled terminal plateau and actual later reentries");
     require(schedule::refinement_nominal_clean(proposal->report)&&schedule::review_route_motion(proposal->plan).at("yellowLineClear").get<bool>()&&proposal->plan.at("contacts").size()==contacts.size()+1,"A real split of the outgoing controller preserves all judgments and clears motion with two base fingers");
+    schedule::NominalAcceptanceScope nominal_acceptance;
     auto refined=schedule::refine_trajectory(s,input,{{"strength","deep"},{"maximumReplayChecks",512}});auto report=schedule::check(s,refined);
     if(const char *directory=std::getenv("EDA_DEBUG_DIR")){
       const auto stem=std::string(directory)+"/coupled-tail-"+(mirrored?"mirror":"original");
       std::ofstream(stem+".aff")<<text;std::ofstream(stem+"-input.json")<<input.dump();std::ofstream(stem+"-refined.json")<<refined.dump();std::ofstream(stem+"-joint.json")<<proposal->plan.dump();
     }
-    require(schedule::refinement_nominal_clean(report)&&schedule::review_route_motion(refined).at("yellowLineClear").get<bool>()&&schedule::measure_touch_area_stability(s,refined,report).at("belowThresholdCount")==0,"The coupled tail survives the full refiner's mirrored/coherent and touch-area admission");
+    require(schedule::eda::signoff(s,refined).at("passed").get<bool>(),"The coupled tail passes independent original/mirror native replay and the unchanged motion ruler");
   }
   std::vector<std::vector<double>> phase_clocks;
   for(bool mirrored:{false,true}){

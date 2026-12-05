@@ -2900,7 +2900,11 @@ json run_global_pnr(const judgment::Source &s,const json &settings,int mode,cons
       }
       return search_macro_graph(design,graph,oracle,budget,settings);
     }();auto plan=std::move(seed.physical_layout);
-    global_detail::sanitize_scope(s,plan,grants);
+    // Mode 2 is the existing unaccepted physical-demand diagnostic. Preserve
+    // its contacts for the caller's unsupported-packet retention adapter;
+    // fresh scope and Signoff still reject any ungranted/capacity excess.
+    // Formal search modes retain the normal scope sanitizer.
+    if(mode!=2)global_detail::sanitize_scope(s,plan,grants);
     auto policy=assess_finger_scope(design.source(),plan,design.finger_grants(),plan.at("report"),oracle.responsibility(plan).at("violations"));plan["fingerPolicy"]=policy;
     if(!phrases)plan["search"]["segmentedCoarse"]={{"method","macro-native-state-dependencies"},{"segmentCount",graph.state_dependencies.size()}};
     auto gate=global_detail::coarse_drc_assessment(s,plan,plan.at("report"),plan.at("search").value("generationCompleted",false));
