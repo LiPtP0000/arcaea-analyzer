@@ -37,7 +37,7 @@ def native(command, path, plan=None, settings=None, timeout=0, work=None):
     binary = ROOT/config['engine']
     if not binary.is_file():
         raise ValueError('Engine is missing. Run: ./analyzer build')
-    work = Path(work or ROOT/'runs/processes'); work.mkdir(parents=True, exist_ok=True)
+    work = Path(work or os.environ.get('ANALYZER_WORK_DIR', ROOT/'runs/processes')); work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work, prefix='worker-') as temporary:
         folder = Path(temporary)
         args = [str(binary), command, str(Path(path).resolve())]

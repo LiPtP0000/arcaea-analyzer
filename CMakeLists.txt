@@ -35,7 +35,7 @@ if(NOT SQLITE_INCLUDE_DIR)
 endif()
 # Each stage owns its implementation and colocated public headers.
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
-  src/arcaea/aff/*.cpp src/arcaea/judgment/*.cpp src/arcaea/execution/*.cpp
+  src/arcaea/aff/*.cpp src/arcaea/judgment/*.cpp src/arcaea/execution/*.cpp src/arcaea/execution/eda/*.cpp
   src/arcaea/demands/*.cpp src/arcaea/model/*.cpp src/arcaea/common/*.cpp)
 
 # src/arcaea/execution/window_replan.cpp is included by the execution glob above.
@@ -56,7 +56,7 @@ if(ARCAEA_ENABLE_TCMALLOC)
 endif()
 add_executable(analyzer-engine src/arcaea/app/worker.cpp)
 add_executable(analyzer-server src/arcaea/app/server.cpp)
-add_executable(analyzer-core-test tests/common/core_test.cpp tests/common/prefix_replay_test.cpp tests/common/sprint3_packet_test.cpp tests/common/refine_cases.cpp tests/common/joint_planner_cases.cpp tests/common/source_window_cases.cpp)
+add_executable(analyzer-core-test tests/common/drc_oracle_cases.cpp tests/common/core_test.cpp tests/common/prefix_replay_test.cpp tests/common/sprint3_packet_test.cpp tests/common/refine_cases.cpp tests/common/joint_planner_cases.cpp tests/common/source_window_cases.cpp)
 foreach(TARGET IN ITEMS analyzer-engine analyzer-server analyzer-core-test)
   target_link_libraries(${TARGET} PRIVATE analyzer-core)
   target_compile_options(${TARGET} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)

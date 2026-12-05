@@ -145,7 +145,7 @@ bool identical_prefix(const TimelineReplayState &previous,
 json run_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
                   std::optional<double> through_ms,bool capture_boundary_state,
                   const std::shared_ptr<const TimelineReplayState> &previous,
-                  TimelineReplayResult *incremental) {
+                  TimelineReplayResult *incremental,TimelineObserver *observer=nullptr) {
   json hits=json::array(),physical_consumptions=json::array(),issues=json::array(),dye=json::array(),ambiguities=json::array();
   json observed=nullptr;
   auto emit=[&](const char *rule,const char *reason,double a,double b,json ids){
@@ -387,6 +387,13 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
       }
       first=last;
     }
+    if(observer){
+      std::vector<TimelineContactView> actual;
+      actual.reserve(active_inputs.size());
+      for(auto index:active_inputs)
+        actual.push_back({*inputs[index].record,positions[index],inputs[index].color});
+      observer->on_frame({time,s,actual,hold_started,done,released,cooling,protection});
+    }
     while(ti<ticks.size()&&s.ticks[ticks[ti]].time<=time+eps){if(!discrete(s.objects[s.ticks[ticks[ti]].object]))pending.insert(ticks[ti]);++ti;}
     for(auto it=pending.begin();it!=pending.end();){
       auto tick=*it;const auto &t=s.ticks[tick];const auto &o=s.objects[t.object];
@@ -495,6 +502,10 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
 json replay_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
                      std::optional<double> through_ms,bool capture_boundary_state){
   return run_timeline(s,contacts,through_ms,capture_boundary_state,{},nullptr);
+}
+json replay_timeline_observed(const judgment::Source &s,const std::vector<const json*> &contacts,
+                              TimelineObserver &observer,std::optional<double> through_ms){
+  return run_timeline(s,contacts,through_ms,false,{},nullptr,&observer);
 }
 TimelineReplayResult replay_timeline_incremental(const judgment::Source &s,
     const std::vector<const json*> &contacts,std::optional<double> through_ms,

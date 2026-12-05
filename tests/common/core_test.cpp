@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <thread>
 using namespace arcaea;
+#include "drc_oracle_cases.hpp"
 #include "refine_cases.hpp"
 #include "source_window_cases.hpp"
 #include "joint_planner_cases.hpp"
@@ -540,6 +541,12 @@ static void planning_budget_regressions(){
 bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
+    if(argc==2&&std::string(argv[1])=="--eda-oracle"){
+      drc_oracle_regressions();
+      std::cout<<"native EDA oracle: passed\n";
+      return 0;
+    }
+    drc_oracle_regressions();
     prefix_replay_regressions();
     sprint3_multi_finger_regressions();
     if(argc==2&&std::string(argv[1])=="--joint-planner"){
