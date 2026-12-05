@@ -60,4 +60,16 @@ void drc_oracle_regressions(){
     require(!empty_trace.best(0,.1).eligible,"An absent physical contact supplied support");
   }
 
+  {
+    judgment::Source original(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);hold(200,1200,2);arc(200,1200,.3,.8,s,1,1,0,none,false);timinggroup(noinput){arc(200,1200,.3,.8,s,1,1,1,none,false);};"));
+    auto design=schedule::eda::elaborate(original);
+    require(&design.source()!=&original&&design.source().serialize()==original.serialize(),"Elaboration owns native state without changing obligations");
+    require(design.input_duties().size()==2,"NoInput Arc did not create a physical input duty");
+    for(const auto &o:design.source().objects)for(double t:{o.time,(o.time+o.end)/2,o.end})
+      for(judgment::Point p:std::vector<judgment::Point>{{-.5,-100},{.5,100},{o.point[0]-.25,0},{o.point[0]+.25,0}})
+        require(design.source().region(o,t).contains(p)==original.accepts(original.objects[&o-design.source().objects.data()],p,t),"Native region changed strict or unbounded acceptance");
+    auto other=schedule::eda::elaborate(original);
+    require(&design.source()!=&other.source(),"Independent elaborations share no Source-owned replay cache");
+  }
+
 }

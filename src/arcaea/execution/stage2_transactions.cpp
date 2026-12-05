@@ -30,21 +30,6 @@ using judgment::Point;
 bool is_index(const std::string &f) { return f == "L.index" || f == "R.index"; }
 std::string opp_index(const std::string &f) { return f == "L.index" ? "R.index" : "L.index"; }
 
-Point path_at(const json &c, double t) {
-  const auto &path = c.at("path");
-  if (path.empty()) return {0.5, 0.0};
-  auto it = std::upper_bound(path.begin(), path.end(), t,
-      [](double time, const json &k) { return time < k.at("timeMs").get<double>(); });
-  if (it == path.begin()) return path.front().at("point").get<Point>();
-  if (it == path.end()) return path.back().at("point").get<Point>();
-  auto prev = std::prev(it);
-  double a = prev->at("timeMs"), b = it->at("timeMs");
-  if (b - a < kEps) return it->at("point").get<Point>();
-  double r = (t - a) / (b - a);
-  auto p = prev->at("point").get<Point>(), q = it->at("point").get<Point>();
-  return {p[0] + r * (q[0] - p[0]), p[1] + r * (q[1] - p[1])};
-}
-
 void push_knot(json &path, double t, Point p) {
   if (!path.empty() && std::abs(path.back().at("timeMs").get<double>() - t) < kEps) {
     path.back() = {{"timeMs", t}, {"point", p}};

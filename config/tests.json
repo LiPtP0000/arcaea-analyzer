@@ -19,7 +19,8 @@
     "tests/execution/test_support_witness.py"
   ],
   "product-pytest": [
-    "tests/execution/test_corpus_runner_parallel.py"
+    "tests/execution/test_corpus_runner_parallel.py",
+    "tests/common/test_eda_layering.py"
   ],
   "model": [
     "tests/model/test_active.py",

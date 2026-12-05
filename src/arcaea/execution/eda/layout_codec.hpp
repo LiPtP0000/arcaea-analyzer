@@ -12,3 +12,11 @@ int finger(const std::string &name);
 double distance(judgment::Point,judgment::Point);
 judgment::Point path_at(const json &,double,bool indexed=false);
 }
+
+namespace arcaea::schedule {
+json demands(const judgment::Source &,const json &);
+}
+
+namespace arcaea::schedule::stage2_util {
+judgment::Point path_at(const json &,double);
+}

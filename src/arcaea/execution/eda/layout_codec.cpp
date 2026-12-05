@@ -29,3 +29,24 @@ Point path_at(const json &c,double t,bool indexed) {
   }return last->at("point").get<Point>();
 }
 }
+
+namespace arcaea::schedule::stage2_util {
+using judgment::Point;
+constexpr double kEps=1e-7;
+Point path_at(const json &c, double t) {
+  const auto &path = c.at("path");
+  if (path.empty()) return {0.5, 0.0};
+  auto it = std::upper_bound(path.begin(), path.end(), t,
+      [](double time, const json &k) { return time < k.at("timeMs").get<double>(); });
+  if (it == path.begin()) return path.front().at("point").get<Point>();
+  if (it == path.end()) return path.back().at("point").get<Point>();
+  auto prev = std::prev(it);
+  double a = prev->at("timeMs"), b = it->at("timeMs");
+  if (b - a < kEps) return it->at("point").get<Point>();
+  double r = (t - a) / (b - a);
+  auto p = prev->at("point").get<Point>(), q = it->at("point").get<Point>();
+  return {p[0] + r * (q[0] - p[0]), p[1] + r * (q[1] - p[1])};
+}
+
+
+}

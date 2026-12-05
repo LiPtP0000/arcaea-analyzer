@@ -1,28 +1,15 @@
 #include "arcaea/execution/eda/techfile.hpp"
-#include "arcaea/execution/motion_frame.hpp"
-#include "arcaea/execution/robustness.hpp"
-#include "arcaea/execution/local_roles.hpp"
-#include "arcaea/execution/event_identity.hpp"
-#include "arcaea/execution/contact_scope.hpp"
-#include "arcaea/execution/policy.hpp"
+#include "arcaea/execution/eda/finger_grants.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/invocations.hpp"
-#include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/repair.hpp"
-#include "arcaea/execution/repair_budget.hpp"
-#include "arcaea/execution/motion.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
 #include <algorithm>
-#include <iostream>
-#include <cstdlib>
 #include <cmath>
 #include <limits>
-#include <functional>
 #include <numeric>
+#include <functional>
 #include <optional>
-
-#include "arcaea/execution/eda/finger_grants.hpp"
 namespace arcaea::schedule::eda {
 namespace grant_detail {
 

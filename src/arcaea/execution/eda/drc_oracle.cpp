@@ -648,7 +648,7 @@ json DrcOracle::assess(const json &plan) const {
 
 }
 
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 namespace arcaea::schedule {
 namespace eda::hand_detail {
 json arc_hand_observations(const judgment::Source &s,const json &plan,const json &report,bool deduplicate,bool apply_exemptions){
