@@ -1,3 +1,4 @@
+#include "arcaea/execution/robustness.hpp"
 #include "drc_oracle_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
@@ -30,4 +31,33 @@ void drc_oracle_regressions(){
     require(changed.support.size()==observed.support.size(),"Labels changed eligible physical support");
     require(oracle.observe({}).report==schedule::replay_timeline(source,{}),"Empty observer changed missing judgments");
   }
+  // A real state trace must retain activation, cooldown and down/up boundaries.
+  for(const auto &notes:{"hold(0,1000,1);","arc(0,2000,.5,.5,s,1,1,0,none,false);"}){
+    judgment::Source source(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,150,4);")+notes));
+    json contact={{"id","stateful"},{"finger","L.index"},{"startMs",0},{"endMs",2100},{"pressSource",nullptr},{"sources",json::array()},
+      {"path",json::array({{{"timeMs",0},{"point",{2.,0.}}},{{"timeMs",200},{"point",{.5,5.5/8.5}}},{{"timeMs",2100},{"point",{.5,5.5/8.5}}}})}};
+    json plan={{"contacts",json::array({contact})}};
+    schedule::eda::SupportTrace trace(source,plan);
+    require(!trace.eligible(0,plan["contacts"][0],2200),"Ended contact supplied support");
+    require(!trace.eligible(0,plan["contacts"][0],-10),"Future contact supplied support");
+    if(source.objects.front().kind=="hold")require(!trace.eligible(0,plan["contacts"][0],300),"Unactivated Hold supplied support");
+  }
+
+  {
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,.5,.5,s,1,1,0,none,false);"));
+    auto contact=[](const char *id,const char *finger,double down,double up){return json{{"id",id},{"finger",finger},{"startMs",down},{"endMs",up},{"pressSource",nullptr},{"sources",{"fake"}},
+      {"path",json::array({{{"timeMs",down},{"point",{.5,5.5/8.5}}},{{"timeMs",up},{"point",{.5,5.5/8.5}}}})}};};
+    json plan={{"contacts",json::array({contact("donor","L.index",0,400),contact("cooling","L.thumb",500,1300)})}};
+    schedule::eda::SupportTrace trace(source,plan);
+    require(!trace.eligible(0,plan["contacts"][1],600,false),"A cooling color supplied geometric-only support");
+    require(!trace.eligible(0,plan["contacts"][0],1900),"Expired tick window supplied support");
+    json wrong={{"contacts",json::array({contact("wrong","R.index",0,2100)})}};
+    schedule::eda::SupportTrace wrong_trace(source,wrong);
+    require(!wrong_trace.eligible(0,wrong["contacts"][0],200),"Illegal hand supplied responsibility support");
+    auto failed=schedule::failing_touch_area_witnesses(source,wrong,wrong_trace.native_report());
+    require(!failed.empty()&&failed.front().contains("nativeColorReleased")&&failed.front().at("contact")=="wrong","Failure proposal retains a fresh native consumer/release diagnostic even without eligible support");
+    json empty={{"contacts",json::array()}};schedule::eda::SupportTrace empty_trace(source,empty);
+    require(!empty_trace.best(0,.1).eligible,"An absent physical contact supplied support");
+  }
+
 }

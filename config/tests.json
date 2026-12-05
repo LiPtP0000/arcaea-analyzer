@@ -15,7 +15,8 @@
     "tests/judgment/test_source.py",
     "tests/execution/test_schedule.py",
     "tests/execution/test_invocations.py",
-    "tests/execution/test_aff_identify.py"
+    "tests/execution/test_aff_identify.py",
+    "tests/execution/test_support_witness.py"
   ],
   "product-pytest": [
     "tests/execution/test_corpus_runner_parallel.py"

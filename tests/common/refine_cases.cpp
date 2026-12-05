@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/support_witness.hpp"
 #include "refine_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
@@ -443,14 +444,12 @@ void trajectory_refinement_regressions(){
     initial["contacts"][0]["sources"]={prepared.judgments->objects[0].id};initial["contacts"][1]["sources"]={prepared.judgments->objects[1].id};
     const auto before=schedule::check(*prepared.judgments,initial);
     require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowLineClear"]==true,"Late-witness opposite-color fixture begins completely nominal and motion clear");
-    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"].get<int>()>0,"Late-witness fixture retains an actual sustained TA deficit");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"]==0,"A later actual native supporter closes the first consumer's apparent TA deficit");
+    schedule::eda::SupportTrace trace(*prepared.judgments,initial);
+    for(std::size_t i=0;i<prepared.judgments->ticks.size();++i)
+      require(trace.best(i,.1).eligible,"Late boundary support must be independently present on the native state clock");
     const auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
-    const auto after=schedule::check(*prepared.judgments,polished);
-    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"A bounded late TA fit preserves the other color's acquisition corridor in both frames");
-    for(const auto &w:polished["trajectoryRefinement"]["taPolishWindows"]){double anchor=w["hitTimeMs"],lo=w["startMs"],hi=w["endMs"];bool supported=false;
-      for(const auto &h:before["judgmentHits"])supported|=h["contact"]==w["contact"]&&std::abs(h["timeMs"].get<double>()-anchor)<=40.;
-      require(supported&&lo<=anchor&&anchor<=hi&&lo>=anchor-40.&&hi<=anchor+40.,"Late TA support keeps the existing independent runner clock bounds");
-    }
+    require(polished["contacts"]==initial["contacts"]&&schedule::check(*prepared.judgments,polished)==before,"Statefully complete late support preserves both physical acquisition corridors without repair");
   }
   // While two colors are actually gray their raw boxes may overlap. A
   // former exterior corner cannot remain mandatory when the TA core lies
@@ -464,10 +463,13 @@ void trajectory_refinement_regressions(){
     for(const auto &o:prepared.judgments->objects)initial["contacts"][o.time==0||o.arc.y1==0?1:0]["sources"].push_back(o.id);
     const auto before=schedule::check(*prepared.judgments,initial);
     require(schedule::refinement_nominal_clean(before)&&schedule::review_route_motion(initial)["yellowLineClear"]==true,"The gray overlapping-box fixture begins red and motion clear");
-    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"].get<int>()>0,"The gray overlap retains a genuine sustained TA deficit");
+    require(schedule::measure_touch_area_stability(*prepared.judgments,initial,before)["belowThresholdCount"]==0,"The released overlap has complete later stateful support without assigning TA to the first scorer");
+    schedule::eda::SupportTrace trace(*prepared.judgments,initial);
+    for(std::size_t i=0;i<prepared.judgments->ticks.size();++i)
+      require(trace.best(i,.1).eligible,"Every released-overlap tick retains an independently eligible physical supporter");
     const auto polished=schedule::refine_trajectory(*prepared.judgments,initial,{{"strength","deep"}});
     const auto after=schedule::check(*prepared.judgments,polished);
-    require(schedule::refinement_nominal_clean(after)&&schedule::review_route_motion(polished)["yellowLineClear"]==true&&schedule::measure_touch_area_stability(*prepared.judgments,polished,after)["belowThresholdCount"]==0,"Released opposing geometry cannot exclude a feasible TA core in either frame");
+    require(polished["contacts"]==initial["contacts"]&&after==before,"A complete released overlap keeps its physical layout and all native accounting unchanged");
   }
   // A diagonal arc needs a speed budget for both axes at its phase sample.
   auto diagonal_source=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,170,.25,1,s,0,1,0,none,false);\n");

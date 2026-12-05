@@ -1984,8 +1984,6 @@ json ta_nudge(const Source &s,json candidate,json &windows,Budget &budget,const 
     for(auto &w:failing){
       auto it=index.find(w.at("contact"));if(it==index.end())continue;
       const auto &c=candidate.at("contacts").at(it->second);if(!base(c))continue;
-      const auto &o=*objects.at(w.at("source"));
-      if(o.kind=="arc"&&!arc_hand_candidate_allowed(s,o,c.at("finger"),w.at("witnessTimeMs")))continue;
       eligible.push_back(std::move(w));
     }
     if(eligible.empty())break;

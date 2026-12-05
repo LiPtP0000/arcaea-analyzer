@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/support_witness.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -54,8 +55,8 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &a:fixed.at("arcHandRepairAudit"))used|=a.value("method",std::string{})=="actual-source-owner-calendar"||a.value("method",std::string{})=="actual-source-owner-short-tail";require(used,"The brief-gray seam exercises the actual ownership constructor");
   }
   // Legal gray sharing can score a moving branch on the other branch's
-  // controller. TA follows that actual consumer, so restore the declared
-  // owner's first window instead of manufacturing a wrong-hand violation.
+  // controller. A complete later native supporter can certify TA without
+  // changing that scoring consumer; a genuinely missing supporter needs repair.
   for(bool reflected:{false,true})for(bool delayed_arrival:{false,true}){
     auto aff=parse_aff(delayed_arrival?
       "AudioOffset:0\n-\ntiming(0,174,4);(828,5);(914,0);arc(1000,1690,.5,0,si,1,1,0,none,false);arc(1000,1690,.5,1,si,1,1,1,none,false);":
@@ -83,17 +84,12 @@ void joint_planner_regressions(){
     auto input=plan(cs);input["report"]=schedule::check(source,input);
     require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Incidental gray scoring is legal and completely covered");
     auto old_ta=schedule::measure_touch_area_stability(source,input,input.at("report"));
-    require(old_ta.at("belowThresholdCount")==1,"The actual incidental consumer has one deficient moving margin");
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
-    require(replay==fixed.at("report")&&replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Gray margin construction retains independently replayed legality and every score");
-    require(schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"The physical gray consumer margin clears in either reflection");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Gray margin construction retains every genuine input identity and clock");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Gray margin recovery preserves native and whole-route motion gates");
-    const char *method=delayed_arrival?"gray-margin-incidental-owner-exclusion":"gray-margin-first-source-window-entry";bool used=false;
-    for(const auto &a:fixed.at("incidentalGrayMarginAudit"))used|=a.value("method",std::string{})==method;
-    require(used,"Gray margin fixture exercises the intended physical construction");
-    auto stable=schedule::repair_incidental_gray_margins(source,fixed);
-    require(stable.at("contacts")==fixed.at("contacts"),"A margin-complete legal gray share remains unchanged");
+    require(old_ta.at("belowThresholdCount")==0,"A complete later native supporter certifies gray TA without rebinding its scoring labels");
+    schedule::eda::SupportTrace trace(source,input);
+    for(std::size_t i=0;i<source.ticks.size();++i)
+      require(trace.best(i,.1).eligible&&trace.best(i,.1).stability==1,"Every gray tick retains a complete legal native supporter");
+    auto stable=schedule::repair_incidental_gray_margins(source,input);
+    require(stable.at("contacts")==input.at("contacts")&&schedule::check(source,stable)==input.at("report"),"Statefully complete gray input needs no physical rewrite");
   }
   for(bool reflected:{false,true})for(bool blocked:{false,true}){
     auto aff=parse_aff(blocked?
@@ -110,14 +106,12 @@ void joint_planner_regressions(){
     auto incidental=contact("shared-other-branch",reflected?"L.index":"R.index",600,733,source.target(*red,600),source.target(*red,733));incidental["sources"]={blue->id,red->id};
     auto reference=contact("existing-motion-peak","R.index",2000,2100,{0,y},{1.15,y});
     auto input=plan(json::array({proper,incidental,reference}));input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==1,"Idle owner fixture starts with legal native gray theft only");
+    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==0,"The real already-down owner supplies late stateful support independently of declared ownership");
+    schedule::eda::SupportTrace trace(source,input);
+    for(std::size_t i=0;i<source.ticks.size();++i)
+      require(trace.best(i,.1).eligible,"The delayed owner covers every tick with real native state");
     auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
-    if(blocked)require(fixed.at("contacts")==input.at("contacts"),"An old actual duty at the phase boundary blocks the undeclared idle visit");
-    else{
-      require(replay.at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"An already-down proper owner closes the undeclared gray duty in both mirror frames");
-      require(fixed.at("contacts").size()==input.at("contacts").size()&&fixed.at("contacts")[0].at("startMs")==333&&fixed.at("contacts")[0].at("pressSource")==tap->id&&fixed.at("contacts")[1]==incidental,"Idle visit retains the genuine down, contact topology and complete incidental route");
-      bool used=false;for(const auto &a:fixed.at("incidentalGrayMarginAudit"))used|=a.value("method",std::string{})=="gray-margin-existing-owner-idle-visit";require(used,"The undeclared actual-duty gap exercises the idle-owner construction");
-    }
+    require(fixed.at("contacts")==input.at("contacts"),"A statefully complete idle owner is preserved without a speculative visit");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Idle existing owner retains the original actual Tap credit");
   }
   for(bool reflected:{false,true})for(bool other_red:{false,true}){
