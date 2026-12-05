@@ -100,6 +100,8 @@ def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
         if command != 'solve':
             assert payload['techniqueInvocations'] == invocations
             assert 'report' not in payload
+        else:
+            assert payload['phraseThreads'] == 1
         result.update(supplement=supplement, techniqueInvocations=invocations)
         return result
     monkeypatch.setattr(runner, 'native', with_tools)
@@ -727,7 +729,7 @@ def test_ta_polish_authorizes_only_hit_support_and_absolute_speed():
     assert runner.refinement_shape_audit(before,after,[],[window])['normalGeometryChanged']
 
 
-def test_recorded_ta_floor_is_required_for_software_acceptance():
+def test_fresh_dual_nominal_report_owns_acceptance_regardless_of_ta():
     plan = dict(
         report=dict(status='valid',coverage=1,sourceIssues=[],issues=[],timelineAudit={}),
         fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
@@ -735,6 +737,9 @@ def test_recorded_ta_floor_is_required_for_software_acceptance():
         executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,
             route=dict(untimedDisplacements=0)),touchAreaStability=dict(minimumStability=.9949,belowThresholdCount=1)))
     assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
+    plan['signoff']=protocol_report()
+    assert runner.summarize('synthetic:future',plan,0)['softwareAccepted']
+    plan.pop('signoff')
     plan['executionQualityMeasurements']['touchAreaStability'].update(minimumStability=.995,belowThresholdCount=0)
     assert not runner.summarize('synthetic:future',plan,0)['softwareAccepted']
     plan['signoff']=protocol_report()
@@ -762,47 +767,23 @@ def test_partial_ta_progress_requires_native_proof_and_independent_counts():
     assert runner.ta_refinement_progress(before,sample(0,1),{})
 
 
-@pytest.mark.parametrize('proved', [False, True])
-def test_partial_ta_rounds_keep_progress_without_premature_acceptance(tmp_path,monkeypatch,proved):
-    import copy
+@pytest.mark.parametrize('nominal_passed', [False, True])
+def test_ta_only_diagnostics_do_not_trigger_refinement_or_override_native_acceptance(tmp_path,monkeypatch,nominal_passed):
     calls=[]
-    def polishing(command,aff,**kwargs):
+    def replay(command,aff,**kwargs):
+        calls.append(command)
+        assert command!='refine', 'TA-only diagnostics must not trigger mandatory polishing'
         value=fake_native(command,aff,**kwargs)
-        if command=='judgment':
-            return value
-        contacts=copy.deepcopy(kwargs.get('plan',{}).get('contacts',[dict(
-            id='arc',finger='L.index',startMs=0,endMs=100,pressSource=None,sources=[],round=0,
-            path=[dict(timeMs=0,point=[0,0]),dict(timeMs=100,point=[0,0])])]))
-        if command=='refine':
-            calls.append(command)
-            prior=contacts[0].get('round',0)
-            contacts[0]['round']=prior+1 if proved else prior
-            value['trajectoryRefinement']=dict(status='refined',completed=True,searchCompleted=True,
-                appliedEcoMoves=[],taPolishWindows=[dict(contact='arc',finger='L.index',
-                    startMs=40,endMs=60,hitTimeMs=50)],
-                taProgress=dict(partial=True,beforeBelowThresholdCount=3-prior,
-                    afterBelowThresholdCount=2-prior),
-                audit=[dict(family='ta-polish',status='accepted' if proved else 'rejected')])
-        step=contacts[0].get('round',0)
-        value['contacts']=contacts
-        value['report']['judgmentHits']=[dict(contact='arc',timeMs=50)]
-        value['measurements']=dict(cost=dict(total=10+step),tail2s=10+step,
-            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
-        quality=value['executionQualityMeasurements']
-        quality['touchAreaStability']=dict(minimumStability=1 if step==3 else 0,
-            belowThresholdCount=3-step)
-        quality['motionReview'].update(yellowRegionCount=0,yellowRegions=[],peakSpeedThreshold=10,
-            route=dict(peakSpeed=1,motionDemand=1,untimedDisplacements=0))
-        value["signoff"]=protocol_report(step==3)
+        if command!='judgment':
+            value['executionQualityMeasurements']['touchAreaStability']=dict(
+                minimumStability=0,belowThresholdCount=3,requiredForAcceptance=False)
+            value['signoff']=protocol_report(nominal_passed)
         return value
-    monkeypatch.setattr(runner,'native',polishing)
-    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':dict(
-        cost=dict(nearTieFraction=.001),search=dict(trajectoryRelaxation=dict(windowHeuristic={})))})
-    row=runner.process_chart(dict(id='partial:future',path='partial:future.aff'),tmp_path,refine_rounds=3)
+    monkeypatch.setattr(runner,'native',replay)
+    row=runner.process_chart(dict(id='diagnostic:future',path='diagnostic:future.aff'),tmp_path,refine_rounds=3)
     assert 'error' not in row,row
-    assert len(calls)==(3 if proved else 1)
-    assert row['softwareAccepted'] is proved
-    assert row['minTouchAreaStability']==(1 if proved else 0)
+    assert calls==['judgment','solve','check','signoff']
+    assert row['softwareAccepted'] is nominal_passed
 
 
 def test_local_layer_reassignment_audits_auxiliary_exterior_and_scope():

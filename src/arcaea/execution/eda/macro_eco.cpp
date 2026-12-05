@@ -13,7 +13,7 @@
 namespace arcaea::schedule::eda {
 namespace {
 std::set<std::string> hit_ids(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
-auto quality(const judgment::Source &s,const json &p,const json &r){auto motion=review_route_motion(p);auto ta=measure_touch_area_stability(s,p,r);return std::tuple{r.at("issues").size()+r.at("timelineAudit").at("ambiguities").size(),s.ticks.size()-r.at("judgmentHits").size(),ta.at("belowThresholdCount").get<std::size_t>(),motion.at("yellowRegionCount").get<std::size_t>(),motion.at("route").at("peakSpeed").get<double>(),motion.at("route").at("motionDemand").get<double>()};}
+auto quality(const judgment::Source &s,const json &p,const json &r){auto motion=review_route_motion(p);auto ta=nominal_acceptance_only?json{{"belowThresholdCount",0}}:measure_touch_area_stability(s,p,r);return std::tuple{r.at("issues").size()+r.at("timelineAudit").at("ambiguities").size(),s.ticks.size()-r.at("judgmentHits").size(),ta.at("belowThresholdCount").get<std::size_t>(),motion.at("yellowRegionCount").get<std::size_t>(),motion.at("route").at("peakSpeed").get<double>(),motion.at("route").at("motionDemand").get<double>()};}
 bool within(const EcoWindow &w,const json &before,const json &after){
  if(w.permission==EditPermission::RemoveOnly)return false;
  if(after.at("startMs").get<double>()<w.begin||after.at("endMs").get<double>()>w.end)return false;
@@ -28,6 +28,10 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  result.seed.violations=result.seed.drc_assessment.at("issues");
  result.cone=derive_eco_cone(design,input.physical_layout,write);
  if(result.cone.status!=ConeStatus::Closed){result.attempts.push_back({{"reason",result.cone.describe().at("status")},{"defects",result.cone.defects}});return result;}
+ // The reference is immutable until an authorized component is committed.
+ // Measuring it for every rejected proposal needlessly replays the same AFF.
+ auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment);
+ struct NominalClear {};
  std::set<std::string> seen_proposals;
  auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt){
   if(!seen_proposals.insert(physical_layout(candidate).dump()).second)return;
@@ -41,8 +45,10 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");}return stable_event_rows(rows);};
   preserve&=input_duties(old)==input_duties(report);
   auto policy=assess_finger_scope(s,candidate,design.finger_grants(),report,oracle.responsibility(candidate).at("violations"));
-  bool admitted=preserve&&policy.value("fingerScopeSupported",false)&&quality(s,candidate,report)<quality(s,result.seed.physical_layout,old);
-  json reason;admitted&=refinement_touch_area_admitted(s,result.seed.physical_layout,old,candidate,report,&reason);
+  std::optional<decltype(reference_quality)> candidate_quality;
+  if(preserve&&policy.value("fingerScopeSupported",false))candidate_quality=quality(s,candidate,report);
+  bool admitted=candidate_quality&&*candidate_quality<reference_quality;
+  json reason;if(admitted)admitted=refinement_touch_area_admitted(s,result.seed.physical_layout,old,candidate,report,&reason);
   result.attempts.push_back({{"operation",operation},{"candidateEligible",admitted},{"admitted",false},{"issues",report.at("issues")},{"taWitness",reason}});
   if(handoff)result.attempts.back()["handoffMode"]=*handoff==HandoffMode::Gap?"gap":"overlap";
   if(admitted){auto authorized=result.cone;
@@ -53,8 +59,14 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    for(const auto &c:candidate.at("contacts"))if(!old_ids.count(c.at("id"))){bool granted=false;for(const auto &w:authorized.write)if(w.contact.empty()&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>()){EcoWindow explicit_write{c.at("id"),c.at("finger"),c.at("startMs"),c.at("endMs")};authorized.components.front().write.push_back(explicit_write);granted=true;break;}if(!granted){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="needs-wider-topology-write-domain";return;}topology=true;}
    if(topology){EcoComponent whole;for(const auto &c:authorized.components){whole.contacts.insert(whole.contacts.end(),c.contacts.begin(),c.contacts.end());whole.write.insert(whole.write.end(),c.write.begin(),c.write.end());}authorized.components={whole};}
    auto committed=commit_eco_components(design,result.seed.physical_layout,candidate,authorized);admitted=committed.committed>0;result.attempts.back()["components"]=committed.components;result.attempts.back()["admitted"]=admitted;if(!admitted)return;candidate=std::move(committed.layout);report=oracle.assess(candidate);
-   if(!(quality(s,candidate,report)<quality(s,result.seed.physical_layout,result.seed.drc_assessment))){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="no-progress-in-authorized-components";return;}
-   result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;}
+   auto committed_quality=quality(s,candidate,report);
+   if(!(committed_quality<reference_quality)){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="no-progress-in-authorized-components";return;}
+   reference_quality=committed_quality;
+   result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;
+   // This engine clears nominal defects. Absolute corners remain the
+   // independent Signoff authority; unused nominal work cannot certify them.
+   if(std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0&&std::get<2>(committed_quality)==0&&std::get<3>(committed_quality)==0)throw NominalClear{};
+  }
  };
  try {
  bool partial_write=false;
@@ -88,8 +100,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(source&&following&&s.objects[*source].kind=="arc"){
     const auto &o=s.objects[*source];const double phase=judgment::definition("techniques").at("margin").at("phaseMs"),quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
     const auto &ta=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");double radius=ta.at("radiusFraction"),floor=ta.at("minimumStability");auto from=layout_detail::path_at(original,last),target=following->at("path").front().at("point").get<judgment::Point>();
-    for(double up:{last+phase+quantum,last+2*phase+quantum})if(up<original.at("endMs").get<double>()&&up<=window.end&&last>=window.begin&&touch_area_stability(s,o,from,up,radius)>=floor){
-     double low=0,high=1;for(int pass=0;pass<40;++pass){double f=(low+high)/2;judgment::Point p{from[0]+f*(target[0]-from[0]),from[1]+f*(target[1]-from[1])};if(touch_area_stability(s,o,p,up,radius)>=floor)low=f;else high=f;}
+    for(double up:{last+phase+quantum,last+2*phase+quantum})if(up<original.at("endMs").get<double>()&&up<=window.end&&last>=window.begin&&(nominal_acceptance_only||touch_area_stability(s,o,from,up,radius)>=floor)){
+     double low=0,high=1;for(int pass=0;pass<40;++pass){double f=(low+high)/2;judgment::Point p{from[0]+f*(target[0]-from[0]),from[1]+f*(target[1]-from[1])};if(nominal_acceptance_only||touch_area_stability(s,o,p,up,radius)>=floor)low=f;else high=f;}
      low*=1-1e-6;judgment::Point point{from[0]+low*(target[0]-from[0]),from[1]+low*(target[1]-from[1])};auto replacement=original;auto &path=replacement["path"];while(!path.empty()&&path.back().at("timeMs").get<double>()>last)path.erase(path.size()-1);
      if(path.empty()||path.back().at("timeMs").get<double>()<last)path.push_back({{"timeMs",last},{"point",from}});path.push_back({{"timeMs",up},{"point",point}});replacement["endMs"]=up;
      auto p=result.seed.physical_layout;p["contacts"][index]=std::move(replacement);try_candidate(std::move(p),"macro-release-with-airborne-egress");
@@ -111,6 +123,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   for(auto m:mapped)if(m->kind==MacroKind::Dwell&&m->dwell_point){std::size_t stable_ticks=0;
    for(auto ti:m->covers){const auto &tick=s.ticks[ti];if(!duties.count(tick.object))continue;
     bool local=false;for(auto w:s.windows(tick))local|=w[0]<=window.end&&w[1]>=window.begin;if(!local)continue;
+    if(nominal_acceptance_only){stable_ticks+=geometric_support_clock(s,ti,*m->dwell_point).has_value();continue;}
     const auto &o=s.objects[tick.object];double best=touch_area_stability(s,o,*m->dwell_point,tick.time,ta_rules.at("radiusFraction"));
     if(m->selected_clocks.count(ti))best=std::max(best,touch_area_stability(s,o,*m->dwell_point,m->selected_clocks.at(ti),ta_rules.at("radiusFraction")));
     stable_ticks+=best>=ta_rules.at("minimumStability").get<double>();
@@ -204,6 +217,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    for(double spread:{design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>(),design.techfile().technique_rules().at("margin").at("phaseMs").get<double>()+design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>()})for(double t:macro.entry.time.choices())if(auto handoff=realize_handoff(design,macro,old,next,t,spread)){auto p=result.seed.physical_layout;p["contacts"][a]=handoff->before;p["contacts"][b]=handoff->after;try_candidate(std::move(p),handoff->mode==HandoffMode::Overlap?"macro-overlap-handoff":"macro-gap-handoff");}
   }
  }
+ }catch(const NominalClear &){
+  result.attempts.push_back({{"reason","nominal-defects-cleared"},{"signoffIssued",false}});
  }catch(const RepairDeadlineReached &){
   result.search_exhausted=true;
   result.attempts.push_back({{"reason","search-budget-exhausted"},{"retainedCommittedComponents",result.committed_components},{"wholeChartImpossibility",false}});

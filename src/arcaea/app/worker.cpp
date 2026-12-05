@@ -1,5 +1,7 @@
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/eda/phrase_macros.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/common/io.hpp"
@@ -30,6 +32,13 @@ int main(int argc,char **argv) {
     if(argc<3)throw std::invalid_argument("Usage: analyzer-engine COMMAND CHART.aff [PLAN.json]");
     auto parsed=parse_aff(read_text(argv[2],4*1024*1024));
     std::string command=argv[1];
+    if(command=="phrase-macros"){
+      auto chart=execution::prepare(parsed);auto design=schedule::eda::elaborate(*chart.judgments);
+      schedule::eda::PhrasePartitionOptions options;const auto settings=argc>=4?read_json(argv[3]):json::object();
+      options.target_bars=settings.value("targetBars",4);options.maximum_bars=settings.value("maximumBars",16);
+      auto result=schedule::eda::partition_phrases(design,options).describe();result["timeOriginMs"]=chart.time_origin;
+      std::cout<<result.dump()<<'\n';return 0;
+    }
     if(command=="identify"){
       auto chart=execution::prepare(parsed);
       auto necessity=schedule::finger_necessity(*chart.judgments);
@@ -54,6 +63,8 @@ int main(int argc,char **argv) {
     if(command=="signoff"||command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);schedule::MotionFrame motion_frame(*chart.judgments);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
+      std::optional<schedule::NominalAcceptanceScope> nominal_acceptance;
+      if(!(command=="check"&&request.value("diagnosticRobustness",false)))nominal_acceptance.emplace();
       const auto scale=request.value("workScale",1u);
       if(scale<1||scale>16)throw std::invalid_argument("workScale must be in [1,16]");
       auto quotas=judgment::definition("execution").at("search").at("workBudget");
@@ -67,7 +78,8 @@ int main(int argc,char **argv) {
       schedule::WorkOperation work_operation(limits);
       if(command!="solve") {
         if(argc<4)throw std::invalid_argument("Check/repair/roles/complete/alternatives/handoffs/entries requires PLAN.json");
-        plan=request;if(command=="invoke")plan=schedule::invoke_techniques(*chart.judgments,plan);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
+        plan=request;plan.erase("signoff");plan.erase("softwareAccepted");
+        if(command=="invoke")plan=schedule::invoke_techniques(*chart.judgments,plan);if(command!="refine")plan["report"]=schedule::check(*chart.judgments,plan);
         if(command!="check"&&command!="boundary-state"&&command!="refine"&&judgment::definition("execution").at("search").at("roleOptimization").value("freshInputBudget",json::object()).value("enabled",false)&&
            plan.contains("search")&&plan.at("search").contains("objective")&&plan.at("search").at("objective").contains("minimumCandidateBurden")){
           auto current=schedule::demands(*chart.judgments,plan);auto claimed=plan.at("search").at("objective").at("minimumCandidateBurden");
@@ -108,7 +120,7 @@ int main(int argc,char **argv) {
       if(command=="solve")plan["generation"]={{"method","aff-only-native-search/1"},{"historicalContactsRead",false},{"frozenOutputFallback",false},{"executionRevision",judgment::definition("execution").at("revision")}};
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
-      if(command=="signoff"){plan["signoff"]=schedule::eda::signoff(*chart.judgments,request);plan["softwareAccepted"]=plan.at("signoff").at("passed");}
+      if(command=="signoff"){plan["signoff"]=schedule::eda::signoff(*chart.judgments,request,request);plan["softwareAccepted"]=plan.at("signoff").at("passed");}
       plan["inputProfile"]=judgment::definition("execution").at("profile");
       if(command!="solve")plan["workBudget"]={{"mode","operation-count"},{"wallClockStops",false},{"replayChecks",schedule::work_usage.replayChecks},{"checkpoints",schedule::work_usage.checkpoints},{"optionalWorkExhausted",schedule::optional_work_exhausted()}};
       if(command=="boundary-state"){

@@ -572,8 +572,6 @@ json DrcOracle::assess(const json &plan) const {
   }
   // Margin risk is distinct from legality. Check presence as well as position.
   int fragile=0;
-  std::map<std::string,std::set<std::string>> actual_sources;
-  for(const auto &h:hits)actual_sources[h.at("contact")].insert(h.at("source"));
   std::map<std::string,const Tick*> tick_by_id;for(const auto &t:s.ticks)tick_by_id[t.id]=&t;
   // Parse once; preserve path_at's lower-bound behavior at duplicate knots.
   struct ParsedPath {
@@ -625,28 +623,6 @@ json DrcOracle::assess(const json &plan) const {
     }
     if(!robust){
       ++fragile;warnings.push_back({{"rule","T002"},{"source",o.id},{"judgment",ti->id},{"timeMs",t},{"reason","Low absolute judgment margin"}});
-      double travel=0;const auto &path=c->at("path");for(std::size_t i=1;i<path.size();++i)travel+=distance(path[i-1].at("point").get<Point>(),path[i].at("point").get<Point>());
-      if(o.kind=="arc"&&travel<eps&&distance(geometry::position(o.arc,o.time),geometry::position(o.arc,o.end))>eps)
-        emit("T003","Stationary shortcut depends on insufficient margin",t,t,{o.id,c->at("id")});
-      else if(o.kind=="arc"||o.kind=="hold"){
-        bool concurrent=false;
-        for(const auto &id:actual_sources[c->at("id")])if(id!=o.id){
-          const auto &other=s.objects[source_index.at(id)];
-          // A shared prefix does not make a later single-source suffix a
-          // shortcut. Require simultaneous actual control at this hit, rather
-          // than any overlap anywhere in the two source lifetimes.
-          if(discrete(other))concurrent=concurrent||std::abs(t-c->at("startMs").get<double>())<=eps;
-          else concurrent=concurrent||s.accepts(other,parsed_paths.at(c).at(t),t);
-        }
-        double widest=0;for(auto w:s.windows(*ti))widest=std::max(widest,w[1]-w[0]);
-        bool follows=c->at("startMs").get<double>()<=o.time+eps&&c->at("endMs").get<double>()>=o.end-eps;
-        for(int sample=0;follows&&sample<=4;++sample){
-          double probe=o.time+(o.end-o.time)*sample/4.;if(sample==4)probe=std::max(o.time,o.end-1e-6);
-          follows=probe>=c->at("startMs").get<double>()&&probe<c->at("endMs").get<double>()&&s.accepts(o,path_at(*c,probe,index_paths),probe);
-        }
-        if(concurrent&&widest>=2*margin_ms()-eps&&!follows)
-          emit("T003","Partial shared control depends on insufficient margin",t,t,{o.id,c->at("id")});
-      }
     }
   }
   std::size_t count=hits.size();bool unsupported=!s.issues.empty();

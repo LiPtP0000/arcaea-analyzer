@@ -55,6 +55,14 @@ namespace arcaea::schedule::eda {
 using judgment::Source;using layout_detail::work_progress;
 namespace {
 bool required_multifinger(const json &proof){return proof.at("basis")=="necessary"&&proof.at("minimumDistinctFingers").get<int>()>2;}
+struct RepairMeasurement {double seconds=0;unsigned depth=0;};
+thread_local RepairMeasurement *active_repair_measurement=nullptr;
+struct RepairTiming {
+  RepairMeasurement *meter=active_repair_measurement;
+  std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();bool outer=false;
+  RepairTiming(){if(meter)outer=meter->depth++==0;}
+  ~RepairTiming(){if(meter){--meter->depth;if(outer)meter->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();}}
+};
 class DiagnosticTimings {
   using Clock=std::chrono::steady_clock;
   bool enabled;std::string operation;int mode;Clock::time_point previous=Clock::now();json stages=json::array();
@@ -80,7 +88,15 @@ static json solve_impl(const Source &s,const json &settings) {
   // allowance; their beam construction still produces complete diagnostics.
   auto bounded_settings=settings;bounded_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()+std::max(0.,64.-5.);
   json native_draft;double internal_repair_seconds=0;
+  auto generate=[&](const json &config,int mode,json *draft=nullptr){
+    const double before=internal_repair_seconds;
+    auto result=run_global_pnr(s,config,mode,necessity,draft,&internal_repair_seconds);
+    if(active_repair_measurement&&active_repair_measurement->depth==0)
+      active_repair_measurement->seconds+=std::max(0.,internal_repair_seconds-before);
+    return result;
+  };
   auto complete_certified=[&](json plan,double slice_seconds=6.){
+    RepairTiming measured_repair;
     struct FreshCompletion {
       std::chrono::steady_clock::time_point saved=repair_deadline;
       std::chrono::steady_clock::time_point saved_solve=solve_deadline;
@@ -126,6 +142,7 @@ static json solve_impl(const Source &s,const json &settings) {
     return plan;
   };
   auto retain_completed_inputs=[&](json plan,const json &donor){
+    RepairTiming measured_repair;
     if(plan.value("search",json::object()).contains("scopeSanitizer"))sanitize_layout_scope(s,plan,necessity);
     if(donor.is_null()||solve_expired(2))return plan;
     if(!plan.contains("fingerPolicy"))plan["fingerPolicy"]=finger_policy(s,plan,necessity);
@@ -186,6 +203,7 @@ static json solve_impl(const Source &s,const json &settings) {
     return candidate;
   };
   auto finish=[&](json plan){
+    RepairTiming measured_repair;
     plan["affIdentification"]=aff_identification;
     if(!native_draft.is_null()){plan["nativeInitialDraft"]=native_draft;plan["search"]["coarseDrcSignoff"]=native_draft.at("coarseDrcSignoff");}
     if(!solve_expired(2)){
@@ -259,28 +277,12 @@ static json solve_impl(const Source &s,const json &settings) {
         plan["terminalReleaseMotionFit"]=std::move(motion_audit);
       }
     }
-    const auto &margin_issues=plan.at("report").at("issues");
-    const bool margin_only=!margin_issues.empty()&&std::all_of(margin_issues.begin(),margin_issues.end(),[](const json &e){return e.at("rule")=="T003";});
-    bool ta_clear=false;
-    if(ready||margin_only){auto motion=review_route_motion(plan);
-      // Route screening does not include the independently measured TA meter.
-      auto ta=measure_touch_area_stability(s,plan,plan.at("report"));
-      ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
-      if((!ta_clear||margin_only)&&!solve_expired(2)){
-        // A legal gray touch can consume a tick before its stable declared
-        // controller arrives. Restore physical placement under the same
-        // remaining solve budget before fitting that incidental trajectory.
-        {WorkSlice margin_work(.10);plan=repair_incidental_gray_margins(s,plan);}
-        ready=is_ready();
-        motion=review_route_motion(plan);ta=measure_touch_area_stability(s,plan,plan.at("report"));
-        ta_clear=ta.contains("minimumStability")&&ta.at("minimumStability").is_number()&&ta.at("minimumStability").get<double>()>=.995;
-        timings.mark("incidental-gray-margin-placement");
-      }
-      if(ready&&motion.at("yellowLineClear").get<bool>()&&ta_clear){
+    if(ready){auto motion=review_route_motion(plan);
+      if(motion.at("yellowLineClear").get<bool>()){
         plan["trajectoryRefinement"]={{"status","early-accept"},{"completed",true},{"reason","independently-replayable-clean-input-with-clear-motion-screen"},{"replayChecks",0}};return plan;
       }
     }
-    if(settings.value("deferTrajectoryRefinement",false)&&(!ready||ta_clear)){
+    if(settings.value("deferTrajectoryRefinement",false)){
       plan["trajectoryRefinement"]={{"status",ready?"deferred-motion-review":"requires-unambiguous-legal-input"},{"completed",false},{"replayChecks",0}};return plan;
     }
     if(solve_expired(2))return refine_trajectory(s,plan,{{"maximumReplayChecks",0}});
@@ -293,13 +295,6 @@ static json solve_impl(const Source &s,const json &settings) {
       plan=optimize_role_handoff(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("verified-handoff-selection");
     }
     plan=refine_trajectory(s,plan,{{"workScale",settings.value("workScale",1)}});timings.mark("legal-trajectory-relaxation");
-    // Refinement may finish its TA construction without finding a legal move.
-    // Its motion-only early exit must not become a TA signoff at this boundary.
-    if(plan.at("trajectoryRefinement").value("status","")=="early-accept"&&
-       measure_touch_area_stability(s,plan,plan.at("report")).at("minimumStability").get<double>()<.995){
-      plan["trajectoryRefinement"]["status"]="requires-touch-area-polish";
-      plan["trajectoryRefinement"]["completed"]=false;
-    }
     return plan;
   };
   const bool required=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
@@ -314,7 +309,7 @@ static json solve_impl(const Source &s,const json &settings) {
     const double remaining=64.;
     if(reserve_for_mode1&&remaining>18.)
       slice.emplace(std::max(6.,remaining-std::min(11.,0.40*remaining)));
-    return run_global_pnr(s,bounded_settings,first_mode,necessity,&native_draft,&internal_repair_seconds);
+    return generate(bounded_settings,first_mode,&native_draft);
   }();
   base["search"]["firstStrategy"]=strategy;
   native_draft["search"]["firstStrategy"]=strategy;
@@ -339,7 +334,7 @@ static json solve_impl(const Source &s,const json &settings) {
     if(result.at("fingerPolicy").at("registeredRequirementScope").at("outsideSupportedProfile")&&!solve_expired()){
       result=preserve_unsupported_six_packet_inputs(s,result,necessity);
       if(result.contains("sourceDemandRetention")&&!result.at("sourceDemandRetention").value("allPhysicalInputsRetained",false)&&!solve_expired()){
-        auto diagnostic=run_global_pnr(s,bounded_settings,2,necessity,nullptr,&internal_repair_seconds);
+        auto diagnostic=generate(bounded_settings,2);
         diagnostic=preserve_unsupported_six_packet_inputs(s,diagnostic,necessity);
         if(diagnostic.at("sourceDemandRetention").value("allPhysicalInputsRetained",false)){
           diagnostic["certifiedSourceCandidate"]=std::move(result);
@@ -366,7 +361,7 @@ static json solve_impl(const Source &s,const json &settings) {
       }
       auto comparison_settings=bounded_settings;comparison_settings["nativeDraftOnly"]=true;
       json draft;
-      auto comparison=run_global_pnr(s,comparison_settings,0,necessity,&draft);
+      auto comparison=generate(comparison_settings,0,&draft);
       result["twoIndexSearch"]={{"stage",draft.at("stage")},{"constraintErrors",layout_constraint_errors(comparison.at("report"))},
         {"acceptedWitness",draft.at("redLineClear")},{"failureIsNecessityProof",false}};
       if(draft.at("redLineClear").get<bool>())
@@ -417,7 +412,7 @@ static json solve_impl(const Source &s,const json &settings) {
     auto mode1_settings=bounded_settings;
     double reserve=5.;
     mode1_settings["_repairDeadlineSeconds"]=std::chrono::duration<double>(solve_deadline.time_since_epoch()).count()-reserve;
-    auto searched=[&]{WorkSlice work_slice(.40);SolveBudget slice(std::max(0.,64.-reserve));return run_global_pnr(s,mode1_settings,1,necessity,nullptr,&internal_repair_seconds);}();
+    auto searched=[&]{WorkSlice work_slice(.40);SolveBudget slice(std::max(0.,64.-reserve));return generate(mode1_settings,1);}();
     // Transfer only real non-overlapping downs, then replay the entire winner.
     // A completion on the discarded two-index seed is never a certificate for
     // a different multi-finger contact set.
@@ -433,7 +428,7 @@ static json solve_impl(const Source &s,const json &settings) {
   // admit its additional inputs. Keep the wider two-index search checkpoint
   // even when coverage is incomplete, instead of repeating a narrower search.
   bool redundant=necessity.eligible_extra_sources.empty();
-  auto diagnostic=(redundant||solve_expired(4))?base:run_global_pnr(s,bounded_settings,2,necessity,nullptr,&internal_repair_seconds);
+  auto diagnostic=(redundant||solve_expired(4))?base:generate(bounded_settings,2);
   if(redundant)diagnostic["search"]["diagnosticReuse"]="two-index-inputs-without-certified-extras";
   diagnostic["fingerPolicy"]=finger_policy(s,diagnostic,necessity);
   timings.mark("unadmitted-diagnostic-search-and-policy");
@@ -483,8 +478,18 @@ static json solve_impl(const Source &s,const json &settings) {
 }
 
 }
-json construct_layout(const judgment::Source &s,const json &settings){return solve_impl(s,settings);}
+json construct_layout(const judgment::Source &s,const json &settings){
+ RepairMeasurement measured;auto before=active_repair_measurement;active_repair_measurement=&measured;
+ const auto started=std::chrono::steady_clock::now();
+ struct Restore {RepairMeasurement *before;~Restore(){active_repair_measurement=before;}} restore{before};
+ auto result=solve_impl(s,settings);
+ const double total=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+ result["stageSeconds"]={{"generation",std::max(0.,total-measured.seconds)},{"repair",measured.seconds}};
+ result["stageTimingBasis"]="wall time; generation includes AFF setup/PnR/assembly; repair includes completion, transactions and refinement; nested repair scopes counted once";
+ return result;
+}
 json run_eda_flow(const Source &s,const json &settings) {
+  NominalAcceptanceScope acceptance;
   MotionFrame motion_frame(s);
   SolveToolScope tools(s,settings);
   auto config=judgment::definition("execution").at("search").at("workBudget");
@@ -501,7 +506,9 @@ json run_eda_flow(const Source &s,const json &settings) {
   struct Progress{bool previous=work_progress;~Progress(){work_progress=previous;}} progress;
   work_progress=settings.value("diagnosticTimings",false);
   auto result=eda::construct_layout(s,settings);
-  result["signoff"]=signoff(s,result);
+  result["signoff"]=signoff(s,result,settings);
+  result["stageSeconds"]["signoff"]=result.at("signoff").at("timing").at("nominalSeconds");
+  result["stageSeconds"]["robustnessDiagnostics"]=result.at("signoff").at("timing").at("diagnosticSeconds");
   result["softwareAccepted"]=result.at("signoff").at("passed");
   if(settings.contains("supplement"))result["supplement"]=settings.at("supplement");
   // Some structural finalists intentionally rebuild a minimal plan. Retain

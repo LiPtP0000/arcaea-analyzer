@@ -26,7 +26,7 @@ region that works geometrically for every member, not a different point at each
 sample. The same kernel checks complete Source unions during beam generation,
 allowing moving Arc/Hold shared stationary candidates. Ordinary single-source
 moving snakes retain their geometry. Candidate points remain proposals: current
-input, timing, dye, hand, capacity and margin checks decide admission, followed
+input, timing, dye, hand and capacity checks decide admission, followed
 by independent full replay. A mixed-color geometry witness alone never creates
 an E007 exemption. For each actual Arc judgment, native replay records whether
 proximity has released its color. A released judgment may use any physical
@@ -36,7 +36,8 @@ colored and retain the fixed-hand check. Missing native release evidence is
 conservatively colored. `Source.color_released` guides candidates only; supplied
 reports never authorize release, and the independent checker reconstructs it.
 Shared control must still pass coverage, inputs, dye, cooldown, finger scope,
-same-hand geometry and touch-area/temporal stability checks.
+same-hand geometry and motion checks. Touch-area/temporal stability measurements
+remain optional diagnostics and cannot veto the two nominal Signoff scenarios.
 
 Optional human execution tools enter through the per-chart `solve` request's
 `supplement.tools` list. Each registered tool has explicit normalized-clock
@@ -74,7 +75,7 @@ Each contact contains an owner, entry, release, continuous path and optional con
 
 Checking a supplied plan also recomputes current execution work and source/score counts. This prevents stale measurements from ranking otherwise freshly checked candidates. Repair witnesses retain the original opening downs, actual protected releases or color acquisitions, and every independent timing variant. Repeated dye ambiguities are recorded at each acquisition episode, with deduplication limited to one replay tick.
 
-Game legality (J/E) is distinct from normal precision/stability risk (T002). A shared suffix may preserve an earlier ordinary moving prefix; it does not force the entire episode to be stationary. Color transitions, rather than all historical prefix ticks, require an exchange witness. Registered shortcuts must also survive spatial-radius and phase perturbations (T003). The search first minimizes unresolved constraints. Among the fully replayed beam candidates, it keeps total work within 1.03 times the least candidate work and minimizes the upper 10% of active 100 ms samples of per-hand 2 s work pressure. Near ties prefer less work. Proposal ranking also has declared side preferences and extension increments; Arc color hands are E007 constraints outside native proximity release; candidates check the required obligation clocks, and these checks guide beam generation and are separate from the reported final work. These are explicit fixed costs; they do not assert a global mathematical optimum or learn player labels.
+Game legality (J/E) is distinct from normal precision/stability risk (T002). A shared suffix may preserve an earlier ordinary moving prefix; it does not force the entire episode to be stationary. Color transitions, rather than all historical prefix ticks, require an exchange witness. T003 has been removed. Stationary/shared controls retain full native judgment, input, dye, hand and physical checks; optional precision risk (T002) is separate from legality. The search first minimizes unresolved constraints. Among the fully replayed beam candidates, it keeps total work within 1.03 times the least candidate work and minimizes the upper 10% of active 100 ms samples of per-hand 2 s work pressure. Near ties prefer less work. Proposal ranking also has declared side preferences and extension increments; Arc color hands are E007 constraints outside native proximity release; candidates check the required obligation clocks, and these checks guide beam generation and are separate from the reported final work. These are explicit fixed costs; they do not assert a global mathematical optimum or learn player labels.
 
 Work is activation plus same-finger repetition, transfer movement, additional-finger cost and continuous travel. Continuous travel is charged along its path rather than all at its entry. All measurements and hand assignments derive from the selected physical plan. There is no later independent hand reassignment.
 
@@ -113,4 +114,4 @@ The portable interface also writes SegmentQuality.json.gz. Every Source object h
 
 Legal plans pass through the [single trajectory refinement stage](execution-refinement.md) after role and topology selection. It separates hard replay legality from segmentation-invariant physical yellow triggers. Normal motion is frozen; only initial yellow regions plus one phase admit local placement, smoothing or transition widening, with mirrored full replay and fixed work/tail/side gates. Every commit must physically improve peak speed or M without increasing either. AFF-only corpus validation never falls back to historical contacts.
 
-Motion repair windows bound both construction work (contacts/path knots) and chart-time span. A long, sparsely sampled busy controller can otherwise expand a short defect into unrelated acquisition crossings. Windows exceeding `search.trajectoryRelaxation.windowHeuristic.maximumSpanMs` retain the local seed and directly affected free transfers, with frozen exterior context. This limits proposal scope, not replay scope or motion thresholds; final original/mirror, dye, input and touch-area checks remain unchanged.
+Motion repair windows bound both construction work (contacts/path knots) and chart-time span. A long, sparsely sampled busy controller can otherwise expand a short defect into unrelated acquisition crossings. Windows exceeding `search.trajectoryRelaxation.windowHeuristic.maximumSpanMs` retain the local seed and directly affected free transfers, with frozen exterior context. This limits proposal scope, not replay scope or motion thresholds; final original/mirror, dye and input checks remain mandatory. Touch-area checks are optional diagnostics under the current dual-nominal protocol.

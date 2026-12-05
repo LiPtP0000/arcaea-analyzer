@@ -38,6 +38,15 @@ struct TimelineReplayResult {
 TimelineReplayResult replay_timeline_incremental(const judgment::Source &,
     const std::vector<const json*> &,std::optional<double> through_ms=std::nullopt,
     std::shared_ptr<const TimelineReplayState> previous={});
+// Read-only native state at an actual replay clock, bound to that checkpoint.
+// This is a conditional macro boundary, never an independent game signoff.
+json replay_state_view(const std::shared_ptr<const TimelineReplayState> &);
+// A worker owns a separate Source (and its mutable geometry caches). Transfer
+// an immutable checkpoint only between exactly identical normalized AFFs.
+// Contacts are still checked by identical_prefix on every resumed replay.
+std::shared_ptr<const TimelineReplayState> rebind_replay_state(
+    const std::shared_ptr<const TimelineReplayState> &,
+    const judgment::Source &from,const judgment::Source &to);
 // Actual downs, continuous hits and global dye state on one clock. Contact
 // declarations provide explanatory preference only, never dye ownership.
 json replay_timeline(const judgment::Source &,const std::vector<const json*> &,

@@ -237,7 +237,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(exact_inputs){auto rows=[](const json &r){std::multiset<std::string> out;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))out.insert(e.dump());return out;};if(rows(r)!=rows(best.at("report")))return reject("physical-input-rows");}
         if(preserve_yellow&&review_route_motion(candidate).at("yellowRegionCount").get<int>()>review_route_motion(best).at("yellowRegionCount").get<int>())return reject("yellow-motion");
         if(freeze_extras&&!preserves_extra_boundary(s,boundary,candidate,r,false))return reject("extra-boundary");
-        if(preserve_touch_area){
+        if(preserve_touch_area&&!nominal_acceptance_only){
           // A real handoff changes topology; compare native per-judgment TA
           // rather than the fixed-topology path-refinement witness.
           auto old_ta=measure_touch_area_stability(s,best,best.at("report")),next_ta=measure_touch_area_stability(s,candidate,r);

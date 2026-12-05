@@ -46,20 +46,6 @@
       ]
     },
     {
-      "id": "T003",
-      "level": "hard",
-      "name": "Stable simplification",
-      "detector": "Require stable concurrent shared/simplified control at each actual hit. Earlier shared prefixes do not turn later ordinary single-source suffixes into shortcuts. Broad-window partial sharing that relies on insufficient margin is unregistered. Ordinary following and intrinsically short windows retain their precision risk.",
-      "witnesses": [
-        "stable-sharing",
-        "edge-sharing",
-        "tail-only-incidental-hit",
-        "intrinsic-shared-following",
-        "sequential-unit-early-release",
-        "concurrent-arc-hold-tail-rescue"
-      ]
-    },
-    {
       "id": "T004",
       "level": "cost",
       "name": "Execution effort",

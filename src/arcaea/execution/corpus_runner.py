@@ -288,7 +288,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         source=native('judgment',aff,timeout=timeout,work=work)
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
         native_started=time.monotonic();stage='nativeSolve'
-        settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True)
+        settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True,phraseThreads=threads_per_job)
         if fixed_arc_hands:
             settings['fixedArcHandProposals'] = True
         if 'supplement' in item:
@@ -348,9 +348,9 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         stages.append(motion_snapshot('before-local-refinement',checked))
         stage_dir=out/'stages';stage_dir.mkdir(exist_ok=True)
         atomic_gzip(stage_dir/(slug+'.before-refine.json.gz'),checked)
-        if is_clean(checked) and motion_clear(checked) and ta_clear(checked):
+        if is_clean(checked) and motion_clear(checked):
             lineage['trajectoryRefinement']=dict(status='early-accept',completed=True,replayChecks=0,
-                reason='independent-replay-motion-and-touch-area-clear')
+                reason='independent-native-replay-and-motion-clear')
         elif not is_clean(checked):
             lineage['trajectoryRefinement']=dict(status='requires-unambiguous-legal-input',completed=False,replayChecks=0)
         else:
@@ -363,7 +363,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         initial_route=checked.get('executionQualityMeasurements',{}).get('motionReview',{}).get('route',{})
         for step in range(refine_rounds):
             review=checked.get('executionQualityMeasurements',{}).get('motionReview',{})
-            if is_clean(checked) and motion_clear(checked) and ta_clear(checked):break
+            if is_clean(checked) and motion_clear(checked):break
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
@@ -397,9 +397,14 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         lineage['generation']['motionStages']=stages
         lineage['generation']['freshRefinementAudit']=refinement_audit
         checked.update(lineage)
-        stage='absoluteSignoff'
+        stage='dualNominalSignoff'
         signed=native('signoff',aff,plan=replay_input(checked),timeout=timeout,work=work)
         checked['signoff']=signed['signoff']
+        timing=plan.get('stageSeconds',{})
+        checked['stageSeconds']=dict(generation=timing.get('generation',native_seconds),
+            repair=timing.get('repair',0)+repair_elapsed+lineage['generation']['stageSeconds']['externalRefinement'],
+            signoff=timing.get('signoff',0)+signed['signoff'].get('timing',{}).get('nominalSeconds',0),
+            robustnessDiagnostics=timing.get('robustnessDiagnostics',0)+signed['signoff'].get('timing',{}).get('diagnosticSeconds',0))
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)
@@ -446,7 +451,7 @@ def main():
     if a.limit:items=items[:a.limit]
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
     for name in ('plans','judgment','processes'):(out/name).mkdir(exist_ok=True)
-    protocol=dict(format='fresh-aff-execution-validation/1',inputs=items,rules=rule_definitions(),
+    protocol=dict(format='fresh-aff-execution-validation/1',acceptanceProtocol='dual-nominal-native/1',robustnessRequired=False,inputs=items,rules=rule_definitions(),
         configuration=configuration(),beamWidth=a.beam_width,maximumSeconds=a.maximum_seconds,budgetMode="operation-count",workScale=a.work_scale,
         timeout=a.timeout,chartTimeoutSeconds=a.chart_timeout_seconds,jobs=a.jobs,threadsPerJob=a.threads_per_job,historicalContacts=False,frozenOutputFallback=False,
         repairSeconds=a.repair_seconds,repairRounds=a.repair_rounds,
@@ -477,6 +482,8 @@ def main():
             yellowLineClear=sum(x.get('yellowLineClear',False) for x in rows),
             motionScreenClear=sum(x.get('yellowLineClear',False) for x in rows),
             softwareAccepted=sum(x.get('softwareAccepted',False) for x in rows),
+            originalPassed=sum(x.get('originalPassed') is True for x in rows),mirrorPassed=sum(x.get('mirrorPassed') is True for x in rows),
+            robustnessDiagnosticRuns=sum(x.get('robustnessDiagnostics',{}).get('requested') is True for x in rows),
             errors=sum('error' in x for x in rows),historicalContacts=False,frozenOutputFallback=False,
             humanFeasibilityCertified=False,jobs=a.jobs,threadsPerJob=a.threads_per_job,seconds=prior_seconds+time.monotonic()-start,rows=rows)
         summary['legacyOperatorTelemetry']=legacy_operator_telemetry(rows)

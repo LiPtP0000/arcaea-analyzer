@@ -178,7 +178,7 @@ void visit_short_holds(const judgment::Source &s,json &best,const Necessity &nec
       for(int axis:{0,1}){
         const double origin=ground[axis];double low=0.,high=1.;
         for(int it=0;it<20;++it){double mid=(low+high)/2;auto p=ground;p[axis]=origin+mid*(air[axis]-origin);
-          if(s.accepts(o,p,down)&&touch_area_stability(s,o,p,down,radius)>=1.-1e-14)low=mid;else high=mid;}
+          if(s.accepts(o,p,down)&&(nominal_acceptance_only||touch_area_stability(s,o,p,down,radius)>=1.-1e-14))low=mid;else high=mid;}
         ground[axis]=origin+low*(air[axis]-origin);
       }
       auto from=point_at(c,release),to=point_at(c,back);

@@ -353,31 +353,33 @@ def nominal_repair_progress(before,after):
 
 def _complete_native_signoff(report):
     """Read-only structural audit; native() must supply this fresh report."""
-    if not isinstance(report, dict) or report.get('format') != 'eda-signoff/1' or report.get('protocol') != 'absolute-native-multicorner/1':
+    if not isinstance(report, dict) or report.get('format') != 'eda-signoff/2' or report.get('protocol') != 'dual-nominal-native/1':
         return False
-    if not (report.get('passed') is True and report.get('complete') is True and report.get('producerReportsTrusted') is False and report.get('relativeBaselineWaiver') is False):
+    if not (report.get('passed') is True and report.get('softwareAccepted') is True and report.get('complete') is True and report.get('producerReportsTrusted') is False and report.get('relativeBaselineWaiver') is False):
         return False
-    domains, rows = report.get('domains'), report.get('scenarios')
-    if not isinstance(domains, list) or not isinstance(rows, list):
-        return False
-    count = report.get('domainCount')
-    if type(count) is not int or count != len(domains) or [d.get('id') for d in domains] != list(range(count)):
+    rows = report.get('scenarios')
+    if not isinstance(rows, list) or report.get('robustnessRequired') is not False:
         return False
     expected = {(view, True, None, None) for view in ('original', 'mirror')}
-    expected |= {(view, False, d, direction) for view in ('original', 'mirror') for d in range(count) for direction in range(6)}
     actual = [(r.get('view'), r.get('nominal'), r.get('domain'), r.get('direction')) for r in rows]
-    threshold = rule_definitions()['execution.json']['motionReview']['touchAreaStability']['minimumStability']
+    views=report.get('views',{})
+    if any(views.get(r.get('view')) != dict(passed=r.get('passed'),scenario=i) for i,r in enumerate(rows)):
+        return False
     def physical(row):
-        native, scope, ta, motion = (row.get(k, {}) for k in ('native','scope','touchArea','motion'))
-        value=ta.get('minimumStability')
+        native, scope, motion = (row.get(k, {}) for k in ('native','scope','motion'))
+        inputs=row.get('physicalInputs',{})
+        counts=[inputs.get(k) for k in ('requiredDiscrete','consumedDiscrete','requiredHoldActivations')]
         return (native.get('status') == 'valid' and native.get('coverage') == 1 and native.get('issues') == []
                 and native.get('sourceIssues') == [] and native.get('timelineAudit',{}).get('ambiguities') == []
                 and scope.get('accepted') is True and scope.get('fingerScopeSupported') is True
-                and row.get('responsibility',{}).get('violations') == [] and ta.get('failed') == []
-                and ta.get('fixedResponsibility') is True and ta.get('threshold') == threshold
-                and type(value) in (int,float) and math.isfinite(value) and value >= threshold
-                and motion.get('yellowLineClear') is True and motion.get('invalidRouteConditions') == 0)
-    return (len(rows) == report.get('expectedScenarios') == report.get('actualScenarios') == 2+12*count
+                and row.get('responsibility',{}).get('violations') == []
+                and row.get('responsibility',{}).get('freshNativeEvidence') is True
+                and all(type(n) is int and n>=0 for n in counts) and counts[0]==counts[1]
+                and inputs.get('missingDiscreteSources') == [] and inputs.get('missingHoldActivations') == []
+                and row.get('perturbationsApplied') is False and row.get('robustnessRequired') is False
+                and motion.get('yellowLineClear') is True and motion.get('invalidRouteConditions') == 0
+                and motion.get('route',{}).get('untimedDisplacements') == 0)
+    return (len(rows) == report.get('expectedScenarios') == report.get('actualScenarios') == 2
             and len(actual) == len(set(actual)) and set(actual) == expected
             and all(r.get('passed') is True and r.get('complete') is True and physical(r) for r in rows))
 

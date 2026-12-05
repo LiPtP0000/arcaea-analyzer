@@ -7,6 +7,28 @@
 void drc_oracle_regressions(){
   using namespace arcaea;
   auto require=[](bool ok,const char *message){if(!ok)throw std::runtime_error(message);};
+  // A low-margin stationary realization can be natively correct. Optional
+  // margin diagnostics must not turn that realization into a hard failure.
+  {
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,10,.4,.6,s,1,1,0,none,false);"));
+    auto point=source.target(source.objects.front(),5);
+    json c={{"id","short-control"},{"finger","L.index"},{"startMs",0},{"endMs",10},
+      {"pressSource",nullptr},{"sources",json::array()},
+      {"path",json::array({{{"timeMs",0},{"point",point}},{{"timeMs",10},{"point",point}}})}};
+    json plan={{"format","execution-plan/2"},{"contacts",json::array({c})}};
+    schedule::eda::DrcOracle oracle(source);
+    auto report=oracle.assess(plan);
+    require(!source.ticks.empty()&&report.at("coverage")==1.&&report.at("issues").empty(),"Low perturbation margin rejected a natively correct stationary control");
+    bool risk=false;for(const auto &warning:report.at("warnings"))risk|=warning.at("rule")=="T002";
+    require(risk,"Optional margin diagnostics lost the low-margin witness");
+    auto wrong=plan;wrong["contacts"][0]["finger"]="R.index";
+    auto wrong_report=oracle.assess(wrong);bool hand=false;
+    for(const auto &issue:wrong_report.at("issues"))hand|=issue.at("rule")=="E007";
+    require(hand,"Removing a margin veto waived actual Arc hand responsibility");
+    auto empty=plan;empty["contacts"]=json::array();
+    auto missing=oracle.assess(empty);
+    require(missing.at("coverage")==0.&&!missing.at("issues").empty(),"Removing a margin veto waived actual missed judgments");
+  }
   for(const auto &notes:{"(0,1);", "hold(0,1000,1);",
       "arc(0,1000,.5,.5,s,1,1,0,none,false);",
       "arc(0,1000,.4,.4,s,1,1,0,none,false);arc(0,1000,.6,.6,s,1,1,1,none,false);",

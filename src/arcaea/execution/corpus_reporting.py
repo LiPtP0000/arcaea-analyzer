@@ -28,7 +28,7 @@ from arcaea.app.pipeline import native as _native, configuration, rule_definitio
 from arcaea.execution.signoff_audit import normal_motion_audit, refinement_shape_audit, is_clean, ta_clear, ta_refinement_progress, motion_clear, repair_peak_admissible, partial_hand_repair_progress, nominal_repair_progress
 
 def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, native_repair_seconds=None):
-    stages = plan.get('generation', {}).get('stageSeconds', {}) or {}
+    stages = plan.get('stageSeconds',plan.get('generation', {}).get('stageSeconds', {})) or {}
     reasons = []
     if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
            for entry in plan.get('generation', {}).get('freshRepairAudit', [])) and 'externalRepair' not in reasons:
@@ -68,14 +68,19 @@ def summarize(cid,plan,seconds):
     complete=s.get('generationCompleted',False)
     refined=t.get('completed',False) and t.get('status') in ('early-accept','refined','unchanged','refined-budget-exhausted','budget-exhausted')
     stages=plan.get('generation',{}).get('motionStages',[])
-    return dict(id=cid,via='fresh-aff-solve',redLineClear=is_clean(plan),yellowLineClear=motion_clear(plan),yellowRegions=m.get('yellowRegionCount'),yellowKinds=dict(Counter(x['kind'] for x in m.get('yellowEvents',[]))),motionStages=stages,nativeInitialDraft=plan.get('nativeInitialDraft'),stageSeconds=plan.get('generation',{}).get('stageSeconds'),e007Subtypes=dict(Counter(x.get('subtype','unspecified') for x in r.get('issues',[]) if x['rule']=='E007')),valid=is_clean(plan),generationCompleted=complete,initialSearchCompleted=complete,
+    stage_seconds=plan.get('stageSeconds',plan.get('generation',{}).get('stageSeconds'))
+    signed=plan.get('signoff',{})
+    views=signed.get('views',{})
+    return dict(id=cid,via='fresh-aff-solve',redLineClear=is_clean(plan),yellowLineClear=motion_clear(plan),yellowRegions=m.get('yellowRegionCount'),yellowKinds=dict(Counter(x['kind'] for x in m.get('yellowEvents',[]))),motionStages=stages,nativeInitialDraft=plan.get('nativeInitialDraft'),stageSeconds=stage_seconds,e007Subtypes=dict(Counter(x.get('subtype','unspecified') for x in r.get('issues',[]) if x['rule']=='E007')),valid=is_clean(plan),generationCompleted=complete,initialSearchCompleted=complete,
         jointPlannerAccepted=plan.get('jointPlannerAudit',{}).get('acceptedActions',0),legacyOperatorHits=plan.get('legacyOperatorHits',{}),
         issues=len(r.get('issues',[])),ambiguities=len(r.get('timelineAudit',{}).get('ambiguities',[])),
         accepted=p.get('accepted'),scope=p.get('fingerScopeSupported'),coverage=r.get('coverage'),risks=r.get('counts',{}).get('risk'),
         rules=dict(Counter(x['rule'] for x in r.get('issues',[]))),motionStatus=m.get('status','not-measured'),
         shortWideTransitions=m.get('shortWideTransitions'),microWideTransitions=m.get('microWideTransitions'),routeMotion=m.get('route'),refinementStatus=t.get('status'),
         refinementCompleted=t.get('completed',False),freshReplayCovered=is_clean(plan),
-        softwareAccepted=native_signoff_complete(plan.get("signoff")),
+        softwareAccepted=native_signoff_complete(signed),signoffProtocol=signed.get('protocol'),
+        originalPassed=views.get('original',{}).get('passed'),mirrorPassed=views.get('mirror',{}).get('passed'),
+        robustnessDiagnostics=signed.get('robustnessDiagnostics',{}),
         humanFeasibilityCertified=False,seconds=round(seconds,3))
 
 
@@ -139,6 +144,8 @@ def chart_record(row):
         redLineClear=row.get('redLineClear', row.get('valid', False)),
         yellowLineClear=row.get('yellowLineClear', False),
         softwareAccepted=row.get('softwareAccepted', False), issues=rules,
+        signoffProtocol=row.get('signoffProtocol'),originalPassed=row.get('originalPassed'),mirrorPassed=row.get('mirrorPassed'),
+        robustnessDiagnostics=row.get('robustnessDiagnostics') or {},
         issueTotal=row.get('issueTotal', row.get('issues') if isinstance(row.get('issues'), int) else sum(rules.values())),
         ambiguities=row.get('ambiguities', 0), ambiguityKinds=row.get('ambiguityKinds') or {},
         yellowRegions=row.get('yellowRegions'), refinementStatus=row.get('refinementStatus'),

@@ -35,7 +35,8 @@ class ScheduleRulesTest(unittest.TestCase):
                     first=plan['nativeInitialDraft']['search']
                     self.assertEqual(plan['search']['firstStrategy'],strategy)
                     self.assertEqual(first['firstStrategy'],strategy)
-                    self.assertEqual('segmentedCoarse' in first,strategy=='aff-required-segmented')
+                    self.assertEqual(first['searchUnit'],'PhraseMacro')
+                    self.assertEqual(first['segmentedCoarse']['method'],'musical-phrase-native-state-transfer')
                     self.assertEqual({p['basis'] for p in plan['fingerPolicy']['certificates']},bases)
                     if strategy=='aff-required-segmented':
                         self.assertNotIn('twoIndexSearch',plan)
@@ -49,14 +50,9 @@ class ScheduleRulesTest(unittest.TestCase):
                    '(1600,1);(1600,3);(1600,4);(3100,4);')
         plan=engine('solve',text,settings=dict(compareTwoIndex=True))
         regions=plan['search']['segmentedCoarse']
-        self.assertEqual(regions['twoIndexSegments'],2)
-        window,=regions['windows']
-        self.assertEqual((window['startMs'],window['endMs']),(100,2900))
-        self.assertEqual(window['boundaryReplay'],'replayed')
-        retention=plan['nativeInitialDraft']['search']['beamRetention']
-        self.assertGreater(retention['conservativeSelections'],0)
-        self.assertGreater(retention['exchangeSelections'],0)
-        self.assertEqual(retention['maximumVariantsPerTopology'],2)
+        self.assertEqual(regions['method'],'musical-phrase-native-state-transfer')
+        self.assertTrue(plan['search']['sharedNativeTimeline'])
+        self.assertTrue(all(stage['bestLocalComplete'] for stage in plan['search']['phraseStages']))
         self.assertTrue(any(c['finger']=='L.index' and c['startMs']<100 for c in plan['contacts']))
         self.assertTrue(all(100<=c['startMs']<=c['endMs']<=2900 for c in plan['contacts']
                             if not c['finger'].endswith('.index')))
@@ -67,7 +63,7 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertFalse(plan['twoIndexSearch']['acceptedWitness'])
         comparison=plan['twoIndexCandidate']
         self.assertTrue(all(c['finger'].endswith('.index') for c in comparison['contacts']))
-        self.assertNotIn('segmentedCoarse',comparison['nativeInitialDraft']['search'])
+        self.assertEqual(comparison['search']['searchUnit'],'PhraseMacro')
 
     def test_budget_exhaustion_reports_the_unmet_packet(self):
         text=chart('(0,1);(0,3);(0,4);')
@@ -144,13 +140,11 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(observed['actualWrongHandEvents'],fresh['executionQualityMeasurements']['arcHandActualEvents']['count'])
         self.assertEqual(observed['missedJudgments'],sum(x['rule'] in ('E001','E006') for x in fresh['report']['issues']))
         self.assertEqual(observed['motion']['route']['peakSpeed'],fresh['executionQualityMeasurements']['motionReview']['route']['peakSpeed'])
-        planning=raw['search']['upstreamPlanning']
-        from arcaea.app.pipeline import rule_definitions
-        configured=rule_definitions()['execution.json']['search']['upstreamPlanning']
-        self.assertEqual(planning['stateAwareRetention'],configured['stateAwareRetention'])
-        self.assertEqual(planning['futureReservation'],configured['futureReservation'])
-        if planning['futureReservation']:self.assertGreater(planning['reservationEvaluations'],0)
-        if planning['stateAwareRetention']:self.assertGreater(planning['causalStatesInterned'],0)
+        self.assertEqual(raw['search']['searchUnit'],'PhraseMacro')
+        self.assertTrue(raw['search']['sharedNativeTimeline'])
+        stages=raw['search']['phraseStages']
+        self.assertEqual(sum(s['ownedNotes'] for s in stages),3)
+        self.assertTrue(all(s['bestLocalComplete'] for s in stages))
 
     def test_joint_acquisition_keeps_moving_curve_and_has_hard_budget(self):
         import os
@@ -176,17 +170,25 @@ class ScheduleRulesTest(unittest.TestCase):
                 sa=engine('judgment',text);sb=engine('judgment',other)
         self.assertEqual(a['nativeInitialDraft']['actualWrongHandEvents'],0)
         self.assertEqual(a['nativeInitialDraft']['missedJudgments'],0)
-        self.assertGreater(a['search']['upstreamPlanning']['jointAddedStates'],0)
-        windows=a['search']['upstreamPlanning']['windows']
-        self.assertEqual(a['search']['upstreamPlanning']['windowBudgetScope'],'shared-coupled-acquisition-component')
+        planning=a['search']['phraseStages'][0]['innerSearch']['upstreamPlanning']
+        self.assertGreater(planning['jointAddedStates'],0)
+        windows=planning['windows']
+        self.assertEqual(planning['windowBudgetScope'],'shared-coupled-acquisition-component')
         self.assertEqual(len(windows),1)
         self.assertEqual(len(windows[0]['plannedSources']),2)
         self.assertLessEqual(windows[0]['states'],64)
         self.assertEqual(sum(r['states'] for r in windows[0]['sourceStates']),windows[0]['states'])
         self.assertTrue(all(r['states']<=32 for r in windows[0]['sourceStates']))
-        self.assertLessEqual(a['search']['upstreamPlanning']['jointSeconds'],.250+0.002)
+        self.assertLessEqual(planning['jointSeconds'],.250+0.002)
         witnesses=a['nativeInitialDraft']['shapeWitnesses']
-        self.assertTrue(witnesses or a['search'].get('macroGraph'))
+        self.assertTrue(witnesses or a['search'].get('phrasePartition'))
+        # The nominal policy admits a legal Dwell as well as a translated
+        # moving curve. Its physical native evidence owns admission; the old
+        # perturbation-driven choice of a moving winner is not required.
+        checked=engine('check',text,plan=bare(a))
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertFalse(checked['report']['issues'])
+        self.assertFalse(checked['report']['timelineAudit']['ambiguities'])
         for contact in witnesses:
             witness=contact['upstreamShapeWitness']
             self.assertFalse(witness['flattened']);self.assertFalse(witness['amplitudeReduced'])

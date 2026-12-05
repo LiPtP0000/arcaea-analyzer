@@ -513,4 +513,28 @@ TimelineReplayResult replay_timeline_incremental(const judgment::Source &s,
   TimelineReplayResult result;
   result.report=run_timeline(s,contacts,through_ms,false,previous,&result);return result;
 }
+std::shared_ptr<const TimelineReplayState> rebind_replay_state(
+    const std::shared_ptr<const TimelineReplayState> &previous,
+    const judgment::Source &from,const judgment::Source &to){
+  if(!previous)return {};
+  if(previous->source!=&from||from.input()!=to.input())
+    throw std::invalid_argument("Native replay checkpoint belongs to another AFF");
+  auto rebound=std::make_shared<TimelineReplayState>(*previous);
+  rebound->source=&to;return rebound;
+}
+json replay_state_view(const std::shared_ptr<const TimelineReplayState> &checkpoint){
+  if(!checkpoint)return {{"observed",false},{"compositionCertified",false}};
+  const auto &state=*checkpoint;json contacts=json::array(),holders=json::array(),cooldowns=json::array(),tokens=json::array();
+  for(std::size_t i=0;i<state.contacts.size();++i){const auto &c=state.contacts[i];if(c.at("endMs").get<double>()<=state.time+eps)continue;
+    Input input;input.record=&c;input.start=c.at("startMs");input.end=c.at("endMs");
+    for(const auto &k:c.at("path")){input.times.push_back(k.at("timeMs"));input.points.push_back(k.at("point"));}
+    contacts.push_back({{"contact",c.at("id")},{"finger",c.at("finger")},{"point",input.at(state.time)},{"color",state.colors.at(i)},{"upMs",c.at("endMs")}});
+  }
+  for(const auto &[color,index]:state.owner)holders.push_back({{"color",color},{"contact",state.contacts.at(index).at("id")}});
+  for(const auto &[color,until]:state.cooling)if(until>state.time+eps)cooldowns.push_back({{"color",color},{"expiresAtMs",until}});
+  for(const auto &[color,available]:state.protection)if(available)tokens.push_back({{"color",color},{"nextUpProtected",true}});
+  return {{"observed",true},{"timeMs",state.time},{"activeContacts",contacts},{"colorHolders",holders},{"cooldowns",cooldowns},{"protectionTokens",tokens},
+    {"holdStarted",state.hold_started},{"judgmentsDone",state.done},{"discreteConsumed",state.consumed},{"spatiallySeen",state.spatial_seen},
+    {"activeGeometry",state.active_objects},{"pendingJudgments",state.pending},{"nativeState",true},{"compositionCertified",false}};
+}
 }

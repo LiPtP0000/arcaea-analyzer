@@ -5,6 +5,34 @@
 #include <limits>
 
 namespace arcaea::schedule::eda {
+MacroConstraintIndex::MacroConstraintIndex(const MacroGraph &g):graph(&g),prerequisites(g.macros.size()),exclusions(g.macros.size()){
+  for(const auto &edge:g.requires)prerequisites.at(edge.to).push_back(edge.from);
+  for(const auto &edge:g.excludes){exclusions.at(edge.from).push_back(edge.to);exclusions.at(edge.to).push_back(edge.from);}
+}
+bool MacroSelection::admits(const MacroGraph &graph,std::size_t index) const {return admits(MacroConstraintIndex(graph),index);}
+bool MacroSelection::choose(const MacroGraph &graph,std::size_t index){return choose(MacroConstraintIndex(graph),index);}
+bool MacroSelection::admits(const MacroConstraintIndex &constraints,std::size_t index) const {
+  const auto &graph=*constraints.graph;
+  if(index>=graph.macros.size()||selected.count(index))return false;
+  const auto &macro=graph.macros[index];
+  for(auto tick:macro.covers)if(macro.kind!=MacroKind::Handoff&&ticks.count(tick))return false;
+  for(auto input:macro.presses)if(presses.count(input))return false;
+  for(auto required:constraints.prerequisites.at(index))if(!selected.count(required))return false;
+  for(auto excluded:constraints.exclusions.at(index))if(selected.count(excluded))return false;
+  return true;
+}
+bool MacroSelection::choose(const MacroConstraintIndex &constraints,std::size_t index){
+  const auto &graph=*constraints.graph;
+  if(!admits(constraints,index))return false;
+  const auto &macro=graph.macros[index];selected.insert(index);
+  if(macro.kind!=MacroKind::Handoff)ticks.insert(macro.covers.begin(),macro.covers.end());
+  presses.insert(macro.presses.begin(),macro.presses.end());return true;
+}
+std::vector<MacroDependency> MacroSelection::state_edges(const MacroGraph &graph) const {
+  std::vector<MacroDependency> result;
+  for(const auto &edge:graph.state_dependencies)if(selected.count(edge.from)&&selected.count(edge.to))result.push_back(edge);
+  return result;
+}
 std::vector<double> SearchClock::choices() const {
   if(!adjustable)return {std::clamp(preferred,earliest,latest)};
   const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");

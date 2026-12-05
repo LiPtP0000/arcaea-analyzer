@@ -113,7 +113,7 @@ json measure_touch_area_stability(const judgment::Source &s,const json &plan,con
       if(w.eligible)for(const auto &c:plan.at("contacts"))if(c.at("id")==w.contact){worst["point"]=interpolate(c,w.time);worst["target"]=s.target(o,w.time);}
     }
   }
-  return {{"radiusFraction",radius},{"threshold",threshold},{"minimumStability",minimum},{"belowThresholdCount",below},{"worstWitness",worst}};
+  return {{"radiusFraction",radius},{"threshold",threshold},{"minimumStability",minimum},{"belowThresholdCount",below},{"worstWitness",worst},{"requiredForAcceptance",false}};
 }
 std::vector<json> failing_touch_area_witnesses(const judgment::Source &s,const json &plan,const json &report){
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
@@ -142,6 +142,7 @@ bool refinement_touch_area_admitted(const judgment::Source &s,const json &before
   return refinement_touch_area_admitted(s,before,old_report,candidate,report,witness,nullptr);
 }
 bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness,const json *added_contact){
+  if(nominal_acceptance_only){if(witness)*witness={{"requiredForAcceptance",false},{"evaluated",false}};return true;}
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
   eda::SupportTrace old_support(s,before),support(s,candidate);
   double phase=judgment::definition("techniques").at("margin").at("phaseMs");

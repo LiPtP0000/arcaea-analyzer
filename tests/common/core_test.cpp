@@ -384,7 +384,7 @@ static void frozen_extra_boundary_regressions() {
   all_other_gates.policy=updated_policy;
   check(schedule::preserves_extra_boundary(shadow,all_other_gates,changed,changed_report),"Contacts,actual extra hits,policy and geometry alone would admit this color-state regression");
 }
-static void route_margin_identity_regressions() {
+static void precision_margin_regressions() {
   auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,10,.4,.6,s,1,1,0,none,false);"));
   const auto &s=*chart.judgments;
   json c={{"id","margin-a"},{"finger","L.index"},{"startMs",0},{"endMs",10},{"pressSource",nullptr},{"sources",json::array()},
@@ -393,8 +393,8 @@ static void route_margin_identity_regressions() {
 
   json outer;
   {schedule::OuterNominalReplay probe;outer=schedule::check(s,p);}
-  check(outer.at("issues").empty()&&outer.at("coverage")==1&&outer.at("warnings").empty(),"An outer path probe uses complete nominal replay without a second T002/T003 margin layer");
-  check(schedule::check(s,p).at("issues")==report.at("issues"),"Leaving an outer probe restores the unchanged nominal T003 anti-shortcut law");
+  check(outer.at("issues").empty()&&outer.at("coverage")==1&&outer.at("warnings").empty(),"An outer path probe uses complete nominal replay without a second T002 margin layer");
+  check(schedule::check(s,p).at("issues")==report.at("issues"),"Leaving an outer probe preserves nominal legality");
   auto wrong_hand=p;wrong_hand["contacts"][0]["finger"]="R.index";
   {schedule::OuterNominalReplay probe;auto wrong=schedule::check(s,wrong_hand);check(std::any_of(wrong.at("issues").begin(),wrong.at("issues").end(),[](const json &e){return e.at("rule")=="E007";}),"Nominal outer replay must still enforce blue-left/red-right");}
   check(schedule::endpoint_shifts(20)==std::vector<double>{0}&&schedule::endpoint_shifts(20,false).empty(),"Default repair cannot construct independent late-entry/early-exit compression probes");
@@ -418,30 +418,14 @@ static void route_margin_identity_regressions() {
     check(!schedule::outer_nominal_replay,"Outer replay mode is restored after each probe");
   }
 
-  auto original=schedule::route_structural_signatures(s,p,report,true);
-  check(!original.empty(),"Margin identity fixture must retain an actual T003");
-  auto renamed=p;renamed["contacts"][0]["id"]="margin-b";auto renamed_report=schedule::check(s,renamed);
-  check(schedule::route_structural_signatures(s,p,report,false)!=schedule::route_structural_signatures(s,renamed,renamed_report,false),"Legacy controller identity detects the renamed old risk");
-  check(original==schedule::route_structural_signatures(s,renamed,renamed_report,true),"An exact old Source margin witness survives contact renaming");
-  auto displaced=renamed;for(auto &k:displaced["contacts"][0]["path"])k["point"][0]=.5001;
-  check(original!=schedule::route_structural_signatures(s,displaced,schedule::check(s,displaced),true),"Changed effective geometry cannot reuse the old margin witness");
-  auto released=renamed;released["contacts"][0]["endMs"]=9;released["contacts"][0]["path"].back()["timeMs"]=9;
-  check(original!=schedule::route_structural_signatures(s,released,schedule::check(s,released),true),"Changed effective presence cannot reuse the old margin witness");
-  auto shared_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,1,s,1,1,0,none,false);arc(0,1000,0,1,s,1,1,0,none,false);"));
-  const auto &shared=*shared_chart.judgments;
-  auto prefix=p;auto &pc=prefix["contacts"][0];pc["startMs"]=-100;pc["endMs"]=1000;
-  // At the700ms tick this point is inside the Source box but close enough to
-  // its left edge to retain an actual T002/T003 spatial-margin witness.
-  pc["path"]={{{"timeMs",-100},{"point",{.528,1.}}},{{"timeMs",-40},{"point",{.478,1.}}},{{"timeMs",0},{"point",{.478,1.}}},{{"timeMs",1000},{"point",{.478,1.}}}};
-  auto prefix_report=schedule::check(shared,prefix);auto prefix_key=schedule::route_structural_signatures(shared,prefix,prefix_report,true);
-  check(!prefix_key.empty(),"Shared-control fixture retains actual insufficient-margin issues");
-  auto outside=prefix;outside["contacts"][0]["path"][0]["point"][0]=.578;
-  check(prefix_key==schedule::route_structural_signatures(shared,outside,schedule::check(shared,outside),true),"Distant changed prefix does not alter the actual expanded-window witness");
-  auto inside=prefix;json inside_knot={{"timeMs",710},{"point",{.4781,1.}}};
-  inside["contacts"][0]["path"].insert(inside["contacts"][0]["path"].end()-1,inside_knot);
-  check(prefix_key!=schedule::route_structural_signatures(shared,inside,schedule::check(shared,inside),true),"Expanded-window motion cannot reuse an unchanged-hit margin claim");
-  auto changed_source=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,1.001,s,1,1,0,none,false);arc(0,1000,0,1,s,1,1,0,none,false);"));
-  check(prefix_key!=schedule::route_structural_signatures(*changed_source.judgments,prefix,schedule::check(*changed_source.judgments,prefix),true),"Changed Source geometry cannot reuse the old margin witness");
+  check(report.at("coverage")==1&&report.at("issues").empty(),"A natively scored stationary shortcut is not a hard margin failure");
+  check(std::any_of(report.at("warnings").begin(),report.at("warnings").end(),[](const json &e){return e.at("rule")=="T002";}),"Low-margin control retains its optional precision warning");
+  auto renamed=p;renamed["contacts"][0]["id"]="margin-b";
+  auto renamed_report=schedule::check(s,renamed);
+  check(renamed_report.at("coverage")==1&&renamed_report.at("issues").empty(),"Renaming a contact cannot restore the removed shortcut veto");
+  auto missing=p;missing["contacts"]=json::array();auto missing_report=schedule::check(s,missing);
+  check(missing_report.at("coverage")==0&&!missing_report.at("issues").empty(),"Removing the shortcut veto must not forgive missing native judgments");
+
 }
 static void contact_motion_regressions() {
   auto plan=[](double duration,bool divided=false,bool mirror=false,double shift=0){
@@ -548,7 +532,8 @@ int main(int argc,char **argv) {
     if(argc==2&&std::string(argv[1])=="--eda-signoff"){signoff_regressions();std::cout<<"native EDA Signoff: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-pnr"){pnr_regressions();std::cout<<"native EDA PnR: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-eco"){eco_closure_regressions();std::cout<<"native EDA ECO: passed\n";return 0;}
-    if(argc==2&&std::string(argv[1])=="--eda-synthesis"){action_synthesis_regressions();std::cout<<"native EDA synthesis: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-eco-components"){eco_closure_regressions(true);std::cout<<"native EDA ECO components: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-synthesis"){action_synthesis_regressions();phrase_macro_regressions();std::cout<<"native EDA synthesis: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-oracle"){
       drc_oracle_regressions();
       std::cout<<"native EDA oracle: passed\n";
@@ -556,6 +541,9 @@ int main(int argc,char **argv) {
     }
     bool group_failure=false;
     auto run_group=[&](const char *name,auto function){try{function();}catch(const std::exception &e){group_failure=true;std::cerr<<"GROUP FAIL "<<name<<": "<<e.what()<<'\n';}};
+    run_group("action_synthesis_regressions",[&]{schedule::WorkOperation independent;action_synthesis_regressions();});
+    run_group("phrase_macro_regressions",[&]{schedule::WorkOperation independent;phrase_macro_regressions();});
+    run_group("pnr_regressions",[&]{schedule::WorkOperation independent;pnr_regressions();});
     run_group("drc_oracle_regressions",[&]{drc_oracle_regressions();});
     run_group("prefix_replay_regressions",[&]{prefix_replay_regressions();});
     run_group("sprint3_multi_finger_regressions",[&]{sprint3_multi_finger_regressions();});
@@ -571,7 +559,7 @@ int main(int argc,char **argv) {
       arc_acquisition_regressions();
       multi_contact_regressions();
       frozen_extra_boundary_regressions();
-      route_margin_identity_regressions();
+      precision_margin_regressions();
       contact_motion_regressions();
       multi_finger_certificate_regressions();
       thumb_identity_regressions();
@@ -600,7 +588,7 @@ int main(int argc,char **argv) {
     check(mechanics::independent_motion_rate({0,2},{{0,0},{1,0}})==0,"Two contacts do not invent extra-finger demand");
     multi_contact_regressions();
     frozen_extra_boundary_regressions();
-    route_margin_identity_regressions();
+    precision_margin_regressions();
     contact_motion_regressions();
     multi_finger_certificate_regressions();
     thumb_identity_regressions();

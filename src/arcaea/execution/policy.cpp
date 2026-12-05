@@ -237,7 +237,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
           const auto &ta=judgment::definition("execution").at("motionReview").at("touchAreaStability");double radius=ta.at("radiusFraction"),threshold=ta.at("minimumStability");
           const double rx=1.9/8.5,ry=2.5/8.5,top=(1+4.5*.4)/8.5;
           auto root=s.target(o,o.time);judgment::Point shared{std::clamp(root[0],hold.point[0]-.25*(1-radius),hold.point[0]+.25*(1-radius)),std::min(root[1],top-ry*radius)};
-          auto stable=[&](judgment::Point q,double t){for(double d:{-phase,0.,phase})if(s.present(o,t+d)&&touch_area_stability(s,o,q,t+d,radius)<threshold)return false;return true;};
+          auto stable=[&](judgment::Point q,double t){for(double d:nominal_acceptance_only?std::vector<double>{0.}:std::vector<double>{-phase,0.,phase})if(s.present(o,t+d)&&(nominal_acceptance_only?!s.accepts(o,q,t+d):touch_area_stability(s,o,q,t+d,radius)<threshold))return false;return true;};
           std::optional<double> witness;for(const auto &w:s.windows(s.ticks[o.ticks.front()])){
             double t=w[1]-phase;if(t>=w[0]&&t+phase<=s.objects[prefix.front()].end&&t-phase>=o.time){witness=t;break;}}
           if(!witness)continue;double pulse_lo=*witness-phase,pulse_hi=*witness+phase;
@@ -245,7 +245,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
           if(low[0]>high[0]||low[1]>high[1])continue;judgment::Point pulse{std::clamp(shared[0],low[0],high[0]),std::clamp(shared[1],low[1],high[1])};
           double entry=ground.at("startMs"),exit=seam-phase,leave=ground.at("startMs");std::vector<std::string> delayed_ground;
           for(const auto &h:old.at("report").at("judgmentHits"))if(h.at("contact")==ground.at("id")){double t=h.at("timeMs");
-            if(t+phase<=pulse_lo)entry=std::max(entry,t+phase);else if(t-phase>=pulse_hi)exit=std::min(exit,t-phase);else if(!s.accepts(hold,pulse,t)||touch_area_stability(s,hold,pulse,t,radius)<threshold)delayed_ground.push_back(h.at("judgment"));
+            if(t+phase<=pulse_lo)entry=std::max(entry,t+phase);else if(t-phase>=pulse_hi)exit=std::min(exit,t-phase);else if(!s.accepts(hold,pulse,t)||(!nominal_acceptance_only&&touch_area_stability(s,hold,pulse,t,radius)<threshold))delayed_ground.push_back(h.at("judgment"));
             if(t+phase<seam)leave=std::max(leave,t+phase);}
           double begin=std::max(ground.at("startMs").get<double>(),o.time-phase-4);entry=std::max(entry,pulse_lo-phase);leave=std::max(leave,exit);
           for(const auto &id:delayed_ground){bool room=false;for(auto ti:hold.ticks)if(s.ticks[ti].id==id)for(const auto &w:s.windows(s.ticks[ti])){double t=std::max(w[0],exit+phase);if(t<=std::min(w[1],ground.at("endMs").get<double>())&&s.accepts(hold,shared,t))room=true;}if(!room)valid=false;}
@@ -671,6 +671,7 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
         if(!std::includes(h.begin(),h.end(),old_hits.begin(),old_hits.end())||!std::includes(h.begin(),h.end(),nominal.begin(),nominal.end())){rejection="judgment-ledger";return false;}
         if(!std::includes(in.begin(),in.end(),old_inputs.begin(),old_inputs.end())||input_rows(r)!=old_input_rows||!std::includes(old_constraints.begin(),old_constraints.end(),c.begin(),c.end())||!std::includes(old_risks.begin(),old_risks.end(),w.begin(),w.end())||r.at("issues").size()>=best.at("report").at("issues").size()){rejection="replay-ledger";return false;}
         if(!continuous_red_repair_admitted(s,best,p)){rejection="transition-motion";return false;}
+        if(!nominal_acceptance_only){
         // Topology changes here: the new Hold episode and any trimmed old
         // episodes need per-judgment TA, without the refinement helper's
         // fixed-contact-topology assumption.
@@ -684,6 +685,7 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
         if(measure_touch_area_stability(s,p,required).at("minimumStability").get<double>()<threshold){rejection="touch-area-stability";return false;}
         std::map<std::string,double> old_ta;for(const auto &v:failing_touch_area_witnesses(s,best,old_trimmed))old_ta[v.at("judgment")]=v.at("stability");
         for(const auto &v:failing_touch_area_witnesses(s,p,new_trimmed)){auto it=old_ta.find(v.at("judgment"));if(it==old_ta.end()||v.at("stability").get<double>()+1e-14<it->second){rejection="trimmed-contact-TA-regression";return false;}}
+        }
         p["fingerPolicy"]=finger_policy(s,p,necessity);
         if(!p.at("fingerPolicy").at("fingerScopeSupported").get<bool>()){rejection="finger-scope";return false;}
         return true;};
@@ -789,7 +791,7 @@ static json shared_hold_openings(const judgment::Source &s,const json &input,con
       if(input_rows(r)!=old_inputs){rejection="physical-input-ledger";return false;}
       if(!continuous_red_repair_admitted(s,old,p)){rejection="transition-motion";return false;}
       auto local=r;local["judgmentHits"]=json::array();for(const auto &h:r.at("judgmentHits"))if(covered.count(h.at("source")))local["judgmentHits"].push_back(h);
-      if(measure_touch_area_stability(s,p,local).at("minimumStability").get<double>()<threshold){rejection="touch-area-stability";return false;}
+      if(!nominal_acceptance_only&&measure_touch_area_stability(s,p,local).at("minimumStability").get<double>()<threshold){rejection="touch-area-stability";return false;}
       p["fingerPolicy"]=finger_policy(s,p,necessity);bool scope=p.at("fingerPolicy").at("fingerScopeSupported").get<bool>()&&p.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>();if(!scope)rejection="Source-scope";return scope;
     };
     auto candidate=make(0,0);bool accepted=candidate&&admissible(*candidate,nullptr);json phases=json::array({json{{"downShiftMs",0},{"transferShiftMs",0},{"passed",accepted}}});

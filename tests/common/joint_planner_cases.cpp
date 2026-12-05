@@ -130,8 +130,8 @@ void joint_planner_regressions(){
     auto input=plan(cs);input["report"]=schedule::check(source,input);bool t003=false;for(const auto &e:input.at("report").at("issues"))t003|=e.at("rule")=="T003";
     require(!t003,"The later state-eligible proper supporter certifies the original margin ruler without rewriting the earlier native scoring consumer");
     auto fixed=schedule::repair_incidental_gray_margins(source,input);
-    if(other_red)require(fixed.at("contacts")==input.at("contacts"),"The narrow T003 entry never admits another old red rule");
-    else require(fixed.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,fixed.at("report")).at("belowThresholdCount")==0,"Only-T003 legal gray entry still requires fully red-clear native repair in both frames");
+    if(other_red)require(fixed.at("contacts")==input.at("contacts"),"Margin repair never admits another old native error");
+    else require(fixed.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,fixed.at("report")).at("belowThresholdCount")==0,"Legal gray entry preserves native validity in both frames");
   }
   // A grouped single carrier has no other controller to advance. A new
   // proper index may follow the real connected branch, provided the frozen
@@ -207,9 +207,9 @@ void joint_planner_regressions(){
     require(fixed.at("contacts")==input.at("contacts")&&schedule::actual_arc_hand_event_count(source,fixed,fixed.at("report"))>0,"Forged supplied gray hits cannot disguise actual nongray E007 or open the legal-margin repair");
     for(const auto &h:fixed.at("report").at("judgmentHits"))require(!h.value("nativeColorReleased",false),"Margin repair restores the independent producer bit");
   }
-  // A Sky at a closed Arc endpoint must not take back its already-scored
-  // color after the proper owner lifts. Otherwise the short Sky up poisons
-  // the following Arc until its final, marginless judgment.
+  // Closed-endpoint color reacquisition can narrow a later judgment margin
+  // while retaining every native hit. Preserve that valid sequence; actual
+  // same-finger overlap must still be rejected.
   for(bool reflected:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,200,.25,.75,s,1,.9,0,none,false)[arctap(200)];arc(500,700,.75,.75,s,.9,.8,0,none,false)[arctap(700)];");
     if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
@@ -220,7 +220,7 @@ void joint_planner_regressions(){
       c["sources"]={o.id};if(o.kind=="sky")c["pressSource"]=o.id;cs.push_back(c);
     }
     auto input=plan(cs);input["repairOptions"]=json::object();input["report"]=schedule::check(source,input);
-    require(input.at("report").at("coverage")==1&&input.at("report").at("issues").size()==1&&input.at("report").at("issues")[0].at("rule")=="T003","Closed-endpoint reacquisition reproduces the real downstream margin defect with complete nominal score");
+    require(input.at("report").at("coverage")==1&&input.at("report").at("issues").empty(),"Closed-endpoint reacquisition remains nominally valid despite its margin risk");
     bool poisoned=false;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))poisoned|=e.at("kind")=="cooldown-start"&&e.at("timeMs")==208;
     require(poisoned,"The actual short Sky up starts the color debt before the later Arc");
     auto naive=input;for(auto &c:naive["contacts"])if(c.at("endMs")==200){c["endMs"]=201;c["path"].push_back({{"timeMs",201},{"point",c.at("path").back().at("point")}});}
@@ -228,15 +228,8 @@ void joint_planner_regressions(){
     require(overlap,"Extending the old up without retaining a separate later real down violates the same-finger calendar");
     auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Coupled owner release and real Sky down clear the entire later dye and margin chain");
-    require(fixed.contains("protectedGroupEndDownAudit")&&fixed.at("protectedGroupEndDownAudit").size()==1,"The source-derived transaction changes only its actual causal closed-endpoint seam");
-    require(fixed.at("contacts").size()==input.at("contacts").size(),"The transaction retains the number and identities of physical input episodes");
-    for(std::size_t i=0;i<cs.size();++i){const auto &a=cs[i],&b=fixed.at("contacts")[i];
-      require(a.at("id")==b.at("id")&&a.at("finger")==b.at("finger")&&a.at("pressSource")==b.at("pressSource")&&a.at("sources")==b.at("sources"),"Source/contact/finger/down identity remains exact");
-      if(a.at("startMs")==200)require(b.at("startMs")==202&&b.at("endMs")==210,"The true Sky down remains distinct, Big-Pure-valid and eight milliseconds long");
-      else if(a.at("endMs")==200)require(b.at("startMs")==a.at("startMs")&&b.at("endMs")==201&&b.at("path")[0]==a.at("path")[0],"The old actual owner remains down until after its original Source group ends");
-      else require(a==b,"Every unrelated and downstream contact is unchanged");
-    }
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"The complete transaction preserves the original physical peak");
+    require(fixed.at("contacts")==input.at("contacts"),"A nominally correct closed-endpoint sequence needs no margin-only repair");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"A diagnostic margin risk cannot change actual physical input consumption");
   }
   // A lone gray carrier needs the idle opposite index when only that
   // color survives. Return through a later native gray span before the
@@ -333,8 +326,8 @@ void joint_planner_regressions(){
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Coupled visit preserves the complete actual input and extra boundary");
     require(schedule::measure_route_motion(fixed)==schedule::measure_route_motion(input)&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=36.25+1e-7,"The unchanged legal released head preserves the complete original physical motion");
   }
-  // A genuine Sky down also scores a moving Arc head. Its untouched dwell
-  // needs a stationary temporal tail, rather than an immediate moving chase.
+  // A genuine Sky down can also score a moving Arc head. A low-margin
+  // untouched dwell does not require a synthetic stationary tail.
   for(bool reflected:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(1000,1187,0,1,s,1,0,1,none,false)[arctap(1000)];");
     if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
@@ -347,15 +340,12 @@ void joint_planner_regressions(){
     auto transfer=fixture_contact("original-transfer",finger,2000,2100,{k(2000,0,y),k(2100,1,y)});
     for(const auto &o:source.objects){down["sources"].push_back(o.id);if(o.kind=="sky")down["pressSource"]=o.id;else continuation["sources"].push_back(o.id);}
     auto input=plan(json::array({down,continuation,transfer}));input["report"]=schedule::check(source,input);input["repairOptions"]=json::object();
-    require(input.at("report").at("issues").size()==1&&input.at("report").at("issues")[0].at("rule")=="T003","Genuine short down reproduces only the moving-head temporal margin defect");
+    require(input.at("report").at("coverage")==1&&input.at("report").at("issues").empty(),"A genuine short down can score a moving head without a hard margin veto");
     auto boundary=schedule::freeze_extra_boundary(source,input);
     auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Stationary down tail fully closes the real moving-head margin in both frames");
-    require(fixed.at("contacts")[0].at("startMs")==1000&&fixed.at("contacts")[0].at("endMs")==1024&&fixed.at("contacts")[0].at("pressSource")==down.at("pressSource"),"Margin tail retains the actual down and extends only its up");
-    require(fixed.at("contacts")[0].at("path")[0]==down.at("path")[0]&&fixed.at("contacts")[0].at("path")[1]==down.at("path")[1]&&fixed.at("contacts")[1]==continuation&&fixed.at("contacts")[2]==transfer,"Real dwell and all other controller paths remain exact");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Short down tail preserves actual input and extra-finger state");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Short down tail retains the original physical peak");
-    require(fixed.at("replayRepairs")[0].at("method")=="short-down-source-head-margin","Both frames exercise the stationary temporal-tail closure");
+    require(fixed.at("contacts")==input.at("contacts"),"Margin-only short downs need no topology or timing repair");
+    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Removing the margin veto preserves actual input and extra-finger state");
   }
   // A late incidental hit must not push the proper hand's up onto its next
   // real down. Taking the Source head leaves the original transfer available.
@@ -774,8 +764,8 @@ void joint_planner_regressions(){
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("physicalContactPeak")==input.at("report").at("physicalContactPeak"),"A legal shared head preserves the certified thumb's exact original onset, identity and path");
   }
 
-  // Native released incidental opposite-color judgments must still satisfy
-  // the unchanged physical shared-control margin rule.
+  // Native released incidental opposite-color judgments remain valid even
+  // when a shared-control perturbation probe fails.
   {
     auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.3,.3,s,1,1,0,none,false);arc(0,1000,.5,.5,s,1,1,1,none,false);"),false);
     const auto &source=*prepared.judgments;
@@ -784,9 +774,9 @@ void joint_planner_regressions(){
     for(const auto &o:source.objects)if(o.kind=="arc"){if(o.arc.color==0)blue["sources"]={o.id};else red["sources"]={o.id};}
     auto input=plan({blue,red});input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0&&input.at("report").at("coverage")==1,"Native release permits incidental opposite-color judgments");
-    require(input.at("report").at("issues").size()==1&&input.at("report").at("issues")[0].at("rule")=="T003","Native color release does not waive the independent shared-control margin defect");
+    require(input.at("report").at("issues").empty(),"Natively released shared control is not rejected for insufficient perturbation margin");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    require(fixed.at("contacts")==input.at("contacts")&&replay.at("issues")==input.at("report").at("issues"),"Hand repair cannot hide unresolved T003 by treating native release as a general exemption");
+    require(fixed.at("contacts")==input.at("contacts")&&replay.at("issues")==input.at("report").at("issues"),"Hand repair preserves an already legal released shared control");
   }
   // A Sky down carrying Blue may share a natively released Red onset;
   // the actual discrete down remains unchanged.

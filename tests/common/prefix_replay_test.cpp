@@ -472,6 +472,21 @@ void prefix_replay_regressions(){
   json contacts=json::array({contact("carrier","L.index",0,1000,{.2,.6470588235294118},{.2,.6470588235294118}),
     contact("future","R.index",1500,1508,{1.25,0},{1.25,0},s.objects.back().id)});
   auto seed=schedule::replay_timeline_incremental(s,pointers(contacts),200.);
+  auto native_view=schedule::replay_state_view(seed.checkpoint);
+  require(native_view.at("observed")==true&&native_view.at("activeContacts").size()==1&&native_view.at("colorHolders").size()==1,"Macro entry contract lost the actual colored carrier");
+  auto early=contacts;early[0]["endMs"]=250.;early[0]["path"].back()["timeMs"]=250.;
+  auto released=schedule::replay_timeline_incremental(s,pointers(early),300.);
+  auto released_view=schedule::replay_state_view(released.checkpoint);
+  require(released_view.at("cooldowns").size()==1&&released_view.at("cooldowns")[0].at("expiresAtMs")==1250.,"Macro exit contract omitted native 1000ms unprotected-up cooldown");
+  require(native_view==schedule::replay_state_view(seed.checkpoint)&&native_view.at("compositionCertified")==false,"Read-only native contract mutated its checkpoint or certified independent composition");
+  judgment::Source worker_source(s.input());
+  auto rebound=schedule::rebind_replay_state(released.checkpoint,s,worker_source);
+  auto worker_replay=schedule::replay_timeline_incremental(worker_source,pointers(early),400.,rebound);
+  require(worker_replay.report==schedule::replay_timeline(s,pointers(early),400.)&&worker_replay.reusedSteps>0,"A worker-local Source failed to resume the identical native boundary state");
+  auto chart_input=s.input();chart_input["events"].push_back({{"kind","timing"},{"group",0},{"time",2000},{"bpm",170},{"beats",4}});
+  judgment::Source another_chart(chart_input);bool rejected=false;
+  try{schedule::rebind_replay_state(seed.checkpoint,s,another_chart);}catch(const std::invalid_argument &){rejected=true;}
+  require(rejected,"A native Macro boundary was transferred to a different AFF");
   for(int mutation=0;mutation<5;++mutation){
     auto changed=contacts;
     if(mutation==0)changed[0]["path"][0]["point"][0]=.25;
@@ -501,12 +516,13 @@ void prefix_replay_regressions(){
   // solve() already reserves its outer finishing slice. A five-second search
   // must not be completely blinded by a second hard-coded six-second reserve.
   schedule::SolveBudget budget(5.);json draft;
-  auto plan=schedule::search(*segmented.judgments,{{"beamWidth",2},{"nativeDraftOnly",true}},1,necessity,&draft,nullptr);
-  const auto &audit=plan.at("search").at("prefixReplay").at("audit");
-  require(audit.size()>4,"Native feedback is distributed across all certified segments, beyond the former first four");
+  auto plan=schedule::search(*segmented.judgments,{{"beamWidth",2},{"nativeDraftOnly",true},{"phraseTargetBars",2},{"phraseMaximumBars",2},{"phrasePrecompute",false}},1,necessity,&draft,nullptr);
+  const auto &audit=plan.at("search").at("phraseStages");
+  require(audit.size()>4,"Native feedback is distributed across every musical boundary, beyond the former first four");
   for(const auto &entry:audit){
-    require(entry.at("committed")==true&&entry.at("replayCalls")==entry.at("candidates"),"A committed checkpoint checks every surviving candidate at one horizon");
-    auto errors=entry.at("candidateFixedErrors").get<std::vector<std::size_t>>(),selected=entry.at("selectedFixedErrors").get<std::vector<std::size_t>>();
-    require(!selected.empty()&&selected.front()==*std::min_element(errors.begin(),errors.end()),"Native prefix legality ranks before proposal work");
+    require(entry.at("candidateEntries").get<int>()>0&&entry.at("retainedExits").get<int>()>0&&entry.at("bestLocalComplete").get<bool>(),"A musical boundary retains a natively complete actual-input transfer");
+    require(entry.at("bestPrefixMissingObligations")==0&&entry.at("bestPrefixErrors")==0,"Native prefix legality and physical-input duties hold at every retained boundary");
   }
+  auto whole=schedule::check(*segmented.judgments,plan);
+  require(whole.at("coverage")==1.&&whole.at("issues").empty()&&whole.at("timelineAudit").at("ambiguities").empty(),"Composed musical boundaries must reproduce a clean independent full replay");
 }

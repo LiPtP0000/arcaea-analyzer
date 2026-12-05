@@ -57,6 +57,37 @@ void add_serial_dwells(MacroGraph &graph,std::vector<std::size_t> objects){
  }
 }
 
+// A complete Source Corridor is one alternative, not an indivisible search
+// obligation. Packet boundaries expose prefix/suffix and interior controls so
+// global exact cover can choose release -> Down -> reacquisition in advance.
+void add_packet_fragments(MacroGraph &graph,std::size_t object){
+ const auto &s=graph.design->source();const auto &o=s.objects[object];if(o.ticks.size()<2)return;
+ const double phase=graph.design->techfile().technique_rules().at("margin").at("phaseMs");
+ const double pure=graph.design->techfile().judgment_rules().at("parameters").at("bigPureMs");
+ std::vector<std::size_t> ticks=o.ticks;std::stable_sort(ticks.begin(),ticks.end(),[&](auto a,auto b){return s.ticks[a].time<s.ticks[b].time;});
+ std::map<std::size_t,double> cuts;
+ for(const auto &input:graph.design->input_duties())if(input.discrete_down){double time=s.objects[input.object].time;if(time<=o.time||time>=o.end)continue;
+  auto at=std::lower_bound(ticks.begin(),ticks.end(),time,[&](auto ti,double t){return s.ticks[ti].time<t;});auto index=std::size_t(at-ticks.begin());
+  if(index&&index<ticks.size())cuts.emplace(index,time);
+ }
+ std::set<std::pair<std::size_t,std::size_t>> spans;std::size_t prior=0;
+ for(auto [cut,time]:cuts){spans.insert({0,cut});spans.insert({cut,ticks.size()});spans.insert({prior,cut});prior=cut;
+  auto gap=make_macro(*graph.design,MacroKind::Handoff,{object,object});gap.covers.clear();gap.keep_in.clear();gap.handoff=HandoffMode::Gap;
+  gap.entry.time={time-pure-phase,time+pure+phase,time,true};gap.id=graph.macros.size();graph.macros.push_back(std::move(gap));
+ }
+ if(prior)spans.insert({prior,ticks.size()});
+ for(auto [first,last]:spans){if(first>=last||last-first==ticks.size())continue;
+  auto macro=make_macro(*graph.design,MacroKind::Corridor,{object});macro.covers.assign(ticks.begin()+first,ticks.begin()+last);macro.keep_in.clear();
+  for(auto ti:macro.covers)macro.keep_in.push_back({ti,s.windows(s.ticks[ti])});
+  const auto &begin=s.ticks[macro.covers.front()],&end=s.ticks[macro.covers.back()];const auto &a=s.windows(begin),&b=s.windows(end);if(a.empty()||b.empty())continue;
+  macro.entry.time={std::max(o.time,a.front()[0]),std::max(o.time,a.back()[1]-phase),std::max(o.time,begin.time-phase),true};
+  macro.entry.time.preferred=std::clamp(macro.entry.time.preferred,macro.entry.time.earliest,macro.entry.time.latest);
+  macro.exit.time={std::max(begin.time,b.front()[0])+phase,std::min(o.end,b.back()[1]),std::min(o.end,end.time+phase),true};
+  if(macro.exit.time.earliest>macro.exit.time.latest)macro.exit.time.earliest=macro.exit.time.latest;
+  macro.id=graph.macros.size();graph.macros.push_back(std::move(macro));
+ }
+}
+
 }
 MacroGraph synthesize_macros(const DesignSpec &input){
   MacroGraph graph;graph.design=std::make_shared<const DesignSpec>(input);const auto &s=input.source();
@@ -78,6 +109,7 @@ MacroGraph synthesize_macros(const DesignSpec &input){
   for(std::size_t i=0;i<s.objects.size();++i){const auto &o=s.objects[i];
     if((o.kind!="arc"&&o.kind!="hold")||o.auxiliary||o.ticks.empty())continue;
     auto macro=make_macro(input,MacroKind::Corridor,{i});macro.id=graph.macros.size();graph.macros.push_back(std::move(macro));
+    add_packet_fragments(graph,i);
     add_dwell_candidates(graph,{i});
     if(o.kind=="arc")serial[{o.group,int(o.arc.color)}].push_back(i);
     for(auto predecessor:o.predecessors)if(s.objects[predecessor].kind==o.kind){

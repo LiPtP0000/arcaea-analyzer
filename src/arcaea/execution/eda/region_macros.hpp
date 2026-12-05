@@ -40,6 +40,22 @@ struct MacroGraph {
   std::vector<RegionMacro> macros;
   std::vector<MacroDependency> requires,excludes,state_dependencies;
 };
+struct MacroConstraintIndex {
+  const MacroGraph *graph;
+  std::vector<std::vector<std::size_t>> prerequisites,exclusions;
+  explicit MacroConstraintIndex(const MacroGraph &);
+};
+// Search decisions are macro instances, not a Source-to-point annotation.
+// Coverage and action prerequisites are checked before physical expansion;
+// state edges remain explicit causal links between selected instances.
+struct MacroSelection {
+  std::set<std::size_t> selected,ticks,presses;
+  bool admits(const MacroGraph &,std::size_t macro) const;
+  bool choose(const MacroGraph &,std::size_t macro);
+  bool admits(const MacroConstraintIndex &,std::size_t macro) const;
+  bool choose(const MacroConstraintIndex &,std::size_t macro);
+  std::vector<MacroDependency> state_edges(const MacroGraph &) const;
+};
 struct AirTransfer {
   std::string finger;
   judgment::Point from{},to{};

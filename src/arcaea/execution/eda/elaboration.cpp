@@ -23,6 +23,15 @@ DesignSpec elaborate(const judgment::Source &input,const json &tools){
   auto validated=validated_technique_invocations(*source,tools);
   SolveToolScope tool_scope(*source,explicit_tool_request(validated));
   auto grants=derive_finger_grants(*source);
+  // The solve entry opens candidate capacity only for these validated Tool
+  // bindings. Carry that same capacity into independent Macro workers; the
+  // native scope checker still owns interval, object and quota admission.
+  for(std::size_t i=0;i<source->objects.size();++i){
+    const auto bound=solve_tool_finger(source->objects[i]);
+    if(bound.empty()||bound.find(".thumb")==std::string::npos)continue;
+    grants.eligible_extra_sources.insert(i);grants.thumb_only_extra_sources.insert(i);
+    grants.extra_limit[i]=std::max(std::size_t(1),grants.extra_limit[i]);
+  }
   auto profile=TechfileView{}.execution_rules().at("profile");
   auto projection=rates::view(source->input());
   return DesignSpec(std::move(source),std::move(duties),std::move(facts),std::move(grants),

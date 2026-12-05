@@ -143,10 +143,13 @@ void region_macro_regressions(){
     json seed={{"format","execution-plan/2"},{"contacts",contacts}};seed["report"]=schedule::check(s,seed);
     auto need=schedule::finger_necessity(s);auto repaired=schedule::apply_ergonomic_candidates(s,seed,need);
     auto replay=schedule::check(s,repaired);
-    require(seed["report"]["issues"].size()==2&&replay["issues"].empty()&&replay["coverage"]==1,
-            "a certified coincident Sky down must yield its incidental ticks to both moving index controllers");
-    require(repaired.contains("incidentalHeadRelease")&&repaired["fingerPolicy"]["fingerScopeSupported"]&&
-            repaired["fingerPolicy"]["sameHandGeometryCompliant"],"shortening a real press cannot expand its scope");
+    require(seed["report"]["issues"].empty()&&seed["report"]["coverage"]==1&&replay["issues"].empty()&&replay["coverage"]==1,
+            "a natively correct incidental Sky head does not require a perturbation-margin repair");
+    auto policy=schedule::finger_policy(s,repaired,need);
+    require(policy["fingerScopeSupported"]&&policy["sameHandGeometryCompliant"],
+            "removing a margin veto cannot expand an incidental press's finger scope");
+    require(replay["timelineAudit"]["physicalInputConsumptions"]==seed["report"]["timelineAudit"]["physicalInputConsumptions"],
+            "incidental head margin diagnostics cannot alter actual input consumption");
   }
   for(bool mirror:{false,true}){
     schedule::WorkOperation operation;

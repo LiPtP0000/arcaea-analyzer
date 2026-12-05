@@ -22,6 +22,7 @@ const GlobalPnRStrategy &global_pnr_strategy();
 std::vector<std::string> default_generation_fingers();
 json construct_layout(const judgment::Source &,const json &settings);
 json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,json *draft=nullptr,double *seconds=nullptr);
+LayoutSeed search_macro_graph(const DesignSpec &,const MacroGraph &,const DrcOracle &,PnrBudget &,const json &settings=json::object());
 }
 
 namespace arcaea::schedule {

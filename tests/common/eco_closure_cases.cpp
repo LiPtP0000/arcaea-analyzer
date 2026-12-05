@@ -5,7 +5,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/eco_closure.hpp"
 #include <stdexcept>
-void eco_closure_regressions(){
+void eco_closure_regressions(bool components_only){
  using namespace arcaea;using namespace schedule::eda;
  auto require=[](bool ok,const char *why){if(!ok)throw std::runtime_error(why);};
  judgment::Source s(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(1000,4);"));auto design=elaborate(s);
@@ -21,15 +21,16 @@ void eco_closure_regressions(){
  auto committed=commit_eco_components(design,plan,proposed,cone);
  if(committed.committed!=1)throw std::runtime_error(cone.describe().dump()+committed.components.dump());
  require(committed.committed==1&&committed.layout["contacts"][0]==proposed["contacts"][0]&&committed.layout["contacts"][1]==plan["contacts"][1],"A rejected independent component discarded an admitted repair");
+ auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
+ require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
+ require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
+ if(components_only)return;
  plan["contacts"][1]["finger"]="L.index";
  require(derive_eco_cone(design,plan,write).components.size()==1,"Same-Finger state and transfer must not split");
  LayoutSeed seed;seed.physical_layout=plan;seed.drc_assessment={{"forged",true}};PnrBudget budget;budget.maximum_states=2;
  auto eco=repair_layout_seed(design,synthesize_macros(design),seed,write,budget);
  require(eco.seed.drc_assessment.contains("coverage")&&!eco.seed.drc_assessment.contains("forged"),"ECO trusted a producer assessment");
  require(!eco.attempts.empty(),"Invalid seed returned no searchable or unsupported reason");
- auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
- require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
- require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
  auto episode=[](const char *id,const char *finger,double a,double b,judgment::Point point){return json{{"id",id},{"finger",finger},{"sources",json::array()},{"pressSource",nullptr},{"startMs",a},{"endMs",b},{"path",json::array({{{"timeMs",a},{"point",point}},{{"timeMs",b},{"point",point}}})}};};
  auto linked=[&](const std::string &notes,json contacts,DependencyKind kind){
   judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"+notes));auto spec=elaborate(source);

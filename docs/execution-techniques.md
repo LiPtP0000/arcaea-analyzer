@@ -1,4 +1,38 @@
-# Executable technique definitions (B acceptance draft)
+# Executable techniques and independent dual-nominal acceptance
+
+
+## Current final acceptance: original and mirror without perturbation
+
+The native authority is `eda-signoff/2`, protocol `dual-nominal-native/1`.
+Exactly two mandatory scenarios independently replay the actual physical
+contacts: the original AFF and its reflected AFF/trajectory. Both must have
+complete native judgment coverage, every real discrete input (including
+zero-score inputs), all Hold activations, legal dye/cooldown and E007
+responsibility, valid finger/Tool authorization, consistent contact clocks and
+paths, and clear existing motion yellow-line checks. Producer pass flags,
+claimed hits and claimed Source ownership cannot certify a plan.
+
+`scenarios` contains the two detailed results; `views.original` and
+`views.mirror` point to them. `softwareAccepted` is their joint native decision.
+Fixed time/space offsets, the TA disk floor of 0.995 and phase margin probes
+are not final acceptance conditions, including through intermediate fields.
+No game scoring windows, native dye rules, E007 rules or additional-finger
+permissions changed with this policy.
+
+`includeRobustnessDiagnostics: true` in native solve settings or the native
+signoff request enables the former multicorner checks under
+`robustnessDiagnostics`. Their original parameters are retained for comparison;
+`requiredForAcceptance` is false, and failed or incomplete diagnostics do not
+change the two nominal decisions. `diagnosticRobustness: true` in a native
+`check` request explicitly requests the older margin diagnostics. Their
+parameters, justification and applicability remain a separate discussion.
+
+Historical reports below and in existing `runs/` retain their original
+acceptance policy and failure evidence. A higher pass rate under the new
+protocol cannot all be credited to solver improvements. The fixed acceptance
+set has 88 AFFs; failures, timeouts and incomplete samples remain in its
+denominator. Performance records generation, repair and Signoff separately.
+
 
 ## Explicit local single-hand dual Arc
 
@@ -6,7 +40,11 @@
 never enabled by a chart identity or by an inferred ergonomic certificate. Like a
 scoped EDA exception, it changes only one named constraint: E007. Game color
 ownership, release/cooldown, physical capacity, same-hand geometry, input
-consumption, score coverage and T002/T003 remain checked by full replay.
+consumption and score coverage remain checked by full native replay.
+T002 margin observations remain available as optional diagnostics. T003 has
+been removed: stationary and shared controls are checked by actual native
+judgment, input, dye, hand and physical constraints, without an additional
+perturbation-margin veto. Historical T003 records retain their original meaning.
 
 Use `execution invoke --file chart.aff --plan plan.json --invocations local.json
 --output invoked.json`. `local.json` is an array, for example:
@@ -101,7 +139,8 @@ not evidence that the earlier `solve` independently discovered the cover. The
 joint AFF identification stage now computes complete inset common regions and
 offers stationary shared Source unions to beam search, including moving
 Arc/Hold pairs. This does not permit arbitrary single-source snake flattening,
-waive T003 or bypass independent dye and input replay. Tests for automatic
+bypass independent dye and input replay. Low margin may be reported as T002;
+it does not generate a T003 issue. Tests for automatic
 discovery provide separate evidence from this historical manual repair.
 
 Technique labels describe the selected physical execution and are kept separate from source layout. Neither a high predicted constant nor a high movement cost establishes a technique or necessity.
@@ -221,7 +260,7 @@ Each candidate must recover its target while retaining every old actual judgment
 
 The additional default-OFF `balancedCutPairs` option traverses the same finite cut-pair set diagonally, covering both start/rejoin axes before exhausting a failed requirement's allocation. Nominal/replay ceilings stay24/216. Detailed rejection evidence separates lost judgments, new risk/structural/color signatures, ambiguity, peak and frozen-extra boundary failures; a bounded set of improving rejected trajectories is retained as contact modifications. This is search feedback, not a hand/reference lookup.
 
-Default-OFF `identityInvariantMargins` compares an existing T003 by its actual Source/judgment, reason, hit time and complete phase-expanded Source-window presence/path trace instead of the opaque contact identifier. Source geometry is bound explicitly. The old issue and T002 risk remain in the report. This optional boundary is conservative: it also rejects a changed effective trace in a perturbation even when the Boolean T002 label is unchanged. It is an operator-quality ablation, not a new game illegality or a removal of insufficient-margin uncertainty. Independent Python trace reconstruction is available in `execution.margin_boundary`; it consumes fresh Source/reports, not declared contact ownership.
+Historical `identityInvariantMargins` experiments compared T003 witness identities. T003 is no longer emitted or registered, so current native reports do not trigger this margin-specific branch. Existing archived reports and their original failure evidence are unchanged.
 
 
 Sustained ergonomic overlap is derived from linear connected same-color control tracks. A non-branching Arc continuation remains one track across source boundaries; concurrent branches remain separate. The detector partitions track/hold support at geometry cells, conservatively verifies complete-cell separation, and accumulates eligible prefixes, interior intervals and suffixes. The minimum accumulated span and partition step come from `techniques.ergonomicSustainedOverlap`; short Arc pieces do not individually have to meet the span threshold. Stable shared macro-cells still reduce control count. Three- and four-control intervals retain separate ergonomic evidence, without asserting global two-index impossibility.
