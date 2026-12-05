@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/event_identity.hpp"
@@ -18,6 +19,7 @@
 #include <set>
 
 namespace arcaea::schedule {
+using namespace eda::hand_detail;
 namespace {
 int contact_hand(const json &contact){auto name=contact.at("finger").get<std::string>();return name.rfind("L.",0)==0?0:name.rfind("R.",0)==0?1:-1;}
 // A hand exchange must include every overlapping index episode or two
@@ -140,25 +142,6 @@ json ColorRoleModel::serialize(const json &plan) const {
     {"unit","actual physical-hand acquisition episodes and handovers"},{"assignments",anchors},{"acquisitions",rows},
     {"declaredRolesUsed",false},{"hardExecutionConstraint",true},{"gameMechanismClaim",false}};
 }
-std::string required_arc_hand(int color){
-  const auto &hands=judgment::definition("execution").at("arcHandAssignment").at("colorToHand");
-  auto key=std::to_string(color);return hands.contains(key)?hands.at(key).get<std::string>():std::string();
-}
-bool arc_hand_color_preferred(const judgment::Object &o,const std::string &finger){
-  if(o.kind!="arc")return true;auto hand=required_arc_hand(int(o.arc.color));
-  return hand.empty()||(!finger.empty()&&finger.substr(0,1)==hand);
-}
-bool arc_hand_allowed(const judgment::Object &o,const std::string &finger){
-  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
-  return arc_hand_color_preferred(o,finger);
-}
-bool arc_hand_allowed_at(const judgment::Object &o,const std::string &finger,bool native_color_released){
-  return o.kind!="arc"||native_color_released||arc_hand_color_preferred(o,finger);
-}
-bool arc_hand_candidate_allowed(const judgment::Source &s,const judgment::Object &o,const std::string &finger,double clock){
-  const auto bound=solve_tool_finger(o);if(!bound.empty())return bound==finger;
-  return arc_hand_color_preferred(o,finger)||(o.kind=="arc"&&s.color_released(o,clock));
-}
 json source_search_key(const judgment::Object &o,bool mirror){
   // Integer coordinates describe ordering only. No emitted path, Source
   // geometry, judgment clock or native acceptance threshold is rounded.
@@ -176,70 +159,6 @@ bool source_search_mirror(const judgment::Source &s){
   for(const auto &o:s.objects){direct.push_back(source_search_key(o,false));reflected.push_back(source_search_key(o,true));}
   std::sort(direct.begin(),direct.end());std::sort(reflected.begin(),reflected.end());
   return reflected<direct;
-}
-namespace {
-json arc_hand_observations(const judgment::Source &s,const json &plan,const json &report,bool deduplicate=false,bool apply_exemptions=true){
-  const auto invocations=witnessed_technique_invocations(s,plan,report);
-  std::map<std::string,std::string> fingers;for(const auto &c:plan.at("contacts"))fingers[c.at("id")]=c.at("finger");
-  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  json out=json::array();std::set<std::pair<std::string,int>> seen;
-  auto observe=[&](const std::string &id,int color,double time,const json &source,const char *kind,const json &tick){
-    auto hand=required_arc_hand(color);auto f=fingers.find(id);if(hand.empty()||f==fingers.end()||f->second.substr(0,1)==hand||(apply_exemptions&&invoked_arc_hand(invocations,source,f->second,time))||(deduplicate&&!seen.emplace(id,color).second))return;
-    out.push_back({{"contact",id},{"finger",f->second},{"color",color},{"requiredHand",hand},{"timeMs",time},{"source",source},{"evidence",kind}});
-    if(!deduplicate&&!tick.is_null())out.back()["judgment"]=tick;
-  };
-  // Acquisition counts even if no tick was earned; labels on a contact do not
-  // authorize a hand. Incidental control and auxiliary dye are included.
-  if(report.contains("timelineAudit"))for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire"){
-    // Native replay records the unit that actually acquired this contact.
-    // Other simultaneously present units of the same color are not evidence.
-    json source=e.value("source",json(nullptr));
-    if(source.is_null())for(const auto &c:plan.at("contacts"))if(c.at("id")==e.at("contact")){
-      double t=e.at("timeMs");auto p=stage2_util::path_at(c,t);
-      for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(o.arc.color==e.at("color").get<int>()&&s.present(o,t)&&s.accepts(o,p,t)){source=o.id;break;}}
-    }
-    observe(e.at("contact"),e.at("color"),e.at("timeMs"),source,"actual-dye-acquisition",nullptr);
-  }
-  if(report.contains("judgmentHits"))for(const auto &h:report.at("judgmentHits")){
-    auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc"){
-      auto f=fingers.find(h.at("contact"));
-      if(f!=fingers.end()&&arc_hand_allowed_at(*o->second,f->second,h.value("nativeColorReleased",false)))continue;
-      observe(h.at("contact"),int(o->second->arc.color),h.at("timeMs"),h.at("source"),"actual-arc-judgment",h.at("judgment"));
-    }
-  }
-  return out;
-}
-using HandLedger=std::map<std::string,std::size_t>;
-HandLedger hand_ledger(const json &observations){
-  HandLedger out;for(const auto &v:observations)++out[json({v.at("contact"),v.at("color"),v.at("source"),v.at("evidence"),v.value("judgment",json(nullptr))}).dump()];return out;
-}
-bool ledger_contains(const HandLedger &before,const HandLedger &after){
-  for(const auto &[key,count]:after){auto i=before.find(key);if(i==before.end()||i->second<count)return false;}return true;
-}
-}
-json arc_hand_violations(const judgment::Source &s,const json &plan,const json &report){
-  // Public E007 accounting stays one issue per actual contact/color pair.
-  // Repair progress additionally needs every acquisition and judgment, so
-  // correcting one episode does not require clearing all other episodes first.
-  return arc_hand_observations(s,plan,report,true);
-}
-json arc_hand_exemption_audit(const judgment::Source &s,const json &plan,const json &report){
-  const auto declared=validated_technique_invocations(s,plan);
-  const auto rows=witnessed_technique_invocations(s,plan,report);json events=json::array();
-  if(!rows.empty())for(auto e:arc_hand_observations(s,plan,report,false,false))
-    for(const auto &r:rows)if(invoked_arc_hand(json::array({r}),e.at("source"),e.at("finger"),e.at("timeMs"))){
-      e["invocation"]=r.at("id");events.push_back(std::move(e));break;
-    }
-  return {{"rule","E007"},{"invocations",declared},{"witnessedInvocations",rows},{"exemptedEvents",events},{"otherRulesExempted",false},{"necessityClaim",false}};
-}
-std::size_t actual_arc_hand_event_count(const judgment::Source &s,const json &plan,const json &report){return arc_hand_observations(s,plan,report).size();}
-json actual_arc_hand_events(const judgment::Source &s,const json &plan,const json &report){
-  auto observations=arc_hand_observations(s,plan,report);json ledger=json::object();
-  for(const auto &[key,count]:hand_ledger(observations))ledger[key]=count;
-  return {{"count",observations.size()},{"ledger",ledger},{"identity","Source-keyed actual acquisitions and stable consumed judgment IDs, with multiplicity; clocks excluded"}};
-}
-bool preserves_actual_arc_hand_events(const judgment::Source &s,const json &before,const json &old,const json &after,const json &next){
-  return ledger_contains(hand_ledger(arc_hand_observations(s,before,old)),hand_ledger(arc_hand_observations(s,after,next)));
 }
 ColorRoleModel color_role_model(const judgment::Source &s,const json &plan,const json &report){
   ColorRoleModel out;

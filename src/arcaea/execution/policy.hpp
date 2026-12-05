@@ -1,18 +1,8 @@
 #pragma once
-#include "arcaea/judgment/source.hpp"
+#include "arcaea/execution/eda/finger_grants.hpp"
 #include <set>
 namespace arcaea::schedule {
-struct Necessity {
-  json certificates=json::array();
-  json control_locks=json::array();
-  json rejected_control_locks=json::array();
-  json protection_releases=json::array();
-  json shiki_macro_cells=json::array();
-  std::set<std::size_t> eligible_extra_sources;
-  std::set<std::size_t> necessary_extra_sources;
-  std::set<std::size_t> thumb_only_extra_sources;
-  std::map<std::size_t,std::size_t> extra_limit;
-};
+
 json certified_arc_carriers(const judgment::Source &,const json &,const Necessity &);
 bool same_hand_geometry_compliant(const json &);
 bool same_hand_techniques_compliant(const judgment::Source &,const json &);

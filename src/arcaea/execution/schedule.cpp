@@ -4,6 +4,8 @@
 #include "arcaea/execution/planning_budget.hpp"
 
 #include "arcaea/execution/schedule.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/aff_identify.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/solver_profile.hpp"
@@ -42,9 +44,9 @@ using judgment::Source;using judgment::Object;using judgment::Tick;using judgmen
 static json measure_demands(const Source &,const json &,bool);
 bool same_hand_pair_geometry_compliant(const std::string &,const Point &,const std::string &,const Point &,bool);
 namespace {
+using namespace eda::layout_detail;
 constexpr double eps=1e-7,rx=1.9/8.5,ry=2.5/8.5;
 constexpr double wrong_hand_proposal_penalty=10000.,idle_repeat_proposal_penalty=100.;
-thread_local bool work_progress=false;
 thread_local double schedule_solve_reserve=2.;
 struct ScheduleSolveReserve {
   double previous=schedule_solve_reserve;
@@ -77,17 +79,11 @@ public:
   void mark(const char *name){if(!enabled)return;auto now=Clock::now();stages.push_back({{"stage",name},{"seconds",std::chrono::duration<double>(now-previous).count()}});previous=now;}
   ~DiagnosticTimings(){if(enabled)std::cerr<<json{{"format","execution-diagnostic-timings/1"},{"operation",operation},{"searchMode",mode},{"stages",stages}}.dump()<<'\n';}
 };
-double margin_ms(){static double v=judgment::definition("techniques").at("margin").at("phaseMs");return v;}
-double margin_fraction(){static double v=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");return v;}
 double cost_parameter(const std::string &key){return judgment::definition("execution").at("cost").at(key);}
 double proposal_parameter(const std::string &key){return judgment::definition("execution").at("search").at("proposal").at(key);}
 double judgment_parameter(const std::string &key){return judgment::definition("judgment").at("parameters").at(key);}
-int contact_limit(){return judgment::definition("execution").at("profile").at("maximumSimultaneousContacts");}
-constexpr std::size_t finger_count=8;
 // Retain existing middle/ring identities and L/R parity. Preference comes
 // from the profile, not the numeric storage slot or an output relabeling.
-const std::array<std::string,finger_count> owners={"L.index","R.index","L.middle","R.middle","L.ring","R.ring","L.thumb","R.thumb"};
-int finger(const std::string &name) {auto i=std::find(owners.begin(),owners.end(),name);return i==owners.end()?-1:int(i-owners.begin());}
 const std::vector<int> &generation_order(){
   static const auto order=[](){std::vector<int> result{0,1};std::set<int> seen{0,1};
     const auto &profile=judgment::definition("execution").at("profile");
@@ -100,7 +96,6 @@ const std::vector<int> &generation_order(){
 }
 int preference_rank(int f){const auto &order=generation_order();auto i=std::find(order.begin(),order.end(),f);return i==order.end()?int(order.size())+f:int(i-order.begin());}
 std::array<double,finger_count> initial_clocks(){std::array<double,finger_count> result;result.fill(-1e9);return result;}
-double distance(Point a,Point b){return compat::hypot(a[0]-b[0],a[1]-b[1]);}
 double entry_reach(int owner,Point point){
   double beyond=(owner%2==0?1.:-1.)*(point[0]-cost_parameter("handMidlineX"));
   return cost_parameter("entryReachWeight")*std::pow(std::max(0.,beyond),2.);
@@ -831,174 +826,11 @@ json encoded(const Source &s,const Contact &c,std::size_t index,bool claimed_hit
   }
   return result;
 }
-Point path_at(const json &c,double t,bool indexed=false) {
-  const auto &path=c.at("path");if(path.empty())return {0,0};
-  if(indexed&&path.size()>1){
-    auto it=std::lower_bound(std::next(path.begin()),path.end(),t,[](const json &k,double time){return k.at("timeMs").get<double>()<time;});
-    if(it==path.end())return path.back().at("point").get<Point>();
-    auto last=std::prev(it);
-    double start=last->at("timeMs"),end=it->at("timeMs"),r=end==start?0:std::clamp((t-start)/(end-start),0.,1.);
-    auto a=last->at("point").get<Point>(),b=it->at("point").get<Point>();return {a[0]+r*(b[0]-a[0]),a[1]+r*(b[1]-a[1])};
-  }
-  auto last=path.begin();for(auto it=std::next(path.begin());it!=path.end();++it) {
-    if(t<=it->at("timeMs").get<double>()) {
-      double start=last->at("timeMs"),end=it->at("timeMs"),r=end==start?0:std::clamp((t-start)/(end-start),0.,1.);
-      auto a=last->at("point").get<Point>(),b=it->at("point").get<Point>();return {a[0]+r*(b[0]-a[0]),a[1]+r*(b[1]-a[1])};
-    }last=it;
-  }return last->at("point").get<Point>();
-}
+
 }
 std::vector<std::string> generation_fingers(){std::vector<std::string> result;for(int f:generation_order())result.push_back(owners[f]);return result;}
 int physical_finger_id(const std::string &name){return finger(name);}
-json check(const Source &s,const json &plan) {
-  MotionFrame motion_frame(s);
-  repair_checkpoint();++work_usage.replayChecks;
-  if(work_progress&&work_usage.replayChecks%128==0)std::cerr<<json{{"stage","work-progress"},{"replayChecks",work_usage.replayChecks},{"probeChecks",work_usage.probeChecks}}.dump()<<'\n';
-  json issues=json::array(),hits=json::array(),warnings=json::array();
-  const auto indexing=judgment::definition("execution").at("search").value("replayIndexes",json::object());
-  const bool index_contacts=indexing.value("contacts",false),index_paths=indexing.value("paths",false);
-  auto emit=[&](std::string rule,std::string reason,double start,double end,json sources=json::array()) {
-    issues.push_back({{"rule",rule},{"reason",reason},{"startMs",std::min(start,end)},{"endMs",std::max(start,end)},{"sources",sources}});
-  };
-  if(plan.value("format","")!="execution-plan/2")throw std::invalid_argument("Unsupported execution plan format");
-  const auto &cs=plan.at("contacts");std::vector<const json*> ordered;
-  std::map<std::string,const json*> contact_by_id;
-  std::set<std::string> contact_ids;
-  for(const auto &c:cs) {
-    if(!contact_ids.insert(c.at("id").get<std::string>()).second){emit("E002","Duplicate contact identity",0,0,{c.at("id")});continue;}
-    if(finger(c.value("finger",""))<0){emit("E002","Unknown physical finger",0,0);continue;}
-    double a=c.at("startMs"),b=c.at("endMs");const auto &path=c.at("path");
-    bool bad=path.empty()||b<=a;
-    if(!path.empty())bad=bad||std::abs(path.front().at("timeMs").get<double>()-a)>eps||std::abs(path.back().at("timeMs").get<double>()-b)>eps;
-    for(std::size_t i=1;i<path.size();++i)bad=bad||path[i-1].at("timeMs").get<double>()>path[i].at("timeMs").get<double>()||
-      (path[i].at("timeMs").get<double>()==path[i-1].at("timeMs").get<double>()&&distance(path[i-1].at("point").get<Point>(),path[i].at("point").get<Point>())>eps);
-    // Compare a complete equal-time group with its first point, so splitting
-    // one instantaneous jump into individually tiny steps cannot hide it.
-    std::size_t same_time=0;for(std::size_t i=1;i<path.size();++i){if(path[i].at("timeMs")!=path[same_time].at("timeMs"))same_time=i;else if(distance(path[same_time].at("point").get<Point>(),path[i].at("point").get<Point>())>eps)bad=true;}
-    if(bad){emit("E003","Invalid or displaced zero-time path",a,b,{c.at("id")});continue;}
-    ordered.push_back(&c);
-    if(index_contacts)contact_by_id.emplace(c.at("id").get<std::string>(),&c);
-  }
-  std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
-  auto timeline=replay_timeline(s,ordered);
-  hits=timeline.at("judgmentHits");
-  for(const auto &issue:timeline.at("issues"))issues.push_back(issue);
-  for(const auto &v:arc_hand_violations(s,plan,{{"judgmentHits",hits},{"timelineAudit",timeline}})){
-    auto sources=json::array();if(!v.at("source").is_null())sources.push_back(v.at("source"));sources.push_back(v.at("contact"));
-    emit("E007","Arc color requires hand "+v.at("requiredHand").get<std::string>()+" but actual finger is "+v.at("finger").get<std::string>(),v.at("timeMs"),v.at("timeMs"),sources);
-    issues.back()["subtype"]=v.at("evidence")=="actual-dye-acquisition"?"wrong-hand-acquisition":"wrong-hand-judgment";issues.back()["color"]=v.at("color");issues.back()["actualFinger"]=v.at("finger");issues.back()["requiredHand"]=v.at("requiredHand");
-  }
-  timeline.erase("judgmentHits");timeline.erase("issues");
-  std::map<std::size_t,std::pair<int,double>> discrete_owners;
-  std::map<std::string,std::size_t> source_index;
-  for(std::size_t i=0;i<s.objects.size();++i)source_index[s.objects[i].id]=i;
-  for(const auto &h:hits) {
-    auto oi=source_index.at(h.at("source"));if(!discrete(s.objects[oi]))continue;
-    if(index_contacts){const auto c=contact_by_id.at(h.at("contact"));discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};}
-    else for(auto c:ordered)if(c->at("id")==h.at("contact"))discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};
-  }
-  std::vector<std::pair<double,int>> edges;
-  for(auto c:ordered){edges.push_back({c->at("startMs"),1});edges.push_back({std::max(c->at("startMs").get<double>()+.001,c->at("endMs").get<double>()),-1});}
-  std::sort(edges.begin(),edges.end());int peak=0,active=0;
-  for(auto e:edges){active+=e.second;peak=std::max(peak,active);}
-  if(peak>contact_limit())emit("E004","Physical contact profile capacity is exceeded after reduction",0,0);
-  std::array<const json*,finger_count> previous_contact{};
-  for(auto c:ordered) {
-    int f=finger(c->at("finger"));auto a=previous_contact[f];
-    if(a) {
-      double end=a->at("endMs"),start=c->at("startMs");
-      if(start<end)emit("E005","Concurrent episodes reuse a physical finger",start,end,{a->at("id"),c->at("id")});
-      else if(start==end&&distance(path_at(*a,end,index_paths),path_at(*c,start,index_paths))>eps)emit("E003","Displaced transfer has no time",end,start,{a->at("id"),c->at("id")});
-    }
-    if(!a||c->at("endMs").get<double>()>a->at("endMs").get<double>())previous_contact[f]=c;
-  }
-  // A Pure-window overlap is not permission to roll a simultaneous chord.
-  std::array<std::optional<std::size_t>,finger_count> previous_down;
-  std::vector<std::size_t> downs;for(auto &v:discrete_owners)downs.push_back(v.first);
-  std::sort(downs.begin(),downs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
-  for(auto oi:downs) {
-    int f=discrete_owners.at(oi).first;
-    if(previous_down[f]&&std::abs(s.objects[*previous_down[f]].time-s.objects[oi].time)<=2)
-      emit("T001","Unregistered rolled simultaneous inputs",s.objects[*previous_down[f]].time,s.objects[oi].time,{s.objects[*previous_down[f]].id,s.objects[oi].id});
-    previous_down[f]=oi;
-  }
-  // Margin risk is distinct from legality. Check presence as well as position.
-  int fragile=0;
-  std::map<std::string,std::set<std::string>> actual_sources;
-  for(const auto &h:hits)actual_sources[h.at("contact")].insert(h.at("source"));
-  std::map<std::string,const Tick*> tick_by_id;for(const auto &t:s.ticks)tick_by_id[t.id]=&t;
-  // Parse once; preserve path_at's lower-bound behavior at duplicate knots.
-  struct ParsedPath {
-    std::vector<double> times;std::vector<Point> points;
-    Point at(double t) const {
-      if(times.size()==1)return points.front();
-      auto it=std::lower_bound(std::next(times.begin()),times.end(),t);
-      if(it==times.end())return points.back();
-      auto i=std::size_t(it-times.begin()),j=i-1;
-      double r=times[i]==times[j]?0:std::clamp((t-times[j])/(times[i]-times[j]),0.,1.);
-      return {points[j][0]+r*(points[i][0]-points[j][0]),points[j][1]+r*(points[i][1]-points[j][1])};
-    }
-  };
-  std::map<const json*,ParsedPath> parsed_paths;
-  for(auto c:ordered){auto &p=parsed_paths[c];for(const auto &k:c->at("path")){p.times.push_back(k.at("timeMs"));p.points.push_back(k.at("point").get<Point>());}}
-  if(!outer_nominal_replay)for(auto &h:hits) {
-    auto ti=tick_by_id.at(h.at("judgment").get<std::string>());
-    const auto &o=s.objects[ti->object];const json *c=nullptr;
-    if(index_contacts)c=contact_by_id.at(h.at("contact"));else for(auto p:ordered)if(p->at("id")==h.at("contact"))c=p;
-    double t=h.at("timeMs");bool robust=true;
-    for(auto delta:std::array<std::array<double,3>,6>{{{rx*margin_fraction(),0,0},{-rx*margin_fraction(),0,0},{0,ry*margin_fraction(),0},{0,-ry*margin_fraction(),0},{0,0,margin_ms()},{0,0,-margin_ms()}}}) {
-      if(discrete(o)) {
-        double shifted=t+delta[2];auto p=parsed_paths.at(c).at(t);p[0]+=delta[0];p[1]+=delta[1];
-        robust=robust&&inside(s.windows(*ti),shifted)&&s.accepts(o,p,shifted);
-      } else {
-        bool witnessed=false;
-        for(auto w:s.windows(*ti)) {
-          double a=std::max(w[0],c->at("startMs").get<double>()+delta[2]),b=std::min(w[1],c->at("endMs").get<double>()+delta[2]-1e-6);
-          auto accepts=[&](double time){auto p=parsed_paths.at(c).at(time-delta[2]);p[0]+=delta[0];p[1]+=delta[1];return s.accepts(o,p,time);};
-          if(a<=b+eps) {
-            witnessed=accepts(a)||accepts(b);
-            for(double time=a+1;!witnessed&&time<b;time+=1)witnessed=accepts(time);
-          }
-          if(witnessed)break;
-        }
-        robust=robust&&witnessed;
-      }
-    }
-    if(!robust){
-      ++fragile;warnings.push_back({{"rule","T002"},{"source",o.id},{"judgment",ti->id},{"timeMs",t},{"reason","Low absolute judgment margin"}});
-      double travel=0;const auto &path=c->at("path");for(std::size_t i=1;i<path.size();++i)travel+=distance(path[i-1].at("point").get<Point>(),path[i].at("point").get<Point>());
-      if(o.kind=="arc"&&travel<eps&&distance(geometry::position(o.arc,o.time),geometry::position(o.arc,o.end))>eps)
-        emit("T003","Stationary shortcut depends on insufficient margin",t,t,{o.id,c->at("id")});
-      else if(o.kind=="arc"||o.kind=="hold"){
-        bool concurrent=false;
-        for(const auto &id:actual_sources[c->at("id")])if(id!=o.id){
-          const auto &other=s.objects[source_index.at(id)];
-          // A shared prefix does not make a later single-source suffix a
-          // shortcut. Require simultaneous actual control at this hit, rather
-          // than any overlap anywhere in the two source lifetimes.
-          if(discrete(other))concurrent=concurrent||std::abs(t-c->at("startMs").get<double>())<=eps;
-          else concurrent=concurrent||s.accepts(other,parsed_paths.at(c).at(t),t);
-        }
-        double widest=0;for(auto w:s.windows(*ti))widest=std::max(widest,w[1]-w[0]);
-        bool follows=c->at("startMs").get<double>()<=o.time+eps&&c->at("endMs").get<double>()>=o.end-eps;
-        for(int sample=0;follows&&sample<=4;++sample){
-          double probe=o.time+(o.end-o.time)*sample/4.;if(sample==4)probe=std::max(o.time,o.end-1e-6);
-          follows=probe>=c->at("startMs").get<double>()&&probe<c->at("endMs").get<double>()&&s.accepts(o,path_at(*c,probe,index_paths),probe);
-        }
-        if(concurrent&&widest>=2*margin_ms()-eps&&!follows)
-          emit("T003","Partial shared control depends on insufficient margin",t,t,{o.id,c->at("id")});
-      }
-    }
-  }
-  std::size_t count=hits.size();bool unsupported=!s.issues.empty();
-  json report={{"format","rule-report/2"},{"status",unsupported?"unsupported":issues.empty()?"valid":"unresolved"},
-    {"issues",issues},{"warnings",warnings},{"sourceIssues",s.issues},{"judgmentHits",hits},
-    {"coverage",s.ticks.empty()?1.:double(count)/s.ticks.size()},{"physicalContactPeak",peak},
-    {"counts",{{"error",issues.size()},{"risk",fragile}}},{"judgmentSemantics",judgment::version},{"executionSemantics",version},{"timelineAudit",timeline}};
-  report["arcHandActualEvents"]=actual_arc_hand_events(s,plan,report);
-  if(plan.contains("techniqueInvocations")||plan.contains("supplement"))report["arcHandExemptions"]=arc_hand_exemption_audit(s,plan,report);
-  return report;
-}
+json check(const Source &s,const json &plan){return eda::DrcOracle(s).assess(plan);}
 // Repair actual policy violations locally. Each contact can be reassigned once;
 // every other iteration removes one offending extra, so the loop converges.
 static void sanitize_scope(const Source &s,json &plan,const Necessity &necessity) {

@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/common/io.hpp"

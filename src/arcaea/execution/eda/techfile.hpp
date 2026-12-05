@@ -1,6 +1,10 @@
 #pragma once
 #include "arcaea/judgment/source.hpp"
 
+namespace arcaea::schedule {
+inline constexpr const char *version="execution/2";
+}
+
 namespace arcaea::schedule::eda {
 // References the existing rule deck. This view owns no alternative constants.
 class TechfileView {
