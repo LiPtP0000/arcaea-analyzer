@@ -19,6 +19,17 @@ void preserve_exclusive_side(WindowNode &n,Point original,Point target){
 }
 bool source_box(const Source &s,const judgment::Object &o,double t,double phase,WindowNode &node,bool stationary_box){
   const double rx=1.9/8.5,ry=2.5/8.5,sky=5.5/8.5;
+  if(nominal_acceptance_only){
+    const auto native=s.region(o,t);if(!native.active)return false;
+    if(native.strict_ground){
+      // Source's strict ground comparison excludes the 1e-12 numerical edge.
+      // This representational guard is not a spatial robustness inset.
+      intersect(node,{native.center[0]-native.radius_x+2e-12,-1e30},
+        {native.center[0]+native.radius_x-2e-12,(1+4.5*.4)/8.5});
+    }else intersect(node,{native.center[0]-native.radius_x,native.center[1]-native.radius_y},
+      {native.center[0]+native.radius_x,native.clamp_low_sky&&native.center[1]+native.radius_y>=sky?1e30:native.center[1]+native.radius_y});
+    return true;
+  }
   static const double fraction=judgment::definition("techniques").at("margin").at("spatialRadiusFraction");
   static const double input_inset=judgment::definition("execution").at("search").at("discretePlacement").at("interiorMarginMultiplier");
   if(o.kind=="tap"||o.kind=="hold"){intersect(node,{o.point[0]-.25+input_inset*rx*fraction,-1e30},{o.point[0]+.25-input_inset*rx*fraction,(1+4.5*.4)/8.5-input_inset*ry*fraction});return true;}
@@ -31,6 +42,8 @@ bool source_box(const Source &s,const judgment::Object &o,double t,double phase,
 }
 std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,const ConstraintMode &mode,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen,std::string *system_key,bool tightened,const WindowCredits *shared_credits){
   const DrcOracle oracle(s);
+  const double clock_sampling_phase=phase;
+  if(nominal_acceptance_only)phase=0;
   const bool safe=mode.has(SafeBox);
   const bool all_present=mode.has(AllPresent);
   const bool exclusive=mode.has(Exclusive);
@@ -42,7 +55,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   const bool y_escape=mode.has(YEscape);
   const bool relaxed=mode.relaxed();
   const bool release=relaxed&&mode.has(Release);
-  const bool ta_clock=mode.has(TAClock);
+  const bool ta_clock=mode.has(TAClock)&&!nominal_acceptance_only;
   const judgment::Object *release_source=nullptr;
   std::vector<std::size_t> local_arcs;
   std::optional<WindowCredits> owned_credits;
@@ -66,7 +79,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     if(n.fixed)return true;
     if(!safe&&!(relaxed&&o.kind=="arc"))return source_box(src,o,t,ph,n,stationary);
     WindowNode bound;source_box(src,o,t,ph,bound,stationary);
-    const double dx=ta_clock&&!tightened?1e-6:1.9/8.5*.1+1e-5,dy=ta_clock&&!tightened?1e-6:2.5/8.5*.1+1e-5;
+    const double dx=nominal_acceptance_only?0.:ta_clock&&!tightened?1e-6:1.9/8.5*.1+1e-5,dy=nominal_acceptance_only?0.:ta_clock&&!tightened?1e-6:2.5/8.5*.1+1e-5;
     for(int d=0;d<2;++d){double inset=d?dy:dx;
       if(bound.high[d]-bound.low[d]<=2*inset)inset=std::max(0.,(bound.high[d]-bound.low[d])/4);
       bound.low[d]+=inset;bound.high[d]-=inset;
@@ -144,7 +157,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     if(transit&&!relaxed){
       for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>a&&t<b)node(t);}
       for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||arc_hand_allowed(o,finger))continue;
-        for(double edge:{o.time,o.end})for(double dt:{-phase-5,-phase,0.,phase,phase+5}){double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!arc_hand_candidate_allowed(s,o,finger,t))node(t);}
+        for(double edge:{o.time,o.end})for(double dt:nominal_acceptance_only?std::vector<double>{0.}:std::vector<double>{-phase-5,-phase,0.,phase,phase+5}){double t=edge+dt;if(t>a&&t<b&&t>=start&&t<=end&&!arc_hand_candidate_allowed(s,o,finger,t))node(t);}
       }
     }else if(transit&&relaxed){
       if(exclusive)for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>a&&t<b)node(t);}
@@ -241,7 +254,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       for(auto w:s.windows(*ticks.at(duty.judgment))){double lo=std::max({a,c.at("startMs").get<double>(),w[0]}),hi=std::min({b,c.at("endMs").get<double>(),w[1]});if(!duty.preserveEntry&&hi-lo>=2*phase){lo+=phase;hi-=phase;}if(lo<=hi)duty.windows.push_back({lo,hi});}
       duties.push_back(std::move(duty));
     }
-    auto patterns=independent_arc_clock_patterns(s,duties,phase);detail["independentArcPatterns"]=patterns.size();
+    auto patterns=independent_arc_clock_patterns(s,duties,clock_sampling_phase);detail["independentArcPatterns"]=patterns.size();
     if(clock_variant<0||std::size_t(clock_variant)>=patterns.size())return reject("no-independent-arc-clock-pattern");
     arc_clocks=std::move(patterns[clock_variant]);detail["independentArcClocks"]=arc_clocks;
   }
@@ -329,7 +342,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
           bool active=false;for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))active|=start>=w[0]-phase&&start<=w[1]+phase;
           if(!active)continue;
           const double radius=o.kind=="sky"?1.9/8.5*o.width:.25;
-          const double inset=1.9/8.5*.1+1e-6;
+          const double inset=nominal_acceptance_only?2e-12:1.9/8.5*.1+1e-6;
           if(n.point[0]<o.point[0]&&n.low[0]<=o.point[0]-radius-inset)n.high[0]=std::min(n.high[0],o.point[0]-radius-inset);
           else if(n.point[0]>o.point[0]&&n.high[0]>=o.point[0]+radius+inset)n.low[0]=std::max(n.low[0],o.point[0]+radius+inset);
         }
@@ -392,7 +405,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
         if(active)preferred=sum/active;
       }
       for(auto oi:local_arcs){const auto &other=s.objects[oi];if(other.auxiliary||arc_hand_allowed(other,finger))continue;
-        const std::vector<double> offsets=(!tightened&&relaxed&&other.end-other.time<2*phase)?std::vector<double>{0.}:std::vector<double>{-phase-5,-phase,0.,phase,phase+5};
+        const std::vector<double> offsets=(nominal_acceptance_only||(!tightened&&relaxed&&other.end-other.time<2*phase))?std::vector<double>{0.}:std::vector<double>{-phase-5,-phase,0.,phase,phase+5};
         for(double dt:offsets)if(oracle.passage_decision(oi,n.point,t+dt,finger).geometry_forbidden&&(tightened?competing(s,other,t+dt,t):s.present(other,t+dt))){
           auto q=s.target(other,t+dt);const double dx=1.9/8.5+(transit?.025:1.9/8.5*.1),dy=2.5/8.5+(transit?.025:2.5/8.5*.1);
           // Preserve the original separation axis in the canonical frame.

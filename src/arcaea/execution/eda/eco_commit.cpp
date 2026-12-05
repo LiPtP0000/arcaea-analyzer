@@ -146,6 +146,11 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
 EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone){
  EcoCommitResult out;out.layout=baseline;DrcOracle oracle(design.source());
  if(cone.status!=ConeStatus::Closed){out.components.push_back({{"accepted",false},{"reason","cone-not-closed"}});return out;}
+ // This ledger belongs to the commit authority, not the producer. A failed
+ // component leaves it unchanged; an accepted component replaces it with
+ // that component's fresh replay. Do not replay the same physical baseline
+ // again for every later component or at function exit.
+ auto current_report=oracle.assess(baseline);
  std::map<std::string,const json*> old,candidate;for(const auto &c:baseline.at("contacts"))old[c.at("id")]=&c;for(const auto &c:proposal.at("contacts"))candidate[c.at("id")]=&c;
  for(const auto &component:cone.components){
   std::map<std::string,std::vector<EcoWindow>> authorized;for(const auto &w:component.write)authorized[w.contact].push_back(w);
@@ -156,7 +161,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   }
   for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
   json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
-  if(allowed&&changed){repair_checkpoint();auto before=oracle.assess(out.layout),after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
+  if(allowed&&changed){repair_checkpoint();const auto &before=current_report;auto after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
    bool accepted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);
    const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&reason);accepted&=ta_admitted;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
@@ -174,10 +179,10 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     if(original==out.layout.at("contacts").end()||*original!=c){accepted=false;reason="unlicensed-auxiliary-edit";}
    }
    evidence["reason"]=reason.is_null()?json(accepted?"fresh-full-replay":"physical-regression"):reason;evidence["accepted"]=accepted;evidence["beforeIssues"]=before.at("issues").size();evidence["afterIssues"]=after.at("issues").size();evidence["nativeReplayRebuilt"]=true;
-   if(accepted){next["report"]=after;out.layout=std::move(next);++out.committed;}
+   if(accepted){next["report"]=after;out.layout=std::move(next);current_report=std::move(after);++out.committed;}
   }
   out.components.push_back(evidence);
  }
- out.layout["report"]=oracle.assess(out.layout);return out;
+ out.layout["report"]=std::move(current_report);return out;
 }
 }
