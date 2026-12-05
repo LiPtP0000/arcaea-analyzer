@@ -5,6 +5,18 @@
 
 namespace arcaea::schedule::eda {
 json assess_finger_scope(const judgment::Source &,const json &,const Necessity &,const json &native_report,const json &responsibility_violations);
+enum class DefectKind { SelectedClockRegion,NativeInput,Responsibility,Scope,Motion,NeedsWiderCone,Unsupported };
+struct DrcDefect {
+  DefectKind kind=DefectKind::SelectedClockRegion;
+  json evidence;
+  bool whole_chart_impossibility=false;
+};
+struct PassageDecision {
+  bool inside_source=false;
+  bool geometry_forbidden=false;
+  bool requires_acquisition_replay=false;
+  bool responsibility_preferred=false;
+};
 struct NativeObservation {
   json report;
   std::vector<NativeSupportSample> support;
@@ -18,6 +30,10 @@ public:
   bool native_eligibility(std::size_t tick,const TimelineContactView &,
                           const TimelineFrameView &) const;
   bool passage(std::size_t object,judgment::Point,double time) const;
+  PassageDecision passage_decision(std::size_t object,judgment::Point,double,const std::string &finger) const;
+  json passage_report(const json &actual_contact) const;
+  json responsibility(const json &physical_plan) const;
+  SupportTrace support(const json &physical_plan) const;
   json assess(const json &plan) const;
   NativeObservation observe(const std::vector<const json*> &) const;
 private:

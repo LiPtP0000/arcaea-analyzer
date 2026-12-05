@@ -716,3 +716,28 @@ bool preserves_actual_arc_hand_events(const judgment::Source &s,const json &befo
 }
 
 }
+
+namespace arcaea::schedule::eda {
+PassageDecision DrcOracle::passage_decision(std::size_t object,judgment::Point point,double time,const std::string &finger) const {
+  const auto &o=design_.objects().at(object);
+  const bool inside=passage(object,point,time);
+  // Source geometry is an acceptance region, not a physical wall. A path
+  // can pass through another color without assuming its ongoing duty. Its
+  // actual acquisitions are always independently checked on the full clock.
+  return {inside,false,inside&&o.kind=="arc",arc_hand_color_preferred(o,finger)};
+}
+json DrcOracle::passage_report(const json &contact) const {
+  MotionFrame frame(design_.source());
+  auto route=review_route_motion(json{{"contacts",json::array({contact})}});
+  return {{"pathDefects",route.at("invalidRouteConditions")},{"route",route},
+    {"sourceOverlapsAreNotViolations",true},{"requiresNativeAcquisitionReplay",true}};
+}
+json DrcOracle::responsibility(const json &plan) const {
+  SupportTrace trace(design_.source(),plan);const auto &native=trace.native_report();
+  json report={{"judgmentHits",native.at("judgmentHits")},{"timelineAudit",native}};
+  return {{"violations",arc_hand_violations(design_.source(),plan,report)},
+    {"actualEvents",actual_arc_hand_events(design_.source(),plan,report)},
+    {"freshNativeEvidence",true}};
+}
+SupportTrace DrcOracle::support(const json &plan) const{return SupportTrace(design_.source(),plan);}
+}

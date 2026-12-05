@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -107,15 +108,10 @@ std::optional<json> trapezoid_offset_bump(const json &c,double t_lo,double t_hi,
   }
   auto v=c;v["path"]=std::move(path);return v;
 }
-// Used by both ordinary and stitched beam paths, including gray geometry.
+// This adapter reports physical path defects only. Responsibility is decided
+// by the complete native replay at the existing joint-candidate admission.
 int wrong_hand_geometry(const judgment::Source &s,const json &c){
-  int count=0;for(auto oi:s.arc_objects){const auto &o=s.objects[oi];
-    if(o.auxiliary||arc_hand_allowed(o,c.at("finger")))continue;
-    double lo=std::max(c.at("startMs").get<double>(),o.time),hi=std::min(c.at("endMs").get<double>(),o.end);if(lo>hi)continue;
-    auto touches=[&](double t){return !arc_hand_candidate_allowed(s,o,c.at("finger"),t)&&s.present(o,t)&&s.accepts(o,point(c,t),t);};
-    bool hit=touches(lo)||touches(hi);for(double t=lo+15;!hit&&t<hi;t+=15)hit=touches(t);
-    count+=hit;
-  }return count;
+  return eda::DrcOracle(s).passage_report(c).at("pathDefects").get<int>();
 }
 struct JointWindowState {
   std::array<int,2> active{{-1,-1}},colorOwner{{-1,-1}};

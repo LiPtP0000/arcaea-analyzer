@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
 namespace arcaea::schedule::eda::pnr_detail {
 void intersect(WindowNode &n,Point low,Point high){for(int d=0;d<2;++d){n.low[d]=std::max(n.low[d],low[d]);n.high[d]=std::min(n.high[d],high[d]);}n.constrained=true;}
@@ -29,6 +30,7 @@ bool source_box(const Source &s,const judgment::Object &o,double t,double phase,
   return true;
 }
 std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,const ConstraintMode &mode,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen,std::string *system_key,bool tightened,const WindowCredits *shared_credits){
+  const DrcOracle oracle(s);
   const bool safe=mode.has(SafeBox);
   const bool all_present=mode.has(AllPresent);
   const bool exclusive=mode.has(Exclusive);
@@ -88,7 +90,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   };
   detail["status"]="constructing";
   struct Timer{json &d;std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();~Timer(){d["seconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();}} timer{detail};
-  auto reject=[&](const char *reason)->std::optional<Recipe>{detail["status"]="rejected";detail["reason"]=reason;return {};};
+  auto reject=[&](const char *reason)->std::optional<Recipe>{detail["status"]="rejected";detail["reason"]=reason;detail["defect"]={{"kind","selected-clock-region"},{"scope","selected-proposal-only"},{"wholeChartImpossibility",false},{"clockVariant",clock_variant},{"reason",reason}};return {};};
   std::string finger=region.at("finger");if(route.is_null()||route.at("path").empty())return reject("no-finger-route");
   double a=std::max(region.at("startMs").get<double>(),route.at("path").front().at("timeMs").get<double>()),b=std::min(region.at("endMs").get<double>(),route.at("path").back().at("timeMs").get<double>());if(b<=a)return reject("no-physical-span");
   if(release){
@@ -377,7 +379,8 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
         if(t<c->at("startMs").get<double>()||t>c->at("endMs").get<double>())continue;
         for(auto oi:local_arcs){const auto &other=s.objects[oi];
           if(other.auxiliary||arc_hand_candidate_allowed(s,other,finger,t)||!s.present(other,t))continue;
-          preserve_exclusive_side(n,at(route,t),s.target(other,t));
+          auto passage=oracle.passage_decision(oi,at(route,t),t,finger);
+          if(passage.geometry_forbidden)preserve_exclusive_side(n,at(route,t),s.target(other,t));
         }
       }
     }else for(auto &[t,n]:nodes)if(!n.fixed&&(tightened||!ta_clock||!n.constrained))for(const auto &[id,c]:contacts){
@@ -390,7 +393,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       }
       for(auto oi:local_arcs){const auto &other=s.objects[oi];if(other.auxiliary||arc_hand_allowed(other,finger))continue;
         const std::vector<double> offsets=(!tightened&&relaxed&&other.end-other.time<2*phase)?std::vector<double>{0.}:std::vector<double>{-phase-5,-phase,0.,phase,phase+5};
-        for(double dt:offsets)if(!arc_hand_candidate_allowed(s,other,finger,t+dt)&&(tightened?competing(s,other,t+dt,t):s.present(other,t+dt))){
+        for(double dt:offsets)if(oracle.passage_decision(oi,n.point,t+dt,finger).geometry_forbidden&&(tightened?competing(s,other,t+dt,t):s.present(other,t+dt))){
           auto q=s.target(other,t+dt);const double dx=1.9/8.5+(transit?.025:1.9/8.5*.1),dy=2.5/8.5+(transit?.025:2.5/8.5*.1);
           // Preserve the original separation axis in the canonical frame.
           if(n.point[1]<q[1]-2.5/8.5&&n.low[1]<=q[1]-dy)n.high[1]=std::min(n.high[1],q[1]-dy);
