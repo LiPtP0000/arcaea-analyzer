@@ -422,9 +422,9 @@ std::vector<Recipe> eco_recipes(const Source &s,const json &p,const json &report
       json ids=json::array();for(const auto &c:candidate.at("contacts"))if(c.at("finger")==finger&&c.at("startMs").get<double>()<=hi&&c.at("endMs").get<double>()>=lo)ids.push_back(c.at("id"));
       if(ids.empty())continue;
       json scope={{"finger",finger},{"startMs",lo},{"endMs",hi},{"contacts",ids}},detail;
-      auto fit=window_recipe(s,candidate,report,scope,index,"safe-box-transit-amplitude-smoothing-eco-safety",0,phase,speed_limit,finger_route(candidate,finger),objects,ticks,detail);
+      auto fit=window_recipe(s,candidate,report,scope,index,"safe-box-transit-amplitude-smoothing-eco-safety",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit|EcoSafety,false,false},0,phase,speed_limit,finger_route(candidate,finger),objects,ticks,detail);
       if(!fit){auto primary=detail;
-        fit=window_recipe(s,candidate,report,scope,index,"safe-box-transit-amplitude-smoothing-eco-safety",0,phase,speed_limit,finger_route(candidate,finger),objects,ticks,detail,nullptr,nullptr,true);
+        fit=window_recipe(s,candidate,report,scope,index,"safe-box-transit-amplitude-smoothing-eco-safety",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit|EcoSafety,false,false},0,phase,speed_limit,finger_route(candidate,finger),objects,ticks,detail,nullptr,nullptr,true);
         detail["primaryConstruction"]=std::move(primary);detail["tightenedFallback"]=true;
       }
       if(audit){detail["releaseShoulderFit"]=true;detail["finger"]=finger;audit->push_back(detail);}
@@ -526,13 +526,13 @@ std::vector<Recipe> eco_recipes(const Source &s,const json &p,const json &report
   json expanded={{"finger",bad},{"startMs",lo},{"endMs",hi},{"contacts",members}};
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
   for(int clock:{0,-1,1,2,3}){
-    const std::string family=clock>=2?"safe-box-ta-clock-eco-clock-relax":clock?"safe-box-transit-transition-widening":"safe-box-transit-amplitude-smoothing";
+    const std::string family=clock>=2?"safe-box-ta-clock-eco-clock-relax":clock?"safe-box-transit-transition-widening":"safe-box-transit-amplitude-smoothing";const auto mode=clock>=2?ConstraintMode{ClockPolicy::Eco,RouteShape::Smooth,SafeBox|TAClock,false,false}:clock?ConstraintMode{ClockPolicy::Aligned,RouteShape::Widen,SafeBox|Transit,false,false}:ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit,false,false};
     json local_detail;if(audit)audit->push_back({{"region",index},{"family",family},{"clockVariant",clock},{"ecoConstruction",true}});
     json &detail=audit?audit->back():local_detail;
     bool tightened_fit=false;
-    auto fit=window_recipe(s,p,report,clock==3?region:expanded,index,family,clock>=2?0:clock,phase,speed_limit,finger_route(p,bad),objects,ticks,detail);
+    auto fit=window_recipe(s,p,report,clock==3?region:expanded,index,family,mode,clock>=2?0:clock,phase,speed_limit,finger_route(p,bad),objects,ticks,detail);
     if(!fit){auto primary=detail;tightened_fit=true;
-      fit=window_recipe(s,p,report,clock==3?region:expanded,index,family,clock>=2?0:clock,phase,speed_limit,finger_route(p,bad),objects,ticks,detail,nullptr,nullptr,true);
+      fit=window_recipe(s,p,report,clock==3?region:expanded,index,family,mode,clock>=2?0:clock,phase,speed_limit,finger_route(p,bad),objects,ticks,detail,nullptr,nullptr,true);
       detail["primaryConstruction"]=std::move(primary);detail["tightenedFallback"]=true;
     }
     if(!fit)continue;auto candidate=apply_recipe(p,*fit,contact_index(p));std::vector<std::size_t> changed;
@@ -540,7 +540,7 @@ std::vector<Recipe> eco_recipes(const Source &s,const json &p,const json &report
     for(std::size_t i=0;i<p.at("contacts").size();++i){const auto &c=p.at("contacts")[i];auto next=next_index.find(c.at("id"));if(next==next_index.end()||candidate.at("contacts")[next->second]!=c)changed.push_back(i);}
     if(!changed.empty()){
       add(std::move(candidate),"eco-task-replan",changed);
-      out.back().eco_window["boxFamily"]=family;
+      out.back().mode=mode;out.back().eco_window["boxFamily"]=family;
       out.back().eco_window["boxClockVariant"]=clock>=2?0:clock;
       out.back().eco_window["boxOriginalRegion"]=clock==3;
       out.back().eco_window["tightenedFallback"]=tightened_fit;
@@ -1233,7 +1233,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           auto joint=bare(canonical);bool fitted=true;
           const auto clocks=recipe.eco_window.at("jointClockVariants").get<std::array<int,2>>();
           const bool conservative=recipe.eco_window.value("conservativeOpposite",false);
-          const std::string family=conservative?"safe-box-transit-ta-clock-zigzag-clock-relaxation-all-present-eco-safety":"safe-box-transit-ta-clock-zigzag-clock-relaxation-eco-safety";
+          const std::string family=conservative?"safe-box-transit-ta-clock-zigzag-clock-relaxation-all-present-eco-safety":"safe-box-transit-ta-clock-zigzag-clock-relaxation-eco-safety";const auto mode=conservative?ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|AllPresent|Transit|TAClock|EcoSafety,false,false}:ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Transit|TAClock|EcoSafety,false,false};
           std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
           std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
           for(int hand=0;hand<2;++hand){const std::string finger=hand?"R.index":"L.index";
@@ -1242,7 +1242,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
             json scope={{"finger",finger},{"startMs",recipe.time},{"endMs",recipe.end_time},{"contacts",ids}},detail;
             std::optional<Recipe> fit;const auto key=std::make_tuple(recipe.first,recipe.time,recipe.end_time,finger,clocks[hand],conservative);
             if(auto cached=joint_fit_cache.find(key);cached!=joint_fit_cache.end()){fit=cached->second.first;detail=cached->second.second;detail["cachedJointFit"]=true;detail["seconds"]=0.;}
-            else{fit=window_recipe(proposal_source,canonical,proposal_report,scope,recipe.first,family,clocks[hand],phase,route_peak_speed_trigger(),finger_route(canonical,finger),objects,ticks,detail,nullptr,nullptr,true);joint_fit_cache.emplace(key,std::make_pair(fit,detail));}
+            else{fit=window_recipe(proposal_source,canonical,proposal_report,scope,recipe.first,family,mode,clocks[hand],phase,route_peak_speed_trigger(),finger_route(canonical,finger),objects,ticks,detail,nullptr,nullptr,true);joint_fit_cache.emplace(key,std::make_pair(fit,detail));}
             detail["family"]=family;detail["finger"]=finger;detail["jointClockVariants"]=clocks;detail["afterPrimaryFailure"]=true;construction.push_back(std::move(detail));
             if(!fit){fitted=false;break;}
             joint=apply_recipe(joint,*fit,index);
@@ -1335,10 +1335,10 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           }
           std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
           std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
-          json detail;const auto family=recipe.eco_window.at("boxFamily").get<std::string>();
+          json detail;const auto family=recipe.eco_window.at("boxFamily").get<std::string>();const auto mode=recipe.mode;
           // Retry the same original calendar/clock system, rather than fitting
           // an already rejected path whose credited clocks may have changed.
-          auto fit=window_recipe(proposal_source,canonical,proposal_report,scope,recipe.first,family,recipe.eco_window.at("boxClockVariant"),phase,route_peak_speed_trigger(),finger_route(canonical,scope.at("finger")),objects,ticks,detail,nullptr,nullptr,true);
+          auto fit=window_recipe(proposal_source,canonical,proposal_report,scope,recipe.first,family,mode,recipe.eco_window.at("boxClockVariant"),phase,route_peak_speed_trigger(),finger_route(canonical,scope.at("finger")),objects,ticks,detail,nullptr,nullptr,true);
           detail["family"]=family;detail["tightenedFallback"]=true;detail["afterPrimaryFailure"]=true;construction.push_back(std::move(detail));
           if(!fit)return false;
           auto next=recipe;next.eco=apply_recipe(canonical,*fit,index);next.edits.clear();next.eco_window["contacts"]=json::array();next.eco_window["tightenedFallback"]=true;
@@ -1423,14 +1423,14 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           const auto routed_index=contact_index(routed);
           std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
           std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
-          bool changed=false;const std::string family=recipe.last>=10?"safe-box-transit-ta-clock-zigzag-clock-relaxation-eco-safety":recipe.last?"safe-box-transit-transition-widening-eco-safety":"safe-box-transit-amplitude-smoothing-eco-safety";
+          bool changed=false;const std::string family=recipe.last>=10?"safe-box-transit-ta-clock-zigzag-clock-relaxation-eco-safety":recipe.last?"safe-box-transit-transition-widening-eco-safety":"safe-box-transit-amplitude-smoothing-eco-safety";const auto mode=recipe.last>=10?ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Transit|TAClock|EcoSafety,false,false}:recipe.last?ConstraintMode{ClockPolicy::Aligned,RouteShape::Widen,SafeBox|Transit|EcoSafety,false,false}:ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit|EcoSafety,false,false};
           const int clock=recipe.last==1?-1:recipe.last==2?1:0;
           for(const std::string finger:{"L.index","R.index"}){
             json members=json::array();for(const auto &c:routed.at("contacts"))if(c.at("finger")==finger&&c.at("startMs").get<double>()<=recipe.end_time&&c.at("endMs").get<double>()>=recipe.time)members.push_back(c.at("id"));
             if(members.empty())continue;
             json scope={{"finger",finger},{"startMs",recipe.time},{"endMs",recipe.end_time},{"contacts",members}},detail;
             auto route=finger_route(routed,finger);
-            auto fit=window_recipe(proposal_source,routed,report,scope,recipe.first,family,clock,phase,route_peak_speed_trigger(),route,objects,ticks,detail,nullptr,nullptr,true);
+            auto fit=window_recipe(proposal_source,routed,report,scope,recipe.first,family,mode,clock,phase,route_peak_speed_trigger(),route,objects,ticks,detail,nullptr,nullptr,true);
             detail["finger"]=finger;witness["ecoSafetyFits"].push_back(detail);
             if(fit){routed=apply_recipe(routed,*fit,routed_index);changed=true;}
           }
@@ -1505,19 +1505,19 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
           admission(ms,b,br,references[1][0],mirror_necessity,&why1,eco_context);
           witness["reason"]="nominal-full-replay-or-fixed-physical-gate";
           witness["nominalGate"]={{"originalReplayReason",why0},{"mirrorReplayReason",why1},{"originalIssues",ar.at("issues")},{"mirrorIssues",br.at("issues")},{"touchAreaChecks","not-run"}};
-          if(!eco&&recipe.targets.size()==1&&!recipe.edits.empty()&&recipe.family.find("seed-contacts")==std::string::npos){
+          if(!eco&&recipe.targets.size()==1&&!recipe.edits.empty()&&!recipe.mode.has(SeedContacts)){
             const auto target=recipe.targets.front();const auto &scope=local_scope.at(target-1);bool exterior_failure=false;
             if(scope.contains("seedWindowMs"))for(const auto *rp:{&ar,&br})for(const auto &issue:rp->at("issues"))for(const auto &id:issue.at("sources")){
               auto old=index.find(id.get<std::string>());if(old==index.end())continue;const auto &c=canonical.at("contacts").at(old->second);
               exterior_failure|=c.at("finger")==scope.at("finger")&&(c.at("endMs").get<double>()<scope.at("seedWindowMs")[0].get<double>()||c.at("startMs").get<double>()>scope.at("seedWindowMs")[1].get<double>());
             }
-            if(exterior_failure){std::string family=recipe.edits.front().family;bool tightened=family.find("tightened-")==0;if(tightened)family=family.substr(10);family+="-seed-contacts";
+            if(exterior_failure){std::string family=recipe.edits.front().family;auto mode=recipe.edits.front().mode;bool tightened=mode.tightened;if(tightened)family=family.substr(10);family+="-seed-contacts";mode.flags|=SeedContacts;
               if(seed_retries.insert(json({applied,target,family,scope}).dump()).second){
                 std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
                 std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
                 for(int clock:{1,0,-1}){
                   construction.push_back({{"region",target},{"family",family},{"clockVariant",clock},{"freezeHealthyContext",true}});
-                  auto fit=window_recipe(proposal_source,canonical,proposal_report,scope,target,family,clock,phase,route_peak_speed_trigger(),finger_route(canonical,scope.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tightened);
+                  auto fit=window_recipe(proposal_source,canonical,proposal_report,scope,target,family,mode,clock,phase,route_peak_speed_trigger(),finger_route(canonical,scope.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tightened);
                   if(fit){fit->last=clock+1;pool.insert(pool.begin()+pi+1,std::move(*fit));}
                 }
               }
@@ -1554,7 +1554,7 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         if(!ta0||!ta1){
           ta_failure=(!ta0&&!ta1)?(canonical_mirror?ta_failure1:ta_failure0):(!ta0?ta_failure0:ta_failure1);
           bool ta_nudged=false;
-          if((recipe.last<10||(eco&&recipe.last<20))&&(eco||recipe.family.find("zigzag")!=std::string::npos||recipe.family=="safe-box-composition")){
+          if((recipe.last<10||(eco&&recipe.last<20))&&(eco||recipe.mode.clock==ClockPolicy::Zigzag||(recipe.mode.composition&&recipe.mode.has(SafeBox)&&!recipe.mode.tightened))){
             json windows=json::array();auto routed=canonical_mirror?reflection.plan(a):a;
             std::set<std::string> edited;for(const auto &e:recipe.edits)edited.insert(e.id);
             auto nudged=ta_nudge(cs,routed,windows,budget,edited);
@@ -1722,20 +1722,20 @@ json refine_trajectory(const Source &s,const json &input,const json &options){
         }
         if(!pass&&!eco&&witness.contains("failedProbe")&&
            (early_entry_miss||witness.at("failedProbe").value("originalReason",json())=="changed-extra-contact-or-policy"||witness.at("failedProbe").value("mirrorReason",json())=="changed-extra-contact-or-policy")){
-          bool retried=false;for(const auto &e:recipe.edits)retried|=e.family.find("original-entry")!=std::string::npos;
+          bool retried=false;for(const auto &e:recipe.edits)retried|=e.mode.entry_retry;
           if(!retried){
             Recipe preserved=recipe;preserved.family="entry-preserving-composition";preserved.edits.clear();preserved.gain=0;preserved.last=0;
             std::map<std::string,const judgment::Object*> objects;for(const auto &o:proposal_source.objects)objects[o.id]=&o;
             std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:proposal_source.ticks)ticks[t.id]=&t;
             bool fitted=true;
-            for(auto target:recipe.targets){const auto &region=local_scope.at(target-1);std::string family;
-              for(const auto &e:recipe.edits)if(e.a>=region.at("startMs").get<double>()-eps&&e.b<=region.at("endMs").get<double>()+eps){family=e.family;break;}
+            for(auto target:recipe.targets){const auto &region=local_scope.at(target-1);std::string family;ConstraintMode mode;
+              for(const auto &e:recipe.edits)if(e.a>=region.at("startMs").get<double>()-eps&&e.b<=region.at("endMs").get<double>()+eps){family=e.family;mode=e.mode;break;}
               if(family.empty()){fitted=false;break;}
-              const bool tighten=family.find("tightened-")==0;
+              const bool tighten=mode.tightened;
               if(tighten)family=family.substr(10);
-              family+="-original-entry";
+              family+="-original-entry";mode.flags|=PreserveEntry;mode.entry_retry=true;
               construction.push_back({{"region",target},{"family",family},{"clockVariant",0},{"entryPolicyRepair",true},{"entryJudgmentRepair",early_entry_miss}});
-              auto fit=window_recipe(proposal_source,canonical,proposal_report,region,target,family,0,phase,route_peak_speed_trigger(),finger_route(canonical,region.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tighten);
+              auto fit=window_recipe(proposal_source,canonical,proposal_report,region,target,family,mode,0,phase,route_peak_speed_trigger(),finger_route(canonical,region.at("finger")),objects,ticks,construction.back(),nullptr,nullptr,tighten);
               if(!fit){fitted=false;break;}
               preserved.edits.insert(preserved.edits.end(),fit->edits.begin(),fit->edits.end());preserved.gain+=fit->gain;
             }

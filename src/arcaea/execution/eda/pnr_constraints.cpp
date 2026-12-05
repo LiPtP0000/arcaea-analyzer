@@ -28,19 +28,19 @@ bool source_box(const Source &s,const judgment::Object &o,double t,double phase,
   }
   return true;
 }
-std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen,std::string *system_key,bool tightened,const WindowCredits *shared_credits){
-  const bool safe=family.find("safe-box")!=std::string::npos;
-  const bool all_present=family.find("all-present")!=std::string::npos;
-  const bool exclusive=family.find("original-exclusive")!=std::string::npos;
-  const bool interleaved=family.find("interleaved-clock-relaxation")!=std::string::npos;
-  const bool independent_arc=family.find("independent-arc-clock-relaxation")!=std::string::npos;
-  const bool keep_entries=exclusive||family.find("original-entry")!=std::string::npos;
-  const bool seed_only=family.find("seed-contacts")!=std::string::npos;
-  const bool transit=family.find("transit")!=std::string::npos;
-  const bool y_escape=family.find("y-escape")!=std::string::npos;
-  const bool relaxed=independent_arc||interleaved||family.find("zigzag-clock-relaxation")!=std::string::npos||family.find("source-clock-relaxation")!=std::string::npos||family.find("eco-clock-relax")!=std::string::npos;
-  const bool release=relaxed&&family.find("-release")!=std::string::npos;
-  const bool ta_clock=family.find("ta-clock")!=std::string::npos;
+std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,const ConstraintMode &mode,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen,std::string *system_key,bool tightened,const WindowCredits *shared_credits){
+  const bool safe=mode.has(SafeBox);
+  const bool all_present=mode.has(AllPresent);
+  const bool exclusive=mode.has(Exclusive);
+  const bool interleaved=mode.clock==ClockPolicy::Interleaved;
+  const bool independent_arc=mode.clock==ClockPolicy::Independent;
+  const bool keep_entries=exclusive||mode.has(PreserveEntry);
+  const bool seed_only=mode.has(SeedContacts);
+  const bool transit=mode.has(Transit);
+  const bool y_escape=mode.has(YEscape);
+  const bool relaxed=mode.relaxed();
+  const bool release=relaxed&&mode.has(Release);
+  const bool ta_clock=mode.has(TAClock);
   const judgment::Object *release_source=nullptr;
   std::vector<std::size_t> local_arcs;
   std::optional<WindowCredits> owned_credits;
@@ -291,7 +291,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       if(score<best-eps){chosen=t;best=score;found=true;}
     }
     if(!found)return reject("no-source-window-inside-contact");
-    bool moving=o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1)&&family!="stationary-placement";
+    bool moving=o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1)&&mode.shape!=RouteShape::Stationary;
     if(y_escape&&o.kind=="arc"){
       auto &n=node(chosen);source_box(s,o,chosen,0,n,false);
       const double ry=2.5/8.5,frac=judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>();
@@ -405,7 +405,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   json clocks=json::array();for(const auto &[t,n]:nodes)clocks.push_back(t);detail["nodeClocks"]=clocks;
   json constraints=json::array();for(const auto &[t,n]:nodes)constraints.push_back({t,n.low,n.high,n.fixed});
   const auto key=json({constraints,safe&&tightened}).dump();if(system_key)*system_key=key;
-  if(seen&&family!="stationary-placement")if(auto it=seen->find(key);it!=seen->end()){
+  if(seen&&mode.shape!=RouteShape::Stationary)if(auto it=seen->find(key);it!=seen->end()){
     detail["duplicateSelectedClocks"]=true;
     if(it->second.value("reason",std::string())=="unreachable-selected-clock-boxes"){
       for(const char *key:{"minimumRequiredPeakSpeed","peakSpeedLimit","peakBoundWitness","infeasibilityScope"})detail[key]=it->second.at(key);
@@ -457,7 +457,7 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
     return reject("unreachable-selected-clock-boxes");
   }
   if(conflict)return reject("source-window-candidate-boxes-conflict");
-  if(family=="stationary-placement"){
+  if(mode.shape==RouteShape::Stationary){
     Point low{-1e30,-1e30},high{1e30,1e30};double first=b,last=a;bool any=false;
     for(const auto &n:v)if(n.constrained&&!n.fixed){any=true;first=std::min(first,n.time);last=std::max(last,n.time);for(int d=0;d<2;++d){low[d]=std::max(low[d],n.low[d]);high[d]=std::min(high[d],n.high[d]);}}
     if(!any){first=a+(b-a)/3;last=b-(b-a)/3;}
@@ -510,12 +510,12 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   if(seed_only){double lo=b,hi=a;for(const auto &[id,c]:contacts){lo=std::min(lo,c->at("startMs").get<double>());hi=std::max(hi,c->at("endMs").get<double>());}candidate_review=review_route_motion(clipped_route(fitted_route,finger,std::max(a,lo),std::min(b,hi)));}
   if(!candidate_review.at("yellowLineClear").get<bool>()){detail["peakSpeed"]=candidate_review.at("route").at("peakSpeed");return reject("continuous-window-yellow-remains");}
   json old_path=clipped_route(route,finger,a,b).at("contacts")[0].at("path");
-  double gain=measure_route_motion(local_plan(old_path)).at("motionDemand").get<double>()-measure_route_motion(local_plan(fitted)).at("motionDemand").get<double>();if(gain<=eps&&family.find("eco-safety")==std::string::npos)return reject("no-local-motion-reduction");
-  Recipe out;out.family=tightened?"tightened-"+family:family;out.first=region_index;out.time=a;out.end_time=b;out.targets={region_index};out.gain=gain;
+  double gain=measure_route_motion(local_plan(old_path)).at("motionDemand").get<double>()-measure_route_motion(local_plan(fitted)).at("motionDemand").get<double>();if(gain<=eps&&!mode.has(EcoSafety))return reject("no-local-motion-reduction");
+  Recipe out;out.mode=mode;out.mode.tightened=tightened;out.family=tightened?"tightened-"+family:family;out.first=region_index;out.time=a;out.end_time=b;out.targets={region_index};out.gain=gain;
   for(const auto &[id,ptr]:contacts){const auto &c=*ptr;double lo=std::max(a,c.at("startMs").get<double>()),hi=release_source&&std::abs(c.at("endMs").get<double>()-release_source->end)<=eps?b:std::min(b,c.at("endMs").get<double>());if(hi<=lo)continue;json path={{{"timeMs",lo},{"point",at(fitted_route,lo)}}};
     for(const auto &k:fitted)if(k.at("timeMs").get<double>()>lo&&k.at("timeMs").get<double>()<hi)path.push_back(k);
     path.push_back({{"timeMs",hi},{"point",at(fitted_route,hi)}});auto fixed_at=[&](double t){auto i=std::lower_bound(v.begin(),v.end(),t,[](const WindowNode &n,double x){return n.time<x;});return i!=v.end()&&i->time==t&&i->fixed;};out.edits.push_back({id,out.family,lo,hi,path,fixed_at(lo),fixed_at(hi)});
   }
-  if(out.edits.empty())return reject("no-authorized-contact");detail["status"]="physically-clearing-proposal";detail["fittedNodes"]=v.size();detail["downDwells"]=dwells.size();detail["localMotionReduction"]=gain;out.id=out.edits.front().id;return out;
+  if(out.edits.empty())return reject("no-authorized-contact");detail["status"]="physically-clearing-proposal";detail["fittedNodes"]=v.size();detail["downDwells"]=dwells.size();detail["localMotionReduction"]=gain;out.id=out.edits.front().id;for(auto &edit:out.edits)edit.mode=out.mode;return out;
 }
 }

@@ -1,3 +1,4 @@
+#include "action_synthesis_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/common/io.hpp"
 #include "arcaea/model/predict.hpp"
@@ -541,6 +542,7 @@ static void planning_budget_regressions(){
 bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
+    if(argc==2&&std::string(argv[1])=="--eda-synthesis"){action_synthesis_regressions();std::cout<<"native EDA synthesis: passed\n";return 0;}
     if(argc==2&&std::string(argv[1])=="--eda-oracle"){
       drc_oracle_regressions();
       std::cout<<"native EDA oracle: passed\n";

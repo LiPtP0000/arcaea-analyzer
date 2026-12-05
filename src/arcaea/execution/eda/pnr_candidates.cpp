@@ -426,9 +426,9 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       if(!next||edge>next->at("startMs").get<double>()-8||next->at("startMs").get<double>()>hi)continue;
       auto calendar=bare(p);auto &extended=calendar["contacts"].at(contact_index(p).at(c.at("id")));extended["endMs"]=edge;extended["path"].push_back({{"timeMs",edge},{"point",at(c,old_end)}});
       construction.push_back({{"region",index},{"family","terminal-arc-phase-extension"},{"contact",c.at("id")},{"lastActualMs",hit.at("timeMs")},{"oldUpMs",old_end},{"candidateUpMs",edge}});
-      const std::string family="safe-box-transit-amplitude-smoothing-eco-safety";json detail;
-      auto fit=window_recipe(s,calendar,report,region,index,family,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,false,&credits);
-      if(!fit)fit=window_recipe(s,calendar,report,region,index,family,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,true,&credits);
+      const std::string family="safe-box-transit-amplitude-smoothing-eco-safety";const auto mode=ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit|EcoSafety,false,false};json detail;
+      auto fit=window_recipe(s,calendar,report,region,index,family,mode,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,false,&credits);
+      if(!fit)fit=window_recipe(s,calendar,report,region,index,family,mode,0,phase,route_peak_speed_trigger(),finger_route(calendar,region.at("finger")),objects,ticks,detail,nullptr,nullptr,true,&credits);
       construction.back()["fit"]=std::move(detail);if(!fit)continue;
       auto r=*fit;r.family="eco-task-replan";r.urgency=severity;r.eco=apply_recipe(calendar,*fit,contact_index(calendar));r.edits.clear();json changed=json::array();
       const auto pi=contact_index(p);for(const auto &n:r.eco.at("contacts"))if(n!=p.at("contacts").at(pi.at(n.at("id")))){r.edits.push_back({n.at("id"),"terminal-arc-phase-extension",r.time,r.end_time,json::array()});changed.push_back(n.at("id"));}
@@ -437,24 +437,25 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     }
     json extent={route.at("path").front().at("timeMs"),route.at("path").back().at("timeMs")};
     std::vector<Recipe> choices;std::map<std::string,json> seen_clocks;
-    for(const std::string &family:exclusive_phase?std::vector<std::string>{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive","safe-box-original-exclusive-zigzag-clock-relaxation","safe-box-transit-original-exclusive-zigzag-clock-relaxation","safe-box-original-exclusive-transition-widening","safe-box-transit-original-exclusive-amplitude-smoothing"}:fallback?std::vector<std::string>{"safe-box-transit-ta-clock-source-clock-relaxation-all-present","safe-box-transit-ta-clock-source-clock-relaxation","safe-box-amplitude-smoothing","safe-box-transition-widening","zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation","safe-box-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation-release-window","safe-box-y-escape-zigzag-clock-relaxation","safe-box-transit-amplitude-smoothing","safe-box-transit-zigzag-clock-relaxation","safe-box-transit-zigzag-clock-relaxation-release-window","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"}:std::vector<std::string>{"stationary-placement","amplitude-smoothing","transition-widening","safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive","safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive"})for(int clock:(family.find("independent-arc-clock-relaxation")!=std::string::npos||family.find("interleaved-clock-relaxation")!=std::string::npos)?std::vector<int>{0,1,2,3}:family.find("transition-widening")!=std::string::npos?std::vector<int>{-1,1}:family.find("source-clock-relaxation")!=std::string::npos?std::vector<int>{0,-1,1}:family.find("y-escape")!=std::string::npos?std::vector<int>{0,1}:family.find("release-window")!=std::string::npos?std::vector<int>{-1,0,1}:std::vector<int>{0}){
-      if(family.find("independent-arc-clock-relaxation")!=std::string::npos){
+    for(const auto &spec:exclusive_phase?std::vector<CandidateSpec>{{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Independent,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}},{"safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Interleaved,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}},{"safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Source,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}},{"safe-box-original-exclusive-zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Exclusive,false,false}},{"safe-box-transit-original-exclusive-zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Exclusive|Transit,false,false}},{"safe-box-original-exclusive-transition-widening",ConstraintMode{ClockPolicy::Aligned,RouteShape::Widen,SafeBox|Exclusive|Transit,false,false}},{"safe-box-transit-original-exclusive-amplitude-smoothing",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Exclusive|Transit,false,false}}}:fallback?std::vector<CandidateSpec>{{"safe-box-transit-ta-clock-source-clock-relaxation-all-present",ConstraintMode{ClockPolicy::Source,RouteShape::Smooth,SafeBox|AllPresent|Transit|TAClock,false,false}},{"safe-box-transit-ta-clock-source-clock-relaxation",ConstraintMode{ClockPolicy::Source,RouteShape::Smooth,SafeBox|Transit|TAClock,false,false}},{"safe-box-amplitude-smoothing",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox,false,false}},{"safe-box-transition-widening",ConstraintMode{ClockPolicy::Aligned,RouteShape::Widen,SafeBox|Transit,false,false}},{"zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,0,false,false}},{"safe-box-zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox,false,false}},{"safe-box-zigzag-clock-relaxation-release-window",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Release,false,false}},{"safe-box-y-escape-zigzag-clock-relaxation-release-window",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|YEscape|Release,false,false}},{"safe-box-y-escape-zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|YEscape,false,false}},{"safe-box-transit-amplitude-smoothing",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,SafeBox|Transit,false,false}},{"safe-box-transit-zigzag-clock-relaxation",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Transit,false,false}},{"safe-box-transit-zigzag-clock-relaxation-release-window",ConstraintMode{ClockPolicy::Zigzag,RouteShape::Smooth,SafeBox|Transit|Release,false,false}},{"safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Interleaved,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}},{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Independent,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}}}:std::vector<CandidateSpec>{{"stationary-placement",ConstraintMode{ClockPolicy::Aligned,RouteShape::Stationary,0,false,false}},{"amplitude-smoothing",ConstraintMode{ClockPolicy::Aligned,RouteShape::Smooth,0,false,false}},{"transition-widening",ConstraintMode{ClockPolicy::Aligned,RouteShape::Widen,Transit,false,false}},{"safe-box-transit-ta-clock-interleaved-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Interleaved,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}},{"safe-box-transit-ta-clock-independent-arc-clock-relaxation-original-exclusive",ConstraintMode{ClockPolicy::Independent,RouteShape::Smooth,SafeBox|Exclusive|Transit|TAClock,false,false}}})for(int clock:clock_variants(spec.mode)){
+      const auto &family=spec.label;const auto &mode=spec.mode;
+      if(mode.clock==ClockPolicy::Independent){
         std::size_t arcs=0;bool hold=false,blocked=false,incumbent=false;
         for(const auto &h:witnesses){const auto &o=*objects.at(h.at("source"));arcs+=o.kind=="arc";hold|=o.kind=="hold";}
         for(const auto &[key,d]:seen_clocks){const auto why=d.value("reason",std::string{});blocked|=why=="unreachable-selected-clock-boxes"||why=="source-window-candidate-boxes-conflict";}
-        for(const auto &choice:choices)incumbent|=choice.family.find("independent-arc-clock-relaxation")==std::string::npos;
+        for(const auto &choice:choices)incumbent|=choice.mode.clock!=ClockPolicy::Independent;
         if(arcs<2||hold||(!exclusive_phase&&(incumbent||!blocked)))continue;
       }
-      if(family.find("interleaved-clock-relaxation")!=std::string::npos){
+      if(mode.clock==ClockPolicy::Interleaved){
         // A failed selected-clock rectangle system is constructive evidence
         // for separate Source phases. Preserve every incumbent valid fit.
         bool arc=false,hold=false,blocked=false,incumbent=false;
         for(const auto &h:witnesses){const auto &o=*objects.at(h.at("source"));arc|=o.kind=="arc";hold|=o.kind=="hold";}
         for(const auto &[key,d]:seen_clocks){const auto why=d.value("reason",std::string{});blocked|=why=="unreachable-selected-clock-boxes"||why=="source-window-candidate-boxes-conflict";}
-        for(const auto &choice:choices)incumbent|=choice.family.find("interleaved-clock-relaxation")==std::string::npos;
+        for(const auto &choice:choices)incumbent|=choice.mode.clock!=ClockPolicy::Interleaved;
         if(!arc||!hold||(!exclusive_phase&&(incumbent||!blocked)))continue;
       }
-      if(family.find("zigzag-clock-relaxation")!=std::string::npos){
+      if(mode.clock==ClockPolicy::Zigzag){
         std::set<std::string> acute_contacts;
         for(const auto &e:review.at("yellowEvents"))if(e.at("finger")==region.at("finger")&&e.value("kind",std::string{})=="acute-reversal"&&e.at("startMs").get<double>()<=hi&&e.at("endMs").get<double>()>=lo)for(const auto &id:e.at("contacts"))acute_contacts.insert(id);
         std::map<std::string,std::map<double,bool>> moving_ticks;
@@ -467,7 +468,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       json key={index,region,family,clock,extent,context,witnesses,clock_context,tightened};std::optional<Recipe> r;
       if(auto cached=memo.find(key);cached!=memo.end()){
         r=cached->second.recipe;construction.back()=cached->second.detail;construction.back()["cachedBoxSolve"]=true;construction.back()["seconds"]=0.;
-        if(family!="stationary-placement"&&construction.back().contains("nodeClocks")){
+        if(mode.shape!=RouteShape::Stationary&&construction.back().contains("nodeClocks")){
           const auto &system=cached->second.system_key;
           if(auto prior=seen_clocks.find(system);prior!=seen_clocks.end()){
             r.reset();construction.back()["duplicateSelectedClocks"]=true;construction.back()["status"]="rejected";
@@ -478,14 +479,14 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
         }
       }
       else{
-        std::string system_key;r=window_recipe(s,p,report,region,index,family,clock,phase,review.at("peakSpeedThreshold"),route,objects,ticks,construction.back(),&seen_clocks,&system_key,tightened,&credits);
-        if(family!="stationary-placement"&&construction.back().contains("nodeClocks"))seen_clocks.emplace(system_key,construction.back());
+        std::string system_key;r=window_recipe(s,p,report,region,index,family,mode,clock,phase,review.at("peakSpeedThreshold"),route,objects,ticks,construction.back(),&seen_clocks,&system_key,tightened,&credits);
+        if(mode.shape!=RouteShape::Stationary&&construction.back().contains("nodeClocks"))seen_clocks.emplace(system_key,construction.back());
         // Duplicate-clock pruning depends on the local sibling order. Keep
         // that cheap decision local instead of caching it as infeasibility.
         if(!construction.back().value("duplicateSelectedClocks",false))memo.emplace(std::move(key),CachedRecipe{r,construction.back(),system_key});
       }
       if(!r)continue;
-      if(family.find("-release")!=std::string::npos){
+      if(mode.has(Release)){
         auto candidate=apply_recipe(p,*r,contact_index(p));json changed=json::array();
         for(auto &c:candidate["contacts"])for(const auto &e:r->edits)if(c.at("id")==e.id&&c.at("startMs").get<double>()<r->end_time&&c.at("endMs").get<double>()<r->end_time){
           c["endMs"]=r->end_time;json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<=r->end_time)path.push_back(k);c["path"]=std::move(path);changed.push_back(c.at("id"));
@@ -499,7 +500,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     // Independent clocks are complete local fits. Keep their finite direct
     // patterns, but do not multiply them through the incumbent composition
     // and opposite-hand pairing portfolio before its tightened fallback.
-    for(auto it=choices.begin();it!=choices.end();)if(it->family.find("independent-arc-clock-relaxation")!=std::string::npos){
+    for(auto it=choices.begin();it!=choices.end();)if(it->mode.clock==ClockPolicy::Independent){
       independent_choices.push_back(std::move(*it));it=choices.erase(it);
     }else ++it;
     if(!choices.empty())alternatives.push_back(std::move(choices));
@@ -541,9 +542,9 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
       if(next.at("finger")!=scope[first].at("finger")||next.at("startMs").get<double>()>closure_hi||next_hi-lo>maximum_span)break;hi=next_hi;closure_hi=std::max(closure_hi,next.at("endMs").get<double>());++end;
     }
     if(end-begin>=2)for(int clock:{-1,0,1}){Recipe joined;joined.family="seed-window-composition";joined.first=first+1;joined.time=lo;joined.end_time=hi;joined.last=clock+1;std::set<std::string> ids;bool valid=true;
-      for(std::size_t j=begin;j<end;++j){auto target=tight_seeds[j];const std::string family="safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive-seed-contacts";
+      for(std::size_t j=begin;j<end;++j){auto target=tight_seeds[j];const std::string family="safe-box-transit-ta-clock-source-clock-relaxation-original-exclusive-seed-contacts";const auto mode=ConstraintMode{ClockPolicy::Source,RouteShape::Smooth,SafeBox|Exclusive|SeedContacts|Transit|TAClock,false,false};
         construction.push_back({{"region",target+1},{"family",family},{"clockVariant",clock},{"connectedSeedComposition",true}});
-        auto fit=window_recipe(s,p,report,scope[target],target+1,family,clock,phase,review.at("peakSpeedThreshold"),routes.at(scope[target].at("finger")),objects,ticks,construction.back(),nullptr,nullptr,false,&credits);
+        auto fit=window_recipe(s,p,report,scope[target],target+1,family,mode,clock,phase,review.at("peakSpeedThreshold"),routes.at(scope[target].at("finger")),objects,ticks,construction.back(),nullptr,nullptr,false,&credits);
         if(!fit){valid=false;break;}for(const auto &e:fit->edits)if(!ids.insert(e.id).second)valid=false;if(!valid)break;
         joined.edits.insert(joined.edits.end(),fit->edits.begin(),fit->edits.end());joined.targets.push_back(target+1);joined.gain+=fit->gain;
       }
@@ -552,7 +553,7 @@ std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,dou
     begin=end;
   }
   auto compose=[&](std::size_t lo,std::size_t hi,std::size_t variant){
-    if(hi-lo<2)return;for(auto i=lo;i<hi;++i)if(!alternatives[i][std::min(variant,alternatives[i].size()-1)].eco.is_null())return;Recipe r;r.family=tightened?"tightened-safe-box-composition":fallback?"safe-box-composition":"composition";r.last=variant;r.id=alternatives[lo].front().id;r.first=alternatives[lo].front().first;r.urgency=alternatives[lo].front().urgency;r.time=alternatives[lo].front().time;r.end_time=alternatives[lo].front().end_time;
+    if(hi-lo<2)return;for(auto i=lo;i<hi;++i)if(!alternatives[i][std::min(variant,alternatives[i].size()-1)].eco.is_null())return;Recipe r;r.mode.composition=true;r.mode.tightened=tightened;r.mode.flags=(fallback||tightened)?SafeBox:0;r.family=tightened?"tightened-safe-box-composition":fallback?"safe-box-composition":"composition";r.last=variant;r.id=alternatives[lo].front().id;r.first=alternatives[lo].front().first;r.urgency=alternatives[lo].front().urgency;r.time=alternatives[lo].front().time;r.end_time=alternatives[lo].front().end_time;
     for(auto i=lo;i<hi;++i){const auto &choices=alternatives[i];if(!fallback&&composition_excluded_targets.count(choices.front().first))continue;const auto &one=choices[std::min(variant,choices.size()-1)];bool overlap=false;for(const auto &e:one.edits)for(const auto &prior:r.edits)overlap|=e.id==prior.id&&e.a<prior.b-eps&&e.b>prior.a+eps;if(overlap)continue;
       r.edits.insert(r.edits.end(),one.edits.begin(),one.edits.end());r.targets.insert(r.targets.end(),one.targets.begin(),one.targets.end());r.gain+=one.gain;r.time=std::min(r.time,one.time);r.end_time=std::max(r.end_time,one.end_time);}
     if(r.targets.size()>1)out.push_back(std::move(r));

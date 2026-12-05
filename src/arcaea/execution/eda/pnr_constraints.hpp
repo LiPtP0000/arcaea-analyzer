@@ -65,8 +65,29 @@ inline std::set<std::string> risks(const json &r){std::set<std::string> v;if(red
 inline json selected_rows(const json &values,const std::set<std::string> &ids){json out=json::array();for(const auto &v:values)if(v.contains("contact")&&ids.count(v.at("contact")))out.push_back(v);return out;}
 
 
-struct LocalEdit {std::string id,family;double a,b;json path;bool fixed_a=false,fixed_b=false;};
-struct Recipe {std::string family,id;std::size_t first=0,last=0;double time=0,end_time=0,gain=0,urgency=0;std::vector<LocalEdit> edits;std::vector<std::size_t> targets;json eco=nullptr,eco_window=nullptr;};
+enum class ClockPolicy { Aligned,Source,Zigzag,Interleaved,Independent,Eco };
+enum class RouteShape { Smooth,Widen,Stationary };
+enum ConstraintOption:unsigned { SafeBox=1,AllPresent=2,Exclusive=4,PreserveEntry=8,
+  SeedContacts=16,Transit=32,YEscape=64,Release=128,TAClock=256,EcoSafety=512 };
+struct ConstraintMode {
+  ClockPolicy clock=ClockPolicy::Aligned;
+  RouteShape shape=RouteShape::Smooth;
+  unsigned flags=0;
+  bool tightened=false,entry_retry=false,composition=false;
+  bool has(ConstraintOption flag) const{return (flags&flag)!=0;}
+  bool relaxed() const{return clock!=ClockPolicy::Aligned;}
+};
+struct CandidateSpec {std::string label;ConstraintMode mode{};};
+inline std::vector<int> clock_variants(const ConstraintMode &mode){
+  if(mode.clock==ClockPolicy::Independent||mode.clock==ClockPolicy::Interleaved)return {0,1,2,3};
+  if(mode.shape==RouteShape::Widen)return {-1,1};
+  if(mode.clock==ClockPolicy::Source)return {0,-1,1};
+  if(mode.has(YEscape))return {0,1};
+  if(mode.has(Release))return {-1,0,1};
+  return {0};
+}
+struct LocalEdit {std::string id,family;double a,b;json path;bool fixed_a=false,fixed_b=false;ConstraintMode mode{};};
+struct Recipe {std::string family,id;std::size_t first=0,last=0;double time=0,end_time=0,gain=0,urgency=0;std::vector<LocalEdit> edits;std::vector<std::size_t> targets;json eco=nullptr,eco_window=nullptr;ConstraintMode mode{};};
 using RegionIndex=std::map<std::string,std::vector<std::pair<double,double>>>;
 struct WindowNode {double time=0;Point low{-1e30,-1e30},high{1e30,1e30},point{};bool constrained=false,fixed=false;};
 struct WindowCredits {
@@ -97,7 +118,7 @@ bool local_physics_contract(const json &old,const json &next,const Recipe &recip
 void intersect(WindowNode &n,Point low,Point high);
 void preserve_exclusive_side(WindowNode &n,Point original,Point target);
 bool source_box(const Source &s,const judgment::Object &o,double t,double phase,WindowNode &node,bool stationary_box=true);
-std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen=nullptr,std::string *system_key=nullptr,bool tightened=false,const WindowCredits *shared_credits=nullptr);
+std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &report,const json &region,std::size_t region_index,const std::string &family,const ConstraintMode &mode,int clock_variant,double phase,double speed_limit,const json &route,const std::map<std::string,const judgment::Object*> &objects,const std::map<std::string,const judgment::Tick*> &ticks,json &detail,std::map<std::string,json> *seen=nullptr,std::string *system_key=nullptr,bool tightened=false,const WindowCredits *shared_credits=nullptr);
 json apply_recipe(const json &p,const Recipe &r,const ContactIndex &index);
 std::optional<Recipe> retime_peak_edges(const json &p,const ContactIndex &indices,
     const json &events,const json &region,std::size_t target,double phase,bool late_phase);
