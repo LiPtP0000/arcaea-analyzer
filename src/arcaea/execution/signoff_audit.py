@@ -70,6 +70,13 @@ def normal_motion_audit(before, after, **kwargs):
 
 def refinement_shape_audit(before, after, moves, ta_windows=(), *, _windows_prepared=False):
     """Derive heuristic windows from verified input; audit bounded edits independently."""
+    if any(m.get('kind') == 'mapped-region-eco' for m in moves):
+        # Mapped ECO commits use native contact-specific write cones, not the
+        # retired windowMs move schema. Keep an independent physical diagnostic
+        # here; it cannot certify native edit permission or issue acceptance.
+        return dict(normal_motion_audit(before, after),
+                    auditScope='legacy-normal-motion-diagnostic',
+                    nativeMappedWriteScopeEvaluated=False, acceptanceIssued=False)
     if not _windows_prepared and is_clean(before):
         from arcaea.execution.repair_windows import heuristic_repair_windows
         reference=dict(before)

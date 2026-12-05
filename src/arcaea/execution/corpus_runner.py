@@ -384,6 +384,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             # Native ECO owns physical transaction admission. Python retains
             # independent replay/audit evidence without choosing a candidate.
             improved = polished['contacts'] != checked['contacts']
+            atomic_gzip(stage_dir/(slug+f'.refine-{step+1}.json.gz'),dict(nativeProposal=polished,independentCheck=candidate))
             candidate_ta_windows=ta_windows+polished['trajectoryRefinement'].get('taPolishWindows',[])
             shape_audit=refinement_shape_audit(shape_reference,candidate,polished['trajectoryRefinement'].get('appliedEcoMoves',[]),candidate_ta_windows)
             physical = improved
