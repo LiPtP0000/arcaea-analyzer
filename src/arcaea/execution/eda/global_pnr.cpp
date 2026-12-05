@@ -2473,4 +2473,3 @@ json first_unmet_layout_certificate(const Necessity &n,const json &r){return glo
 std::size_t layout_constraint_errors(const json &r){return global_detail::constraint_errors(r);}
 }
 
-namespace arcaea::schedule::eda { json run_fixed_hand_pnr(const judgment::Source &s,const json &settings,const Necessity &n){return global_detail::search_with_proposals(s,settings,0,n,nullptr,nullptr,false,true);} }

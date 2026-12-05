@@ -122,5 +122,5 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
 json apply_recipe(const json &p,const Recipe &r,const ContactIndex &index);
 std::optional<Recipe> retime_peak_edges(const json &p,const ContactIndex &indices,
     const json &events,const json &region,std::size_t target,double phase,bool late_phase);
-std::vector<Recipe> recipes(const Source &s,const json &p,const json &report,double phase,const json &scope,json &construction,RecipeMemo &memo,const std::set<std::size_t> &composition_excluded_targets,bool fallback=false,bool tightened=false,bool exclusive_phase=false);
+
 }

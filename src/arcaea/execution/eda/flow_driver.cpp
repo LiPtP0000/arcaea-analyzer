@@ -62,17 +62,6 @@ public:
   void mark(const char *name){if(!enabled)return;auto now=Clock::now();stages.push_back({{"stage",name},{"seconds",std::chrono::duration<double>(now-previous).count()}});previous=now;}
   ~DiagnosticTimings(){if(enabled)std::cerr<<json{{"format","execution-diagnostic-timings/1"},{"operation",operation},{"searchMode",mode},{"stages",stages}}.dump()<<'\n';}
 };
-static bool has_incidental_gray_ta_failure(const Source &s,const json &plan){
-  const auto failed=failing_touch_area_witnesses(s,plan,plan.at("report"));
-  for(const auto &w:failed){
-    if(!w.value("nativeColorReleased",false))continue;
-    const auto o=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &object){return object.id==w.at("source");});
-    const auto &contacts=plan.at("contacts");
-    const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &contact){return contact.at("id")==w.at("contact");});
-    if(o!=s.objects.end()&&c!=contacts.end()&&!arc_hand_allowed(*o,c->at("finger")))return true;
-  }
-  return false;
-}
 static json solve_impl(const Source &s,const json &settings) {
   WholePlanningBudget planning_budget;
   SolveBudget whole_budget(64.);
@@ -390,51 +379,7 @@ static json solve_impl(const Source &s,const json &settings) {
   auto finish_optional=[&](json plan){
     auto result=finish(std::move(plan));
     result["search"]["firstStrategy"]=strategy;
-    if(first_mode==0&&!settings.value("fixedArcHandProposals",false)&&
-       result.at("fingerPolicy").value("accepted",false)&&
-       result.at("fingerPolicy").at("extraEpisodes").empty()&&
-       !solve_expired(4.)&&has_incidental_gray_ta_failure(s,result)){
-      MotionFrame frame(s);
-      auto alternate=[&]{
-        WorkSlice work_slice(.50);
-        return run_fixed_hand_pnr(s,bounded_settings,necessity);
-      }();
-      auto evaluate=[&]{
-        const auto &report=alternate.at("report");
-        auto policy=finger_policy(s,alternate,necessity);
-        const auto ta=measure_touch_area_stability(s,alternate,report);
-        const auto motion=review_route_motion(alternate);
-        const bool clean=alternate.at("search").value("generationCompleted",false)&&
-          policy.value("accepted",false)&&policy.at("extraEpisodes").empty()&&
-          report.at("coverage")==1.&&layout_constraint_errors(report)==0;
-        alternate["fingerPolicy"]=std::move(policy);
-        return json{{"redLineClear",clean},{"coverage",report.at("coverage")},
-          {"constraintErrors",layout_constraint_errors(report)},{"belowThresholdCount",ta.at("belowThresholdCount")},
-          {"minimumStability",ta.at("minimumStability")},{"yellowRegions",motion.at("yellowRegionCount")},
-          {"yellowLineClear",motion.at("yellowLineClear")}};
-      };
-      auto passes=[](const json &m){
-        return m.at("redLineClear").get<bool>()&&m.at("yellowLineClear").get<bool>()&&m.at("belowThresholdCount")==0;
-      };
-      const auto before=evaluate();
-      auto after=before;
-      if(before.at("redLineClear").get<bool>()&&!passes(before)&&!solve_expired(2.)){
-        WorkSlice work_slice(.30);
-        alternate=refine_trajectory(s,alternate,{{"strength","deep"},{"workScale",settings.value("workScale",1)}});
-        alternate["report"]=check(s,alternate);
-        after=evaluate();
-      }
-      const bool admitted=passes(after);
-      json audit={{"admitted",admitted},{"beforeRefinement",before},{"afterRefinement",after}};
-      if(alternate.contains("trajectoryRefinement"))audit["refinementStatus"]=alternate.at("trajectoryRefinement").at("status");
-      if(admitted){
-        alternate[attempt_field]=result.at(attempt_field);
-        alternate["selection"]="fixed-arc-hand-touch-area-recovery";
-        result=finish(std::move(alternate));
-        result["search"]["firstStrategy"]=strategy;
-      }
-      result["fixedArcHandRecovery"]=audit;
-    }
+
     return result;
   };
   base["fingerPolicy"]=finger_policy(s,base,necessity);

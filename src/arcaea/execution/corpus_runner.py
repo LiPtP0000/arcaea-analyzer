@@ -278,20 +278,6 @@ def replay_input(plan, **options):
     return dict(payload, **options)
 
 
-def incidental_gray_ta_failure(source, plan):
-    ta = plan['executionQualityMeasurements']['touchAreaStability']
-    witness = ta.get('worstWitness')
-    if not witness or not witness.get('nativeColorReleased'):
-        return False
-    object_row = next((o for o in source['objects'] if o['id'] == witness['source']), None)
-    contact = next((c for c in plan['contacts'] if c['id'] == witness['contact']), None)
-    if object_row is None or object_row['kind'] != 'arc' or contact is None:
-        return False
-    hands = rule_definitions()['execution.json']['arcHandAssignment']['colorToHand']
-    required = hands.get(str(int(object_row['geometry']['color'])))
-    return bool(required) and not contact['finger'].startswith(required + '.')
-
-
 def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1,fixed_arc_hands=False):
     """AFF, rules and explicit manifest tool declarations are the only inputs."""
     clamp_threads(threads_per_job)
@@ -411,27 +397,6 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         lineage['generation']['motionStages']=stages
         lineage['generation']['freshRefinementAudit']=refinement_audit
         checked.update(lineage)
-        # External repair can reveal a legal gray hit only after native search
-        # has returned. Give its physical role allocation one fresh AFF retry.
-        if (not fixed_arc_hands and not item.get('supplement') and is_clean(checked) and
-                motion_clear(checked) and not ta_clear(checked) and
-                not checked['fingerPolicy'].get('extraEpisodes') and incidental_gray_ta_failure(source, checked)):
-            alternate_out = out / 'fixed-arc-hand-candidates'
-            alternate_row = process_chart(item, alternate_out, beam_width=beam_width, timeout=timeout,
-                maximum_seconds=maximum_seconds, repair_seconds=requested_repair_seconds, repair_rounds=repair_rounds,
-                refine_rounds=refine_rounds, threads_per_job=threads_per_job, work_scale=work_scale, fixed_arc_hands=True)
-            audit = dict(admitted=False, result=chart_record(alternate_row))
-            if alternate_row.get('softwareAccepted'):
-                with gzip.open(alternate_out / 'plans' / (slug + '.json.gz'), 'rt') as stream:
-                    alternate = json.load(stream)
-                # A complete alternative still has to retain every physical
-                # Source obligation and stay inside the original two-index scope.
-                old_inputs = {e['source'] for e in checked['report']['timelineAudit']['physicalInputConsumptions']}
-                new_inputs = {e['source'] for e in alternate['report']['timelineAudit']['physicalInputConsumptions']}
-                if old_inputs == new_inputs and not alternate['fingerPolicy'].get('extraEpisodes'):
-                    checked = alternate
-                    audit['admitted'] = True
-            checked['lateFixedArcHandRecovery'] = audit
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)
