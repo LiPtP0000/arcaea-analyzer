@@ -50,3 +50,14 @@ Point path_at(const json &c, double t) {
 
 
 }
+
+namespace arcaea::schedule::eda {
+json explicit_tool_request(const json &rows){
+  if(rows.empty())return json::object();
+  std::map<std::string,json> groups;
+  for(auto segment:rows){std::string tool=segment.at("technique");segment.erase("technique");
+    if(!groups.count(tool))groups[tool]=json::array();groups[tool].push_back(std::move(segment));}
+  json tools=json::array();for(auto &[name,segments]:groups)tools.push_back({{"tool",name},{"segments",std::move(segments)}});
+  return {{"supplement",{{"tools",std::move(tools)}}}};
+}
+}

@@ -20,3 +20,7 @@ json demands(const judgment::Source &,const json &);
 namespace arcaea::schedule::stage2_util {
 judgment::Point path_at(const json &,double);
 }
+
+namespace arcaea::schedule::eda {
+json explicit_tool_request(const json &validated_invocations);
+}

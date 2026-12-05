@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/techfile.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -20,7 +21,7 @@ DesignSpec elaborate(const judgment::Source &input,const json &tools){
   // Validate Tool facts independently of any PnR output. No failed layout can
   // add a grant or turn an unknown Tool into a supported one.
   auto validated=validated_technique_invocations(*source,tools);
-  SolveToolScope tool_scope(*source,tools);
+  SolveToolScope tool_scope(*source,explicit_tool_request(validated));
   auto grants=derive_finger_grants(*source);
   auto profile=TechfileView{}.execution_rules().at("profile");
   auto projection=rates::view(source->input());

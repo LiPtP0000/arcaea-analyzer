@@ -7,7 +7,8 @@
 namespace arcaea::schedule::eda {
 std::vector<double> SearchClock::choices() const {
   if(!adjustable)return {std::clamp(preferred,earliest,latest)};
-  std::vector<double> result{earliest,std::clamp(preferred,earliest,latest),latest};
+  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+  std::vector<double> result{earliest,std::min(latest,earliest+quantum),(earliest+std::clamp(preferred,earliest,latest))/2,std::clamp(preferred,earliest,latest),latest};
   std::sort(result.begin(),result.end());result.erase(std::unique(result.begin(),result.end()),result.end());
   return result;
 }

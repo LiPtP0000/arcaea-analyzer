@@ -128,6 +128,7 @@ struct Contact {
   double start=0,end=0;
   double entry_return=0;
   bool stationary=false;
+  std::size_t macro=std::numeric_limits<std::size_t>::max();
   Point point{},offset{};
   std::vector<std::size_t> objects,ticks;
   std::optional<std::size_t> press;
@@ -407,7 +408,7 @@ std::optional<double> hit(const Source &s,const Contact &c,std::size_t ti,double
 }
 bool discrete_carry_clear(const Source &s,const Contact &old,const Contact &next){
   if(!old.press||!old.ticks.empty()||next.start<=old.end)return true;
-  auto joined=old;joined.end=std::max(old.end,next.end);joined.stationary=false;
+  auto joined=old;joined.end=std::max(old.end,next.end);joined.stationary=old.stationary&&next.stationary&&old.point==next.point;
   joined.objects.insert(joined.objects.end(),next.objects.begin(),next.objects.end());
   joined.ticks.insert(joined.ticks.end(),next.ticks.begin(),next.ticks.end());
   // This is a conservative proposal filter, not a replacement for actual
@@ -814,6 +815,7 @@ json encoded(const Source &s,const Contact &c,std::size_t index,bool claimed_hit
   json result={{"id","contact-"+std::to_string(index)},{"finger",owners[c.owner]},{"startMs",c.start},{"endMs",c.end},
     {"method",c.entry_return>c.start?"press-excursion":c.stationary?"stationary":"obligation-window-following"},{"sources",objects},{"path",path},{"judgmentHits",ticks},
     {"pressSource",c.press?json(s.objects[*c.press].id):json(nullptr)}};
+  if(c.macro!=std::numeric_limits<std::size_t>::max())result["regionMacro"]={{"id",c.macro},{"route",c.stationary?"dwell":"corridor"}};
   if(c.offset!=Point{}){
     json clocks=json::array();for(const auto &clock:control_clocks(s,c))clocks.push_back({{"source",s.objects[clock.object].id},{"arrivalMs",clock.arrive},{"departureMs",clock.depart},{"sourceBeginMs",clock.source_begin},{"sourceEndMs",clock.source_end}});
     result["upstreamShapeWitness"]={{"method","whole-authored-curve-rigid-translation"},{"offset",c.offset},{"clocks",clocks},{"flattened",false},{"amplitudeReduced",false}};
@@ -995,6 +997,37 @@ static std::vector<Interval> coarse_windows(const Source &s,const Necessity &nec
 }
 
 static json search_with_proposals(const Source &s,const json &settings,int mode,const Necessity &necessity,json *native_draft,double *repair_seconds,bool hand_safety_fallback,bool prefer_fixed_arc_hands=false) {
+  const auto design=elaborate(s,explicit_tool_request(solve_tool_invocations()));
+  const auto macro_graph=synthesize_macros(design);
+  struct MappedPlacement {
+    Point point{};
+    bool dwell=false;
+    std::size_t macro=std::numeric_limits<std::size_t>::max();
+    std::optional<double> release;
+    MappedPlacement()=default;
+    MappedPlacement(Point p):point(p){}
+    operator Point() const{return point;}
+  };
+  std::vector<std::vector<MappedPlacement>> mapped(s.objects.size());
+  std::vector<std::size_t> mapped_order;
+  std::set<std::size_t> seen_sources;
+  std::vector<const RegionMacro*> mapping_order;
+  for(const auto &macro:macro_graph.macros)mapping_order.push_back(&macro);
+  std::stable_sort(mapping_order.begin(),mapping_order.end(),[](auto a,auto b){
+    return (a->kind==MacroKind::Dwell?a->sources.size():0)>(b->kind==MacroKind::Dwell?b->sources.size():0);
+  });
+  for(const auto *mapped_macro:mapping_order){const auto &macro=*mapped_macro;
+    if(macro.kind==MacroKind::Down||macro.kind==MacroKind::Corridor)
+      for(auto oi:macro.sources)if(!s.objects[oi].ticks.empty()&&seen_sources.insert(oi).second)mapped_order.push_back(oi);
+    if(macro.kind!=MacroKind::Dwell||!macro.dwell_point)continue;
+    for(auto oi:macro.sources){auto &choices=mapped[oi];
+      if(choices.size()>=12)continue;
+      for(double release:macro.exit.time.choices()){
+        MappedPlacement choice(*macro.dwell_point);choice.dwell=true;choice.macro=macro.id;choice.release=release;
+        choices.push_back(choice);
+      }
+    }
+  }
   const auto search_started=std::chrono::steady_clock::now();
   DiagnosticTimings timings(settings,"search",mode);
   ScheduleSolveReserve optional_reserve(hand_safety_fallback?1.:2.);
@@ -1166,8 +1199,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   for(std::size_t i=0;i<necessity.control_locks.size();++i)
     if(necessity.control_locks[i].value("generationBinding",true))
       for(const auto &id:necessity.control_locks[i].at("sources"))source_lock[source_lookup.at(id)]=int(i);
-  std::vector<std::size_t> order;
-  for(std::size_t i=0;i<s.objects.size();++i)if(!s.objects[i].auxiliary&&!s.objects[i].ticks.empty())order.push_back(i);
+  std::vector<std::size_t> order=std::move(mapped_order);
   std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
     const auto &x=s.objects[a],&y=s.objects[b];
     if(x.time!=y.time)return x.time<y.time;
@@ -1209,14 +1241,20 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   // Build input-box alternatives once per Source/finger, outside the beam.
   // The same projection/grid is used by the independently replayed entry
   // refinement; fixed Arc hands constrain which upcoming head is relevant.
-  std::vector<std::array<std::vector<Point>,finger_count>> placements(s.objects.size());
+  std::vector<std::array<std::vector<MappedPlacement>,finger_count>> placements(s.objects.size());
   std::size_t placement_limit_stops=0,maximum_placement_probes=0;
   bool placement_deadline=false;
   for(auto oi:order){if(solve_expired(hand_safety_fallback?1.:2.)){placement_deadline=true;break;}
     ScheduleProbeBudget probes;
     try {
     const auto &o=s.objects[oi];
-    for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];points=press_points(o);
+    for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];
+      if(o.kind=="arc"||o.kind=="hold")points=mapped[oi];
+      for(auto point:press_points(o)){
+        MappedPlacement corridor(point);
+        for(const auto &macro:macro_graph.macros)if((macro.kind==MacroKind::Corridor||macro.kind==MacroKind::Down)&&macro.sources==std::vector<std::size_t>{oi}){corridor.macro=macro.id;break;}
+        points.push_back(corridor);
+      }
       if(discrete(o)&&(f<2||(mode==1&&necessity.eligible_extra_sources.count(oi)))){
       for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(s,arc,owners[f],std::max(o.time,arc.time)))continue;
         bool ongoing=arc.time<o.time-margin_ms();if(ongoing&&!s.present(arc,o.time))continue;
@@ -1708,6 +1746,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       for(int fallback=0;fallback<(in_multi_region?1:2)&&!possible;++fallback){
         auto coarse_valid=[&](const Contact &v,const State *retained=nullptr){
           if(!valid(s,v)||!holds_activated(s,retained?*retained:state,v))return false;
+          const auto &calendar=retained?*retained:state;
+          if(v.owner>=0&&calendar.finalized[v.owner]){
+            const auto &previous=*calendar.finalized[v.owner];
+            auto transfer=assess_air_transfer(design,{owners[v.owner],previous.point,at(s,v,v.start),previous.end,v.start});
+            if(transfer.zero_time_displacement)return false;
+          }
           if(!solve_tool_invocations().empty()&&v.press){
             const auto &calendar=retained?*retained:state;
             for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];const auto bound=solve_tool_finger(arc);
@@ -1756,8 +1800,11 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             if(solve_tool_finger(o).empty()&&contacts_beyond_base(active.size())>necessity.extra_limit.at(oi))continue;
           }
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
-          if(o.kind=="arc")c.end=std::max(c.end,o.end);
-          c.objects={oi};c.ticks=discrete(o)?std::vector<std::size_t>{}:o.ticks;c.point=placement;c.stationary=o.kind!="arc";
+          if(placement.release)c.end=*placement.release;
+          else if(o.kind=="arc")c.end=std::max(c.end,o.end);
+          if(c.end<=c.start+eps)continue;
+          c.macro=placement.macro;
+          c.objects={oi};c.ticks=discrete(o)?std::vector<std::size_t>{}:o.ticks;c.point=placement;c.stationary=o.kind!="arc"||placement.dwell;
           if(discrete(o))c.press=oi;
           State candidate=state;
           if(candidate.active[f]) {
@@ -1815,7 +1862,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
                 (std::find(o.predecessors.begin(),o.predecessors.end(),previous)!=o.predecessors.end()||old.end<=a))continuation=true;
               if(continuation) {
                 auto joined=old;joined.end=std::max(old.end,c.end);joined.objects.push_back(oi);
-                joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=false;
+                joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
                 if(coarse_valid(joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))) {
                   candidate.active[f]=joined;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;
                   if(f<2)base_available=true;++searched;continue;
@@ -1827,7 +1874,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             // window. The original press and every continuous tick remain.
             if(!discrete(o)&&old.press&&old.end<=a&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);joined.objects.push_back(oi);
-              joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=false;
+              joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
               if(coarse_valid(joined)&&stable(s,joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))){
                 auto carried=candidate;carried.active[f]=joined;rank(s,work_cache,carried);next.push_back(std::move(carried));
                 possible=true;if(f<2)base_available=true;++searched;
@@ -1854,7 +1901,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               joined.objects.push_back(oi);joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());
               // Preserve the ordinary moving prefix and share only the later
               // compatible control. Whole-episode stationarity is not required.
-              joined.stationary=false;
+              joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
               if(coarse_valid(joined)&&reserves_connected_control(s,joined)&&stable(s,joined)&&coarse_down_safe(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))) {
                 auto merged=candidate;merged.active[f]=joined;rank(s,work_cache,merged);next.push_back(std::move(merged));possible=true;
                 if(f<2)base_available=true;++searched;applied=true;
@@ -2054,6 +2101,17 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"prefixReplay",{{"checkpoints",checkpoints},{"calls",prefix_calls},{"seconds",prefix_seconds},{"lastErrors",state.prefix_errors},{"actualWrongHandEvents",state.prefix_hand_events},
           {"fixedErrors",state.fixed_prefix_errors},{"steps",prefix_steps},{"reusedSteps",prefix_reused_steps},{"abortedCheckpoints",aborted_checkpoints},{"audit",prefix_audit},
           {"method","atomic-common-horizon-native-prefix-ranking"},{"proofOfIrreversibility",false}}}}}};
+    plan["search"]["macroGraph"]={{"method","native-region-macro-graph/1"},{"macros",macro_graph.macros.size()},{"nativeTicks",s.ticks.size()},{"sourceUnitsDerivedFromMacros",true},{"activeReleaseSearch",true},{"handoffModes",{"overlap","gap"}}};
+    plan["airTransfers"]=json::array();
+    std::map<std::string,const json*> previous_contact;
+    for(const auto &contact:cs){const std::string finger=contact.at("finger");
+      if(auto it=previous_contact.find(finger);it!=previous_contact.end()){
+        const auto &before=*it->second;
+        auto transfer=assess_air_transfer(design,{finger,before.at("path").back().at("point"),contact.at("path").front().at("point"),before.at("endMs"),contact.at("startMs")});
+        plan["airTransfers"].push_back({{"finger",finger},{"from",before.at("id")},{"to",contact.at("id")},{"availableMs",transfer.available_ms},{"speed",transfer.speed},{"zeroTimeDisplacement",transfer.zero_time_displacement},{"yellow",transfer.yellow}});
+      }
+      previous_contact[finger]=&contact;
+    }
     if(mode==1)plan["search"]["segmentedCoarse"]={{"segmentCount",two_segments+mf_segments.size()},{"twoIndexSegments",two_segments},{"certifiedMultiFingerSegments",mf_segments.size()},{"prefixReplayCalls",prefix_calls},{"windows",regions}};
     if(retain_pools)plan["search"]["beamRetention"]={
       {"pool",state.pool==BeamPool::Conservative?"conservative":state.pool==BeamPool::Exchange?"role-exchange":"shared"},
@@ -2859,4 +2917,26 @@ json construct_layout(const judgment::Source &s,const json &settings){return glo
 json run_global_pnr(const judgment::Source &s,const json &settings,int mode,const Necessity &grants,json *draft,double *seconds){
   return global_detail::search(s,settings,mode,grants,draft,seconds);
 }
+}
+
+namespace arcaea::schedule::eda {
+namespace {
+class MappedRegionPnR final:public GlobalPnRStrategy {
+public:
+  LayoutSeed place_and_route(const DesignSpec &design,const MacroGraph &graph,const DrcOracle &oracle,PnrBudget &budget) const override {
+    if(&oracle.design().source()!=&design.source()||&graph.design->source()!=&design.source())
+      throw std::invalid_argument("PnR design/Oracle/graph ownership mismatch");
+    SolveToolScope tools(design.source(),explicit_tool_request(design.tools()));
+    bool partition=false;
+    for(const auto &proof:design.finger_grants().certificates)
+      partition|=proof.at("minimumDistinctFingers").get<int>()>=3&&proof.value("basis","necessary")!="ergonomic";
+    json settings={{"beamWidth",12},{"nativeDraftOnly",true},{"deferTrajectoryRefinement",true}};
+    auto plan=global_detail::search(design.source(),settings,partition?1:0,design.finger_grants());
+    auto assessment=oracle.assess(plan);
+    budget.states=plan.value("search",json::object()).value("candidates",std::size_t(0));
+    return {std::move(plan),json::array(),assessment,assessment.at("issues"),json{{"sharedTimeline",true},{"nativeReplayRebuilt",true}}};
+  }
+};
+}
+const GlobalPnRStrategy &global_pnr_strategy(){static const MappedRegionPnR strategy;return strategy;}
 }
