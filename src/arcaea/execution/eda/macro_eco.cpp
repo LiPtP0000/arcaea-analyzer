@@ -309,6 +309,40 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     for(auto &choice:choices){if(budget.states>=proposal_end)break;auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(choice.second);try_candidate(std::move(candidate),"macro-down-clock-and-placement");}
    }
   }
+  if(window.permission==EditPermission::PhysicalEdit&&original.at("pressSource").is_null()){
+   bool stationary=true;for(const auto &k:original.at("path"))stationary&=k.at("point")==original.at("path").front().at("point");
+   std::set<std::size_t> holds;bool pure=true;
+   for(const auto &h:result.seed.drc_assessment.at("judgmentHits"))if(h.at("contact")==window.contact)for(std::size_t oi=0;oi<s.objects.size();++oi)if(s.objects[oi].id==h.at("source")){if(s.objects[oi].kind=="hold")holds.insert(oi);else pure=false;}
+   for(const auto &h:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(h.at("contact")==window.contact)pure=false;
+   if(stationary&&pure&&holds.size()==1){
+    const auto &hold=s.objects[*holds.begin()];const json *previous=nullptr,*following=nullptr;
+    for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==window.finger&&c.at("id")!=original.at("id")){
+     if(c.at("endMs")<=original.at("startMs")&&(!previous||c.at("endMs")>previous->at("endMs")))previous=&c;
+     if(c.at("startMs")>=original.at("endMs")&&(!following||c.at("startMs")<following->at("startMs")))following=&c;
+    }
+    WindowNode box;if(source_box(s,hold,original.at("startMs"),0,box,false)){
+     auto project=[&](judgment::Point p){for(int d=0;d<2;++d)p[d]=std::clamp(p[d],box.low[d],box.high[d]);return p;};
+     std::vector<judgment::Point> points{project(original.at("path").front().at("point"))};
+     if(previous)points.insert(points.begin(),project(previous->at("path").back().at("point")));
+     if(following)points.push_back(project(following->at("path").front().at("point")));
+     const double previous_end=previous?previous->at("endMs").get<double>():0.;
+     const auto previous_point=previous?previous->at("path").back().at("point").get<judgment::Point>():judgment::Point{};
+     const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+     for(auto point:points){
+      std::vector<double> clocks{original.at("startMs")};
+      if(allow_topology&&previous){
+       const double needed=previous_end+1000*distance(previous_point,point)/route_peak_speed_trigger();
+       for(double padding:{.001,quantum})for(auto span:s.windows(s.ticks[hold.ticks.front()]))clocks.insert(clocks.begin(),std::clamp(needed+padding,span[0],span[1]));
+      }
+      for(double start:clocks){
+       if(budget.states>=proposal_end)break;if(start<window.begin||start>=original.at("endMs").get<double>()||original.at("endMs").get<double>()>window.end||!s.present(hold,start))continue;
+       auto replacement=original;replacement["startMs"]=start;replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",original.at("endMs")},{"point",point}}});
+       auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-hold-entry-clock-and-placement");
+      }
+     }
+    }
+   }
+  }
   if(window.permission==EditPermission::PhysicalEdit&&!duties.empty()){
    std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
    std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
