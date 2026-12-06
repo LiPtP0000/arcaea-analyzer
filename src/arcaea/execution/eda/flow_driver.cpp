@@ -216,6 +216,10 @@ static json solve_impl(const Source &s,const json &settings) {
     RepairTiming measured_repair;
     plan["affIdentification"]=aff_identification;
     if(!native_draft.is_null()){plan["nativeInitialDraft"]=native_draft;plan["search"]["coarseDrcSignoff"]=native_draft.at("coarseDrcSignoff");}
+    if(phrase_search&&layout_constraint_errors(plan.at("report"))&&!solve_expired()){
+      RepairReplaySlice work(40,32);plan=complete_missing_continuous(s,plan,32);
+      timings.mark("phrase-continuous-completion");
+    }
     if(!solve_expired(2)){
       WorkSlice activation_work(.06);RepairBudget activation_budget(2.);
       plan=recover_hold_activations(s,plan,necessity);

@@ -1,6 +1,7 @@
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/phrase_macros.hpp"
+#include "arcaea/execution/eda/flow_driver.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
@@ -91,10 +92,11 @@ int main(int argc,char **argv) {
         if(command=="repair"){
           double seconds=plan.value("repairOptions",json::object()).value("maximumSeconds",1e9);
           if(argc>=6&&std::string(argv[4])=="--timeout")seconds=std::max(.01,std::stod(argv[5]));
-          schedule::RepairBudget budget(seconds);plan=schedule::repair_dye_tracks(*chart.judgments,plan);
+          schedule::RepairBudget budget(seconds);plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);
+          if(plan.at("report").at("status")!="valid"||!plan.at("report").at("timelineAudit").at("ambiguities").empty())plan=schedule::repair_dye_tracks(*chart.judgments,plan);
         }
         if(command=="roles")plan=schedule::optimize_index_roles(*chart.judgments,plan);
-        if(command=="complete")plan=schedule::complete_necessary_packets(*chart.judgments,plan,necessity);
+        if(command=="complete"){plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);plan=schedule::complete_necessary_packets(*chart.judgments,plan,necessity);}
         if(command=="alternatives")plan["roleAlternativeClaims"]=schedule::propose_role_alternatives(*chart.judgments,plan);
         if(command=="handoffs")plan=schedule::optimize_role_handoff(*chart.judgments,plan);
         if(command=="entries")plan=schedule::optimize_deferred_entry(*chart.judgments,plan);
