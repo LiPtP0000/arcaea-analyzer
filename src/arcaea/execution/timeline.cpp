@@ -94,25 +94,12 @@ std::vector<int> match_discrete(const TimelineContext &context,
 }
 }
 namespace {
-struct Hit {std::size_t tick;int contact;double time;std::optional<bool> released;};
-struct PhysicalInput {std::size_t source;int contact;double time;bool hit;};
-struct Issue {const char *rule,*reason;double start,end;std::vector<std::string> sources;};
-struct DyeEvent {
-  const char *kind;double time;int color,contact;
-  std::optional<std::size_t> source;
-};
-struct Ambiguity {
-  double time;
-  std::size_t source;
-  int color,contact,other_contact;
-  std::optional<std::size_t> other_source;
-};
 struct TimelineLedger {
-  std::vector<Hit> hits;
-  std::vector<PhysicalInput> physical;
-  std::vector<Issue> issues;
-  std::vector<DyeEvent> dye;
-  std::vector<Ambiguity> ambiguities;
+  std::vector<TimelineHit> hits;
+  std::vector<TimelineDown> physical;
+  std::vector<TimelineIssue> issues;
+  std::vector<TimelineDyeEvent> dye;
+  std::vector<TimelineAmbiguity> ambiguities;
 
   json report(const judgment::Source &s,const std::vector<TimelineContact> &contacts) const {
     json result={{"judgmentHits",json::array()},{"physicalInputConsumptions",json::array()},
@@ -167,6 +154,10 @@ struct TimelineReplayState {
   std::map<int,std::size_t> protection_origin;
   std::vector<int> colors;
 };
+TimelineLedgerView replay_ledger(const TimelineReplayState &state){
+  return {state.contacts,state.ledger.hits,state.ledger.physical,state.ledger.dye,
+    state.ledger.issues,state.ledger.ambiguities,state.done,state.consumed,state.spatial_seen};
+}
 TimelineContact timeline_contact_from_json(const json &row){
   TimelineContact contact;
   contact.id=row.at("id");
@@ -183,6 +174,17 @@ json timeline_contact_to_json(const TimelineContact &contact){
   for(const auto &k:contact.path)path.push_back({{"timeMs",k.time},{"point",k.point}});
   return {{"id",contact.id},{"finger",contact.finger},{"startMs",contact.start},{"endMs",contact.end},
     {"path",std::move(path)},{"sources",contact.sources},{"pressSource",contact.press?json(*contact.press):json(nullptr)}};
+}
+judgment::Point timeline_contact_point(const TimelineContact &contact,double time){
+  const auto &path=contact.path;
+  auto after=std::upper_bound(path.begin(),path.end(),time,
+    [](double clock,const auto &knot){return clock<knot.time;});
+  if(after==path.begin())return path.front().point;
+  if(after==path.end())return path.back().point;
+  const auto &before=*std::prev(after);
+  const double u=(time-before.time)/(after->time-before.time);
+  return {before.point[0]+u*(after->point[0]-before.point[0]),
+          before.point[1]+u*(after->point[1]-before.point[1])};
 }
 TimelineContext::TimelineContext(const judgment::Source &s):
     source(s),

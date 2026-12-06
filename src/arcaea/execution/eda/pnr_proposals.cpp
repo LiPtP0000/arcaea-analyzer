@@ -402,7 +402,7 @@ bool down_safe(const Source &s,const State &state,Contact &c) {
   const auto down_point=at(s,c,c.start);
   auto begin=std::lower_bound(s.discrete_order.begin(),s.discrete_order.end(),c.start-judgment_parameter("lateWindowMs"),[&](std::size_t i,double time){return s.objects[i].time<time;});
   for(auto it=begin;it!=s.discrete_order.end()&&s.objects[*it].time<=c.start+judgment_parameter("earlyLostMs");++it) {
-    auto i=*it;const auto &o=s.objects[i];if(state.covered_press.count(i))continue;
+    auto i=*it;const auto &o=s.objects[i];if(state.covered(i))continue;
     if(c.start<o.time-judgment_parameter("earlyLostMs")||c.start>o.time+judgment_parameter("lateWindowMs")||!s.accepts(o,down_point,c.start))continue;
     if(!selected||o.time<s.objects[*selected].time||
        (o.time==s.objects[*selected].time&&o.kind=="sky"))selected=i;

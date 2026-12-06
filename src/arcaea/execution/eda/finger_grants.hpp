@@ -3,7 +3,9 @@
 #include <set>
 #include <optional>
 namespace arcaea::schedule {
+struct TimelineContact;
 bool same_hand_techniques_compliant(const judgment::Source &,const json &);
+bool same_hand_techniques_compliant(const judgment::Source &,const std::vector<TimelineContact> &);
 bool same_hand_geometry_compliant(const json &);
 struct Necessity {
   json certificates=json::array();
@@ -37,6 +39,7 @@ std::vector<std::vector<std::size_t>> shiki_cells(const judgment::Source &s,cons
 bool pair_geometry(const std::string &f,const judgment::Point &a,
     const std::string &g,const judgment::Point &b,bool index_active);
 bool same_hand_geometry(const json &plan);
+bool same_hand_geometry(const std::vector<TimelineContact> &);
 void dual_arc_certificates(const judgment::Source &s,Necessity &result);
 json ergonomic_contact(const judgment::Source &s,std::size_t oi,const std::string &finger);
 bool ergonomic_endpoints(json &c,double delta);

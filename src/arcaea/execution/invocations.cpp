@@ -185,17 +185,18 @@ bool invoked_arc_hand(const json &rows,const json &source,const std::string &fin
   return false;
 }
 
-json invocation_certificates(const judgment::Source &s,const json &plan,const json &native_report){
-  json result=json::array();
-  for(const auto &r:witnessed_technique_invocations(s,plan,native_report)){
+json invocation_certificate(const json &r){
     json sources=json::array();for(const auto &b:r.at("bindings"))for(const auto &id:invocation_sources(b))sources.push_back(id);
     // This is an optional technique contract, not a Source necessity proof.
-    result.push_back({{"id","invocation/"+r.at("id").get<std::string>()},{"kind","invoked-single-hand-dual-arc"},
+    return {{"id","invocation/"+r.at("id").get<std::string>()},{"kind","invoked-single-hand-dual-arc"},
       {"basis","optional"},{"minimumDistinctFingers",2},{"extraBeyondTwo",1},
       {"startMs",r.at("startMs")},{"endMs",r.at("endMs")},{"sources",sources},
       {"continuousSources",sources},{"downSources",json::array()},{"controls",json::array()},
-      {"bindings",r.at("bindings")}});
-  }
+      {"bindings",r.at("bindings")}};
+}
+json invocation_certificates(const judgment::Source &s,const json &plan,const json &native_report){
+  json result=json::array();
+  for(const auto &r:witnessed_technique_invocations(s,plan,native_report))result.push_back(invocation_certificate(r));
   return result;
 }
 

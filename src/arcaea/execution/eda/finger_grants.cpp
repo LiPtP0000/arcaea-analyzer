@@ -1,3 +1,4 @@
+#include "arcaea/execution/timeline.hpp"
 #include "arcaea/execution/eda/techfile.hpp"
 #include "arcaea/execution/eda/finger_grants.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
@@ -220,38 +221,51 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
   return ((u=="thumb"&&v=="middle")||(u=="middle"&&v=="thumb"))&&
     (index_active||(dx<=3*lane+eps&&dy<=2*sky+eps));
 }
-bool same_hand_geometry(const json &plan){
-  auto point=[](const json &c,double t){const auto &path=c.at("path");
-    auto it=std::upper_bound(path.begin(),path.end(),t,[](double t,const json &k){return t<k.at("timeMs").get<double>();});
-    if(it==path.begin())return path.front().at("point").get<judgment::Point>();
-    if(it==path.end())return path.back().at("point").get<judgment::Point>();
-    auto prev=std::prev(it);double u=(t-prev->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-prev->at("timeMs").get<double>());
-    auto a=prev->at("point").get<judgment::Point>(),b=it->at("point").get<judgment::Point>();return judgment::Point{a[0]+u*(b[0]-a[0]),a[1]+u*(b[1]-a[1])};};
-  std::vector<const json*> ordered;std::map<char,std::vector<const json*>> indices;
-  for(const auto &c:plan.at("contacts")){
-    auto f=c.at("finger").get<std::string>();
-    if(c.at("path").empty()||f.size()<3)return false;
+bool same_hand_geometry(const std::vector<TimelineContact> &contacts){
+  std::vector<const TimelineContact*> ordered;std::map<char,std::vector<const TimelineContact*>> indices;
+  for(const auto &c:contacts){
+    auto f=c.finger;
+    if(c.path.empty()||f.size()<3)return false;
     ordered.push_back(&c);if(f.substr(2)=="index")indices[f[0]].push_back(&c);
   }
-  std::stable_sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
+  std::stable_sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->start<b->start;});
   for(std::size_t i=0;i<ordered.size();++i)for(std::size_t j=i+1;j<ordered.size();++j){
     const auto &left=*ordered[i],&right=*ordered[j];
-    double lo=right.at("startMs"),hi=std::min(left.at("endMs").get<double>(),right.at("endMs").get<double>());
-    if(lo>=left.at("endMs").get<double>())break;
+    double lo=right.start,hi=std::min(left.end,right.end);
+    if(lo>=left.end)break;
     if(lo>=hi)continue;
-    auto f=left.at("finger").get<std::string>(),g=right.at("finger").get<std::string>();if(f[0]!=g[0])continue;
+    auto f=left.finger,g=right.finger;if(f[0]!=g[0])continue;
     if(f==g)return false;
-    std::vector<double> times{lo,hi};for(const auto *c:{&left,&right})for(const auto &k:c->at("path")){double t=k.at("timeMs");if(t>lo&&t<hi)times.push_back(t);}
+    std::vector<double> times{lo,hi};for(const auto *c:{&left,&right})for(const auto &k:c->path){double t=k.time;if(t>lo&&t<hi)times.push_back(t);}
     const bool independent=(f.substr(2)=="thumb"&&g.substr(2)=="middle")||(f.substr(2)=="middle"&&g.substr(2)=="thumb");
-    if(independent)for(const auto *c:indices[f[0]])for(const char *key:{"startMs","endMs"}){double t=c->at(key);if(t>lo&&t<hi)times.push_back(t);}
+    if(independent)for(const auto *c:indices[f[0]])for(double t:{c->start,c->end}){if(t>lo&&t<hi)times.push_back(t);}
     std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
     for(std::size_t k=1;k<times.size();++k){double mid=times[k-1]+(times[k]-times[k-1])/2;
-      bool index_active=false;if(independent)for(const auto *c:indices[f[0]])if(c->at("startMs").get<double>()<=mid&&c->at("endMs").get<double>()>mid){index_active=true;break;}
-      for(double t:{times[k-1],times[k]})if(!pair_geometry(f,point(left,t),g,point(right,t),index_active))return false;
+      bool index_active=false;if(independent)for(const auto *c:indices[f[0]])if(c->start<=mid&&c->end>mid){index_active=true;break;}
+      for(double t:{times[k-1],times[k]})if(!pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active))return false;
     }
   }
   return true;
 }
+static std::vector<TimelineContact> geometry_contacts(const json &plan,bool bind_duties){
+  std::vector<TimelineContact> result;
+  result.reserve(plan.at("contacts").size());
+  for(const auto &row:plan.at("contacts")){
+    TimelineContact contact;
+    contact.finger=row.at("finger");
+    contact.start=row.at("startMs");
+    contact.end=row.at("endMs");
+    for(const auto &knot:row.at("path"))contact.path.push_back({knot.at("timeMs"),knot.at("point")});
+    if(bind_duties){
+      contact.sources=row.value("sources",std::vector<std::string>{});
+      const auto press=row.find("pressSource");
+      if(press!=row.end()&&!press->is_null())contact.press=press->get<std::string>();
+    }
+    result.push_back(std::move(contact));
+  }
+  return result;
+}
+bool same_hand_geometry(const json &plan){return same_hand_geometry(geometry_contacts(plan,false));}
 void dual_arc_certificates(const judgment::Source &s,Necessity &result){
   json special=json::array();
   for(const auto &proof:result.certificates){
@@ -985,35 +999,43 @@ Necessity derive_finger_grants(const judgment::Source &s){
 
 namespace arcaea::schedule {
 using namespace eda::grant_detail;
-bool same_hand_techniques_compliant(const judgment::Source &s,const json &plan){
-  bool has_middle=false;for(const auto &c:plan.at("contacts"))if(c.at("finger").get<std::string>().substr(2)=="middle")has_middle=true;
+bool same_hand_techniques_compliant(const judgment::Source &s,const std::vector<TimelineContact> &contacts){
+  bool has_middle=false;for(const auto &c:contacts)if(c.finger.substr(2)=="middle")has_middle=true;
   if(!has_middle)return true;
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  struct Duty {const json *contact;const judgment::Object *object;double lo,hi;};
+  struct Duty {const TimelineContact *contact;const judgment::Object *object;double lo,hi;};
   std::vector<Duty> arcs,grounds;
-  for(const auto &c:plan.at("contacts")){
-    std::set<std::string> ids;for(const auto &id:c.value("sources",json::array()))ids.insert(id);
-    if(!c.at("pressSource").is_null())ids.insert(c.at("pressSource"));
+  for(const auto &c:contacts){
+    std::set<std::string> ids(c.sources.begin(),c.sources.end());
+    if(c.press)ids.insert(*c.press);
     for(const auto &id:ids){auto it=objects.find(id);if(it==objects.end())continue;const auto &o=*it->second;
       if(o.auxiliary)continue;
-      double lo=std::max(c.at("startMs").get<double>(),o.time),hi=std::min(c.at("endMs").get<double>(),o.kind=="tap"?o.time+8:o.end);
+      double lo=std::max(c.start,o.time),hi=std::min(c.end,o.kind=="tap"?o.time+8:o.end);
       if(lo>=hi)continue;
       if(o.kind=="arc")arcs.push_back({&c,&o,lo,hi});
       if(o.kind=="tap"||o.kind=="hold")grounds.push_back({&c,&o,lo,hi});
     }
   }
-  for(const auto &m:grounds){auto finger=m.contact->at("finger").get<std::string>();if(finger.substr(2)!="middle")continue;
+  for(const auto &m:grounds){auto finger=m.contact->finger;if(finger.substr(2)!="middle")continue;
     for(std::size_t i=0;i<arcs.size();++i){const auto &a=arcs[i];double lo=std::max(m.lo,a.lo),hi=std::min(m.hi,a.hi);if(lo>=hi)continue;
-      if(a.contact->at("finger").get<std::string>()[0]!=finger[0])continue;
+      if(a.contact->finger[0]!=finger[0])continue;
       for(std::size_t j=i+1;j<arcs.size();++j){const auto &b=arcs[j];
-        if(b.contact->at("finger").get<std::string>()[0]==finger[0]&&a.contact!=b.contact&&std::max(lo,b.lo)<std::min(hi,b.hi))return false;
+        if(b.contact->finger[0]==finger[0]&&a.contact!=b.contact&&std::max(lo,b.lo)<std::min(hi,b.hi))return false;
       }
-      auto carrier=a.contact->at("finger").get<std::string>();
+      auto carrier=a.contact->finger;
       if(carrier[0]!=finger[0]||carrier.substr(2)!="thumb")continue;
-      for(const auto &g:grounds)if(g.contact->at("finger")==std::string(1,finger[0])+".index"&&std::max(lo,g.lo)<std::min(hi,g.hi))return false;
+      for(const auto &g:grounds)if(g.contact->finger==std::string(1,finger[0])+".index"&&std::max(lo,g.lo)<std::min(hi,g.hi))return false;
     }
   }
   return true;
+}
+bool same_hand_techniques_compliant(const judgment::Source &s,const json &plan){
+  const auto &contacts=plan.at("contacts");
+  if(std::none_of(contacts.begin(),contacts.end(),[](const auto &c){
+    const auto &finger=c.at("finger").template get_ref<const std::string &>();
+    return finger.size()>=3&&std::string_view(finger).substr(2)=="middle";
+  }))return true;
+  return same_hand_techniques_compliant(s,geometry_contacts(plan,true));
 }
 bool same_hand_pair_geometry_compliant(const std::string &f,const judgment::Point &a,
     const std::string &g,const judgment::Point &b,bool index_active){return pair_geometry(f,a,g,b,index_active);}

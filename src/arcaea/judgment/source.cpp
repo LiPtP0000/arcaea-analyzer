@@ -187,8 +187,11 @@ std::vector<Interval> Source::compute_windows(const Tick &tick) const {
   if(o.kind=="tap"||o.kind=="sky")return {{tick.early,tick.end}};
   std::vector<double> times{tick.time,tick.end};
   auto it=timings.find(o.group);if(it==timings.end())it=timings.find(0);
-  if(it!=timings.end())for(auto &t:it->second) {
-    if(t.time>tick.time&&t.time<tick.end)times.push_back(t.time);
+  if(it!=timings.end()){
+    const auto &rows=it->second;
+    const auto first=std::upper_bound(rows.begin(),rows.end(),tick.time,
+      [](double clock,const Timing &timing){return clock<timing.time;});
+    for(auto timing=first;timing!=rows.end()&&timing->time<tick.end;++timing)times.push_back(timing->time);
   }
   double low=o.scroll_min,high=o.scroll_max;
   std::sort(times.begin(),times.end());std::vector<Interval> out;

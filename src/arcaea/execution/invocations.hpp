@@ -25,6 +25,7 @@ json validated_technique_invocations(const judgment::Source &, const json &plan)
 json witnessed_technique_invocations(const judgment::Source &, const json &plan, const json &report);
 bool invoked_arc_hand(const json &invocations, const json &source,
                       const std::string &finger, double time);
+json invocation_certificate(const json &validated_invocation);
 json invocation_certificates(const judgment::Source &, const json &plan);
 }
 

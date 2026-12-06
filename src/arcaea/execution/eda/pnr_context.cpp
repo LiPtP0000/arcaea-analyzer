@@ -244,7 +244,55 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
   for(std::size_t i=0;i<necessity.control_locks.size();++i)
     if(necessity.control_locks[i].value("generationBinding",true))
       for(const auto &id:necessity.control_locks[i].at("sources"))source_locks[source_lookup.at(id)]=int(i);
+  tool_bindings.resize(s.objects.size());
+  for(const auto &row:design->tools()){
+    const auto index=tool_invocations.size();
+    tool_invocations.push_back({row.at("startMs"),row.at("endMs"),invocation_certificate(row)});
+    const auto &bindings=row.at("bindings");
+    for(std::size_t side=0;side<bindings.size();++side)
+      for(const auto &id:invocation_sources(bindings[side]))
+        tool_bindings[source_lookup.at(id)].push_back({index,side,bindings[side].at("finger")});
+  }
   if(index_congestion)congestion=CongestionIndex(*design,timeline,intersecting_arcs,arc_starts_by_color,groups_by_end);
+}
+
+std::vector<bool> PnrContext::witnessed_tools(const TimelinePrefixFacts &facts,const std::vector<TimelineContact> &contacts) const {
+  if(tool_invocations.empty())return {};
+  std::vector<std::array<std::set<int>,2>> controllers(tool_invocations.size());
+  auto observe=[&](const TimelineArcObservation &event){
+    for(const auto &binding:tool_bindings[event.object]){
+      const auto &tool=tool_invocations[binding.invocation];
+      if(event.time>=tool.begin&&event.time<=tool.end&&event.finger==binding.finger)
+        controllers[binding.invocation][binding.side].insert(event.contact);
+    }
+  };
+  for(const auto &event:facts.arc_acquisitions)observe(event);
+  for(const auto &event:facts.arc_judgments)observe(event);
+  std::vector<bool> witnessed(tool_invocations.size());
+  for(std::size_t i=0;i<tool_invocations.size();++i){
+    const auto &tool=tool_invocations[i];
+    for(auto a:controllers[i][0])for(auto b:controllers[i][1]){
+      const auto &left=contacts[a],&right=contacts[b];
+      if(left.id!=right.id&&std::max({tool.begin,left.start,right.start})<std::min({tool.end,left.end,right.end}))
+        witnessed[i]=true;
+    }
+  }
+  return witnessed;
+}
+
+json PnrContext::witnessed_certificates(const std::vector<bool> &witnessed) const {
+  json certificates=json::array();
+  for(std::size_t i=0;i<witnessed.size();++i)
+    if(witnessed[i])certificates.push_back(tool_invocations[i].certificate);
+  return certificates;
+}
+
+bool PnrContext::tool_exempts(const TimelineArcObservation &event,const std::vector<bool> &witnessed) const {
+  for(const auto &binding:tool_bindings[event.object]){
+    const auto &tool=tool_invocations[binding.invocation];
+    if(witnessed[binding.invocation]&&event.finger==binding.finger&&event.time>=tool.begin&&event.time<=tool.end)return true;
+  }
+  return false;
 }
 
 }

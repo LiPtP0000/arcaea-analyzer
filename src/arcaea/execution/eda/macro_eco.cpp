@@ -7,6 +7,7 @@
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair_budget.hpp"
@@ -48,7 +49,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  }
  // The reference is immutable until an authorized component is committed.
  // Measuring it for every rejected proposal needlessly replays the same AFF.
- auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment);
+ json reference_motion;
+ auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment,&reference_motion);
  struct NominalClear {};struct ContactClear {};struct NativeReplayBudget {};
  const auto native_begin=work_usage.replayChecks,native_limit=budget.maximum_states-budget.states;
  std::size_t geometric_attempts=0;
@@ -69,7 +71,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  std::set<std::string> seen_proposals;
  json acquisition_replay;
  std::size_t proposal_end=budget.maximum_states;
- auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt){
+ auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt,
+                        bool require_region_reduction=false){
   // Stop between complete proposals; committed components keep their fresh
   // native ledger even when subsequent optional work exhausts its share.
   if(native_limit&&work_usage.replayChecks-native_begin>=native_limit)throw NativeReplayBudget{};
@@ -86,7 +89,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   // it before rebuilding the entire native ledger; this grants no admission.
   if(nominal_acceptance_only&&std::get<0>(reference_quality)==0&&std::get<1>(reference_quality)==0){
    auto motion=review_route_motion(candidate);
-   if(motion_key(motion)>=std::tuple{std::get<3>(reference_quality),std::get<4>(reference_quality),std::get<5>(reference_quality)}){
+   if((require_region_reduction&&motion.at("yellowRegionCount").get<std::size_t>()>=std::get<3>(reference_quality))||
+      motion_key(motion)>=std::tuple{std::get<3>(reference_quality),std::get<4>(reference_quality),std::get<5>(reference_quality)}){
     result.attempts.push_back({{"operation",operation},{"admitted",false},{"reason","physical-proposal-no-progress"},{"nativeReplayRequiredForAdmission",true}});return;
    }
   }
@@ -114,6 +118,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    json committed_motion;auto committed_quality=quality(s,candidate,report,&committed_motion);
    if(!(committed_quality<reference_quality)){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="no-progress-in-authorized-components";return;}
    reference_quality=committed_quality;
+   reference_motion=committed_motion;
    result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;
    // This engine clears nominal defects. Absolute corners remain the
    // independent Signoff authority; unused nominal work cannot certify them.
@@ -188,6 +193,50 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   --remaining_windows;
   active_contact=window.contact;
   try {
+
+  // Preserve the actual route through its last credited input or judgment.
+  // The projected straight-line floor is constant-time; the committed
+  // release still requires full motion screening and fresh Oracle replay.
+  if(window.permission!=EditPermission::RemoveOnly){
+   const double start=original.at("startMs"),end=original.at("endMs");
+   const json *following=nullptr;
+   for(const auto &peer:contacts)if(peer.at("finger")==original.at("finger")&&peer.at("id")!=original.at("id")&&
+      peer.at("startMs").get<double>()>=end&&(!following||peer.at("startMs")<following->at("startMs")))following=&peer;
+   if(following){
+    const double down=following->at("startMs");
+    const auto target=following->at("path").front().at("point").get<judgment::Point>();
+    const auto old_transfer=assess_air_transfer(design,{window.finger,layout_detail::path_at(original,end),target,end,down});
+    bool transfer_yellow=old_transfer.yellow;
+    if(!transfer_yellow&&std::get<3>(reference_quality)>0){
+     for(const auto &event:reference_motion.at("yellowEvents"))
+      if(event.at("freeTransferLowerBound")==true&&event.at("finger")==window.finger&&
+         event.at("startMs").get<double>()<=down&&event.at("endMs").get<double>()>=end)transfer_yellow=true;
+    }
+    if(transfer_yellow){
+     const auto &report=result.seed.drc_assessment;
+     const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+     double last=start;
+     for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==window.contact)
+      last=std::max(last,hit.at("timeMs").get<double>());
+     for(const auto &input:report.at("timelineAudit").at("physicalInputConsumptions"))if(input.at("contact")==window.contact)
+      last=std::max(last,input.at("timeMs").get<double>());
+     const double up=last+quantum;
+     if(up<end){
+      const auto new_transfer=assess_air_transfer(design,{window.finger,layout_detail::path_at(original,up),target,up,down});
+      if(!new_transfer.yellow||new_transfer.speed<old_transfer.speed){
+       auto replacement=route_edits::clip_contact(original,start,up);
+       if(within(window,original,replacement)){
+        auto proposal=result.seed.physical_layout;
+        proposal["contacts"][index]=std::move(replacement);
+        try_candidate(std::move(proposal),"release-after-last-native-duty",std::nullopt,true);
+        // A commit replaces the layout and all of its references.
+        if(result.seed.physical_layout.at("contacts")[index]!=original)continue;
+       }
+      }
+     }
+    }
+   }
+  }
 
   std::set<std::size_t> duties;for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact)for(std::size_t oi=0;oi<s.objects.size();++oi)if(s.objects[oi].id==hit.at("source"))duties.insert(oi);
   for(std::size_t oi=0;oi<s.objects.size();++oi){const auto &o=s.objects[oi];
@@ -722,11 +771,20 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   }
   indexed_version=result.committed_components;
  };
+ // A topology proposal over a read-only contact cannot pass this cone.
+ // Apply the existing write grants before materializing a route or replaying
+ // it, especially for long same-color chains outside the defect regions.
+ const auto editable_episode=[&](const std::string &id){
+  return std::any_of(result.cone.write.begin(),result.cone.write.end(),[&](const auto &window){
+   return window.contact==id&&window.permission==EditPermission::PhysicalEdit;
+  });
+ };
  for(const auto &macro:graph.macros)if(allow_topology&&macro.kind==MacroKind::Handoff&&macro.handoff==HandoffMode::Gap&&budget.states<budget.maximum_states){
   const auto &prior=s.objects[macro.sources[0]],&next=s.objects[macro.sources[1]];
   for(std::size_t ci=0;ci<result.seed.physical_layout.at("contacts").size();++ci){
    if(budget.states>=budget.maximum_states)break;index_consumers();
    const std::string id=result.seed.physical_layout.at("contacts")[ci].at("id");
+   if(!editable_episode(id))continue;
    auto found=actual_sources.find(id);
    if(found==actual_sources.end()||!found->second.count(prior.id)||!found->second.count(next.id))continue;
    auto original=result.seed.physical_layout.at("contacts")[ci];
@@ -743,7 +801,14 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     auto &after=split->after;path=json::array();double down=after.at("startMs"),end=after.at("endMs");path.push_back({{"timeMs",down},{"point",s.target(next,down)}});
     for(const auto &k:original.at("path")){double t=k.at("timeMs");if(t>down&&t<end)path.push_back({{"timeMs",t},{"point",s.target(next,t)}});}
     path.push_back({{"timeMs",end},{"point",s.target(next,end)}});after["path"]=std::move(path);
-    auto candidate=result.seed.physical_layout;candidate["contacts"][ci]=prefix;candidate["contacts"].push_back(after);try_candidate(std::move(candidate),"macro-gap-split",HandoffMode::Gap);
+    const bool suffix_write=std::any_of(result.cone.write.begin(),result.cone.write.end(),[&](const auto &window){
+     return window.contact.empty()&&window.finger==after.at("finger")&&window.begin<=down&&window.end>=end;
+    });
+    if(!suffix_write)continue;
+    auto candidate=result.seed.physical_layout;
+    candidate["contacts"][ci]=prefix;
+    candidate["contacts"].push_back(after);
+    try_candidate(std::move(candidate),"macro-gap-split",HandoffMode::Gap);
    }
   }
  }
@@ -753,6 +818,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(!before_ids.count(result.seed.physical_layout.at("contacts")[a].at("id")))continue;
    for(std::size_t b=0;b<result.seed.physical_layout.at("contacts").size();++b){if(a==b||!after_ids.count(result.seed.physical_layout.at("contacts")[b].at("id")))continue;
    auto old=result.seed.physical_layout.at("contacts")[a],next=result.seed.physical_layout.at("contacts")[b];
+   if(!editable_episode(old.at("id"))&&!editable_episode(next.at("id")))continue;
    for(double spread:{design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>(),design.techfile().technique_rules().at("margin").at("phaseMs").get<double>()+design.techfile().judgment_rules().at("dye").at("replayStepMs").get<double>()})for(double t:macro.entry.time.choices())if(auto handoff=realize_handoff(design,macro,old,next,t,spread)){auto p=result.seed.physical_layout;p["contacts"][a]=handoff->before;p["contacts"][b]=handoff->after;try_candidate(std::move(p),handoff->mode==HandoffMode::Overlap?"macro-overlap-handoff":"macro-gap-handoff");}
   }
   }

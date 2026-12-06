@@ -51,19 +51,24 @@ NativeObservation DrcOracle::observe(const std::vector<const json*> &contacts) c
 #include <limits>
 #include <optional>
 namespace arcaea::schedule::eda {
+struct ScopeHit {std::string judgment,source,contact;double time;};
+struct ScopeDown {std::string source,contact;bool hit;};
+struct ScopeDye {std::string kind,source,contact;int color;double time;};
+struct ScopeEvidence {
+  std::vector<ScopeHit> hits;
+  std::vector<ScopeDown> downs;
+  std::vector<ScopeDye> dye;
+};
 static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
-    const judgment::Source &s,const json &plan,const Necessity &necessity,const json &native_report){
+    const judgment::Source &s,const std::vector<TimelineContact> &layout,const Necessity &necessity,const ScopeEvidence &evidence){
   using namespace grant_detail;
   std::map<std::string,std::set<std::string>> result;
-  if(std::none_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")=="L.middle"||c.at("finger")=="R.middle";}))return result;
-  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+  if(std::none_of(layout.begin(),layout.end(),[](const TimelineContact &c){return c.finger=="L.middle"||c.finger=="R.middle";}))return result;
+  std::map<std::string,const TimelineContact*> contacts;for(const auto &c:layout)contacts[c.id]=&c;
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  const auto &hits=native_report.at("judgmentHits");
+  const auto &hits=evidence.hits;
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const double minimum=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
-  auto point=[](const json &c,double t){const auto &path=c.at("path");auto it=std::upper_bound(path.begin(),path.end(),t,[](double t,const json &k){return t<k.at("timeMs").get<double>();});
-    if(it==path.begin())return it->at("point").get<judgment::Point>();if(it==path.end())return path.back().at("point").get<judgment::Point>();
-    auto a=std::prev(it);double w=(t-a->at("timeMs").get<double>())/(it->at("timeMs").get<double>()-a->at("timeMs").get<double>());auto p=a->at("point").get<judgment::Point>(),q=it->at("point").get<judgment::Point>();return judgment::Point{p[0]+w*(q[0]-p[0]),p[1]+w*(q[1]-p[1])};};
   for(const auto &proof:necessity.certificates){
     if(proof.value("basis","")!="ergonomic"||proof.at("kind")!="ergonomic-sustained-overlap"||proof.at("minimumDistinctFingers")!=4)continue;
     // A stronger existing witness may also list the two shareable Arcs.
@@ -77,31 +82,31 @@ static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
       if(!ergonomic_separate(s,*objects.at(holds[i]),*objects.at(holds[j]),lo,hi))valid=false;
     if(!valid)continue;
     for(const auto &id:holds){
-      std::string owner;for(const auto &h:hits)if(h.at("source")==id&&h.at("timeMs").get<double>()>=lo+phase&&h.at("timeMs").get<double>()<=hi-phase){
-        auto cid=h.at("contact").get<std::string>();if(!owner.empty()&&owner!=cid){valid=false;break;}owner=cid;}
+      std::string owner;for(const auto &h:hits)if(h.source==id&&h.time>=lo+phase&&h.time<=hi-phase){
+        auto cid=h.contact;if(!owner.empty()&&owner!=cid){valid=false;break;}owner=cid;}
       if(!valid||owner.empty()||!contacts.count(owner)){valid=false;break;}owners[id]=owner;
     }
     if(!valid)continue;std::set<std::string> ids,names,middles;
-    for(const auto &[source,cid]:owners){(void)source;const auto &c=*contacts.at(cid);ids.insert(cid);names.insert(c.at("finger"));lo=std::max(lo,c.at("startMs").get<double>());hi=std::min(hi,c.at("endMs").get<double>());}
+    for(const auto &[source,cid]:owners){(void)source;const auto &c=*contacts.at(cid);ids.insert(cid);names.insert(c.finger);lo=std::max(lo,c.start);hi=std::min(hi,c.end);}
     if(ids.size()!=4||names!=std::set<std::string>{"L.index","R.index","L.middle","R.middle"}||hi-lo<minimum)continue;
     const auto &presence=s.presence_windows(lo,hi);
-    for(const auto &[source,cid]:owners){const auto &o=*objects.at(source);const auto &c=*contacts.at(cid);auto finger=c.at("finger").get<std::string>();
+    for(const auto &[source,cid]:owners){const auto &o=*objects.at(source);const auto &c=*contacts.at(cid);auto finger=c.finger;
       bool present=false;for(auto w:presence[std::size_t(&o-s.objects.data())])if(w[0]<=lo+eps&&w[1]>=hi-eps)present=true;
-      if(!present||!s.accepts(o,point(c,lo),lo)||!s.accepts(o,point(c,hi),hi)){valid=false;break;}
-      for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>lo&&k.at("timeMs").get<double>()<hi&&!s.accepts(o,k.at("point").get<judgment::Point>(),k.at("timeMs"))){valid=false;break;}
-      for(auto ti:o.ticks)if(s.ticks[ti].time>=lo&&s.ticks[ti].time<=hi){bool earned=false;for(const auto &h:hits)if(h.at("judgment")==s.ticks[ti].id&&h.at("contact")==cid)earned=true;if(!earned)valid=false;}
+      if(!present||!s.accepts(o,timeline_contact_point(c,lo),lo)||!s.accepts(o,timeline_contact_point(c,hi),hi)){valid=false;break;}
+      for(const auto &k:c.path)if(k.time>lo&&k.time<hi&&!s.accepts(o,k.point,k.time)){valid=false;break;}
+      for(auto ti:o.ticks)if(s.ticks[ti].time>=lo&&s.ticks[ti].time<=hi){bool earned=false;for(const auto &h:hits)if(h.judgment==s.ticks[ti].id&&h.contact==cid)earned=true;if(!earned)valid=false;}
       if(finger=="L.index"||finger=="R.index"){
         double first=std::numeric_limits<double>::infinity(),last=-first;
-        for(const auto &h:hits)if(h.at("contact")==cid&&h.at("timeMs").get<double>()>=lo&&h.at("timeMs").get<double>()<=hi&&objects.at(h.at("source"))->kind=="arc"){
-          first=std::min(first,h.at("timeMs").get<double>());last=std::max(last,h.at("timeMs").get<double>());}
+        for(const auto &h:hits)if(h.contact==cid&&h.time>=lo&&h.time<=hi&&objects.at(h.source)->kind=="arc"){
+          first=std::min(first,h.time);last=std::max(last,h.time);}
         if(last-first<minimum)valid=false;
       }else{
-        double down=c.at("startMs"),end=c.at("endMs");
-        if(!c.at("pressSource").is_null()||down<proof.at("startMs").get<double>()||end>proof.at("endMs").get<double>()||!s.accepts(o,point(c,down),down))valid=false;
-        for(const auto &h:hits)if(h.at("contact")==cid&&h.at("source")!=source)valid=false;
-        for(const auto &other:plan.at("contacts")){if(other.at("id")==cid)continue;auto f=other.at("finger").get<std::string>();
-          double t=other.at("startMs");if(t>=o.time&&t<=down+eps&&s.accepts(o,point(other,t),t))valid=false;
-          if(f[0]==finger[0]&&f.substr(2)=="thumb"&&other.at("startMs").get<double>()<end&&other.at("endMs").get<double>()>down)valid=false;
+        double down=c.start,end=c.end;
+        if(c.press||down<proof.at("startMs").get<double>()||end>proof.at("endMs").get<double>()||!s.accepts(o,timeline_contact_point(c,down),down))valid=false;
+        for(const auto &h:hits)if(h.contact==cid&&h.source!=source)valid=false;
+        for(const auto &other:layout){if(other.id==cid)continue;auto f=other.finger;
+          double t=other.start;if(t>=o.time&&t<=down+eps&&s.accepts(o,timeline_contact_point(other,t),t))valid=false;
+          if(f[0]==finger[0]&&f.substr(2)=="thumb"&&other.start<end&&other.end>down)valid=false;
         }
         middles.insert(cid);
       }
@@ -111,39 +116,40 @@ static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
   }
   return result;
 }
-static json assess_finger_scope_native(const judgment::Source &s,const json &plan,const Necessity &source_necessity,const json &native_report,const json &hand_violations){
+static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vector<TimelineContact> &layout,
+    const Necessity &source_necessity,const ScopeEvidence &evidence,const json &invoked,
+    bool native_valid,const json &hand_violations,const json *input,json *output){
   using namespace grant_detail;
-  const auto invoked=invocation_certificates(s,plan,native_report);
   std::optional<Necessity> extended;
   if(!invoked.empty()){
     extended=source_necessity;
     for(const auto &proof:invoked)extended->certificates.push_back(proof);
   }
   const auto &necessity=extended?*extended:source_necessity;
-  const auto shared_middles=shared_four_hold_middles(s,plan,necessity,native_report);
+  const auto shared_middles=shared_four_hold_middles(s,layout,necessity,evidence);
   json episodes=json::array(),family_issues=json::array();bool all=true;std::map<std::string,std::vector<std::string>> actual;
   std::map<std::string,std::string> judgment_contact;
-  const bool has_extras=std::any_of(plan.at("contacts").begin(),plan.at("contacts").end(),[](const json &c){return c.at("finger")!="L.index"&&c.at("finger")!="R.index";});
+  const bool has_extras=std::any_of(layout.begin(),layout.end(),[](const TimelineContact &c){return c.finger!="L.index"&&c.finger!="R.index";});
   struct HitSpan {double first=std::numeric_limits<double>::infinity(),last=-std::numeric_limits<double>::infinity();};
   std::map<std::string,std::map<std::string,HitSpan>> hit_spans;
-  for(const auto &h:native_report.at("judgmentHits")){
-    actual[h.at("contact")].push_back(h.at("source"));judgment_contact[h.at("judgment")]=h.at("contact");
-    if(has_extras){auto &span=hit_spans[h.at("contact")][h.at("source")];double t=h.at("timeMs");span.first=std::min(span.first,t);span.last=std::max(span.last,t);}
+  for(const auto &h:evidence.hits){
+    actual[h.contact].push_back(h.source);judgment_contact[h.judgment]=h.contact;
+    if(has_extras){auto &span=hit_spans[h.contact][h.source];double t=h.time;span.first=std::min(span.first,t);span.last=std::max(span.last,t);}
   }
   // Replays call admission repeatedly. Index event clocks once: scanning all
   // contacts/hits for every auxiliary entry can consume the repair slice.
   std::map<int,std::vector<double>> interruptions;
   std::map<int,std::vector<std::pair<double,std::string>>> acquisitions;
   std::map<std::string,std::map<std::string,double>> carrier_acquisitions;
-  if(has_extras)for(const auto &e:native_report.at("timelineAudit").at("dye")){
-    const auto kind=e.at("kind").get<std::string>();int color=e.at("color");double t=e.at("timeMs");
+  if(has_extras)for(const auto &e:evidence.dye){
+    const auto kind=e.kind;int color=e.color;double t=e.time;
     if(kind=="proximity-release"||kind=="cooldown-start"||kind=="protected-up")interruptions[color].push_back(t);
     else if(kind=="acquire"){
-      acquisitions[color].push_back({t,e.at("contact")});
+      acquisitions[color].push_back({t,e.contact});
       // A connected predecessor may have no scoring ticks. Its real color
       // acquisition still starts this carrier; declared Source IDs do not.
-      if(e.contains("source")&&e.at("source").is_string()){
-        auto &roots=carrier_acquisitions[e.at("contact")];auto [it,inserted]=roots.emplace(e.at("source"),t);
+      if(!e.source.empty()){
+        auto &roots=carrier_acquisitions[e.contact];auto [it,inserted]=roots.emplace(e.source,t);
         if(!inserted)it->second=std::min(it->second,t);
       }
     }
@@ -160,8 +166,8 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
     return end;
   };
   std::map<double,std::map<std::string,int>> extra_events;
-  if(has_extras)for(const auto &c:plan.at("contacts")){
-    ++extra_events[c.at("startMs")][c.at("finger")];--extra_events[c.at("endMs")][c.at("finger")];
+  if(has_extras)for(const auto &c:layout){
+    ++extra_events[c.start][c.finger];--extra_events[c.end][c.finger];
   }
   std::vector<std::pair<double,std::size_t>> extra_activity,auxiliary_activity;std::map<std::string,int> active_extra_counts;
   for(const auto &[t,deltas]:extra_events){for(const auto &[finger,delta]:deltas){auto &count=active_extra_counts[finger];count+=delta;if(count<=0)active_extra_counts.erase(finger);}
@@ -173,32 +179,32 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
     return it==auxiliary_activity.begin()?std::size_t(0):std::prev(it)->second;};
   // A down may consume a necessary physical Source while missing its target
   // score window. It remains an execution error, not an absent physical input.
-  for(const auto &p:native_report.at("timelineAudit").at("physicalInputConsumptions"))
-    if(!p.at("targetJudgmentHit").get<bool>())actual[p.at("contact")].push_back(p.at("source"));
+  for(const auto &p:evidence.downs)
+    if(!p.hit)actual[p.contact].push_back(p.source);
   // A short real down can activate a Hold before its first scoring window,
   // then hand every tick to an existing controller. Recover that physical
   // duty from Source geometry and chronology, never from declared sources.
   std::map<std::string,std::set<std::string>> hold_activations;
   if(has_extras){
     const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
-    std::vector<const json*> short_extras;
-    for(const auto &c:plan.at("contacts"))if(c.at("finger")!="L.index"&&c.at("finger")!="R.index"&&
-        c.at("endMs").get<double>()-c.at("startMs").get<double>()<=short_press+eps)short_extras.push_back(&c);
+    std::vector<const TimelineContact*> short_extras;
+    for(const auto &c:layout)if(c.finger!="L.index"&&c.finger!="R.index"&&
+        c.end-c.start<=short_press+eps)short_extras.push_back(&c);
     for(auto oi:s.hold_objects){if(short_extras.empty())break;const auto &o=s.objects[oi];
-      const json *first=nullptr;double earliest=std::numeric_limits<double>::infinity();bool tied=false;
-      for(const auto *c:short_extras){double t=c->at("startMs");
-        if(t<o.time||t>o.end||c->at("path").empty()||!s.accepts(o,c->at("path").front().at("point").get<judgment::Point>(),t))continue;
+      const TimelineContact *first=nullptr;double earliest=std::numeric_limits<double>::infinity();bool tied=false;
+      for(const auto *c:short_extras){double t=c->start;
+        if(t<o.time||t>o.end||c->path.empty()||!s.accepts(o,c->path.front().point,t))continue;
         if(t<earliest-eps){earliest=t;first=c;tied=false;}else if(std::abs(t-earliest)<=eps)tied=true;
       }
       if(!first||tied)continue;
       bool redundant=false;
-      for(const auto &c:plan.at("contacts")){double t=c.at("startMs");if(&c==first||t<o.time||t>earliest+eps||c.at("path").empty())continue;
-        if(s.accepts(o,c.at("path").front().at("point").get<judgment::Point>(),t)){redundant=true;break;}}
+      for(const auto &c:layout){double t=c.start;if(&c==first||t<o.time||t>earliest+eps||c.path.empty())continue;
+        if(s.accepts(o,c.path.front().point,t)){redundant=true;break;}}
       if(redundant)continue;
       double first_hit=std::numeric_limits<double>::infinity();
-      for(const auto &h:native_report.at("judgmentHits"))if(h.at("source")==o.id)first_hit=std::min(first_hit,h.at("timeMs").get<double>());
+      for(const auto &h:evidence.hits)if(h.source==o.id)first_hit=std::min(first_hit,h.time);
       if(earliest>first_hit||!std::isfinite(first_hit))continue;
-      const auto cid=first->at("id").get<std::string>();hold_activations[cid].insert(o.id);
+      const auto cid=first->id;hold_activations[cid].insert(o.id);
       if(std::find(actual[cid].begin(),actual[cid].end(),o.id)==actual[cid].end())actual[cid].push_back(o.id);
     }
   }
@@ -219,20 +225,20 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
       if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!control.contains("firstJudgment"))continue;
       auto first=judgment_contact.find(control.at("firstJudgment")),last=judgment_contact.find(control.at("lastJudgment"));
       if(first==judgment_contact.end()||last==judgment_contact.end()||(!protection_budget(proof)&&first->second!=last->second)){
-        valid=false;family_issues.push_back({{"certificate",proof.at("id")},{"sources",control.at("sources")},{"reason","No single actual episode witnesses the registered contiguous-color obligation"}});
+        valid=false;if(output)family_issues.push_back({{"certificate",proof.at("id")},{"sources",control.at("sources")},{"reason","No single actual episode witnesses the registered contiguous-color obligation"}});
       }
     }
     applicable[proof.at("id")]=valid;
   }
-  for(const auto &c:plan.at("contacts")){
-    auto name=c.at("finger").get<std::string>();if(name=="L.index"||name=="R.index")continue;
-    const auto cid=c.at("id").get<std::string>();
+  for(const auto &c:layout){
+    auto name=c.finger;if(name=="L.index"||name=="R.index")continue;
+    const auto cid=c.id;
     const auto &sources=actual[cid];std::set<std::string> unique(sources.begin(),sources.end()),covered,evidence_ids,incidental;
     double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
-    bool stationary=!c.at("path").empty();
-    for(const auto &k:c.at("path"))if(k.at("point")!=c.at("path").front().at("point"))stationary=false;
-    if(stationary&&!c.at("pressSource").is_null()&&c.at("endMs").get<double>()-c.at("startMs").get<double>()<=short_press+eps){
-      auto down=c.at("pressSource").get<std::string>();auto found=source_kinds.find(down);
+    bool stationary=!c.path.empty();
+    for(const auto &k:c.path)if(k.point!=c.path.front().point)stationary=false;
+    if(stationary&&c.press&&c.end-c.start<=short_press+eps){
+      auto down=*c.press;auto found=source_kinds.find(down);
       if(unique.count(down)&&found!=source_kinds.end()&&(found->second=="tap"||found->second=="sky")){
         for(auto it=unique.begin();it!=unique.end();){
           if(source_kinds.at(*it)!="tap"&&source_kinds.at(*it)!="sky"){incidental.insert(*it);it=unique.erase(it);}
@@ -318,20 +324,20 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
             const auto ids=invocation_sources(binding);
             if(std::find(ids.begin(),ids.end(),json(source))!=ids.end()&&binding.at("finger")==name)bound=true;
           }
-          if(bound&&c.at("startMs").get<double>()>=proof.at("startMs").get<double>()&&
-              c.at("endMs").get<double>()<=proof.at("endMs").get<double>())chosen=&proof;
+          if(bound&&c.start>=proof.at("startMs").get<double>()&&
+              c.end<=proof.at("endMs").get<double>())chosen=&proof;
           continue;
         }
         bool serves=std::find(proof.at("downSources").begin(),proof.at("downSources").end(),json(source))!=proof.at("downSources").end();
         if(proof.value("supportMethod","")=="single-judgment-hold-input-window"&&hold_activations[cid].count(source)){
           const auto &inputs=proof.at("holdActivationSources");
           serves=std::find(inputs.begin(),inputs.end(),json(source))!=inputs.end();}
-        for(const auto &control:proof.at("controls"))if(control.value("extraEligible",true)&&c.at("startMs").get<double>()<proof.at("startMs").get<double>()&&c.at("endMs").get<double>()>proof.at("endMs").get<double>())
+        for(const auto &control:proof.at("controls"))if(control.value("extraEligible",true)&&c.start<proof.at("startMs").get<double>()&&c.end>proof.at("endMs").get<double>())
           if(std::find(control.at("sources").begin(),control.at("sources").end(),json(source))!=control.at("sources").end())serves=true;
         if(continuous_certificate(proof)&&proof.value("basis","")!="ergonomic"){
           const auto continuous=proof.value("continuousSources",json::array());
           if(std::find(continuous.begin(),continuous.end(),json(source))!=continuous.end())
-            serves=c.at("startMs").get<double>()<=proof.at("endMs").get<double>()&&c.at("endMs").get<double>()>=proof.at("startMs").get<double>();
+            serves=c.start<=proof.at("endMs").get<double>()&&c.end>=proof.at("startMs").get<double>();
           if(closure[proof.at("id")].count(source))serves=true;
         }
         if(proof.value("basis","")=="ergonomic"){
@@ -339,23 +345,23 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
           if(name!="L.thumb"&&name!="R.thumb"&&!shared_middle)continue;
           double lo=proof.at("startMs"),hi=proof.at("endMs");
           if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())continue;
-          if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.at("startMs").get<double>()<=hi&&c.at("endMs").get<double>()>=lo;
+          if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.start<=hi&&c.end>=lo;
           else if(closure[proof.at("id")].count(source))serves=true;
           else {
-            bool episode_covered=c.at("startMs").get<double>()>=lo-5-eps&&c.at("endMs").get<double>()<=hi+5+eps;
+            bool episode_covered=c.start>=lo-5-eps&&c.end<=hi+5+eps;
             // Extending a discrete proof to a continuous carrier requires a
             // connected union of certified obligations, not just a valid down
             // at its entry. Preserve the original short-episode admission.
             const double padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
-            for(auto span:episode_segments)if(c.at("startMs").get<double>()>=span[0]-padding-eps&&
-                c.at("endMs").get<double>()<=span[1]+padding+eps)episode_covered=true;
+            for(auto span:episode_segments)if(c.start>=span[0]-padding-eps&&
+                c.end<=span[1]+padding+eps)episode_covered=true;
             // A certified down can prepare the same necessary Arc carrier.
             // Keeping that touch alive preserves its actual acquisition age;
             // lifting in this free-transfer interval is not an equivalent
             // routing. Require a real uninterrupted acquisition and bound the
             // suffix by that carrier's Source support, never an arbitrary tail.
-            if(c.at("startMs").get<double>()>=lo-5-eps&&c.at("startMs").get<double>()<=hi+5+eps&&
-                c.at("endMs").get<double>()<=necessary_carrier_end+padding+eps)episode_covered=true;
+            if(c.start>=lo-5-eps&&c.start<=hi+5+eps&&
+                c.end<=necessary_carrier_end+padding+eps)episode_covered=true;
             serves=serves&&episode_covered;
           }
         }
@@ -370,8 +376,8 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
       if(chosen){covered.insert(source);evidence_ids.insert(chosen->at("id"));entry_limit=std::min(entry_limit,chosen->at("extraBeyondTwo").get<int>());
         for(const auto *p:serving_proofs)if(p->at("extraBeyondTwo")==chosen->at("extraBeyondTwo"))quota_evidence_ids.insert(p->at("id"));}
     }
-    json evidence=json::array();for(const auto &id:evidence_ids){evidence.push_back(id);applied.insert(id);}
-    double start=c.at("startMs");const auto entry_extras=active_at(start+eps);
+    json evidence=json::array();for(const auto &id:evidence_ids){if(output)evidence.push_back(id);applied.insert(id);}
+    double start=c.start;const auto entry_extras=active_at(start+eps);
     quota_evidence_ids.insert(evidence_ids.begin(),evidence_ids.end());
     std::vector<const json*> selected_proofs;for(const auto &proof:necessity.certificates)
       if(quota_evidence_ids.count(proof.at("id")))selected_proofs.push_back(&proof);
@@ -393,10 +399,10 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
       if(optional_dual)for(const auto *proof:quota_proofs){
         if(proof->at("basis")=="optional"||t<proof->at("startMs").get<double>()-padding-eps||t>proof->at("endMs").get<double>()+padding+eps)continue;
         bool peer_witness=false;
-        for(const auto &peer:plan.at("contacts")){
-          const auto peer_name=peer.at("finger").get<std::string>();
-          if(peer.at("id")==c.at("id")||peer_name=="L.index"||peer_name=="R.index"||peer.at("startMs").get<double>()>t||peer.at("endMs").get<double>()<=t)continue;
-          for(const auto &id:actual[peer.at("id").get<std::string>()])
+        for(const auto &peer:layout){
+          const auto peer_name=peer.finger;
+          if(peer.id==c.id||peer_name=="L.index"||peer_name=="R.index"||peer.start>t||peer.end<=t)continue;
+          for(const auto &id:actual[peer.id])
             if(std::find(proof->at("sources").begin(),proof->at("sources").end(),json(id))!=proof->at("sources").end())peer_witness=true;
         }
         if(peer_witness)limit=std::max(limit,proof->at("extraBeyondTwo").get<int>());
@@ -406,18 +412,18 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
     entry_limit=limit_at(start);bool within_quota=entry_extras<=std::size_t(entry_limit);
     std::size_t peak_extras=entry_extras,peak_auxiliary=auxiliary_at(start+eps);
     for(const auto &[t,count]:extra_activity){(void)count;
-      if(t<start)continue;if(t>=c.at("endMs").get<double>())break;
+      if(t<start)continue;if(t>=c.end)break;
       const auto active=active_at(t+eps);peak_extras=std::max(peak_extras,active);peak_auxiliary=std::max(peak_auxiliary,auxiliary_at(t+eps));within_quota&=active<=std::size_t(limit_at(t));
     }
     // Quotas can decrease while all contacts remain down. Inspect those
     // certificate edges too, not only the clocks of new contact entries.
     for(const auto *proof:quota_proofs){
       double t=proof->at("endMs").get<double>()+judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4+2*eps;
-      if(t<=start||t>=c.at("endMs").get<double>())continue;
+      if(t<=start||t>=c.end)continue;
       within_quota&=active_at(t)<=std::size_t(limit_at(t));
     }
     bool certified=!unique.empty()&&covered.size()==unique.size()&&within_quota;all=all&&certified;
-    episodes.push_back({{"contact",c.at("id")},{"finger",name},{"sources",sources},{"certificates",evidence},
+    if(output)episodes.push_back({{"contact",c.id},{"finger",name},{"sources",sources},{"certificates",evidence},
       {"holdActivationSources",hold_activations[cid]},
       {"quotaCertificates",quota_evidence_ids},
       {"admissionSources",unique},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
@@ -426,15 +432,17 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
       {"activeContactsBeyondTwoAtEntry",entry_extras},{"peakContactsBeyondTwo",peak_extras},
       {"status",certified?(std::any_of(invoked.begin(),invoked.end(),[&](const json &p){return evidence_ids.count(p.at("id"));})?"optional-technique-certified":"necessary-chord-certified"):"two-index-search-unresolved"}});
   }
-  const bool geometry_compliant=episodes.empty()||(same_hand_geometry(plan)&&same_hand_techniques_compliant(s,plan));
+  const bool geometry_compliant=!has_extras||(same_hand_geometry(layout)&&same_hand_techniques_compliant(s,layout));
   const bool ergonomic_extras=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[&](const json &proof){return proof.value("basis","")=="ergonomic"&&applied.count(proof.at("id"));});
   if(ergonomic_extras)all=all&&geometry_compliant;
-  bool legal=native_report.at("status")=="valid"&&hand_violations.empty()&&geometry_compliant;
+  bool legal=native_valid&&hand_violations.empty()&&geometry_compliant;
   // Every episode above checks the complete physical contact timeline against
   // its certificate budget. Counting named auxiliary episodes again would
   // reject two thumbs plus one index even though its physical peak is three.
-  std::string status=legal&&episodes.empty()?"two-index-witness":legal&&all?"necessary-chord-certified":"two-index-search-unresolved";
+  std::string status=legal&&!has_extras?"two-index-witness":legal&&all?"necessary-chord-certified":"two-index-search-unresolved";
   if(legal&&all&&std::any_of(invoked.begin(),invoked.end(),[&](const json &p){return applied.count(p.at("id"));}))status="optional-technique-certified";
+  const PrefixFingerScope scope{!has_extras||all,geometry_compliant};
+  if(!output)return scope;
   int local_lower_bound=0;json outside_profile=json::array();
   for(const auto &proof:necessity.certificates){int lower=proof.at("minimumDistinctFingers");if(proof.value("basis","")=="necessary")local_lower_bound=std::max(local_lower_bound,lower);
     if(lower>maximum)outside_profile.push_back(proof.at("id"));}
@@ -442,11 +450,11 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
   // Index them once instead of scanning every contact twice per certificate.
   std::map<std::string,std::set<std::size_t>> source_contacts;
   std::map<std::string,std::vector<std::pair<double,double>>> finger_spans;
-  const auto &contact_rows=plan.at("contacts");
-  for(std::size_t i=0;i<contact_rows.size();++i){const auto &c=contact_rows[i];const std::string id=c.at("id");
+  const auto &contact_rows=layout;
+  for(std::size_t i=0;i<contact_rows.size();++i){const auto &c=contact_rows[i];const std::string id=c.id;
     for(const auto &source:actual[id])source_contacts[source].insert(i);
     if(auto roots=carrier_acquisitions.find(id);roots!=carrier_acquisitions.end())for(const auto &[source,time]:roots->second){(void)time;source_contacts[source].insert(i);}
-    double a=c.at("startMs"),b=c.at("endMs");if(b>a)finger_spans[c.at("finger")].push_back({a,b});
+    double a=c.start,b=c.end;if(b>a)finger_spans[c.finger].push_back({a,b});
   }
   for(auto &[finger,spans]:finger_spans){(void)finger;std::sort(spans.begin(),spans.end());std::vector<std::pair<double,double>> merged;
     for(auto span:spans){if(!merged.empty()&&span.first<=merged.back().second)merged.back().second=std::max(merged.back().second,span.second);else merged.push_back(span);}spans=std::move(merged);
@@ -459,17 +467,17 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
   for(const auto &proof:necessity.certificates){
     double lo=proof.at("startMs"),hi=proof.at("endMs");std::set<std::string> fingers;int peak=0;
     std::set<std::size_t> candidates;for(const auto &source:proof.at("sources")){auto found=source_contacts.find(source);if(found!=source_contacts.end())candidates.insert(found->second.begin(),found->second.end());}
-    for(auto index:candidates){const auto &c=contact_rows[index];double t=std::max(lo,c.at("startMs").get<double>());if(t>hi||c.at("endMs").get<double>()<=lo)continue;
-      bool relevant=false;for(const auto &id:actual[c.at("id")])if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;
-      if(!relevant){auto roots=carrier_acquisitions.find(c.at("id"));if(roots!=carrier_acquisitions.end())
+    for(auto index:candidates){const auto &c=contact_rows[index];double t=std::max(lo,c.start);if(t>hi||c.end<=lo)continue;
+      bool relevant=false;for(const auto &id:actual[c.id])if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;
+      if(!relevant){auto roots=carrier_acquisitions.find(c.id);if(roots!=carrier_acquisitions.end())
         for(const auto &[id,time]:roots->second){(void)time;if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;}}
-      if(!relevant)continue;fingers.insert(c.at("finger"));
+      if(!relevant)continue;fingers.insert(c.finger);
       peak=std::max(peak,active_fingers_at(t));
     }
     json segment={{"certificateId",proof.at("id")},{"basis",proof.at("basis")},{"kind",proof.at("kind")},{"startMs",lo},{"endMs",hi},
       {"requiredFingers",proof.at("minimumDistinctFingers")},{"usedInPlan",applied.count(proof.at("id"))>0},{"peakFingersObserved",peak},{"fingersUsed",fingers}};
     if(proof.at("basis")=="ergonomic")for(const char *key:{"twoIndexCost","ergonomicCost","costReductionRatio"})segment[key]=proof.contains(key)?proof.at(key):json(nullptr);
-    if(proof.at("basis")=="ergonomic"&&plan.contains("ergonomicCandidateAudit"))for(const auto &a:plan.at("ergonomicCandidateAudit"))
+    if(proof.at("basis")=="ergonomic"&&input->contains("ergonomicCandidateAudit"))for(const auto &a:input->at("ergonomicCandidateAudit"))
       if(a.at("certificateId")==proof.at("id")&&a.contains("twoIndexCost")&&a.value("usedInPlan",false)){
         // Chord certificates retain their local optimal-comparison evidence.
         // Sustained spans use the actual two-index parent replay cost.
@@ -480,8 +488,8 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
       }
     segments.push_back(std::move(segment));
   }
-  return {{"quotaUnit","simultaneous-physical-contacts-beyond-base-count"},{"sameHandGeometryCompliant",geometry_compliant},{"shikiMacroCells",necessity.shiki_macro_cells},{"multiFingerSegments",segments},{"status",status},{"accepted",status!="two-index-search-unresolved"},{"arcHandAssignment",{{"rule","E007"},{"accepted",hand_violations.empty()},{"violations",hand_violations}}},{"certificates",necessity.certificates},{"extraEpisodes",episodes},
-    {"fingerScopeSupported",episodes.empty()||all},{"appliedCertificates",applied},
+  *output={{"quotaUnit","simultaneous-physical-contacts-beyond-base-count"},{"sameHandGeometryCompliant",geometry_compliant},{"shikiMacroCells",necessity.shiki_macro_cells},{"multiFingerSegments",segments},{"status",status},{"accepted",status!="two-index-search-unresolved"},{"arcHandAssignment",{{"rule","E007"},{"accepted",hand_violations.empty()},{"violations",hand_violations}}},{"certificates",necessity.certificates},{"extraEpisodes",episodes},
+    {"fingerScopeSupported",scope.supported},{"appliedCertificates",applied},
     {"registeredRequirementScope",{{"method","source-registered-family-scope/1"},{"maximumSupportedPhysicalContacts",maximum},
       {"maximumRegisteredLocalLowerBound",local_lower_bound?json(local_lower_bound):json(nullptr)},
       {"outsideSupportedProfile",!outside_profile.empty()},{"unsupportedCertificates",outside_profile},
@@ -494,20 +502,86 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
     {"modeledNecessityFamilies",{"hold-only-locks","general-continuous-routing","stored-protection-swap"}},
     {"unmodeledNecessityFamilies",{"non-singleton-hold-routing","unresolved-stored-token-consumption"}},
     {"judgmentSemantics",judgment::version}};
- }
-json assess_finger_scope(const judgment::Source &s,const json &input,const Necessity &necessity,const json &report,const json &hand_violations){
-  auto actual=input;std::map<std::string,std::size_t> indices;
-  for(std::size_t i=0;i<actual.at("contacts").size();++i){auto &c=actual["contacts"][i];indices[c.at("id")]=i;c["sources"]=json::array();c["pressSource"]=nullptr;}
-  auto source=[&](const json &event,bool down){
-    auto it=indices.find(event.at("contact"));if(it==indices.end())return;
-    auto &c=actual["contacts"][it->second];if(down)c["pressSource"]=event.at("source");
-    if(std::find(c["sources"].begin(),c["sources"].end(),event.at("source"))==c["sources"].end())c["sources"].push_back(event.at("source"));
-  };
-  for(const auto &hit:report.at("judgmentHits"))source(hit,false);
-  for(const auto &down:report.at("timelineAudit").at("physicalInputConsumptions"))source(down,true);
-  auto result=assess_finger_scope_native(s,actual,necessity,report,hand_violations);
-  result["sourceEvidence"]="fresh-native-consumption-and-activation; declared labels ignored";return result;
+  return scope;
 }
+static void bind_scope_evidence(std::vector<TimelineContact> &contacts,const ScopeEvidence &evidence){
+  std::map<std::string,TimelineContact*> by_id;
+  for(auto &c:contacts){c.sources.clear();c.press.reset();by_id[c.id]=&c;}
+  auto bind=[&](const std::string &id,const std::string &source,bool down){
+    auto it=by_id.find(id);if(it==by_id.end())return;
+    auto &c=*it->second;
+    if(down)c.press=source;
+    if(std::find(c.sources.begin(),c.sources.end(),source)==c.sources.end())c.sources.push_back(source);
+  };
+  for(const auto &hit:evidence.hits)bind(hit.contact,hit.source,false);
+  for(const auto &down:evidence.downs)bind(down.contact,down.source,true);
+}
+
+PrefixFingerScope assess_prefix_finger_scope(const judgment::Source &s,const Necessity &grants,
+    const std::vector<TimelineContact> &actual,const TimelineReplayState &state,double horizon,const json &invoked){
+  if(std::none_of(actual.begin(),actual.end(),[&](const auto &c){
+      return c.start<horizon&&c.finger!="L.index"&&c.finger!="R.index";
+    }))return {};
+  std::vector<TimelineContact> contacts;
+  for(const auto &row:actual){
+    if(row.start>=horizon)continue;
+    auto &c=contacts.emplace_back(row);
+    if(c.end<=horizon)continue;
+    const auto next=std::lower_bound(c.path.begin(),c.path.end(),horizon,
+      [](const auto &knot,double t){return knot.time<t;});
+    auto endpoint=next==c.path.end()?c.path.back().point:next->point;
+    if(next!=c.path.begin()&&next!=c.path.end()){
+      const auto &prev=*std::prev(next);
+      const double u=(horizon-prev.time)/(next->time-prev.time);
+      endpoint={prev.point[0]+u*(next->point[0]-prev.point[0]),prev.point[1]+u*(next->point[1]-prev.point[1])};
+    }
+    c.end=horizon;
+    c.path.erase(next,c.path.end());
+    c.path.push_back({horizon,endpoint});
+  }
+  ScopeEvidence evidence;
+  const auto ledger=replay_ledger(state);
+  for(const auto &h:ledger.hits)if(h.time<horizon){
+    const auto &t=s.ticks[h.tick];
+    evidence.hits.push_back({t.id,s.objects[t.object].id,ledger.contacts[h.contact].id,h.time});
+  }
+  for(const auto &d:ledger.downs)if(d.time<horizon)
+    evidence.downs.push_back({s.objects[d.source].id,ledger.contacts[d.contact].id,d.hit});
+  for(const auto &e:ledger.dye)if(e.time<horizon)
+    evidence.dye.push_back({e.kind,e.source?s.objects[*e.source].id:std::string(),
+      e.contact>=0?ledger.contacts[e.contact].id:std::string(),e.color,e.time});
+  bind_scope_evidence(contacts,evidence);
+  return assess_scope(s,contacts,grants,evidence,invoked,false,json(),nullptr,nullptr);
+}
+json assess_finger_scope(const judgment::Source &s,const json &input,const Necessity &necessity,const json &report,const json &hand_violations){
+  const auto &rows=input.at("contacts");
+  const bool has_extras=std::any_of(rows.begin(),rows.end(),[](const auto &row){return row.at("finger")!="L.index"&&row.at("finger")!="R.index";});
+  std::vector<TimelineContact> contacts;
+  contacts.reserve(rows.size());
+  for(const auto &row:rows){
+    TimelineContact c;
+    c.id=row.at("id");c.finger=row.at("finger");c.start=row.at("startMs");c.end=row.at("endMs");
+    if(has_extras){
+      const auto &path=row.at("path");
+      c.path.reserve(path.size());
+      for(const auto &k:path)c.path.push_back({k.at("timeMs"),k.at("point")});
+    }
+    contacts.push_back(std::move(c));
+  }
+  ScopeEvidence evidence;
+  for(const auto &h:report.at("judgmentHits"))evidence.hits.push_back({h.at("judgment"),h.at("source"),h.at("contact"),h.at("timeMs")});
+  for(const auto &p:report.at("timelineAudit").at("physicalInputConsumptions"))
+    evidence.downs.push_back({p.at("source"),p.at("contact"),p.at("targetJudgmentHit")});
+  for(const auto &d:report.at("timelineAudit").at("dye"))
+    evidence.dye.push_back({d.at("kind"),d.value("source",std::string()),d.value("contact",std::string()),d.at("color"),d.at("timeMs")});
+  bind_scope_evidence(contacts,evidence);
+  const auto invoked=invocation_certificates(s,input,report);
+  json output;
+  assess_scope(s,contacts,necessity,evidence,invoked,report.at("status")=="valid",hand_violations,&input,&output);
+  output["sourceEvidence"]="fresh-native-consumption-and-activation; declared labels ignored";
+  return output;
+}
+
 }
 
 #include "arcaea/execution/eda/layout_codec.hpp"

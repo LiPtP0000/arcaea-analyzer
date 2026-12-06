@@ -20,6 +20,7 @@ struct TimelineContact {
 };
 TimelineContact timeline_contact_from_json(const json &);
 json timeline_contact_to_json(const TimelineContact &);
+judgment::Point timeline_contact_point(const TimelineContact &,double);
 
 // Borrow the normalized chart for this solve. Its mutable proximity/presence
 // caches require that each search thread use its own Source instance.
@@ -58,6 +59,30 @@ public:
   virtual void on_frame(const TimelineFrameView &) = 0;
 };
 struct TimelineReplayState;
+struct TimelineHit {std::size_t tick;int contact;double time;std::optional<bool> released;};
+struct TimelineDown {std::size_t source;int contact;double time;bool hit;};
+struct TimelineDyeEvent {
+  const char *kind;double time;int color,contact;
+  std::optional<std::size_t> source;
+};
+struct TimelineIssue {const char *rule,*reason;double start,end;std::vector<std::string> sources;};
+struct TimelineAmbiguity {
+  double time;
+  std::size_t source;
+  int color,contact,other_contact;
+  std::optional<std::size_t> other_source;
+};
+struct TimelineLedgerView {
+  const std::vector<TimelineContact> &contacts;
+  const std::vector<TimelineHit> &hits;
+  const std::vector<TimelineDown> &downs;
+  const std::vector<TimelineDyeEvent> &dye;
+  const std::vector<TimelineIssue> &issues;
+  const std::vector<TimelineAmbiguity> &ambiguities;
+  const std::vector<bool> &completed,&consumed,&spatially_seen;
+};
+// The view borrows the checkpoint's immutable physical evidence.
+TimelineLedgerView replay_ledger(const TimelineReplayState &);
 struct TimelineReplayResult {
   json report;
   std::shared_ptr<const TimelineReplayState> checkpoint;

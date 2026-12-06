@@ -147,7 +147,7 @@ void add_fixed(const Source &s,WorkCache &cache,State &state,Contact contact){
   const auto f=contact.owner;
   if(state.active[f])append(s,cache,state,*state.active[f]);
   if(contact.press){
-    state.covered_press.insert(*contact.press);
+    state.record_press(*contact.press);
     state.last_press[f]=contact.start;
     state.nominal_press[f]=s.objects[*contact.press].time;
   }
@@ -254,8 +254,7 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
      !optional_work_exhausted()){
     const auto &source=design.source();const auto &plan=baseline.front().layout.physical_layout;
     const auto &report=baseline.front().layout.drc_assessment;
-    auto events=arc_hand_violations(source,plan,report);
-    for(const auto &event:report.at("timelineAudit").at("ambiguities"))events.push_back(event);
+    auto events=report.at("causalEvents");
     std::stable_sort(events.begin(),events.end(),[](const auto &a,const auto &b){return a.at("timeMs").template get<double>()<b.at("timeMs").template get<double>();});
     const std::set<std::size_t> owned(phrase.notes.begin(),phrase.notes.end());
     std::set<std::size_t> causes;std::set<double> clocks;
@@ -297,7 +296,7 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
         // Redirect that duty alongside the acquired Arc, using the replay
         // ledger rather than the generator's claimed press assignment.
         if(!witnessed.empty()){
-          for(const auto &down:report.at("timelineAudit").at("physicalInputConsumptions"))
+          for(const auto &down:report.at("causalInputs"))
             if(down.at("contact")==event.at("contact")&&down.at("timeMs").get<double>()<=clock)
               add_owned(down.at("source"));
           causes=std::move(witnessed);
@@ -338,8 +337,7 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
       if(closed!=baseline.front().boundary.end()){
         const auto oi=closed->get<std::size_t>();
         const auto &arc=source.objects[oi];
-        const auto &audit=report.at("timelineAudit");
-        const auto &issues=audit.at("issues");
+        const auto &issues=report.at("causalIssues");
         const auto dye_miss=std::find_if(issues.begin(),issues.end(),[&](const auto &issue){
             return issue.at("rule")=="E006"&&issue.at("sources").front()==arc.id;
           });
@@ -351,7 +349,7 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
           double cool_until=-INFINITY;
           const auto cooldowns=native_entry.value("cooldowns",json::array());
           for(const auto &cooldown:cooldowns)if(cooldown.at("color")==color)cool_until=cooldown.at("expiresAtMs");
-          for(const auto &event:audit.at("dye"))if(tick!=arc.ticks.end()&&event.at("color")==color){
+          for(const auto &event:report.at("causalDye"))if(tick!=arc.ticks.end()&&event.at("color")==color){
             const double clock=event.at("timeMs");
             if(clock<=frozen_through)continue;
             if(event.at("kind")=="cooldown-start")cool_until=clock+maximum_cooldown;
@@ -486,13 +484,17 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   std::vector<TimelineContact> actual;
   for(const auto *record:prefix)actual.push_back(timeline_contact_from_json(*record));
   ++work_usage.replayChecks;
-  auto prefix_replay=replay_timeline_incremental(preparation.timeline,actual,
+  auto prefix_replay=replay_timeline_checkpoint(preparation.timeline,actual,
     begin-std::max(judgment_parameter("bigPureMs"),judgment_parameter("earlyLostMs"))-margin_ms());
   entry->state.replay_checkpoint=std::move(prefix_replay.checkpoint);
-  // Reconstructed press labels are proposal state only. Carry each real
-  // consumed down and each Hold activation from chronological replay.
-  for(const auto &down:prefix_replay.report.at("physicalInputConsumptions"))
-    entry->state.covered_press.insert(preparation.source_lookup.at(down.at("source")));
+  // Reconstructed press labels are proposal state only. Include every real
+  // consumption and Hold activation observed before the repair boundary.
+  if(const auto &checkpoint=entry->state.replay_checkpoint){
+    for(const auto &down:replay_ledger(*checkpoint).downs)entry->state.record_press(down.source);
+    const auto clock=*replay_clock(checkpoint);
+    for(auto oi:s.hold_objects)if(replay_hold_started(checkpoint,oi))
+      entry->state.started_hold_times.emplace(oi,clock);
+  }
   NoteDomain domain{&preparation,&window,{entry}};
   WholePlanningBudget planning;
   domain.window_fingers=window_fingers;

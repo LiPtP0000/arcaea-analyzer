@@ -3,6 +3,7 @@
 #include "arcaea/execution/eda/pnr_cost.hpp"
 #include "arcaea/execution/solver_profile.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <tuple>
 
@@ -21,8 +22,12 @@ using EpisodeTopology=std::tuple<int,std::optional<std::size_t>,bool,
                                  std::vector<std::size_t>>;
 struct Trace {
   Contact contact;
-  std::shared_ptr<Trace> previous;
+  std::shared_ptr<const Trace> previous;
+  // Only the native representation of this finalized episode is memoized.
+  // Its ordinal ID is chosen separately for each chronological replay.
+  mutable std::unique_ptr<const TimelineContact> replay_contact;
   double max_end=0;
+  double latest_auxiliary_up=-std::numeric_limits<double>::infinity();
   std::size_t causal_id=0,topology_id=0,duty_exchanges=0;
   std::array<int,3> extra_counts{};
 };
@@ -30,7 +35,7 @@ enum class BeamPool { Shared, Conservative, Exchange };
 struct Finalized {double start,end;Point point;};
 struct State {
   std::array<std::optional<Contact>,finger_count> active;
-  std::shared_ptr<Trace> trace;
+  std::shared_ptr<const Trace> trace;
   std::array<double,finger_count> last_press=initial_clocks();
   std::array<double,finger_count> nominal_press=initial_clocks();
   std::array<std::optional<Finalized>,finger_count> finalized;
@@ -50,7 +55,18 @@ struct State {
   std::size_t dye_history=0;
   bool used_dwell=false;
   BeamPool pool=BeamPool::Shared;
-  std::set<std::size_t> covered_press;
+  // Source indices are dense. Store exact press history in packed words so
+  // branching an episode does not allocate a tree node for every prior down.
+  std::vector<std::uint64_t> covered_press;
+  bool covered(std::size_t source) const {
+    const auto word=source/64;
+    return word<covered_press.size()&&(covered_press[word]&(std::uint64_t{1}<<(source%64)));
+  }
+  void record_press(std::size_t source){
+    const auto word=source/64;
+    if(word>=covered_press.size())covered_press.resize(word+1);
+    covered_press[word]|=std::uint64_t{1}<<(source%64);
+  }
   std::map<std::size_t,double> started_hold_times;
 };
 struct NotesContinuation final:PhraseContinuation {

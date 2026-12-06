@@ -139,8 +139,12 @@ void append_route(std::vector<RouteKnot> &out,double t,Point p){
 }
 }
 double route_peak_speed_trigger(){
-  double radius=judgment::definition("execution").at("motionReview").at("distanceRadius");
-  double phase=judgment::definition("techniques").at("margin").at("phaseMs");return radius*1000/phase;
+  static const double trigger=[] {
+    const double radius=judgment::definition("execution").at("motionReview").at("distanceRadius");
+    const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+    return radius*1000/phase;
+  }();
+  return trigger;
 }
 double speed_excess_energy(double displacement,double duration_ms,double trigger){
   if(!std::isfinite(displacement)||!std::isfinite(duration_ms)||!std::isfinite(trigger)||displacement<0||duration_ms<0||trigger<=0)return std::numeric_limits<double>::infinity();

@@ -1,4 +1,5 @@
 #include "arcaea/execution/eda/eco_commit.hpp"
+#include "arcaea/execution/eda/corner_suite.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/repair_windows.hpp"
@@ -77,7 +78,8 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   return out;
 }
 bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,
-               bool strict_eco,bool allow_recover_inputs,const std::set<std::string> &mutable_extras){
+               bool strict_eco,bool allow_recover_inputs,const std::set<std::string> &mutable_extras,
+               const std::set<std::string> &removed_unauthorized){
   auto fail=[&](const char *why){if(reason)*reason=why;return false;};
   json checked,policy;
   auto checked_plan=[&]()->const json&{if(checked.is_null()){checked=p;checked["report"]=r;}return checked;};
@@ -117,7 +119,21 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   bool local_roles=false;
   if(!mutable_extras.empty()){
     const auto &scope=checked_policy();
-    if(!scope.value("fingerScopeSupported",false)||!scope.value("sameHandGeometryCompliant",false))return fail("eco-finger-policy");
+    if(!scope.value("sameHandGeometryCompliant",false))return fail("eco-finger-policy");
+    if(!scope.value("fingerScopeSupported",false)){
+      if(removed_unauthorized.empty())return fail("eco-finger-policy");
+      // An atomic cleanup may leave disjoint pre-existing failures. Require
+      // every remaining unlicensed episode to retain its prior witnesses;
+      // only the independently identified target episodes may disappear.
+      std::map<std::string,const json *> unresolved;
+      for(const auto &episode:old.policy.at("extraEpisodes"))if(episode.at("status")=="two-index-search-unresolved")
+        unresolved.emplace(episode.at("contact"),&episode);
+      for(const auto &episode:scope.at("extraEpisodes"))if(episode.at("status")=="two-index-search-unresolved"){
+        const auto prior=unresolved.find(episode.at("contact"));
+        if(prior==unresolved.end()||mutable_extras.count(prior->first)||episode!=*prior->second)
+          return fail("new-or-changed-unauthorized-episode");
+      }
+    }
     auto frozen=old.extra_ids;
     for(const auto &id:mutable_extras)frozen.erase(id);
     if(!frozen.empty()){
@@ -231,7 +247,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
    }
    auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
-   std::set<std::string> mutable_extras;
+   std::set<std::string> mutable_extras,removed_unauthorized;
    bool authorized_auxiliary=true;
    if(target){
     const auto eligible=legality_auxiliary_grants(design,target->begin,target->end);
@@ -243,6 +259,11 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
      const bool modifies_aux=(prior&&!pnr_detail::base(*prior))||(proposed&&!pnr_detail::base(*proposed));
      if(!modifies_aux)continue;
      mutable_extras.insert(id);
+     const bool relinquish=prior&&!proposed&&target->unauthorized_episodes.count(id)&&
+       std::any_of(ref.policy.at("extraEpisodes").begin(),ref.policy.at("extraEpisodes").end(),[&](const auto &episode){
+        return episode.at("contact")==id&&episode.at("status")=="two-index-search-unresolved";
+       })&&std::any_of(windows.begin(),windows.end(),[](const auto &w){return w.permission==EditPermission::RemoveOnly;});
+     if(relinquish){removed_unauthorized.insert(id);continue;}
      const auto check_grants=[&](const json *c,const json &native_policy){
       if(!c||pnr_detail::base(*c))return true;
       const auto grants=admitted_eco_grants(native_policy,id,eligible);
@@ -256,7 +277,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    }
    const bool scoped_auxiliary_edit=target?!mutable_extras.empty()&&authorized_auxiliary:auxiliary_edit&&all_auxiliary_edits_granted;
    const bool native_admitted=authorized_auxiliary&&eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),
-     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras);
+     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,removed_unauthorized);
    if(!authorized_auxiliary)reason="unlicensed-auxiliary-edit";
    bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
@@ -297,10 +318,10 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     const auto local_defects=[&](const json &plan,const json &r){
      std::size_t count=0;
      for(const auto &row:r.at("issues"))if(row.at("rule")!="E007"&&
-       (target->kind.empty()||row.at("rule")==target->kind)&&
+       (target->kind.empty()||row.at("rule")==target->kind||(target->kind=="dye-cascade"&&row.at("rule")=="E006"))&&
        (target->source.empty()||std::find(row.at("sources").begin(),row.at("sources").end(),json(target->source))!=row.at("sources").end()))
       count+=in_target(row.at("startMs"),row.at("endMs"));
-     if(target->kind.empty()||target->kind=="E007")
+     if(target->kind.empty()||target->kind=="E007"||target->kind=="dye-cascade")
       for(const auto &row:hand_detail::arc_hand_observations(design.source(),plan,r))if(target->source.empty()||row.at("source")==target->source)
        count+=in_target(row.at("timeMs"),row.at("timeMs"));
      if(target->kind.empty()||target->kind=="dye-ambiguity")
@@ -319,10 +340,38 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
      return false;
     };
     const bool reduced=defects(after)<defects(before)&&local_defects(next,after)<local_defects(out.layout,before);
-    const bool progress=reduced||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
+    const bool relinquished=target->kind=="finger-authorization"&&!removed_unauthorized.empty();
+    const bool progress=reduced||relinquished||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
        ((target->kind.empty()||target->kind=="missing-hold-activation")&&recovered_duty("holdStartedSources"));
     evidence["targetDefectReduced"]=progress;
     if(!progress&&accepted){accepted=false;reason="no-reduction-in-target-defect";}
+   }
+   if(target&&accepted&&(target->kind=="dye-ambiguity"||target->kind=="E007"||target->kind=="E006"||target->kind=="dye-cascade")){
+    repair_checkpoint();
+    auto reflection=cache?cache->reflection_:nullptr;
+    if(!reflection)reflection=std::make_shared<const Reflection>(design.source());
+    auto old_mirror=reflection->plan(out.layout),new_mirror=reflection->plan(next);
+    auto mirror_design=cache?cache->mirror_design_:nullptr;
+    if(!mirror_design)mirror_design=std::make_shared<const DesignSpec>(elaborate(*reflection->source,
+      explicit_tool_request(validated_technique_invocations(*reflection->source,old_mirror))));
+    if(cache){cache->reflection_=reflection;cache->mirror_design_=mirror_design;}
+    const auto &mirrored_source=mirror_design->source();
+    MotionFrame mirror_frame(mirrored_source);
+    DrcOracle mirror_oracle(mirrored_source);
+    const auto mirror_before=mirror_oracle.assess(old_mirror),mirror_after=mirror_oracle.assess(new_mirror);
+    const auto mirror_ref=eco_detail::reference(mirrored_source,old_mirror,mirror_before,mirror_design->finger_grants());
+    json mirror_reason;
+    accepted=eco_detail::admission(mirrored_source,new_mirror,mirror_after,mirror_ref,mirror_design->finger_grants(),
+      &mirror_reason,false,true,mutable_extras);
+    const auto mirror_motion_before=review_route_motion(old_mirror),mirror_motion_after=review_route_motion(new_mirror);
+    if(mirror_motion_after.at("invalidRouteConditions")>mirror_motion_before.at("invalidRouteConditions")||
+       mirror_motion_after.at("yellowRegionCount")>mirror_motion_before.at("yellowRegionCount")){
+      accepted=false;
+      if(mirror_reason.is_null())mirror_reason="motion-regression";
+    }
+    evidence["mirrorReplay"]={{"accepted",accepted},{"reason",mirror_reason},
+      {"beforeIssues",mirror_before.at("issues").size()},{"afterIssues",mirror_after.at("issues").size()}};
+    if(!accepted)reason="mirror-replay-regression";
    }
    evidence["reason"]=reason.is_null()?json(accepted?"fresh-full-replay":"physical-regression"):reason;evidence["accepted"]=accepted;evidence["beforeIssues"]=before.at("issues").size();evidence["afterIssues"]=after.at("issues").size();evidence["nativeReplayRebuilt"]=true;
    if(accepted){next["report"]=after;out.layout=std::move(next);current_report=std::move(after);++out.committed;}

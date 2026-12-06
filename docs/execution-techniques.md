@@ -137,6 +137,15 @@ simultaneous opposite-color heads with overlapping native boxes, before
 the next input group can evict the required carrier/Hold alternatives. Existing
 global work limits and the Macro's final boundary replay remain mandatory.
 
+Three or more simultaneous discrete downs, nearby continuous entries, and
+Hold activations that compete with a running Arc are expanded as joint packets.
+A packet visits complete branches depth first, scheduling distinct allocations
+before extra phase variants and merging identical states. The existing probe
+and checkpoint limits bound the search. The resulting cohort is ranked after
+a common-horizon native replay.
+An existing real down can continue into the next Arc without creating another
+press, subject to actual per-episode finger scope and native judgment.
+
 Acquisition ranking and Macro exit completeness also reconstruct actual finger
 scope from the observed contact prefix and its native consumption ledger.
 Incidental gray judgments count against the actual auxiliary episode's scope;
@@ -207,16 +216,25 @@ beam up to the configured work limits. The widest attempt can include entire
 base-finger episodes crossing a window edge if they were down at the defect
 and fit together within the configured span. The commit gate can try another
 exit from the same search when the first exit fails the target-specific check.
-For E006 and E007, a failed splice can extend to the next idle join within
-the local window budget. For a defect inside an applicable necessary grant
-or explicit tool binding, an authorized auxiliary episode can be replaced
-with the base contacts. Actual Source use and finger scope are checked again
-by independent replay at commit.
+E006 and E007 defects with the same observed acquisition or cooldown start
+share a window that reaches back to that event. A failed splice can extend
+to the next idle join within the local window budget. Dye repairs also pass a
+fresh replay of the reflected layout before commit. Scope failures enter the
+same queue from actual auxiliary episodes. An unauthorized short down can
+move to an idle base finger while preserving its physical input and judgments.
+A missing discrete input can also use an episode's idle tail after its actual
+judgments and physical input have finished. Independent causes receive local
+attempts before the search widens their windows. Affected auxiliary episodes
+still require their own Source or tool grants.
 Contact changes are atomic. Each commit
 replays the whole chart with the retained suffix present, preserves the
 previous judgment, real input and Hold activation ledgers, admits no new red
 defect, and requires progress on the target. Motion ECO starts once this
-legality gate clears.
+legality gate clears. For airborne transfer defects it can test an earlier up
+after the last native duty. The projected distance between that up and the next
+down supplies a speed lower bound. A topology proposal that needs to change a
+read-only episode is skipped before replay. The retained touch trajectory and
+all judgment and input duties are verified on the complete route.
 
 The corpus runner calls the native `solve` flow once per AFF. The native command
 measures `generation` from before parsing through the initial full-chart route,
@@ -314,7 +332,12 @@ admission, including a proposed carry from an earlier discrete down. A carry
 that starts before its tool segment or ends after it is rejected before beam
 pruning. The earlier down remains a separate episode; an available fresh down
 at the Arc entry can start the bound controller and its connected continuations.
-Ordinary index carries retain event-scoped E007 checking.
+Ordinary index carries retain event-scoped E007 checking. The Notes beam
+resumes the same native Timeline checkpoint for base and auxiliary histories.
+A Source-indexed tool binding needs both actual named contacts and their
+judgment or acquisition witnesses inside its declared interval. A previous
+auxiliary contact remains in native history and does not change the replay
+representation used by later packets.
 The returned plan retains the supplement; independent checks accept the
 supplement alone, or verify that it agrees with expanded invocations.
 

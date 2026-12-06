@@ -37,6 +37,8 @@ struct MappedPlacement {
 struct ArcPresenceChange {double time;std::size_t object;int delta;};
 struct AuthoredArcSpan {std::size_t object;double start,latest_end;};
 struct PnrContext {
+  struct ToolInvocation {double begin,end;json certificate;};
+  struct ToolBinding {std::size_t invocation,side;std::string finger;};
   std::shared_ptr<const DesignSpec> design;
   std::shared_ptr<const PhraseActionGraph> graph;
   TimelineContext timeline;
@@ -48,6 +50,8 @@ struct PnrContext {
   std::vector<int> source_locks;
   std::vector<int> tool_fingers;
   std::vector<std::size_t> tool_arcs;
+  std::vector<ToolInvocation> tool_invocations;
+  std::vector<std::vector<ToolBinding>> tool_bindings;
   std::vector<std::vector<std::size_t>> input_arcs;
   std::vector<double> controller_entry_distance;
   std::vector<ArcPresenceChange> arc_presence;
@@ -58,6 +62,9 @@ struct PnrContext {
   std::map<double,std::vector<double>> arc_starts_by_color;
   CongestionIndex congestion;
   PnrContext(std::shared_ptr<const DesignSpec>,std::shared_ptr<const PhraseActionGraph>,bool index_congestion);
+  std::vector<bool> witnessed_tools(const TimelinePrefixFacts &,const std::vector<TimelineContact> &) const;
+  json witnessed_certificates(const std::vector<bool> &) const;
+  bool tool_exempts(const TimelineArcObservation &,const std::vector<bool> &) const;
 };
 bool required_multifinger(const json &proof);
 std::vector<Interval> coarse_windows(const Source &,const Necessity &,

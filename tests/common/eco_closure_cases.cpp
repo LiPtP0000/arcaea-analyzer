@@ -73,6 +73,18 @@ void eco_closure_regressions(bool components_only){
  const EcoLegalityTarget outside_packet{2000,2000,"missing-down",tap};
  auto out_of_scope=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&outside_packet);
  require(out_of_scope.committed==0&&out_of_scope.layout.at("contacts")==packet.at("contacts"),"Claimed local write evidence cannot expand the native auxiliary clock scope");
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(120,1);"));
+  auto idle_tail=contact("idle-tail","L.index",0,source.objects[0].point[0]);
+  idle_tail["endMs"]=200.;idle_tail["path"][1]["timeMs"]=200.;
+  json draft={{"format","execution-plan/2"},{"contacts",json::array({idle_tail})}};
+  const auto recovered=legalize_layout_seed(source,draft,{{"maximumLegalityWindows",1}});
+  require(recovered.at("report").at("coverage")==1.&&recovered.at("report").at("issues").empty(),
+          "Legality ECO must free an uncredited tail and recover the real down");
+  require(recovered.at("contacts")[0].at("endMs").get<double>()<120.&&
+          recovered.at("report").at("timelineAudit").at("physicalInputConsumptions").size()==2,
+          "A recovered down must preserve the original physical input as well");
+ }
  if(components_only)return;
  plan["contacts"][1]["finger"]="L.index";
  require(derive_eco_cone(design,plan,write).components.size()==1,"Same-Finger state and transfer must not split");

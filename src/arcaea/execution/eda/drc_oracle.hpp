@@ -4,6 +4,9 @@
 #include "arcaea/execution/eda/support_witness.hpp"
 
 namespace arcaea::schedule::eda {
+struct PrefixFingerScope {bool supported=true,geometry_compliant=true;};
+PrefixFingerScope assess_prefix_finger_scope(const judgment::Source &,const Necessity &,
+    const std::vector<TimelineContact> &,const TimelineReplayState &,double,const json &);
 json assess_finger_scope(const judgment::Source &,const json &,const Necessity &,const json &native_report,const json &responsibility_violations);
 enum class DefectKind { SelectedClockRegion,NativeInput,Responsibility,Scope,Motion,NeedsWiderCone,Unsupported };
 struct DrcDefect {
