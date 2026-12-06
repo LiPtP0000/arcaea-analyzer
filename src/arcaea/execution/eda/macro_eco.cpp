@@ -316,9 +316,9 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    double last=-INFINITY;std::optional<std::size_t> source;
    for(const auto &h:result.seed.drc_assessment.at("judgmentHits"))if(h.at("contact")==window.contact&&h.at("timeMs").get<double>()>last){last=h.at("timeMs");for(std::size_t oi=0;oi<s.objects.size();++oi)if(s.objects[oi].id==h.at("source"))source=oi;}
    const json *following=nullptr;for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==original.at("finger")&&c.at("id")!=original.at("id")&&c.at("startMs").get<double>()>=original.at("endMs").get<double>()&&(!following||c.at("startMs")<following->at("startMs")))following=&c;
-   if(source&&following&&s.objects[*source].kind=="arc"){
+   if(source&&s.objects[*source].kind=="arc"){
     const auto &o=s.objects[*source];const double phase=judgment::definition("techniques").at("margin").at("phaseMs"),quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
-    const auto &ta=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");double radius=ta.at("radiusFraction"),floor=ta.at("minimumStability");auto from=layout_detail::path_at(original,last),target=following->at("path").front().at("point").get<judgment::Point>();
+    const auto &ta=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");double radius=ta.at("radiusFraction"),floor=ta.at("minimumStability");auto from=layout_detail::path_at(original,last),target=following?following->at("path").front().at("point").get<judgment::Point>():from;
     std::vector<double> releases{last+phase+quantum,last+2*phase+quantum};
     if(nominal_acceptance_only)releases.insert(releases.begin(),last+quantum);
     for(double up:releases)if(up<original.at("endMs").get<double>()&&up<=window.end&&last>=window.begin&&(nominal_acceptance_only||touch_area_stability(s,o,from,up,radius)>=floor)){
