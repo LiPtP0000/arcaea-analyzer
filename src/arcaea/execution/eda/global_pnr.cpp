@@ -1117,8 +1117,17 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::set<std::size_t> seen_sources;
   std::vector<const RegionMacro*> mapping_order;
   for(const auto &macro:macro_graph.macros)mapping_order.push_back(&macro);
-  std::stable_sort(mapping_order.begin(),mapping_order.end(),[](auto a,auto b){
-    return (a->kind==MacroKind::Dwell?a->sources.size():0)>(b->kind==MacroKind::Dwell?b->sources.size():0);
+  std::map<double,std::vector<const Object*>> carrier_anchors;
+  if(nominal_acceptance_only)for(const auto &o:s.objects)if(o.auxiliary)carrier_anchors[o.arc.color].push_back(&o);
+  std::map<const RegionMacro*,std::pair<std::size_t,std::size_t>> mapping_rank;
+  for(auto macro:mapping_order)if(macro->kind==MacroKind::Dwell&&macro->dwell_point&&!macro->sources.empty()){
+    std::size_t anchored=0;const double mid=(macro->entry.time.preferred+macro->exit.time.preferred)/2;
+    auto found=carrier_anchors.find(s.objects[macro->sources.front()].arc.color);
+    if(found!=carrier_anchors.end())for(auto o:found->second)anchored+=o->time<=mid&&o->end>=mid&&s.accepts(*o,*macro->dwell_point,mid);
+    mapping_rank[macro]={macro->sources.size(),anchored};
+  }
+  std::stable_sort(mapping_order.begin(),mapping_order.end(),[&](auto a,auto b){
+    return mapping_rank[a]>mapping_rank[b];
   });
   // A stationary macro must have geometric room for the actual Signoff
   // offsets as well as the unchanged TA disk. Nominal keep-in alone can put
@@ -1149,7 +1158,18 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       // release clock at every Dwell point can starve ordinary Corridors
       // before the native timeline reaches the next real input.
       if(choices.size()>=4)continue;
-      for(double release:{macro.exit.time.preferred,macro.exit.time.earliest}){
+      double supported_release=macro.exit.time.earliest;
+      bool outgoing_color_hazard=false;
+      const double q=judgment::definition("judgment").at("dye").at("replayStepMs");
+      if(nominal_acceptance_only&&mapping_rank[&macro].second)for(auto ai:s.arc_objects){const auto &other=s.objects[ai];
+        if(other.arc.color!=s.objects[oi].arc.color&&std::abs(other.time-macro.exit.time.preferred)<=q&&s.accepts(other,*macro.dwell_point,macro.exit.time.preferred+q))outgoing_color_hazard=true;
+      }
+      if(outgoing_color_hazard&&!macro.selected_clocks.empty()){
+        supported_release=-INFINITY;for(const auto &[tick,clock]:macro.selected_clocks){(void)tick;supported_release=std::max(supported_release,clock);}
+        supported_release=std::min(macro.exit.time.preferred,supported_release+q);
+      }
+      const auto releases=outgoing_color_hazard?std::vector<double>{supported_release,macro.exit.time.preferred}:std::vector<double>{macro.exit.time.preferred,macro.exit.time.earliest};
+      for(double release:releases){
         if(choices.size()>=4)break;
         if(std::any_of(choices.begin(),choices.end(),[&](const auto &p){return p.macro==macro.id&&p.release==release;}))continue;
         MappedPlacement choice(*macro.dwell_point);choice.dwell=true;choice.macro=macro.id;choice.release=release;
@@ -1943,6 +1963,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         if(o.kind=="arc")starts.push_back(o.time-judgment_parameter("earlyLostMs")-margin_ms());
         starts.push_back(std::min(first.front()[0]+margin_ms(),first.front()[1]));
         starts.push_back((first.front()[0]+first.front()[1])/2);
+        // A preceding Macro can leave a native protection/cooldown calendar.
+        // Its successor may need the late side of the SAME first window.
+        if(nominal_acceptance_only&&note_domain&&note_domain->entry&&o.kind=="arc"&&o.time<=note_domain->phrase->begin+2*margin_ms()){
+          const double q=judgment::definition("judgment").at("dye").at("replayStepMs");
+          starts.push_back(std::max(first.front()[0],first.front()[1]-q));
+        }
         required=last.front()[0];last_end=last.back()[1];
         if(o.kind=="hold"){
           const double earliest=o.time+margin_ms(),latest=std::min(o.end,first.front()[1])-margin_ms();
