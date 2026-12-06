@@ -133,7 +133,8 @@ observed prefix defects rank ahead of motion and posture estimates. Descendant
 proposals retain the last observed defect count as a risk heuristic, alongside
 their hand history. Edited children are checked afresh; mutable defects do not
 become impossibility certificates. At most two additional checkpoints per Macro
-target simultaneous opposite-color heads with overlapping native boxes, before
+prioritize color re-entry after a gap containing opposite-color geometry, then
+simultaneous opposite-color heads with overlapping native boxes, before
 the next input group can evict the required carrier/Hold alternatives. Existing
 global work limits and the Macro's final boundary replay remain mandatory.
 
@@ -186,6 +187,14 @@ candidate must extend the very same contact from an existing certified root;
 this path cannot create a fresh auxiliary down. Proposal quota estimates
 inherit that root's existing certificate, while the unchanged Oracle rebuilds
 the actual root, uninterrupted ownership, quota and support on replay.
+References retained by a split/restarted Hold do not establish ownership of a
+root whose complete native support ended before the new down. Such historical
+roots cannot lend their carrier closure to the new episode.
+
+A continuous base-index extension also keeps a separate real up/down option
+when all prior duties, the immutable prefix and existing handoff checks allow
+an air transfer. Accepting the continuous proposal does not remove this choice;
+fresh replay compares actual acquisition, cooling and scope before admission.
 
 
 ## Explicit local single-hand dual Arc

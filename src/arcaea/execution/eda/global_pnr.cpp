@@ -1549,8 +1549,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   const int maximum_prefix=prefix_rules.at("maximumCheckpoints").get<int>();
   const int requested_prefix=std::clamp(settings.value("prefixCheckpoints",mode==1?
     std::min(int(mf_segments.size()),maximum_prefix):prefix_rules.at("checkpoints").get<int>()),0,maximum_prefix);
-  std::set<std::size_t> acquisition_checkpoints;
-  if(note_domain&&requested_prefix>0)for(std::size_t begin=0;begin<order.size()&&acquisition_checkpoints.size()<2;){
+  std::set<std::size_t> acquisition_checkpoints,shared_checkpoints,transfer_checkpoints;
+  if(note_domain&&requested_prefix>0)for(std::size_t begin=0;begin<order.size();){
     std::size_t end=begin+1;while(end<order.size()&&s.objects[order[end]].time==s.objects[order[begin]].time)++end;
     bool shared=false;
     for(auto i=begin;i<end&&!shared;++i)for(auto j=i+1;j<end;++j){
@@ -1560,8 +1560,21 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       shared|=x.active&&y.active&&std::abs(x.center[0]-y.center[0])<=x.radius_x+y.radius_x&&
         std::abs(x.center[1]-y.center[1])<=x.radius_y+y.radius_y;
     }
-    if(shared)acquisition_checkpoints.insert(end-1);begin=end;
+    if(shared)shared_checkpoints.insert(end-1);
+    for(auto i=begin;i<end;++i){const auto &o=s.objects[order[i]];if(o.kind!="arc"||o.auxiliary)continue;
+      double previous_end=-std::numeric_limits<double>::infinity();
+      for(auto pi:s.arc_objects){const auto &p=s.objects[pi];if(!p.auxiliary&&p.arc.color==o.arc.color&&p.time<o.time)previous_end=std::max(previous_end,p.end);}
+      if(!std::isfinite(previous_end)||o.time-previous_end<=judgment_parameter("earlyLostMs")+judgment_parameter("lateWindowMs"))continue;
+      if(std::any_of(s.arc_objects.begin(),s.arc_objects.end(),[&](auto pi){const auto &p=s.objects[pi];return !p.auxiliary&&p.arc.color!=o.arc.color&&p.time<o.time&&p.end>previous_end;}))
+        transfer_checkpoints.insert(end-1);
+    }
+    begin=end;
   }
+  // Re-entering after a real color gap can edit a long transit through an
+  // opposite-color head. Spend the same two checkpoint slots there first,
+  // before ordinary shared heads that still have a continuous owner.
+  for(auto step:transfer_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
+  for(auto step:shared_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
   const int prefix_limit=std::min(maximum_prefix,requested_prefix+int(acquisition_checkpoints.size()));
   const std::size_t prefix_stride=std::max(note_domain?std::size_t(1):prefix_rules.at("minimumObjects").get<std::size_t>(),
     (order.size()+std::max(1,requested_prefix)-1)/std::max(1,requested_prefix));
@@ -1709,10 +1722,13 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   // same-color successor closure. Offer that SAME existing episode here;
   // these proposal limits do not modify the authoritative finger grants.
   std::map<std::size_t,std::map<std::size_t,std::size_t>> carrier_closure;
+  std::vector<double> carrier_root_expiry(s.objects.size(),-std::numeric_limits<double>::infinity());
   for(const auto &proof:necessity.certificates)if(proof.value("basis",std::string())=="ergonomic")
     for(const auto &root:proof.value("continuousSources",json::array())){
       auto found=source_lookup.find(root.get<std::string>());if(found==source_lookup.end())continue;
       const auto ri=found->second;if(s.objects[ri].kind!="arc")continue;
+      carrier_root_expiry[ri]=s.objects[ri].end;
+      for(auto ti:s.objects[ri].ticks)for(auto w:s.windows(s.ticks[ti]))carrier_root_expiry[ri]=std::max(carrier_root_expiry[ri],w[1]);
       std::vector<std::size_t> pending{ri};std::set<std::size_t> seen;
       for(std::size_t i=0;i<pending.size();++i){const auto oi=pending[i];if(!seen.insert(oi).second)continue;
         const auto &o=s.objects[oi];if(o.kind!="arc"||o.arc.color!=s.objects[ri].arc.color)continue;
@@ -1724,7 +1740,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     auto direct=necessity.extra_limit.find(oi);if(direct!=necessity.extra_limit.end())return direct->second;
     if(contact.owner!=6&&contact.owner!=7)return std::nullopt;
     std::optional<std::size_t> result;
-    for(auto root:contact.objects){auto closure=carrier_closure.find(root);if(closure==carrier_closure.end())continue;
+    for(auto root:contact.objects){
+      // Historical references survive split/restarted Hold episodes. A new
+      // physical down after every native support window of the root cannot
+      // inherit that root's uninterrupted carrier entitlement.
+      if(contact.start>carrier_root_expiry[root]+eps)continue;
+      auto closure=carrier_closure.find(root);if(closure==carrier_closure.end())continue;
       auto successor=closure->second.find(oi);if(successor!=closure->second.end())result=std::max(result.value_or(0),successor->second);
     }return result;
   };
@@ -2372,11 +2393,29 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
                 bool admitted=false;
                 for(auto &route:continuations){
                   const bool valid_route=coarse_valid(route),scope_ok=valid_route&&scoped_contact(candidate,route),capacity_ok=scope_ok&&capacity(s,candidate,route,f),geometry_ok=capacity_ok&&(mode!=1||same_hand_span_ok(s,candidate,route,f));
-                  if(settings.value("diagnosticPhraseStates",false)&&note_domain&&f<2&&std::any_of(future_duties.begin(),future_duties.end(),[&](auto di){return s.objects[di].kind=="hold"&&s.objects[di].time==o.time;})&&continuation_diagnostics.insert({oi,f}).second)
+                  if(settings.value("diagnosticPhraseStates",false)&&note_domain&&f<2&&continuation_diagnostics.insert({oi,f}).second)
                     std::cerr<<json{{"stage","phrase-continuation-admission"},{"phrase",note_domain->phrase->id},{"source",oi},{"finger",owners[f]},{"shape",valid(s,route)},{"coarse",valid_route},{"scope",scope_ok},{"capacity",capacity_ok},{"geometry",geometry_ok},{"oldFrozenThrough",std::isfinite(old.frozen_through)?json(old.frozen_through):json(nullptr)}}.dump()<<'\n';
                   if(!geometry_ok)continue;
                   auto carried=candidate;carried.active[f]=std::move(route);rank(s,work_cache,carried);next.push_back(std::move(carried));possible=true;admitted=true;
                   if(f<2)base_available=true;++searched;
+                }
+                // A legal continuous extension does not exclude an air
+                // transfer. A long gray carry can otherwise brush a later
+                // opposite-color head before its intended owner arrives.
+                // Keep the old duties and frozen prefix, then offer a real
+                // up/down pair on an already authorized base index.
+                if(note_domain&&f<2&&!carrier_only){
+                  auto retired=old;
+                  retired.end=old.end;
+                  if(retired.end+margin_ms()<c.start&&coarse_valid(retired)&&
+                     safe_color_lift(s,retired,retired.end,&candidate)){
+                    auto reentered=candidate;reentered.active[f].reset();append(s,work_cache,reentered,retired);
+                    if(coarse_valid(c,&reentered)&&coarse_down_safe(reentered,c)&&scoped_contact(reentered,c)&&
+                       capacity(s,reentered,c,f)&&(mode!=1||same_hand_span_ok(s,reentered,c,f))){
+                      reentered.active[f]=c;reentered.last_press[f]=c.start;
+                      rank(s,work_cache,reentered);next.push_back(std::move(reentered));possible=true;base_available=true;++searched;
+                    }
+                  }
                 }
                 if(admitted)continue;
               }
@@ -2754,7 +2793,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"holdGapProposals",hold_gap_proposals},{"nativeHoldGapsAdmitted",native_hold_gaps_admitted},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
-      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"maximumPacketWidth",maximum_packet_width},{"objectStride",prefix_stride},{"acquisitionCheckpoints",acquisition_checkpoints.size()},{"maximumAdditionalAcquisitionCheckpoints",2}};
+      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"maximumPacketWidth",maximum_packet_width},{"objectStride",prefix_stride},{"acquisitionCheckpoints",acquisition_checkpoints.size()},{"acquisitionSteps",acquisition_checkpoints},{"transferSteps",transfer_checkpoints},{"maximumAdditionalAcquisitionCheckpoints",2}};
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
       checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
