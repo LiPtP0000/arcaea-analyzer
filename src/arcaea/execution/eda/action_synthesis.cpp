@@ -49,6 +49,11 @@ void add_serial_dwells(MacroGraph &graph,std::vector<std::size_t> objects){
  const auto &s=graph.design->source();std::stable_sort(objects.begin(),objects.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
  std::vector<judgment::Point> points{{.5,3.25/8.5},{.5,5.5/8.5},{.5,1./8.5},{.25,5.5/8.5},{.75,5.5/8.5},{.25,3.25/8.5},{.75,3.25/8.5}};
  for(std::size_t sample=0;sample<std::min<std::size_t>(objects.size(),8);++sample){const auto &o=s.objects[objects[sample*objects.size()/std::min<std::size_t>(objects.size(),8)]];auto point=s.target(o,(o.time+o.end)/2);if(std::find(points.begin(),points.end(),point)==points.end())points.push_back(point);}
+ // Non-scoring carriers can supply a stable color anchor for moving scoring
+ // units. They contribute geometry candidates, never a Finger permission.
+ if(!objects.empty())for(const auto &o:s.objects)if(o.auxiliary&&o.arc.color==s.objects[objects.front()].arc.color&&o.end>=s.objects[objects.front()].time&&o.time<=s.objects[objects.back()].end){
+  auto point=s.target(o,(o.time+o.end)/2);if(std::find(points.begin(),points.end(),point)==points.end())points.push_back(point);if(points.size()>=32)break;
+ }
  for(auto point:points){std::vector<std::size_t> run;std::map<std::size_t,double> clocks;
   auto emit=[&]{if(run.size()>1){auto macro=make_macro(*graph.design,MacroKind::Dwell,run);macro.id=graph.macros.size();macro.dwell_point=point;macro.selected_clocks=clocks;graph.macros.push_back(std::move(macro));}run.clear();clocks.clear();};
   for(auto oi:objects){bool valid=true;std::map<std::size_t,double> local;for(auto ti:s.objects[oi].ticks){auto t=geometric_support_clock(s,ti,point);if(!t){valid=false;break;}local[ti]=*t;}

@@ -465,7 +465,9 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   std::vector<const RegionMacro*> mapped;for(const auto &m:graph.macros)mapped.push_back(&m);
   // Rank proposals by robust geometric coverage of the actual local duties.
   // This is a search hint only; stateful replay still decides every edit.
-  std::map<const RegionMacro*,std::pair<std::size_t,std::size_t>> rank;
+  std::map<const RegionMacro*,std::tuple<std::size_t,std::size_t,std::size_t>> rank;
+  std::vector<const judgment::Object*> anchors;
+  if(nominal_acceptance_only)for(const auto &o:s.objects)if(o.auxiliary&&required_arc_hand(int(o.arc.color))==window.finger.substr(0,1)&&o.end>=window.begin&&o.time<=window.end)anchors.push_back(&o);
   const auto &ta_rules=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");
   for(auto m:mapped)if(m->kind==MacroKind::Dwell&&m->dwell_point){std::size_t stable_ticks=0;
    for(auto ti:m->covers){const auto &tick=s.ticks[ti];if(!duties.count(tick.object))continue;
@@ -474,7 +476,9 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     const auto &o=s.objects[tick.object];double best=touch_area_stability(s,o,*m->dwell_point,tick.time,ta_rules.at("radiusFraction"));
     if(m->selected_clocks.count(ti))best=std::max(best,touch_area_stability(s,o,*m->dwell_point,m->selected_clocks.at(ti),ta_rules.at("radiusFraction")));
     stable_ticks+=best>=ta_rules.at("minimumStability").get<double>();
-   }rank[m]={stable_ticks,m->sources.size()};
+   }std::size_t anchored=0;const double mid=(m->entry.time.preferred+m->exit.time.preferred)/2;
+   for(auto o:anchors)anchored+=o->time<=mid&&o->end>=mid&&s.accepts(*o,*m->dwell_point,mid);
+   rank[m]={stable_ticks,anchored,m->sources.size()};
   }
   std::stable_sort(mapped.begin(),mapped.end(),[&](auto a,auto b){return rank[a]>rank[b];});
   for(const auto *mapped_macro:mapped){const auto &macro=*mapped_macro;
@@ -485,6 +489,28 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     begin=std::max(begin,original.at("startMs").get<double>());finish=std::min(finish,original.at("endMs").get<double>());
     const double phase=design.techfile().technique_rules().at("margin").at("phaseMs");
     const double nominal_begin=begin;
+    // Select residence and its outgoing Gap atomically. Either edit alone
+    // can be rejected: staying enters the next color, while a bare Gap leaves
+    // the original oscillating route. Both clocks remain native proposals.
+    if(nominal_acceptance_only&&allow_topology&&base(original)&&macro.sources.size()>1&&finish<original.at("endMs").get<double>()){
+     const double q=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+     double up=finish-q;for(const auto &[tick,time]:macro.selected_clocks){(void)tick;up=std::max(up,time+q);}
+     double down=finish+phase+q;const auto point=*macro.dwell_point;
+     for(int pass=0;pass<3;++pass)down=std::max(down,up+1000*layout_detail::distance(point,layout_detail::path_at(original,down))/route_peak_speed_trigger()+q);
+     down=std::ceil(down/q)*q;
+     const double ingress=std::max({window.begin,original.at("startMs").get<double>(),begin-2*phase});
+     bool frozen_down=false;for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(event.value("contact",std::string())==window.contact){double t=event.at("timeMs");frozen_down|=t>=up&&t<down;}
+     if(!frozen_down&&ingress<=begin&&begin<up&&up<finish&&down<original.at("endMs").get<double>()){
+      auto before=original,after=original;json path=json::array();
+      for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()<ingress)path.push_back(k);
+      if(ingress<begin)path.push_back({{"timeMs",ingress},{"point",layout_detail::path_at(original,ingress)}});
+      path.push_back({{"timeMs",begin},{"point",point}});path.push_back({{"timeMs",up},{"point",point}});before["endMs"]=up;before["path"]=std::move(path);
+      after["id"]=window.contact+"/dwell-gap-"+std::to_string(macro.id);after["startMs"]=down;after["pressSource"]=nullptr;
+      path=json::array({{{"timeMs",down},{"point",layout_detail::path_at(original,down)}}});
+      for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>down)path.push_back(k);after["path"]=std::move(path);
+      if(within(window,original,before)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(before);candidate["contacts"].push_back(std::move(after));try_candidate(std::move(candidate),"macro-residence-and-gap-exit",HandoffMode::Gap);}
+     }
+    }
     for(double entry_shoulder:{0.,2*phase}){begin=std::max(nominal_begin,original.at("startMs").get<double>()+entry_shoulder);
     begin=std::max(begin,window.begin);
     finish=std::min(finish,window.end-(window.end<original.at("endMs").get<double>()?2*phase:0));
