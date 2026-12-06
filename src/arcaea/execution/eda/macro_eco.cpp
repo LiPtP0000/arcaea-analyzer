@@ -530,6 +530,9 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
      if(following)points.push_back(project(following->at("path").front().at("point")));
      const double previous_end=previous?previous->at("endMs").get<double>():0.;
      const auto previous_point=previous?previous->at("path").back().at("point").get<judgment::Point>():judgment::Point{};
+     // An admitted proposal replaces the backing contacts array. The
+     // neighbouring episode is immutable in this move, so keep its clock by value.
+     const double following_start=following?following->at("startMs").get<double>():INFINITY;
      const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
      for(auto point:points){
       std::vector<double> clocks{original.at("startMs")};
@@ -543,7 +546,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
        // native deadline. A later activation may need a correspondingly
        // later up so the incoming airborne transfer has enough time.
        const double end=std::max(original.at("endMs").get<double>(),start+8.);
-       if(start<window.begin||end>window.end||following&&end>following->at("startMs").get<double>()||!s.present(hold,start))continue;
+       if(start<window.begin||end>window.end||end>following_start||!s.present(hold,start))continue;
        auto replacement=original;replacement["startMs"]=start;replacement["endMs"]=end;replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",end},{"point",point}}});
        auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-hold-entry-clock-and-placement");
       }
