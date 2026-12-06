@@ -14,16 +14,20 @@ bool base_finger(const DesignSpec &design,const std::string &name){const auto &b
 json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"},{"auxiliaryGrants",w.auxiliary_grants}});return out;}
 }
 
-EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double target_begin,double target_end){
+EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double target_begin,double target_end,
+                                           bool ergonomic_thumb_edits){
   EcoAuxiliaryGrants out;
   const auto intersects=[&](const json &scope){
     return scope.at("startMs").get<double>()<=target_end&&scope.at("endMs").get<double>()>=target_begin;
   };
   const int maximum=design.profile().at("maximumSimultaneousContacts");
   for(const auto &proof:design.finger_grants().certificates){
-    if(proof.value("basis",std::string())!="necessary"||proof.at("minimumDistinctFingers").get<int>()<=2||
+    if(proof.at("minimumDistinctFingers").get<int>()<=2||
        proof.at("minimumDistinctFingers").get<int>()>maximum||proof.at("extraBeyondTwo").get<int>()<=0||!intersects(proof))continue;
-    out[proof.at("id")]={"L.thumb","R.thumb","L.middle","R.middle"};
+    if(proof.at("basis")=="necessary")out[proof.at("id")]={"L.thumb","R.thumb","L.middle","R.middle"};
+    else if(ergonomic_thumb_edits&&((proof.at("kind")=="ergonomic-concurrent-occupancy"&&!proof.at("downSources").empty())||
+                                  proof.at("kind")=="ergonomic-sustained-overlap"))
+      out[proof.at("id")]={"L.thumb","R.thumb"};
   }
   for(const auto &tool:design.tools())if(intersects(tool)){
     auto &fingers=out["invocation/"+tool.at("id").get<std::string>()];

@@ -986,6 +986,21 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       auto successor=closure->second.find(oi);if(successor!=closure->second.end())result=std::max(result.value_or(0),successor->second);
     }return result;
   };
+  auto ground_carry_end=[&](const Contact &contact)->std::optional<double>{
+    if((contact.owner!=6&&contact.owner!=7)||!contact.press)return {};
+    for(const auto oi:contact.objects)
+      if(necessity.ground_arc_carry_limits.count({*contact.press,oi}))return s.objects[oi].end;
+    return {};
+  };
+  auto down_limit_at=[&](std::size_t oi,int finger,double clock,std::size_t fallback){
+    std::optional<std::size_t> local,registered;
+    for(const auto &span:preparation.down_quotas.at(oi)){
+      if(span.thumb_only&&finger!=6&&finger!=7)continue;
+      registered=std::max(registered.value_or(0),span.limit);
+      if(clock>=span.begin-eps&&clock<=span.end+eps)local=std::max(local.value_or(0),span.limit);
+    }
+    return std::min(fallback,local.value_or(registered.value_or(fallback)));
+  };
   auto scoped_contact=[&](const State &state,const Contact &c){
     if(mode!=1)return true;
     double quota_begin=c.start;
@@ -1036,6 +1051,29 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     };
     for(const auto &active:state.active)if(active)add(*active);
     for(auto trace=state.trace;trace&&trace->max_end>quota_begin;trace=trace->previous)add(trace->contact);
+    // A discrete-only episode cannot borrow the quota of a different
+    // interval that happens to register the same Source.
+    std::vector<ContactQuotaSpan> timed_spans;
+    std::vector<const Contact *> timed_contacts;
+    for(std::size_t i=0;i<spans.size();++i){
+      const auto &span=spans[i];
+      const auto *contact=span_contacts[i];
+      if(!span.additional_limit||!contact->press||contact->objects.size()!=1||
+         preparation.down_quotas.at(*contact->press).empty()){
+        timed_spans.push_back(span);timed_contacts.push_back(contact);continue;
+      }
+      std::vector<double> cuts{span.begin,span.end};
+      for(const auto &certificate:preparation.down_quotas.at(*contact->press))
+        for(const double edge:{certificate.begin,certificate.end})
+          if(edge>span.begin&&edge<span.end)cuts.push_back(edge);
+      std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+      for(std::size_t part=1;part<cuts.size();++part){
+        const double lo=cuts[part-1],hi=cuts[part];
+        timed_spans.push_back({lo,hi,span.finger,down_limit_at(*contact->press,span.finger,(lo+hi)/2,*span.additional_limit)});
+        timed_contacts.push_back(contact);
+      }
+    }
+    spans=std::move(timed_spans);span_contacts=std::move(timed_contacts);
     const auto invoked=[&](const Contact &contact){
       return std::any_of(contact.objects.begin(),contact.objects.end(),[&](auto oi){
         return preparation.tool_fingers[oi]==contact.owner;
@@ -1552,7 +1590,9 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             std::set<int> active{f};
             for(int owner=0;owner<int(finger_count);++owner)if(state.active[owner]&&state.active[owner]->start<=a&&state.active[owner]->end>a)active.insert(owner);
             for(auto trace=state.trace;trace&&trace->max_end>a;trace=trace->previous)if(trace->contact.start<=a&&trace->contact.end>a)active.insert(trace->contact.owner);
-            if(preparation.tool_fingers[oi]<0&&contacts_beyond_base(active.size())>(carrier_only?*inherited:necessity.extra_limit.at(oi)))continue;
+            const auto limit=carrier_only?*inherited:necessity.extra_limit.at(oi);
+            const auto local_limit=discrete(o)?down_limit_at(oi,f,a,limit):limit;
+            if(preparation.tool_fingers[oi]<0&&contacts_beyond_base(active.size())>local_limit)continue;
           }
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
           if(placement.release)c.end=*placement.release;
@@ -1789,9 +1829,21 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             if(!discrete(o)&&old.press&&(offer_ground||(!carrier_only&&old.end<=a))&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
               joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
-              if(coarse_valid(joined)&&stable_after_valid(s,joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))){
-                auto carried=candidate;carried.active[f]=joined;rank(s,work_cache,carried);next.push_back(std::move(carried));
+              const auto carry_end=ground_carry_end(joined);
+              auto offer_carry=[&](const Contact &route){
+                if(!coarse_valid(route)||!stable_after_valid(s,route)||!scoped_contact(candidate,route)||
+                   !capacity(s,candidate,route,f)||(mode==1&&!same_hand_span_ok(s,candidate,route,f)))return;
+                auto carried=candidate;carried.active[f]=route;rank(s,work_cache,carried);next.push_back(std::move(carried));
                 possible=true;if(f<2)base_available=true;++searched;
+              };
+              offer_carry(joined);
+              if(carry_end){
+                auto handoff=joined;
+                handoff.end=std::min(joined.end,*carry_end);
+                if(handoff.end<joined.end-eps)offer_carry(handoff);
+                auto released=handoff;
+                released.end=std::max({old.end,old.frozen_through,earliest_release(s,handoff)+packet_quantum});
+                if(released.end<handoff.end-eps&&safe_color_lift(s,released,released.end,&candidate))offer_carry(released);
               }
             }
             if(carrier_only)continue;

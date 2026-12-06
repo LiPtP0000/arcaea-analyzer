@@ -15,7 +15,8 @@ struct EcoWindow {
   std::set<std::string> auxiliary_grants={};
 };
 using EcoAuxiliaryGrants=std::map<std::string,std::set<std::string>>;
-EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &,double target_begin,double target_end);
+EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &,double target_begin,double target_end,
+                                           bool ergonomic_thumb_edits=false);
 std::set<std::string> admitted_eco_grants(const json &native_policy,const std::string &contact,
                                          const EcoAuxiliaryGrants &);
 struct StateFrontier {

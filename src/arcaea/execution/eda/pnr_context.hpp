@@ -39,6 +39,7 @@ struct AuthoredArcSpan {std::size_t object;double start,latest_end;};
 struct PnrContext {
   struct ToolInvocation {double begin,end;json certificate;};
   struct ToolBinding {std::size_t invocation,side;std::string finger;};
+  struct DownQuota {double begin,end;std::size_t limit;bool thumb_only;};
   std::shared_ptr<const DesignSpec> design;
   std::shared_ptr<const PhraseActionGraph> graph;
   TimelineContext timeline;
@@ -52,6 +53,7 @@ struct PnrContext {
   std::vector<std::size_t> tool_arcs;
   std::vector<ToolInvocation> tool_invocations;
   std::vector<std::vector<ToolBinding>> tool_bindings;
+  std::vector<std::vector<DownQuota>> down_quotas;
   std::vector<std::vector<std::size_t>> input_arcs;
   std::vector<double> controller_entry_distance;
   std::vector<ArcPresenceChange> arc_presence;

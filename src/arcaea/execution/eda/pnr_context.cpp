@@ -244,6 +244,16 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
   for(std::size_t i=0;i<necessity.control_locks.size();++i)
     if(necessity.control_locks[i].value("generationBinding",true))
       for(const auto &id:necessity.control_locks[i].at("sources"))source_locks[source_lookup.at(id)]=int(i);
+  down_quotas.resize(s.objects.size());
+  const double grant_padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
+  for(const auto &proof:necessity.certificates){
+    if(proof.value("requiresExplicitInvocation",false)||proof.at("basis")=="optional")continue;
+    const DownQuota span{proof.at("startMs").get<double>()-grant_padding,
+                         proof.at("endMs").get<double>()+grant_padding,
+                         proof.at("extraBeyondTwo").get<std::size_t>(),proof.at("basis")=="ergonomic"};
+    for(const auto &id:proof.value("downSources",json::array()))
+      down_quotas.at(source_lookup.at(id)).push_back(span);
+  }
   tool_bindings.resize(s.objects.size());
   for(const auto &row:design->tools()){
     const auto index=tool_invocations.size();

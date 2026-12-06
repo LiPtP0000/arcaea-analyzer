@@ -248,6 +248,13 @@ outside the gap. Dye repairs also pass a fresh replay of the reflected
 layout before commit. Scope failures enter the same queue from actual
 auxiliary episodes. An unauthorized short down can move to a base finger
 between its observed duties while preserving the physical input and judgments.
+The proposal beam checks discrete-only auxiliary episodes against the
+registered quota at each occupied clock and uses thumb-only ergonomic
+evidence only for thumbs. A paired ground-down Arc can offer an up within
+its certified Arc so a base index can take later duties. For an unresolved
+long auxiliary episode, ECO can shorten the unchanged contact prefix and
+route the uncovered tail on its same-hand index. An offloaded down needs
+its own applicable certificate and an actual replayed consumption.
 A missing discrete input can also use an episode's idle tail after its actual
 judgments and physical input have finished. Independent causes receive local
 attempts before the search widens their windows. Each changed auxiliary

@@ -466,10 +466,12 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       within_quota&=active_at(t)<=std::size_t(limit_at(t));
     }
     bool certified=!unique.empty()&&covered.size()==unique.size()&&within_quota;all=all&&certified;
+    std::set<std::string> uncovered;
+    if(output)std::set_difference(unique.begin(),unique.end(),covered.begin(),covered.end(),std::inserter(uncovered,uncovered.end()));
     if(output)episodes.push_back({{"contact",c.id},{"finger",name},{"sources",sources},{"certificates",evidence},
       {"holdActivationSources",hold_activations[cid]},
       {"quotaCertificates",quota_evidence_ids},
-      {"admissionSources",unique},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
+      {"admissionSources",unique},{"uncoveredSources",uncovered},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
       {"necessaryCarrierSourceEndMs",std::isfinite(necessary_carrier_end)?json(necessary_carrier_end):json(nullptr)},
       {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",auxiliary_at(start+eps)},{"peakActiveExtraFingers",peak_auxiliary},
       {"activeContactsBeyondTwoAtEntry",entry_extras},{"peakContactsBeyondTwo",peak_extras},

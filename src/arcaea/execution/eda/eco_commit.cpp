@@ -108,7 +108,7 @@ bool zipper_dye_progress(const json &before,const json &after,double begin,doubl
 
 bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,
                bool strict_eco,bool allow_recover_inputs,const std::set<std::string> &mutable_extras,
-               const std::set<std::string> &removed_unauthorized,std::optional<judgment::Interval> zipper_window){
+               const std::set<std::string> &resolved_unauthorized,std::optional<judgment::Interval> zipper_window){
   auto fail=[&](const char *why){if(reason)*reason=why;return false;};
   json checked,policy;
   auto checked_plan=[&]()->const json&{if(checked.is_null()){checked=p;checked["report"]=r;}return checked;};
@@ -153,7 +153,7 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
     const auto &scope=checked_policy();
     if(!scope.value("sameHandGeometryCompliant",false))return fail("eco-finger-policy");
     if(!scope.value("fingerScopeSupported",false)){
-      if(removed_unauthorized.empty())return fail("eco-finger-policy");
+      if(resolved_unauthorized.empty())return fail("eco-finger-policy");
       // An atomic cleanup may leave disjoint pre-existing failures. Require
       // every remaining unlicensed episode to retain its prior witnesses;
       // only the independently identified target episodes may disappear.
@@ -279,10 +279,10 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
    }
    auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
-   std::set<std::string> mutable_extras,removed_unauthorized;
+   std::set<std::string> mutable_extras,resolved_unauthorized;
    bool authorized_auxiliary=true;
    if(target){
-    const auto eligible=legality_auxiliary_grants(design,target->begin,target->end);
+    const auto eligible=legality_auxiliary_grants(design,target->begin,target->end,target->kind=="finger-authorization");
     for(const auto &entry:authorized){
      const auto &id=entry.first;
      const auto &windows=entry.second;
@@ -291,11 +291,18 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
      const bool modifies_aux=(prior&&!pnr_detail::base(*prior))||(proposed&&!pnr_detail::base(*proposed));
      if(!modifies_aux)continue;
      mutable_extras.insert(id);
-     const bool relinquish=prior&&!proposed&&target->unauthorized_episodes.count(id)&&
+     const bool previously_unauthorized=prior&&target->unauthorized_episodes.count(id)&&
        std::any_of(ref.policy.at("extraEpisodes").begin(),ref.policy.at("extraEpisodes").end(),[&](const auto &episode){
         return episode.at("contact")==id&&episode.at("status")=="two-index-search-unresolved";
-       })&&std::any_of(windows.begin(),windows.end(),[](const auto &w){return w.permission==EditPermission::RemoveOnly;});
-     if(relinquish){removed_unauthorized.insert(id);continue;}
+       });
+     const bool removed=previously_unauthorized&&!proposed&&
+       std::any_of(windows.begin(),windows.end(),[](const auto &w){return w.permission==EditPermission::RemoveOnly;});
+     const bool released=previously_unauthorized&&proposed&&unchanged_prefix_release(*prior,*proposed)&&
+       std::any_of(windows.begin(),windows.end(),[](const auto &w){return w.permission==EditPermission::ReleaseOnly;})&&
+       std::any_of(policy.at("extraEpisodes").begin(),policy.at("extraEpisodes").end(),[&](const auto &episode){
+        return episode.at("contact")==id&&episode.at("status")!="two-index-search-unresolved";
+       });
+     if(removed||released){resolved_unauthorized.insert(id);continue;}
      const auto check_grants=[&](const json *c,const json &native_policy){
       if(!c||pnr_detail::base(*c))return true;
       const auto grants=admitted_eco_grants(native_policy,id,eligible);
@@ -309,7 +316,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    }
    const bool scoped_auxiliary_edit=target?!mutable_extras.empty()&&authorized_auxiliary:auxiliary_edit&&all_auxiliary_edits_granted;
    const bool native_admitted=authorized_auxiliary&&eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),
-     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,removed_unauthorized,target?target->zipper_window:std::nullopt);
+     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,resolved_unauthorized,target?target->zipper_window:std::nullopt);
    if(!authorized_auxiliary)reason="unlicensed-auxiliary-edit";
    bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
@@ -374,15 +381,16 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
      return false;
     };
     const bool reduced=defects(after)<defects(before)&&local_defects(next,after)<local_defects(out.layout,before);
-    const bool relinquished=target->kind=="finger-authorization"&&!removed_unauthorized.empty();
+    const bool authorization_restored=target->kind=="finger-authorization"&&!resolved_unauthorized.empty();
     const bool zipper_progress=target->zipper_window&&eco_detail::zipper_dye_progress(
       before,after,(*target->zipper_window)[0],(*target->zipper_window)[1]);
-    const bool progress=reduced||zipper_progress||relinquished||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
+    const bool progress=reduced||zipper_progress||authorization_restored||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
        ((target->kind.empty()||target->kind=="missing-hold-activation")&&recovered_duty("holdStartedSources"));
     evidence["targetDefectReduced"]=progress;
     if(!progress&&accepted){accepted=false;reason="no-reduction-in-target-defect";}
    }
-   if(target&&accepted&&(target->kind=="dye-ambiguity"||target->kind=="E007"||target->kind=="E006"||target->kind=="dye-cascade")){
+   if(target&&accepted&&(target->kind=="dye-ambiguity"||target->kind=="E007"||target->kind=="E006"||
+                          target->kind=="dye-cascade"||target->kind=="finger-authorization")){
     repair_checkpoint();
     auto reflection=cache?cache->reflection_:nullptr;
     if(!reflection)reflection=std::make_shared<const Reflection>(design.source());
@@ -398,7 +406,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     const auto mirror_ref=eco_detail::reference(mirrored_source,old_mirror,mirror_before,mirror_design->finger_grants());
     json mirror_reason;
     accepted=eco_detail::admission(mirrored_source,new_mirror,mirror_after,mirror_ref,mirror_design->finger_grants(),
-      &mirror_reason,false,true,mutable_extras,{},target->zipper_window);
+      &mirror_reason,false,true,mutable_extras,resolved_unauthorized,target->zipper_window);
     const auto mirror_motion_before=review_route_motion(old_mirror),mirror_motion_after=review_route_motion(new_mirror);
     if(mirror_motion_after.at("invalidRouteConditions")>mirror_motion_before.at("invalidRouteConditions")||
        mirror_motion_after.at("yellowRegionCount")>mirror_motion_before.at("yellowRegionCount")){
