@@ -160,7 +160,8 @@ Point at(const Source &s,const Contact &c,double t,bool entry){
   }
   auto p=unshifted_at(s,c,t,entry);return {p[0]+c.offset[0],p[1]+c.offset[1]};
 }
-std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
+std::size_t incidental_wrong_hand_touches(const PnrContext &context,const Contact &c){
+  const auto &s=context.timeline.source;
   bool has_arc=false,conditional_role=false;for(auto oi:c.objects)if(s.objects[oi].kind=="arc"){
     has_arc=true;conditional_role|=!arc_hand_allowed(s.objects[oi],owners[c.owner]);
   }
@@ -170,8 +171,12 @@ std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
   // future acquisition in the existing proposal-risk score, including pure
   // Arc controllers. Final replay remains the actual hand constraint.
   const double end_check=has_arc&&!conditional_role?std::min(c.end,c.start+8):c.end;
-  for(auto oi:s.arc_objects){const auto &arc=s.objects[oi];
-    if(arc.auxiliary||arc.end<c.start||arc.time>end_check)continue;
+  const auto &ordered=context.authored_arc_spans;
+  const auto first=std::lower_bound(ordered.begin(),ordered.end(),c.start,
+    [](const AuthoredArcSpan &span,double start){return span.latest_end<start;});
+  for(auto it=first;it!=ordered.end()&&it->start<=end_check;++it){
+    const auto &arc=s.objects[it->object];
+    if(arc.end<c.start)continue;
     const double lo=std::max(c.start,arc.time),hi=std::min(end_check,arc.end);
     auto touches=[&](double t){return t>=lo&&t<=hi&&!schedule_hand_allowed(s,arc,owners[c.owner],t)&&s.present(arc,t)&&s.accepts(arc,at(s,c,t),t);};
     bool touched=false;

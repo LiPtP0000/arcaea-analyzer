@@ -186,7 +186,9 @@ Arc proximity, dye cooldown and re-entry, Hold duties, finger grants and
 explicit tools. With the congestion switch enabled, low-risk packets use a
 beam of four or six and skip the expensive joint proposals. Full search
 resumes on high-risk packets. ECO uses the full policy. The search report
-records packet counts and the underlying risk flags.
+records packet counts and the underlying risk flags. Candidate checks query
+the overlapping authored Arc spans and the Sources with explicit tool
+bindings from the same context.
 
 A closed Macro can contribute a template after its interior has been routed.
 An identity template shifts contact clocks. A mirror template also reflects

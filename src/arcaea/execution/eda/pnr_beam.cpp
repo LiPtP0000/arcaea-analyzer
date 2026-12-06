@@ -159,10 +159,10 @@ WorkMetric cached_work(const Source &s,WorkCache &cache,const Contact &c,const s
   auto found=cache.entries.find(key);if(found!=cache.entries.end())return found->second;
   auto value=episode_work(s,c,before);if(cache.entries.size()>=std::size_t(limit))cache.entries.clear();cache.entries.emplace(std::move(key),value);return value;
 }
-std::size_t cached_hand_touches(const Source &s,WorkCache &cache,const Contact &c){
+std::size_t cached_hand_touches(WorkCache &cache,const Contact &c){
   WorkKey key{c.owner,c.start,c.end,c.stationary,c.point,c.offset,c.objects,c.ticks,c.press,c.entry_return,false,0,0,Point{},c.frozen_route,c.frozen_through};
   auto it=cache.hand_touches.find(key);if(it!=cache.hand_touches.end())return it->second;
-  auto count=incidental_wrong_hand_touches(s,c);if(cache.hand_touches.size()>=16384)cache.hand_touches.clear();
+  auto count=incidental_wrong_hand_touches(cache.preparation,c);if(cache.hand_touches.size()>=16384)cache.hand_touches.clear();
   cache.hand_touches.emplace(std::move(key),count);return count;
 }
 std::size_t cached_endpoint_down_risk(const Source &s,WorkCache &cache,const Contact &c){
@@ -193,7 +193,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
   state.wrong_hand_touches=state.closed_wrong_hand_touches;
   state.physical_work=state.closed_work;state.speed_excess=state.closed_speed_excess;double prior=0;
   for(int f:cache.fingers)if(state.active[f]){
-    const auto &c=*state.active[f];state.wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;auto work=cached_work(s,cache,c,state.finalized[f]);state.physical_work+=work.work;state.speed_excess+=work.speed_excess;
+    const auto &c=*state.active[f];state.wrong_hand_touches+=cached_hand_touches(cache,c)>0;auto work=cached_work(s,cache,c,state.finalized[f]);state.physical_work+=work.work;state.speed_excess+=work.speed_excess;
     if(!state.finalized[f])prior+=side_weight*std::abs(at(s,c,c.start)[0]-(f%2));
     // Mirror-invariant proposal prior: long mixed-color carries are more
     // likely to retain a stale global owner. Only full replay admits a plan.
@@ -221,7 +221,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
 }
 void append(const Source &s,WorkCache &cache,State &state,Contact c) {
   state.closed_endpoint_down_risks+=cached_endpoint_down_risk(s,cache,c);
-  state.closed_wrong_hand_touches+=cached_hand_touches(s,cache,c)>0;
+  state.closed_wrong_hand_touches+=cached_hand_touches(cache,c)>0;
   auto work=cached_work(s,cache,c,state.finalized[c.owner]);state.closed_work+=work.work;state.closed_speed_excess+=work.speed_excess;
   state.finalized[c.owner]=Finalized{c.start,c.end,at(s,c,c.end)};
   // A Hold's started flag persists after up; an expired contact must still
@@ -981,11 +981,17 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     };
     for(const auto &active:state.active)if(active)add(*active);
     for(auto trace=state.trace;trace&&trace->max_end>quota_begin;trace=trace->previous)add(trace->contact);
-    if(!solve_tool_invocations().empty()){
+    const auto invoked=[&](const Contact &contact){
+      return std::any_of(contact.objects.begin(),contact.objects.end(),[&](auto oi){
+        return preparation.tool_fingers[oi]==contact.owner;
+      });
+    };
+    if(!preparation.tool_arcs.empty()&&std::any_of(span_contacts.begin(),span_contacts.end(),[&](const auto *contact){
+      return contact->owner>=2&&invoked(*contact);
+    })){
       std::vector<ContactQuotaSpan> combined;
       for(std::size_t i=0;i<spans.size();++i){const auto &span=spans[i];const auto &contact=*span_contacts[i];
-        bool invoked=false;for(auto oi:contact.objects)invoked|=solve_tool_finger(s.objects[oi])==owners[contact.owner];
-        if(!invoked||!span.additional_limit){combined.push_back(span);continue;}
+        if(!span.additional_limit||!invoked(contact)){combined.push_back(span);continue;}
         struct Override{double a,b;std::size_t limit;};std::vector<Override> overrides;
         std::vector<double> cuts{span.begin,span.end};
         for(const auto &proof:necessity.certificates){
@@ -1441,6 +1447,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       if(feedback_coupled){for(auto offset:joint_offsets)for(double start:arrivals)for(const auto &state:beam)offer_variants(state,offset,start);}
       else for(const auto &state:beam)for(auto offset:joint_offsets)for(double start:arrivals)offer_variants(state,offset,start);
     }
+    const auto first_down=std::lower_bound(s.discrete_order.begin(),s.discrete_order.end(),o.time,[&](auto index,double time){
+      return time-s.objects[index].time>2;
+    });
+    const auto last_down=std::upper_bound(first_down,s.discrete_order.end(),o.time,[&](double time,auto index){
+      return s.objects[index].time-time>2;
+    });
+    const auto packet=last_down-first_down;
     for(const auto &state:beam){
       std::shared_ptr<const State> hold_gap_baseline;
       std::map<std::tuple<WorkKey,double,std::size_t,bool>,bool> continuation_admissions;
@@ -1486,7 +1499,6 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         if(!schedule_hand_allowed(s,o,owners[other],o.time)&&s.accepts(o,at(s,*state.active[other],o.time),o.time))shared_onset=true;
       }
       bool possible=false,base_available=false;
-      std::size_t packet=0;for(auto index:s.discrete_order)if(std::abs(s.objects[index].time-o.time)<=2)++packet;
       for(int fallback=0;fallback<(in_multi_region?1:2)&&!possible;++fallback){
         auto coarse_valid=[&](const Contact &v,const State *retained=nullptr){
           if(!valid(s,v)||!holds_activated(s,retained?*retained:state,v))return false;
@@ -1496,23 +1508,21 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             auto transfer=assess_air_transfer(design,{owners[v.owner],previous.point,at(s,v,v.start),previous.end,v.start});
             if(transfer.zero_time_displacement)return false;
           }
-          if(!solve_tool_invocations().empty()&&v.press){
-            const auto &calendar=retained?*retained:state;
-            for(auto ai:s.arc_objects){const auto &arc=s.objects[ai];const auto bound=solve_tool_finger(arc);
-              if(bound.empty()||bound==owners[v.owner]||!s.present(arc,v.start)||!s.accepts(arc,at(s,v,v.start),v.start))continue;
-              bool held=false;auto holder=[&](const Contact &peer){
-                return owners[peer.owner]==bound&&peer.start<v.start-eps&&peer.end>v.start&&
-                  std::find(peer.objects.begin(),peer.objects.end(),ai)!=peer.objects.end();};
-              for(const auto &peer:calendar.active)if(peer)held|=holder(*peer);
-              for(auto t=calendar.trace;t&&t->max_end>v.start;t=t->previous)held|=holder(t->contact);
-              if(!held)return false;
-            }
+          if(v.press)for(auto ai:preparation.tool_arcs){
+            const auto &arc=s.objects[ai];const int bound=preparation.tool_fingers[ai];
+            if(bound==v.owner||!s.present(arc,v.start)||!s.accepts(arc,at(s,v,v.start),v.start))continue;
+            bool held=false;auto holder=[&](const Contact &peer){
+              return peer.owner==bound&&peer.start<v.start-eps&&peer.end>v.start&&
+                std::find(peer.objects.begin(),peer.objects.end(),ai)!=peer.objects.end();};
+            for(const auto &peer:calendar.active)if(peer)held|=holder(*peer);
+            for(auto t=calendar.trace;t&&t->max_end>v.start;t=t->previous)held|=holder(t->contact);
+            if(!held)return false;
           }
           // A down carried into an Arc must not acquire the other hand's
           // color during its entry. That ownership can poison an entire
           // connected family even though every local tick has geometry.
           const bool carrier=std::any_of(v.objects.begin(),v.objects.end(),[&](auto oi){return s.objects[oi].kind=="arc";});
-          return !in_multi_region||!v.press||!carrier||incidental_wrong_hand_touches(s,v)==0;
+          return !in_multi_region||!v.press||!carrier||cached_hand_touches(work_cache,v)==0;
         };
         auto coarse_down_safe=[&](State &v,Contact &c){
           // down_safe can bind an incidental real down and append its Source.
@@ -1545,7 +1555,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             std::set<int> active{f};
             for(int owner=0;owner<int(finger_count);++owner)if(state.active[owner]&&state.active[owner]->start<=a&&state.active[owner]->end>a)active.insert(owner);
             for(auto trace=state.trace;trace&&trace->max_end>a;trace=trace->previous)if(trace->contact.start<=a&&trace->contact.end>a)active.insert(trace->contact.owner);
-            if(solve_tool_finger(o).empty()&&contacts_beyond_base(active.size())>(carrier_only?*inherited:necessity.extra_limit.at(oi)))continue;
+            if(preparation.tool_fingers[oi]<0&&contacts_beyond_base(active.size())>(carrier_only?*inherited:necessity.extra_limit.at(oi)))continue;
           }
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
           if(placement.release)c.end=*placement.release;
@@ -2341,4 +2351,3 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
 }
 
 }
-

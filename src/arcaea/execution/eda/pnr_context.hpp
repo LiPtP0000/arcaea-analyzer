@@ -35,6 +35,7 @@ struct MappedPlacement {
   operator Point() const{return point;}
 };
 struct ArcPresenceChange {double time;std::size_t object;int delta;};
+struct AuthoredArcSpan {std::size_t object;double start,latest_end;};
 struct PnrContext {
   std::shared_ptr<const DesignSpec> design;
   std::shared_ptr<const PhraseActionGraph> graph;
@@ -45,9 +46,12 @@ struct PnrContext {
   std::vector<nlohmann::json> source_keys;
   std::map<std::string,std::size_t> source_lookup;
   std::vector<int> source_locks;
+  std::vector<int> tool_fingers;
+  std::vector<std::size_t> tool_arcs;
   std::vector<std::vector<std::size_t>> input_arcs;
   std::vector<double> controller_entry_distance;
   std::vector<ArcPresenceChange> arc_presence;
+  std::vector<AuthoredArcSpan> authored_arc_spans;
   std::vector<std::vector<std::size_t>> intersecting_arcs;
   std::vector<std::vector<double>> group_endings;
   std::vector<const judgment::ColorGroup*> groups_by_end;

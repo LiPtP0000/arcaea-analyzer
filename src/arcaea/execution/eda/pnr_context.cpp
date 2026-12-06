@@ -125,10 +125,17 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     std::shared_ptr<const PhraseActionGraph> actions,bool index_congestion)
     :design(std::move(input)),graph(std::move(actions)),timeline(design->source()),mirror(source_search_mirror(timeline.source)),
      dwell(timeline.source.objects.size()),primary_actions(timeline.source.objects.size(),std::numeric_limits<std::size_t>::max()),
-     source_locks(timeline.source.objects.size(),-1),input_arcs(timeline.source.objects.size()),
+     source_locks(timeline.source.objects.size(),-1),tool_fingers(timeline.source.objects.size(),-1),
+     input_arcs(timeline.source.objects.size()),
      controller_entry_distance(timeline.source.objects.size(),std::numeric_limits<double>::infinity()),
      intersecting_arcs(timeline.source.objects.size()),group_endings(timeline.source.objects.size()){
   const auto &s=timeline.source;
+  if(!design->tools().empty())for(auto oi:s.arc_objects){
+    const auto owner=solve_tool_finger(s.objects[oi]);
+    if(owner.empty())continue;
+    tool_fingers[oi]=finger(owner);
+    tool_arcs.push_back(oi);
+  }
   const auto &macro_graph=*graph->whole_note_actions;
   std::set<std::size_t> seen_sources;
   std::vector<const RegionMacro*> mapping_order;
@@ -193,9 +200,15 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     std::stable_sort(chronological_arcs.begin(),chronological_arcs.end(),[&](auto a,auto b){
       return s.objects[a].time<s.objects[b].time;
     });
+    authored_arc_spans.reserve(chronological_arcs.size());
+    // A start-sorted query can skip completed arcs without losing a long
+    // carrier that began before the requested window.
+    double latest_end=-INFINITY;
     std::vector<std::size_t> active;
     for(auto oi:chronological_arcs){
       const auto &o=s.objects[oi];
+      latest_end=std::max(latest_end,o.end);
+      authored_arc_spans.push_back({oi,o.time,latest_end});
       active.erase(std::remove_if(active.begin(),active.end(),[&](auto i){return s.objects[i].end<o.time;}),active.end());
       for(auto i:active)if(s.objects[i].arc.color!=o.arc.color){
         intersecting_arcs[oi].push_back(i);
@@ -224,7 +237,7 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
       const bool present=s.present(arc,o.time);
       const bool near_head=discrete(o)&&arc.time>=o.time-margin_ms()&&arc.time<=o.time+margin_ms();
       if(near_head||present||(discrete(o)&&s.present(arc,o.time+8)))input_arcs[oi].push_back(ai);
-      if(discrete(o)&&present&&!solve_tool_finger(arc).empty())
+      if(discrete(o)&&present&&tool_fingers[ai]>=0)
         controller_entry_distance[oi]=std::min(controller_entry_distance[oi],distance(o.point,s.target(arc,o.time)));
     }
   }

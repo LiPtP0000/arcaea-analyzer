@@ -45,7 +45,7 @@ using ControlClock=eda::MacroRouteClock;
 bool moving_arc(const Source &,const Contact &);
 const std::vector<ControlClock> &control_clocks(const Source &,const Contact &);
 Point at(const Source &,const Contact &,double,bool entry=true);
-std::size_t incidental_wrong_hand_touches(const Source &,const Contact &);
+std::size_t incidental_wrong_hand_touches(const PnrContext &,const Contact &);
 std::vector<double> route_times(const Source &,const Contact &);
 bool inside(const std::vector<Interval> &,double);
 std::optional<double> hit(const Source &,const Contact &,std::size_t,double dx=0,double dy=0,double phase=0);
