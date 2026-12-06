@@ -907,10 +907,11 @@ static void sanitize_scope(const Source &s,json &plan,const Necessity &necessity
     PolicyReplay(){repair_deadline=std::chrono::steady_clock::time_point::max();}
     ~PolicyReplay(){repair_deadline=saved;}
   } policy_replay;
-  json removed=json::array(),reassigned=json::array();
+  json removed=json::array(),reassigned=json::array(),refused=json::array();
   if(plan.contains("search")&&plan.at("search").contains("scopeSanitizer")){
     removed=plan.at("search").at("scopeSanitizer").at("removedContacts");
     reassigned=plan.at("search").at("scopeSanitizer").at("reassignedContacts");
+    refused=plan.at("search").at("scopeSanitizer").value("refusedRegressions",json::array());
   }
   std::set<std::string> moved;
   for(;;){
@@ -918,6 +919,22 @@ static void sanitize_scope(const Source &s,json &plan,const Necessity &necessity
     if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>()){
       plan["fingerPolicy"]=std::move(policy);break;
     }
+    std::optional<std::vector<bool>> old_holds;
+    auto preserves_native=[&](const json &trial,const json &report){
+      auto ids=[](const json &rows,const char *key){std::set<std::string> out;for(const auto &row:rows)out.insert(row.at(key));return out;};
+      const auto before=ids(plan.at("report").at("judgmentHits"),"judgment"),after=ids(report.at("judgmentHits"),"judgment");
+      if(!std::includes(after.begin(),after.end(),before.begin(),before.end()))return false;
+      if(ids(plan.at("report").at("timelineAudit").at("physicalInputConsumptions"),"source")!=ids(report.at("timelineAudit").at("physicalInputConsumptions"),"source"))return false;
+      const auto old_events=stable_rule_events(plan.at("report")),new_events=stable_rule_events(report);
+      if(!std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end()))return false;
+      const auto old_ambiguities=stable_event_rows(plan.at("report").at("timelineAudit").at("ambiguities")),new_ambiguities=stable_event_rows(report.at("timelineAudit").at("ambiguities"));
+      if(!std::includes(old_ambiguities.begin(),old_ambiguities.end(),new_ambiguities.begin(),new_ambiguities.end()))return false;
+      if(!s.hold_objects.empty()){
+        if(!old_holds){SupportTrace baseline(s,plan);old_holds.emplace(s.objects.size(),false);for(auto oi:s.hold_objects)(*old_holds)[oi]=baseline.hold_activated(oi);}
+        SupportTrace observed(s,trial);for(auto oi:s.hold_objects)if((*old_holds)[oi]&&!observed.hold_activated(oi))return false;
+      }
+      return true;
+    };
     std::set<std::string> rejected;
     for(const auto &e:policy.at("extraEpisodes"))if(e.at("status")=="two-index-search-unresolved")rejected.insert(e.at("contact"));
     const auto &cs=plan.at("contacts");
@@ -992,13 +1009,22 @@ static void sanitize_scope(const Source &s,json &plan,const Necessity &necessity
       if(!same_hand_geometry_compliant(local)||!same_hand_techniques_compliant(s,local))continue;
       trial["report"]=check(s,trial);auto candidate=finger_policy(s,trial,necessity);
       bool supported=true;for(const auto &e:candidate.at("extraEpisodes"))if(e.at("contact")==id&&e.at("status")=="two-index-search-unresolved")supported=false;
-      if(!supported||constraint_errors(trial.at("report"))>constraint_errors(plan.at("report")))continue;
+      if(!supported||constraint_errors(trial.at("report"))>constraint_errors(plan.at("report"))||!preserves_native(trial,trial.at("report")))continue;
       plan=std::move(trial);reassigned.push_back({{"contact",id},{"finger",owners[f]}});moved.insert(id);changed=true;break;
     }
-    if(!changed){auto &remaining=plan["contacts"];remaining.erase(std::remove_if(remaining.begin(),remaining.end(),[&](const json &c){return c.at("id")==id;}),remaining.end());removed.push_back(id);plan["report"]=check(s,plan);}
+    if(!changed){
+      auto trial=plan;auto &remaining=trial["contacts"];remaining.erase(std::remove_if(remaining.begin(),remaining.end(),[&](const json &c){return c.at("id")==id;}),remaining.end());trial["report"]=check(s,trial);
+      if(!preserves_native(trial,trial.at("report"))){
+        // An unsupported plan remains explicitly unsupported. Deleting a
+        // real down, Hold activation or judgment cannot repair its scope.
+        refused.push_back({{"contact",id},{"reason","would-lose-native-obligations"},{"physicalPlanRetained",true},{"scopeAccepted",false}});
+        plan["fingerPolicy"]=std::move(policy);break;
+      }
+      plan=std::move(trial);removed.push_back(id);
+    }
   }
   if(!removed.empty()||!reassigned.empty())plan["measurements"]=demands(s,plan);
-  plan["search"]["scopeSanitizer"]={{"removedContacts",removed},{"reassignedContacts",reassigned},{"method","individual-certificate-and-policy-geometry-repair"}};
+  plan["search"]["scopeSanitizer"]={{"removedContacts",removed},{"reassignedContacts",reassigned},{"refusedRegressions",refused},{"method","native-obligation-preserving-scope-repair"}};
 }
 static bool required_multifinger(const json &proof) {
   return proof.at("basis")=="necessary" && proof.at("minimumDistinctFingers").get<int>()>2;

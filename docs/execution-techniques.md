@@ -49,6 +49,12 @@ acquisition are all empty. Each removal receives fresh physical replay and must
 preserve all old judgments/real inputs and avoid new rule, dye or motion defects.
 Explicit partial-write refinement does not perform this global cleanup.
 
+Final scope sanitization also preserves every actual judgment, real input
+(including zero-score inputs), and Hold activation. A scope correction or
+removal that would lose one is refused under `scopeSanitizer.refusedRegressions`.
+The original physical layout then remains explicitly unsupported and cannot
+pass Signoff; deleting a required down is never treated as a scope repair.
+
 A stationary continuous Hold has a searchable entry pose within its native box
 and an activation clock within native support. ECO jointly offers these choices
 against the preceding airborne transfer. Real input consumption, full Hold support,
