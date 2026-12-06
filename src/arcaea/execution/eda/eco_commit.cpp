@@ -296,9 +296,11 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    evidence["beforeYellowCount"]=a.at("yellowRegionCount");evidence["afterYellowCount"]=b.at("yellowRegionCount");
    evidence["beforePeakSpeed"]=old_peak;evidence["afterPeakSpeed"]=new_peak;
    if(ref.policy.value("fingerScopeSupported",false))accepted&=policy.value("fingerScopeSupported",false);
-   // An already invalid seed may be inspected and reduced, but it cannot
-   // authorize a new or changed auxiliary Finger episode.
-   if(!policy.value("fingerScopeSupported",false))for(const auto &c:next.at("contacts")){
+   // An unresolved seed supplies no grants. In a scoped legality step,
+   // native admission already proved every changed auxiliary episode and
+   // required the unresolved episodes outside the step to remain identical.
+   if(!policy.value("fingerScopeSupported",false)&&!(target&&scoped_auxiliary_edit&&native_admitted))
+   for(const auto &c:next.at("contacts")){
     const auto finger=c.at("finger").get<std::string>();if(finger=="L.index"||finger=="R.index")continue;
     auto original=std::find_if(out.layout.at("contacts").begin(),out.layout.at("contacts").end(),[&](const json &v){return v.at("id")==c.at("id");});
     if(original==out.layout.at("contacts").end()||*original!=c){accepted=false;reason="unlicensed-auxiliary-edit";}

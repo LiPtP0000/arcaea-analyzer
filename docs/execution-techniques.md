@@ -213,19 +213,27 @@ the normal search to route the target Macro.
 DRC defects provide clock windows and affected Sources for Legality ECO.
 The local search reuses the PnR kernel. It may expand a window and widen its
 beam up to the configured work limits. The widest attempt can include entire
-base-finger episodes crossing a window edge if they were down at the defect
-and fit together within the configured span. The commit gate can try another
+base-finger episodes and eligible auxiliary episodes crossing a window edge
+if they were down at the defect and fit together within the configured span.
+Frozen auxiliary episodes starting after the window stay in the suffix used
+for fresh replay. The search audit records visited Sources, beam exits and
+which replay checks rejected those exits. The commit gate can try another
 exit from the same search when the first exit fails the target-specific check.
 E006 and E007 defects with the same observed acquisition or cooldown start
 share a window that reaches back to that event. A failed splice can extend
-to the next idle join within the local window budget. Dye repairs also pass a
-fresh replay of the reflected layout before commit. Scope failures enter the
-same queue from actual auxiliary episodes. An unauthorized short down can
-move to an idle base finger while preserving its physical input and judgments.
+to the next idle join within the local window budget. An incidental
+acquisition can use a release and re-entry between observed duties. A
+cooldown caused by a lift can use one continuous episode when the next
+episode has no required down. Both edits retain the existing trajectory
+outside the gap. Dye repairs also pass a fresh replay of the reflected
+layout before commit. Scope failures enter the same queue from actual
+auxiliary episodes. An unauthorized short down can move to a base finger
+between its observed duties while preserving the physical input and judgments.
 A missing discrete input can also use an episode's idle tail after its actual
 judgments and physical input have finished. Independent causes receive local
-attempts before the search widens their windows. Affected auxiliary episodes
-still require their own Source or tool grants.
+attempts before the search widens their windows. Each changed auxiliary
+episode needs its own Source or tool grant. A scoped step can commit while
+unresolved episodes outside that step retain their existing witnesses.
 Contact changes are atomic. Each commit
 replays the whole chart with the retained suffix present, preserves the
 previous judgment, real input and Hold activation ledgers, admits no new red

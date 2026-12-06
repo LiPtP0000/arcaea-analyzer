@@ -1,6 +1,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/eda/global_pnr.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "eco_closure_cases.hpp"
 #include "arcaea/aff/parse.hpp"
@@ -46,22 +47,39 @@ void eco_closure_regressions(bool components_only){
  // Two color locks require a short extra real down. The same physical change
  // must fail when its commit target does not intersect that certificate.
  judgment::Source packet_source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
-   "arc(0,3000,.1,.1,s,1,1,0,none,false);arc(0,3000,.9,.9,s,1,1,1,none,false);(1000,1);"));
+   "arc(0,3000,.1,.1,s,1,1,0,none,false);arc(0,3000,.9,.9,s,1,1,1,none,false);(1000,1);(2000,1);"));
  auto packet_design=elaborate(packet_source);
  const auto &p=packet_design.source();
  json packet={{"format","execution-plan/2"},{"contacts",json::array()}};
- std::string tap;
+ std::string tap,later_tap;
  for(const auto &o:p.objects){
-  if(o.kind=="tap"){tap=o.id;continue;}
+  if(o.kind=="tap"){(o.time==1000?tap:later_tap)=o.id;continue;}
   const auto q=p.target(o,o.time);
   packet["contacts"].push_back({{"id",o.id},{"finger",int(o.arc.color)==0?"L.index":"R.index"},
     {"startMs",o.time},{"endMs",o.end},{"pressSource",nullptr},{"sources",{o.id}},
     {"path",{{{"timeMs",o.time},{"point",q}},{{"timeMs",o.end},{"point",q}}}}});
  }
  DrcOracle oracle(p);packet["report"]=oracle.assess(packet);
+ auto suffix=schedule::complete_necessary_packets(p,packet,packet_design.finger_grants(),later_tap);
+ require(suffix.at("contacts").size()==3,"The fixture must contain a frozen future auxiliary episode");
+ const auto &future_extra=suffix.at("contacts").back();
+ PnrWindowScope scope;
+ scope.auxiliary_fingers.insert(future_extra.at("finger"));
+ const auto window_search=prepare_pnr_window_search(std::make_shared<const DesignSpec>(packet_design));
+ json window_evidence;
+ const auto exits=replan_pnr_window(*window_search,suffix,880,1120,json::object(),&scope,&window_evidence);
+ require(window_evidence.at("entryContacts")==2&&window_evidence.at("frozenSuffixAuxiliaryContacts")==1,
+   "A frozen future auxiliary episode blocked the local window entry");
+ require(!exits.empty()&&exits.front().at("report").at("coverage")==1&&
+   std::find(exits.front().at("contacts").begin(),exits.front().at("contacts").end(),future_extra)!=exits.front().at("contacts").end(),
+   "Native window search must recover an earlier certified down and preserve the frozen suffix");
+ packet=std::move(suffix);
  auto completed=schedule::complete_necessary_packets(p,packet,packet_design.finger_grants(),tap);
  require(completed.at("contacts").size()==packet.at("contacts").size()+1,"The necessary three-down fixture yields a local extra episode");
- const auto &extra=completed.at("contacts").back();
+ const auto extra_it=std::find_if(completed.at("contacts").begin(),completed.at("contacts").end(),
+   [&](const json &c){return c.at("pressSource")==tap;});
+ require(extra_it!=completed.at("contacts").end(),"Expected an actual down for the earlier tap");
+ const auto &extra=*extra_it;
  const std::string id=extra.at("id"),finger=extra.at("finger");
  const auto local=legality_auxiliary_grants(packet_design,1000,1000);
  const auto evidence=admitted_eco_grants(completed.at("fingerPolicy"),id,local);
@@ -70,7 +88,7 @@ void eco_closure_regressions(bool components_only){
  const EcoLegalityTarget packet_target{1000,1000,"missing-down",tap};
  auto repaired=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&packet_target);
  require(repaired.committed==1&&repaired.layout.at("report").at("coverage")==1,"A verified packet extra commits in the certified defect window");
- const EcoLegalityTarget outside_packet{2000,2000,"missing-down",tap};
+ const EcoLegalityTarget outside_packet{2500,2500,"missing-down",tap};
  auto out_of_scope=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&outside_packet);
  require(out_of_scope.committed==0&&out_of_scope.layout.at("contacts")==packet.at("contacts"),"Claimed local write evidence cannot expand the native auxiliary clock scope");
  {

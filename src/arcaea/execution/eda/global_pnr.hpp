@@ -35,7 +35,7 @@ struct PnrWindowScope {
   std::set<std::string> auxiliary_fingers;
 };
 std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,
-    const json &settings,const PnrWindowScope *scope=nullptr);
+    const json &settings,const PnrWindowScope *scope=nullptr,json *evidence=nullptr);
 }
 
 namespace arcaea::schedule {
