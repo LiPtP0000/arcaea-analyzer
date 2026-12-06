@@ -1,3 +1,4 @@
+#include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/phrase_macros.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/motion_frame.hpp"
@@ -106,7 +107,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       changed|=c.at("pressSource")!=consumed;c["pressSource"]=consumed;
     }
     if(changed)report=oracle.assess(plan);
-    auto scope=assess_finger_scope(design.source(),plan,design.finger_grants(),report,oracle.responsibility(plan).at("violations"));
+    auto scope=assess_finger_scope(design.source(),plan,design.finger_grants(),report,arc_hand_violations(design.source(),plan,report));
     auto motion=review_route_motion(plan);
     const auto &peak=motion.at("route").at("peakSpeed");
     Quality quality{design.source().ticks.size()-report.at("judgmentHits").size(),

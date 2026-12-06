@@ -22,6 +22,7 @@
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/joint_planner.hpp"
+#include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/stage2_transactions.hpp"
 #include "arcaea/execution/terminal_motion.hpp"
@@ -57,6 +58,14 @@ namespace {
 bool required_multifinger(const json &proof){return proof.at("basis")=="necessary"&&proof.at("minimumDistinctFingers").get<int>()>2;}
 struct RepairMeasurement {double seconds=0;unsigned depth=0;};
 thread_local RepairMeasurement *active_repair_measurement=nullptr;
+struct RepairReplaySlice {
+  WorkLimits previous=work_limits;
+  RepairReplaySlice(std::size_t replays,std::size_t stage){
+    work_limits.replayChecks=std::min(previous.replayChecks,work_usage.replayChecks+replays);
+    work_limits.stageReplayChecks=std::min(previous.stageReplayChecks,stage);
+  }
+  ~RepairReplaySlice(){work_limits=previous;}
+};
 struct RepairTiming {
   RepairMeasurement *meter=active_repair_measurement;
   std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();bool outer=false;
@@ -77,6 +86,7 @@ static json solve_impl(const Source &s,const json &settings) {
   DiagnosticTimings timings(settings,"solve");
   auto necessity=finger_necessity(s);timings.mark("source-necessity");
   const auto aff_identification=identify_aff_constraints(s,necessity.certificates);timings.mark("aff-constraint-identification");
+  const bool phrase_search=settings.value("phraseMacroSearch",!settings.value("macroGraphSearch",false));
   // Explicit tools open candidate capacity; they do not prove extra fingers
   // necessary. Admission still rederives certificates from physical replay.
   for(std::size_t i=0;i<s.objects.size();++i){const auto bound=solve_tool_finger(s.objects[i]);
@@ -210,7 +220,7 @@ static json solve_impl(const Source &s,const json &settings) {
       WorkSlice activation_work(.06);RepairBudget activation_budget(2.);
       plan=recover_hold_activations(s,plan,necessity);
     }
-    if(!solve_expired(2)&&layout_constraint_errors(plan.at("report"))){
+    if(!phrase_search&&!solve_expired(2)&&layout_constraint_errors(plan.at("report"))){
       // Legacy winner repair can consume its complete caller slice. Give the
       // selected physical plan the reserved bounded Stage-2 pass, rather than
       // invoking that pass only after its parent's deadline has expired.
@@ -244,7 +254,7 @@ static json solve_impl(const Source &s,const json &settings) {
       internal_repair_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
     }
     plan["nativeStageSeconds"]={{"repair",internal_repair_seconds},{"jointPlanning",planning_chart_seconds}};
-    if(!necessity.necessary_extra_sources.empty()&&!solve_expired(2.5)&&
+    if(!phrase_search&&!necessity.necessary_extra_sources.empty()&&!solve_expired(2.5)&&
        !arc_hand_violations(s,plan,plan.at("report")).empty()){
       // Compare complete mode winners before spending the remaining hand-DRC
       // slice; an early narrow-beam repair must not decide the final E007 count.
@@ -253,8 +263,39 @@ static json solve_impl(const Source &s,const json &settings) {
       auto policy=finger_policy(s,candidate,necessity);
       if(policy.at("fingerScopeSupported").get<bool>()&&policy.at("sameHandGeometryCompliant").get<bool>())plan=std::move(candidate);
     }
-    if(!solve_expired(2)){timings.mark("winner-ergonomic-start");plan=apply_ergonomic_candidates(s,plan,necessity);timings.mark("winner-ergonomic-end");}
-    plan=complete_certified(std::move(plan));
+    if(!phrase_search&&!solve_expired(2)){timings.mark("winner-ergonomic-start");plan=apply_ergonomic_candidates(s,plan,necessity);timings.mark("winner-ergonomic-end");}
+    plan=[&]{std::optional<RepairReplaySlice> work;if(phrase_search)work.emplace(64,32);return complete_certified(std::move(plan));}();
+    if(phrase_search&&layout_constraint_errors(plan.at("report"))&&!solve_expired()){
+      const auto quota=std::size_t(std::clamp(settings.value("phraseRepairReplayChecks",128),16,512));
+      json audit=json::array();
+      // Local replanning and the established red repair are complementary:
+      // a committed component changes the next real defect, so rebuild its
+      // next request rather than searching all modes over the entire chart.
+      for(int round=0;round<2&&!solve_expired()&&layout_constraint_errors(plan.at("report"));++round){
+        for(int kind=0;kind<2&&!solve_expired()&&layout_constraint_errors(plan.at("report"));++kind){
+          const auto before=layout_constraint_errors(plan.at("report")),replays=work_usage.replayChecks;
+          json evidence=json::array();bool changed=false;
+          try{
+            RepairReplaySlice work(quota,32);
+            if(kind==0){
+              auto candidate=replan_unresolved_windows(s,plan,evidence,12.);
+              if(candidate){changed=candidate->at("contacts")!=plan.at("contacts");plan=std::move(*candidate);}
+            }else{
+              json request={{"format",plan.at("format")},{"contacts",plan.at("contacts")},
+                {"report",plan.at("report")},{"repairOptions",{{"maximumSeconds",12.}}}};
+              for(const char *key:{"supplement","techniqueInvocations"})if(plan.contains(key))request[key]=plan.at(key);
+              RepairBudget stage(12.);auto candidate=repair_dye_tracks(s,request);
+              changed=candidate.at("contacts")!=plan.at("contacts");candidate.erase("search");plan.update(candidate);
+            }
+          }catch(const RepairDeadlineReached &){}
+          audit.push_back({{"round",round+1},{"operation",kind==0?"local-window-replan":"native-red-repair"},
+            {"before",before},{"after",layout_constraint_errors(plan.at("report"))},{"changed",changed},
+            {"replayChecks",work_usage.replayChecks-replays},{"evidence",evidence}});
+          timings.mark(kind==0?"phrase-local-replan":"phrase-native-red-repair");
+        }
+      }
+      plan["phraseRepairAudit"]=std::move(audit);plan["fingerPolicy"]=finger_policy(s,plan,necessity);
+    }
     auto is_ready=[&]{return plan.contains("report")&&plan.at("report").at("status")=="valid"&&plan.at("report").at("timelineAudit").at("ambiguities").empty()&&plan.at("fingerPolicy").value("accepted",false)&&plan.at("fingerPolicy").value("fingerScopeSupported",false);};
     auto ready=is_ready();
     // Fit after the selected plan's remaining discrete repairs. The release
@@ -299,7 +340,6 @@ static json solve_impl(const Source &s,const json &settings) {
     return plan;
   };
   const bool required=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
-  const bool phrase_search=settings.value("phraseMacroSearch",!settings.value("macroGraphSearch",false));
   // The phrase kernel already restricts every extra episode to its native
   // grant. Search that capacity in the owning Macro instead of reserving
   // most of the chart allowance for repeated whole-chart mode portfolios.

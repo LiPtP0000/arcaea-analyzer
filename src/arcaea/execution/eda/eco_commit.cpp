@@ -169,7 +169,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;
    evidence["beforeYellowCount"]=a.at("yellowRegionCount");evidence["afterYellowCount"]=b.at("yellowRegionCount");
    evidence["beforePeakSpeed"]=a.at("route").at("peakSpeed");evidence["afterPeakSpeed"]=b.at("route").at("peakSpeed");
-   auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,oracle.responsibility(next).at("violations"));
+   auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
    if(ref.policy.value("fingerScopeSupported",false))accepted&=policy.value("fingerScopeSupported",false);
    // An already invalid seed may be inspected and reduced, but it cannot
    // authorize a new or changed auxiliary Finger episode.

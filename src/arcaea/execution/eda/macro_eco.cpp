@@ -1,3 +1,4 @@
+#include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
 #include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
@@ -66,7 +67,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
   preserve&=input_duties(old)==input_duties(report);
-  auto policy=assess_finger_scope(s,candidate,design.finger_grants(),report,oracle.responsibility(candidate).at("violations"));
+  auto policy=assess_finger_scope(s,candidate,design.finger_grants(),report,arc_hand_violations(s,candidate,report));
   std::optional<decltype(reference_quality)> candidate_quality;
   if(preserve&&policy.value("fingerScopeSupported",false))candidate_quality=quality(s,candidate,report);
   bool admitted=candidate_quality&&*candidate_quality<reference_quality;

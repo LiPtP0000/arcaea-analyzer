@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <iostream>
 #include <memory>
@@ -219,7 +220,20 @@ struct NotesContinuation final:PhraseContinuation {
   std::size_t phrase=0;
   std::optional<std::size_t> mirrored_from;
   json motion=json::object();
+  std::set<std::string> missed_duties;
+  std::multiset<std::string> defects;
 };
+std::multiset<std::string> prefix_defect_keys(const json &events,const json &contacts){
+  std::map<std::string,json> identities;
+  for(const auto &c:contacts)identities[c.at("id")]=json::array({"physical-contact",c.at("finger"),c.at("startMs")});
+  std::function<json(const json &)> normalized=[&](const json &v)->json{
+    if(v.is_string()){auto found=identities.find(v.get<std::string>());return found==identities.end()?v:found->second;}
+    auto result=v;
+    if(result.is_array()||result.is_object())for(auto &part:result)part=normalized(part);
+    return result;
+  };
+  std::multiset<std::string> result;for(const auto &event:events)result.insert(normalized(event).dump());return result;
+}
 struct NoteDomain {
   std::shared_ptr<const DesignSpec> owner;
   std::shared_ptr<const PhraseActionGraph> graph;
@@ -2333,28 +2347,32 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       std::set<std::string> hits,inputs;for(const auto &hit:replay.report.at("judgmentHits"))hits.insert(hit.at("judgment"));
       for(const auto &input:replay.report.at("physicalInputConsumptions"))inputs.insert(input.at("source"));
       const auto observed=replay_state_view(replay.checkpoint);
-      std::size_t missed=0,errors=0;json missing=json::array();
+      std::size_t missed=0,errors=0;json missing=json::array(),defects=json::array();std::set<std::string> missed_duties;
       for(std::size_t ti=0;ti<s.ticks.size();++ti)if(s.ticks[ti].time<phrase.end&&(domain.entry||s.ticks[ti].time>=phrase.begin)&&!hits.count(s.ticks[ti].id)){
-        ++missed;if(missing.size()<12)missing.push_back({{"tick",s.ticks[ti].id},{"source",s.objects[s.ticks[ti].object].id},{"nominal",s.ticks[ti].time}});
+        ++missed;missed_duties.insert("tick:"+s.ticks[ti].id);if(missing.size()<12)missing.push_back({{"tick",s.ticks[ti].id},{"source",s.objects[s.ticks[ti].object].id},{"nominal",s.ticks[ti].time}});
       }
       for(const auto &o:s.objects)if(o.time<phrase.end&&(domain.entry||o.time>=phrase.begin)){
-        if(discrete(o))missed+=!inputs.count(o.id);
-        else if(o.kind=="hold")missed+=!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>();
+        if(discrete(o)&&!inputs.count(o.id)){++missed;missed_duties.insert("down:"+o.id);}
+        else if(o.kind=="hold"&&(!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>())){++missed;missed_duties.insert("hold:"+o.id);}
       }
       std::set<std::string> local_sources;for(auto oi:phrase.notes)local_sources.insert(s.objects[oi].id);
       for(auto oi:phrase.incoming_carry)local_sources.insert(s.objects[oi].id);
       for(const auto &e:replay.report.at("issues"))if(e.at("endMs").get<double>()<phrase.end){
         bool relevant=bool(domain.entry);for(const auto &id:e.at("sources"))relevant|=local_sources.count(id.get<std::string>())>0;
-        errors+=relevant;
+        errors+=relevant;if(relevant)defects.push_back(e);
       }
       json report={{"judgmentHits",replay.report.at("judgmentHits")},{"timelineAudit",replay.report}};
-      errors+=arc_hand_violations(s,plan,report).size()+replay.report.at("ambiguities").size();
+      const auto hand_events=arc_hand_violations(s,plan,report);
+      errors+=hand_events.size()+replay.report.at("ambiguities").size();
+      for(const auto &event:hand_events)defects.push_back(event);
+      for(const auto &event:replay.report.at("ambiguities"))defects.push_back(event);
       auto motion=review_route_motion(plan);errors+=motion.at("invalidRouteConditions").get<std::size_t>()+motion.at("route").at("untimedDisplacements").get<std::size_t>();
       const auto &peak=motion.at("route").at("peakSpeed");const double speed=peak.is_number()?peak.get<double>():std::numeric_limits<double>::infinity();
       auto continuation=std::make_shared<NotesContinuation>();continuation->state=state;
       continuation->owner=domain.owner;continuation->graph=domain.graph;continuation->phrase=phrase.id;
       continuation->mirrored_from=domain.mirrored_from;
       continuation->motion=motion;
+      continuation->missed_duties=std::move(missed_duties);continuation->defects=prefix_defect_keys(defects,cs);
       continuation->state.replay_checkpoint=std::move(boundary.checkpoint);
       const auto native=replay_state_view(continuation->state.replay_checkpoint);
       const double frozen=native.value("timeMs",-std::numeric_limits<double>::infinity());
@@ -2804,6 +2822,7 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
   json intrinsic_yellow=json::array();
   auto motion_witness=[](json event){event.erase("contacts");return event;};
   for(const auto &row:job.precomputed){
+    if(!row.layout.physical_layout.at("search").value("generationCompleted",false))continue;
     auto local=std::dynamic_pointer_cast<const NotesContinuation>(row.continuation);
     if(!local||local->graph!=graph||local->phrase!=job.phrase.id)continue;
     if(local->mirrored_from)domain.mirrored_from=local->mirrored_from;
@@ -2858,8 +2877,17 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
     }
     return true;
   };
-  for(auto &row:domain.rows)if(row.complete&&local_motion_admitted(row)){
+  for(auto &row:domain.rows){
+    auto continuation=std::dynamic_pointer_cast<const NotesContinuation>(row.continuation);
+    const bool inherited_only=continuation&&
+      std::includes(entry->missed_duties.begin(),entry->missed_duties.end(),continuation->missed_duties.begin(),continuation->missed_duties.end())&&
+      std::includes(entry->defects.begin(),entry->defects.end(),continuation->defects.begin(),continuation->defects.end());
+    // An unchanged earlier defect cannot be fixed by repeating this complete
+    // independent interior. Preserve its exact native inventory and honest
+    // incomplete status, while continuing to search the remaining Notes.
+    if(!(row.complete||inherited_only)||!local_motion_admitted(row))continue;
     row.layout.physical_layout["search"]["precomputedInteriorRevalidatedOnActualEntry"]=true;
+    row.layout.physical_layout["search"]["inheritedPrefixDefectsUnchanged"]=inherited_only&&!row.complete;
     row.layout.physical_layout["search"]["ownedNotesVisited"]=job.phrase.notes.size();
     admitted.push_back(std::move(row));
   }
@@ -2914,7 +2942,7 @@ json run_global_pnr(const judgment::Source &s,const json &settings,int mode,cons
     // fresh scope and Signoff still reject any ungranted/capacity excess.
     // Formal search modes retain the normal scope sanitizer.
     if(mode!=2)global_detail::sanitize_scope(s,plan,grants);
-    auto policy=assess_finger_scope(design.source(),plan,design.finger_grants(),plan.at("report"),oracle.responsibility(plan).at("violations"));plan["fingerPolicy"]=policy;
+    auto policy=assess_finger_scope(design.source(),plan,design.finger_grants(),plan.at("report"),arc_hand_violations(design.source(),plan,plan.at("report")));plan["fingerPolicy"]=policy;
     if(!phrases)plan["search"]["segmentedCoarse"]={{"method","macro-native-state-dependencies"},{"segmentCount",graph.state_dependencies.size()}};
     auto gate=global_detail::coarse_drc_assessment(s,plan,plan.at("report"),plan.at("search").value("generationCompleted",false));
     gate["passed"]=gate.at("passed").get<bool>()&&plan.at("report").at("coverage")==1.&&plan.at("report").at("issues").empty();

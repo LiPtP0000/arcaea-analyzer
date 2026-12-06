@@ -495,7 +495,7 @@ LayoutSeed search_impl(const DesignSpec &design,const MacroGraph &graph,const Dr
     std::map<std::string,std::string> actual;for(const auto &e:report.at("timelineAudit").at("physicalInputConsumptions"))actual[e.at("contact")]=e.at("source");bool rebound=false;
     for(auto &c:plan["contacts"]){json input=actual.count(c.at("id"))?json(actual.at(c.at("id"))):json(nullptr);if(input!=c.at("pressSource")){c["pressSource"]=input;rebound=true;}}
     if(rebound)report=oracle.assess(plan);
-    auto policy=assess_finger_scope(s,plan,design.finger_grants(),report,oracle.responsibility(plan).at("violations"));auto ta=measure_touch_area_stability(s,plan,report);auto motion=review_route_motion(plan);
+    auto policy=assess_finger_scope(s,plan,design.finger_grants(),report,arc_hand_violations(s,plan,report));auto ta=measure_touch_area_stability(s,plan,report);auto motion=review_route_motion(plan);
     auto quality=std::tuple{s.ticks.size()-report.at("judgmentHits").size(),report.at("issues").size()+report.at("timelineAudit").at("ambiguities").size()+std::size_t(!policy.value("accepted",false)),nominal_acceptance_only?std::size_t(0):ta.at("belowThresholdCount").get<std::size_t>(),motion.at("yellowRegionCount").get<std::size_t>(),motion.at("route").at("peakSpeed").get<double>()};
     if(best.is_null()||quality<best_quality){best_quality=quality;plan["report"]=std::move(report);plan["fingerPolicy"]=std::move(policy);best=std::move(plan);winner=&state;}
   }
