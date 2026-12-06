@@ -142,6 +142,13 @@ the old episode need not reserve descendants after that handoff. These are
 proposal conditions, with actual dye/cooldown, all old duties and existing
 finger scope checked again at the Macro exit.
 
+The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
+same-color successor chain under the Oracle's existing closure rule. The
+candidate must extend the very same contact from an existing certified root;
+this path cannot create a fresh auxiliary down. Proposal quota estimates
+inherit that root's existing certificate, while the unchanged Oracle rebuilds
+the actual root, uninterrupted ownership, quota and support on replay.
+
 
 ## Explicit local single-hand dual Arc
 

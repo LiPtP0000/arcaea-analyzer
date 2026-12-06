@@ -1661,6 +1661,29 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   };
   // Apply the same source, quota and span contract to fresh downs and every
   // carry/continuation, including continuous contacts with no new down.
+  // The Oracle already permits an uninterrupted ergonomic thumb carrier's
+  // same-color successor closure. Offer that SAME existing episode here;
+  // these proposal limits do not modify the authoritative finger grants.
+  std::map<std::size_t,std::map<std::size_t,std::size_t>> carrier_closure;
+  for(const auto &proof:necessity.certificates)if(proof.value("basis",std::string())=="ergonomic")
+    for(const auto &root:proof.value("continuousSources",json::array())){
+      auto found=source_lookup.find(root.get<std::string>());if(found==source_lookup.end())continue;
+      const auto ri=found->second;if(s.objects[ri].kind!="arc")continue;
+      std::vector<std::size_t> pending{ri};std::set<std::size_t> seen;
+      for(std::size_t i=0;i<pending.size();++i){const auto oi=pending[i];if(!seen.insert(oi).second)continue;
+        const auto &o=s.objects[oi];if(o.kind!="arc"||o.arc.color!=s.objects[ri].arc.color)continue;
+        carrier_closure[ri][oi]=std::max(carrier_closure[ri][oi],proof.at("extraBeyondTwo").get<std::size_t>());
+        for(auto next:o.successors)pending.push_back(next);
+      }
+    }
+  auto source_quota=[&](const Contact &contact,std::size_t oi)->std::optional<std::size_t>{
+    auto direct=necessity.extra_limit.find(oi);if(direct!=necessity.extra_limit.end())return direct->second;
+    if(contact.owner!=6&&contact.owner!=7)return std::nullopt;
+    std::optional<std::size_t> result;
+    for(auto root:contact.objects){auto closure=carrier_closure.find(root);if(closure==carrier_closure.end())continue;
+      auto successor=closure->second.find(oi);if(successor!=closure->second.end())result=std::max(result.value_or(0),successor->second);
+    }return result;
+  };
   auto scoped_contact=[&](const State &state,const Contact &c){
     if(mode!=1)return true;
     if(c.owner<2){
@@ -1680,10 +1703,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     std::optional<std::size_t> quota;
     if(c.owner>=2){quota=finger_count;for(auto oi:c.objects){
       if(!live_duty(c,oi,c.start,c.end))continue;
-      if(!necessity.eligible_extra_sources.count(oi))return false;
+      auto allowed=source_quota(c,oi);if(!allowed)return false;
       if(c.owner!=6&&c.owner!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))return false;
-      auto it=necessity.extra_limit.find(oi);if(it==necessity.extra_limit.end())return false;
-      quota=std::min(*quota,it->second);
+      quota=std::min(*quota,*allowed);
     }}
     std::vector<ContactQuotaSpan> spans{{c.start,c.end,c.owner,quota}};
     std::vector<const Contact*> span_contacts{&c};
@@ -1693,9 +1715,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(hi<=lo+eps)return;
       std::optional<std::size_t> limit;
       if(other.owner>=2){limit=finger_count;bool any=false;for(auto oi:other.objects){
-        if(!live_duty(other,oi,lo,hi))continue;any=true;auto it=necessity.extra_limit.find(oi);
-        limit=std::min(*limit,it==necessity.extra_limit.end()?std::size_t(0):it->second);}
-        if(!any)for(auto oi:other.objects){auto it=necessity.extra_limit.find(oi);limit=std::min(*limit,it==necessity.extra_limit.end()?std::size_t(0):it->second);}
+        if(!live_duty(other,oi,lo,hi))continue;any=true;
+        limit=std::min(*limit,source_quota(other,oi).value_or(0));}
+        if(!any)for(auto oi:other.objects)limit=std::min(*limit,source_quota(other,oi).value_or(0));
       }
       spans.push_back({lo,hi,other.owner,limit});
       span_contacts.push_back(&other);
@@ -2073,13 +2095,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           return down_safe(s,v,c)&&holds_activated(s,v,c)&&scoped_contact(v,c);
         };
         for(int f:work_cache.fingers) {
+        const auto inherited=(f>=2&&state.active[f])?source_quota(*state.active[f],oi):std::nullopt;
+        const bool carrier_only=mode==1&&f>=2&&!necessity.eligible_extra_sources.count(oi)&&bool(inherited);
         if(prefer_fixed_arc_hands&&!arc_hand_allowed(o,owners[f]))continue;
         // An Arc may become colorless at its actual visit. valid() checks
         // every constructed hit clock after its contact has been built.
         if(o.kind!="arc"&&!schedule_hand_allowed(s,o,owners[f],o.time))continue;
         if(mode==1&&f>=2&&f!=6&&f!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))continue;
-        if(f>=2&&(mode==0||(mode==1&&(mf_segment<0||!necessity.eligible_extra_sources.count(oi)))))continue;
-        if(f>=2&&base_available&&packet<=2&&!(mode==1&&necessity.eligible_extra_sources.count(oi)))continue;
+        if(f>=2&&(mode==0||(mode==1&&!carrier_only&&(mf_segment<0||!necessity.eligible_extra_sources.count(oi)))))continue;
+        if(f>=2&&base_available&&packet<=2&&!carrier_only&&!(mode==1&&necessity.eligible_extra_sources.count(oi)))continue;
         if(discrete(o)&&std::abs(state.nominal_press[f]-o.time)<=2)continue;
         if(source_lock[oi]>=0){
           bool other_owner=false;
@@ -2094,7 +2118,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             std::set<int> active{f};
             for(int owner=0;owner<int(finger_count);++owner)if(state.active[owner]&&state.active[owner]->start<=a&&state.active[owner]->end>a)active.insert(owner);
             for(auto trace=state.trace;trace&&trace->max_end>a;trace=trace->previous)if(trace->contact.start<=a&&trace->contact.end>a)active.insert(trace->contact.owner);
-            if(solve_tool_finger(o).empty()&&contacts_beyond_base(active.size())>necessity.extra_limit.at(oi))continue;
+            if(solve_tool_finger(o).empty()&&contacts_beyond_base(active.size())>(carrier_only?*inherited:necessity.extra_limit.at(oi)))continue;
           }
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
           if(placement.release)c.end=*placement.release;
@@ -2246,6 +2270,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             // A sky/tap down may remain on screen and become a later Arc/Hold
             // control. Do not invent a fresh down in an approaching sky's Far
             // window. The original press and every continuous tick remain.
+            if(carrier_only)continue;
             if(!discrete(o)&&old.press&&old.end<=a&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
               joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
