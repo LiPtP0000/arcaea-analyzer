@@ -152,6 +152,19 @@ the old episode need not reserve descendants after that handoff. These are
 proposal conditions, with actual dye/cooldown, all old duties and existing
 finger scope checked again at the Macro exit.
 
+At a shared opposite-color head, a local Corridor may keep the existing down,
+retain completed duties and the immutable prefix, then enter the separated
+body using the real tick window. Its constructed path participates in beam
+identity; identical path proposals are cached, rather than merging different
+physical histories. Every candidate still needs fresh dye and actual scope
+checks, including incidental gray credits.
+
+For an extension of the same base-index episode, the coarse occupancy quota
+estimate evaluates only the newly added tail. Reapplying one minimum quota to
+the entire historical episode incorrectly mixes earlier three- and four-control
+intervals. This changes proposal filtering only: actual full-prefix and final
+whole-chart finger admission keep the original certificate and time limits.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

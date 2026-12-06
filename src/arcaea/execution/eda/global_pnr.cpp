@@ -151,8 +151,8 @@ struct Contact {
   // beam proposals freely mutate their copied contact's span and duties.
   mutable std::shared_ptr<const ControlCache> control_cache;
   mutable std::optional<EntryCache> entry_cache;
-  // Only the phrase adapter sets this. A receiver may extend a live episode,
-  // while the previous Macro's committed interpolation prefix stays exact.
+  // The phrase adapter freezes committed interpolation. A local acquisition
+  // candidate may also retain its own constructed Corridor as a fixed prefix.
   std::shared_ptr<const json> frozen_route;
   double frozen_through=-std::numeric_limits<double>::infinity();
   double frozen_at=-std::numeric_limits<double>::infinity();
@@ -630,6 +630,11 @@ WorkMetric episode_work(const Source &s,const Contact &c,const std::optional<Fin
 using WorkKey=std::tuple<int,double,double,bool,Point,Point,std::vector<std::size_t>,std::vector<std::size_t>,std::optional<std::size_t>,double,
                          bool,double,double,Point,const json*,double>;
 struct WorkCache {
+  struct FrozenGeometry {std::shared_ptr<const json> owner,canonical;std::size_t id;};
+  std::map<std::pair<const json*,double>,FrozenGeometry> frozen_geometry;
+  std::map<std::string,std::pair<std::shared_ptr<const json>,std::size_t>> frozen_shapes;
+  std::size_t next_frozen_shape=1;
+  std::map<std::tuple<WorkKey,double,std::size_t>,std::vector<Contact>> continuations;
   std::map<WorkKey,WorkMetric> entries;
   std::map<WorkKey,std::size_t> hand_touches;
   std::map<WorkKey,std::size_t> endpoint_down_risks;
@@ -643,6 +648,15 @@ struct WorkCache {
   std::vector<int> fingers;
   explicit WorkCache(const Source &s):mirror(source_search_mirror(s)),fingers(generation_order()){
     if(mirror)for(auto &f:fingers)f^=1;
+  }
+  const FrozenGeometry &geometry(const Contact &c){
+    auto key=std::make_pair(c.frozen_route.get(),c.frozen_through);
+    auto found=frozen_geometry.find(key);if(found!=frozen_geometry.end())return found->second;
+    if(frozen_geometry.size()>=512){frozen_geometry.clear();frozen_shapes.clear();}
+    auto shape=json::array({c.frozen_route->at("startMs"),c.frozen_route->at("endMs"),c.frozen_through,c.frozen_route->at("path")}).dump();
+    auto [interned,inserted]=frozen_shapes.emplace(std::move(shape),std::make_pair(c.frozen_route,next_frozen_shape));
+    if(inserted)++next_frozen_shape;
+    return frozen_geometry.emplace(key,FrozenGeometry{c.frozen_route,interned->second.first,interned->second.second}).first->second;
   }
   std::array<std::size_t,3> episode_phase(const Contact &c) const {
     auto clock=[&](double time){
@@ -1573,6 +1587,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     rows.push_back({{"finger",owners[f]},{"activeStates",count},{"minimumCost",std::isfinite(minimum_cost)?json(minimum_cost):json(nullptr)}});
   }return rows;};
   bool in_multi_region=false,retain_pools=false;
+  std::set<std::pair<std::size_t,int>> continuation_diagnostics;
   std::size_t conservative_kept=0,exchange_kept=0,shared_kept=0,clock_variants_skipped=0,next_dye_history=1;
   if(note_domain&&note_domain->entry)next_dye_history=note_domain->entry->state.dye_history+1;
   auto prefer=[&](const State &a,const State &b){
@@ -1640,6 +1655,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         if(c.stationary||c.press)key+=json(c.point).dump();
         if(c.press)key+="p"+std::to_string(*c.press);
         if(c.offset!=Point{})key+="offset"+json(c.offset).dump();
+        if(c.frozen_route)key+="route"+std::to_string(work_cache.geometry(c).id);
         if(state_aware&&include_state)key+=json::array({c.start,c.end,c.entry_return,c.ticks,c.offset}).dump();
       }key+=";";
     }
@@ -1714,7 +1730,14 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   };
   auto scoped_contact=[&](const State &state,const Contact &c){
     if(mode!=1)return true;
+    double quota_begin=c.start;
     if(c.owner<2){
+      // Extending the same base episode changes occupancy only after its
+      // previous up. Reapplying a single minimum quota to its whole history
+      // merges unrelated three/four-control intervals and rejects legal
+      // continuations. Actual past consumption is still checked by replay.
+      if(state.active[c.owner]&&c.start==state.active[c.owner]->start&&c.end>=state.active[c.owner]->end)
+        quota_begin=state.active[c.owner]->end;
       bool auxiliary=state.trace&&std::any_of(state.trace->extra_counts.begin(),state.trace->extra_counts.end(),[](auto n){return n!=0;});
       for(std::size_t f=2;f<finger_count&&!auxiliary;++f)auxiliary=state.active[f].has_value();
       if(!auxiliary)return true;
@@ -1735,11 +1758,11 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(c.owner!=6&&c.owner!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))return false;
       quota=std::min(*quota,*allowed);
     }}
-    std::vector<ContactQuotaSpan> spans{{c.start,c.end,c.owner,quota}};
+    std::vector<ContactQuotaSpan> spans{{quota_begin,c.end,c.owner,quota}};
     std::vector<const Contact*> span_contacts{&c};
     auto add=[&](const Contact &other){
       if(other.owner==c.owner)return;
-      double lo=std::max(c.start,other.start),hi=std::min(c.end,other.end);
+      double lo=std::max(quota_begin,other.start),hi=std::min(c.end,other.end);
       if(hi<=lo+eps)return;
       std::optional<std::size_t> limit;
       if(other.owner>=2){limit=finger_count;bool any=false;for(auto oi:other.objects){
@@ -1751,7 +1774,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       span_contacts.push_back(&other);
     };
     for(const auto &active:state.active)if(active)add(*active);
-    for(auto trace=state.trace;trace&&trace->max_end>c.start;trace=trace->previous)add(trace->contact);
+    for(auto trace=state.trace;trace&&trace->max_end>quota_begin;trace=trace->previous)add(trace->contact);
     if(!solve_tool_invocations().empty()){
       std::vector<ContactQuotaSpan> combined;
       for(std::size_t i=0;i<spans.size();++i){const auto &span=spans[i];const auto &contact=*span_contacts[i];
@@ -2289,10 +2312,55 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               if(continuation) {
                 auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
                 joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
-                if(coarse_valid(joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))) {
-                  candidate.active[f]=joined;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;
-                  if(f<2)base_available=true;++searched;continue;
+                WorkKey geometry_key{joined.owner,joined.start,joined.end,joined.stationary,joined.point,joined.offset,joined.objects,joined.ticks,joined.press,joined.entry_return,false,0,0,Point{},joined.frozen_route.get(),joined.frozen_through};
+                auto continuation_key=std::make_tuple(geometry_key,old.end,old.macro);
+                auto cached=work_cache.continuations.find(continuation_key);
+                std::vector<Contact> continuations=cached==work_cache.continuations.end()?std::vector<Contact>{joined}:cached->second;
+                if(cached==work_cache.continuations.end()&&note_domain&&nominal_acceptance_only&&old.offset==Point{}&&joined.offset==Point{}){
+                  const auto head=s.region(o,o.time);const auto windows=s.windows(s.ticks[o.ticks.front()]);
+                  for(auto pi:work_cache.coupled_peers[oi]){
+                    const auto &peer=s.objects[pi];if(peer.arc.color==o.arc.color||std::abs(peer.time-o.time)>2)continue;
+                    const auto other=s.region(peer,o.time);if(!head.active||!other.active||
+                      std::abs(head.center[0]-other.center[0])>head.radius_x+other.radius_x||
+                      std::abs(head.center[1]-other.center[1])>head.radius_y+other.radius_y)continue;
+                    const double fixed=std::max(old.frozen_through,earliest_release(s,old)+1e-6);
+                    if(!std::isfinite(fixed)||fixed>=o.time||windows.empty())break;
+                    // Stay down outside the shared head, then enter the own
+                    // color's separated body. Old actual duties and the
+                    // immutable boundary prefix cannot be moved or relabeled.
+                    for(double arrival:{(windows.front()[0]+windows.front()[1])/2,windows.front()[1]-1}){
+                      if(arrival<=o.time||arrival>=joined.end)continue;
+                      auto own=s.target(o,arrival),foreign=s.target(peer,arrival);
+                      int axis=std::abs(own[0]-foreign[0])>=std::abs(own[1]-foreign[1])?0:1;
+                      const double direction=own[axis]-foreign[axis];if(std::abs(direction)<=eps)continue;
+                      const double r=axis?head.radius_y:head.radius_x,pr=axis?other.radius_y:other.radius_x;
+                      auto escape=head.center;escape[axis]=direction<0?std::min(head.center[axis]-r,other.center[axis]-pr)-1e-5:std::max(head.center[axis]+r,other.center[axis]+pr)+1e-5;
+                      auto route=encoded(s,joined,0,false);route["path"]=json::array();
+                      const auto prior=encoded(s,old,0,false);
+                      for(const auto &k:prior.at("path"))if(k.at("timeMs").get<double>()<fixed)route["path"].push_back(k);
+                      route["path"].push_back({{"timeMs",fixed},{"point",at(s,old,fixed)}});
+                      route["path"].push_back({{"timeMs",o.time},{"point",escape}});
+                      route["path"].push_back({{"timeMs",arrival},{"point",at(s,joined,arrival)}});
+                      auto delayed=joined;delayed.frozen_route=std::make_shared<const json>(std::move(route));delayed.frozen_through=arrival;
+                      delayed.frozen_route=work_cache.geometry(delayed).canonical;
+                      continuations.push_back(std::move(delayed));
+                    }break;
+                  }
                 }
+                if(cached==work_cache.continuations.end()){
+                  if(work_cache.continuations.size()>=512)work_cache.continuations.clear();
+                  work_cache.continuations.emplace(std::move(continuation_key),continuations);
+                }
+                bool admitted=false;
+                for(auto &route:continuations){
+                  const bool valid_route=coarse_valid(route),scope_ok=valid_route&&scoped_contact(candidate,route),capacity_ok=scope_ok&&capacity(s,candidate,route,f),geometry_ok=capacity_ok&&(mode!=1||same_hand_span_ok(s,candidate,route,f));
+                  if(settings.value("diagnosticPhraseStates",false)&&note_domain&&f<2&&std::any_of(future_duties.begin(),future_duties.end(),[&](auto di){return s.objects[di].kind=="hold"&&s.objects[di].time==o.time;})&&continuation_diagnostics.insert({oi,f}).second)
+                    std::cerr<<json{{"stage","phrase-continuation-admission"},{"phrase",note_domain->phrase->id},{"source",oi},{"finger",owners[f]},{"shape",valid(s,route)},{"coarse",valid_route},{"scope",scope_ok},{"capacity",capacity_ok},{"geometry",geometry_ok},{"oldFrozenThrough",std::isfinite(old.frozen_through)?json(old.frozen_through):json(nullptr)}}.dump()<<'\n';
+                  if(!geometry_ok)continue;
+                  auto carried=candidate;carried.active[f]=std::move(route);rank(s,work_cache,carried);next.push_back(std::move(carried));possible=true;admitted=true;
+                  if(f<2)base_available=true;++searched;
+                }
+                if(admitted)continue;
               }
             }
             // A sky/tap down may remain on screen and become a later Arc/Hold
@@ -2534,7 +2602,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
           state.actual_state_key=std::make_shared<const std::string>(json::array({horizon,replay.at("dye"),replay.at("physicalInputConsumptions"),replay.at("judgmentHits")}).dump());
         }
         for(const auto &issue:replay.at("issues"))if(issue.at("rule")!="J007")++state.prefix_errors;
-        json prefix_plan={{"contacts",std::move(records)}},prefix_report={{"status","valid"},{"judgmentHits",std::move(replay["judgmentHits"])},{"timelineAudit",{{"dye",std::move(replay["dye"])},{"physicalInputConsumptions",std::move(replay["physicalInputConsumptions"])}}}};
+        json prefix_plan={{"contacts",std::move(records)}},prefix_report={{"status",replay.at("issues").empty()&&replay.at("ambiguities").empty()?"valid":"invalid"},{"judgmentHits",std::move(replay["judgmentHits"])},{"timelineAudit",{{"dye",std::move(replay["dye"])},{"physicalInputConsumptions",std::move(replay["physicalInputConsumptions"])}}}};
         if(!solve_tool_invocations().empty())prefix_plan["techniqueInvocations"]=solve_tool_invocations();
         auto &prefix_hits=prefix_report["judgmentHits"];prefix_hits.erase(std::remove_if(prefix_hits.begin(),prefix_hits.end(),[&](const json &h){return h.at("timeMs").get<double>()>=horizon;}),prefix_hits.end());
         auto &prefix_dye=prefix_report["timelineAudit"]["dye"];prefix_dye.erase(std::remove_if(prefix_dye.begin(),prefix_dye.end(),[&](const json &e){return e.at("timeMs").get<double>()>=horizon;}),prefix_dye.end());
@@ -2622,7 +2690,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         bool relevant=bool(domain.entry);for(const auto &id:e.at("sources"))relevant|=local_sources.count(id.get<std::string>())>0;
         errors+=relevant;if(relevant)defects.push_back(e);
       }
-      json report={{"status","valid"},{"judgmentHits",replay.report.at("judgmentHits")},{"timelineAudit",replay.report}};
+      json report={{"status",replay.report.at("issues").empty()&&replay.report.at("ambiguities").empty()?"valid":"invalid"},{"judgmentHits",replay.report.at("judgmentHits")},{"timelineAudit",replay.report}};
       const auto hand_events=arc_hand_violations(s,plan,report);
       errors+=hand_events.size()+replay.report.at("ambiguities").size();
       for(const auto &event:hand_events)defects.push_back(event);
