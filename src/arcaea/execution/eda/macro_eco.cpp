@@ -12,6 +12,8 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include <tuple>
 #include <limits>
+#include <cstdlib>
+#include <iostream>
 namespace arcaea::schedule::eda {
 namespace {
 std::set<std::string> hit_ids(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
@@ -41,12 +43,30 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  // The reference is immutable until an authorized component is committed.
  // Measuring it for every rejected proposal needlessly replays the same AFF.
  auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment);
- struct NominalClear {};struct ContactClear {};struct AcquisitionClear {};
+ struct NominalClear {};struct ContactClear {};struct AcquisitionClear {};struct NativeReplayBudget {};
+ const auto native_begin=work_usage.replayChecks,native_limit=budget.maximum_states-budget.states;
+ std::size_t geometric_attempts=0;
+ const bool trace_work=std::getenv("ARCAEA_ECO_TRACE")!=nullptr;
+ struct TraceWork {
+  bool enabled;const char *phase;std::chrono::steady_clock::time_point start=std::chrono::steady_clock::now();
+  TraceWork(bool enabled,const char *phase):enabled(enabled),phase(phase){if(enabled)std::cerr<<json{{"ecoWork",phase},{"state","begin"},{"replayChecks",work_usage.replayChecks}}.dump()<<'\n';}
+  ~TraceWork(){if(enabled)std::cerr<<json{{"ecoWork",phase},{"state","end"},{"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()},{"replayChecks",work_usage.replayChecks}}.dump()<<'\n';}
+ };
+ auto propose_recipe=[&](auto&&... args){
+  // Infeasible clock/box fits consume work even when they yield no native
+  // candidate. Do not let null proposals bypass the optional search budget.
+  if(geometric_attempts++>=native_limit)throw NativeReplayBudget{};
+  TraceWork trace(trace_work,"geometric-fit");
+  return pnr_detail::window_recipe(std::forward<decltype(args)>(args)...);
+ };
  std::string active_contact;
  std::set<std::string> seen_proposals;
  json acquisition_replay;
  std::size_t proposal_end=budget.maximum_states;
  auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt){
+  // Stop between complete proposals; committed components keep their fresh
+  // native ledger even when subsequent optional work exhausts its share.
+  if(native_limit&&work_usage.replayChecks-native_begin>=native_limit)throw NativeReplayBudget{};
   if(budget.states>=proposal_end)return;
   if(!seen_proposals.insert(physical_layout(candidate).dump()).second)return;
   if(!allow_topology){const auto &before=result.seed.physical_layout.at("contacts");bool same=before.size()==candidate.at("contacts").size();
@@ -54,6 +74,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(!same){result.attempts.push_back({{"operation",operation},{"admitted",false},{"reason","ECO-topology-budget-exhausted"}});return;}
   }
   if(!budget.spend())return;repair_checkpoint();
+  TraceWork trace(trace_work,operation.c_str());
   // With an already nominal-clean seed, a motion candidate that cannot
   // improve the physical objective cannot become useful after replay. Screen
   // it before rebuilding the entire native ledger; this grants no admission.
@@ -148,7 +169,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
      // Include frozen neighboring contacts as read context, so an idle
      // entry can move within its write domain instead of being fixed at up.
      json local={{"startMs",lo},{"endMs",hi},{"finger",route.at("finger")},{"contacts",{route.at("id")}},{"nativeAcquisitionFeedback",feedback}};json detail;
-     auto fit=window_recipe(s,candidate,planning,local,1,"native-acquisition-fit",mode,0,0,route_peak_speed_trigger(),finger_route(candidate,route.at("finger")),objects,ticks,detail);
+     auto fit=propose_recipe(s,candidate,planning,local,1,"native-acquisition-fit",mode,0,0,route_peak_speed_trigger(),finger_route(candidate,route.at("finger")),objects,ticks,detail);
      evidence.push_back(detail);if(!fit){fitted=false;break;}candidate=apply_recipe(candidate,*fit,contact_index(candidate));
     }
     if(fitted){
@@ -207,7 +228,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     for(const auto &contact:{a,b}){
      json region={{"startMs",contact.at("startMs")},{"endMs",contact.at("endMs")},{"finger",contact.at("finger")},{"contacts",{contact.at("id")}}};
      ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock,false,false};json detail;
-     auto fit=window_recipe(s,candidate,planning,region,1,"paired-native-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail);
+     auto fit=propose_recipe(s,candidate,planning,region,1,"paired-native-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail);
      evidence.push_back(detail);if(!fit){fitted=false;break;}
      candidate=apply_recipe(candidate,*fit,contact_index(candidate));
     }
@@ -373,7 +394,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
        auto actual=oracle.assess(paired);json evidence;
        for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Independent,ClockPolicy::Source}){
         if(budget.states>=proposal_end)break;ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit,false,false};
-        auto fit=window_recipe(s,paired,actual,region,1,"native-responsibility-split",mode,0,phase,route_peak_speed_trigger(),finger_route(paired,window.finger),objects,ticks,evidence);
+        auto fit=propose_recipe(s,paired,actual,region,1,"native-responsibility-split",mode,0,phase,route_peak_speed_trigger(),finger_route(paired,window.finger),objects,ticks,evidence);
         if(fit)try_candidate(apply_recipe(paired,*fit,contact_index(paired)),"macro-responsibility-split-and-fit");
         else result.attempts.push_back({{"operation","macro-responsibility-split-and-fit"},{"admitted",false},{"contact",window.contact},{"otherFinger",other},{"evidence",evidence},{"signoffIssued",false}});
        }
@@ -400,7 +421,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
       for(const auto &contact:{original,other}){
        json local={{"startMs",begin},{"endMs",end},{"finger",contact.at("finger")},{"contacts",{contact.at("id")}},{"preserveNativeAcquisitions",true}};
        ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock,false,false};json detail;
-       auto fit=window_recipe(s,candidate,planning,local,1,"local-paired-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail,nullptr,nullptr,true);
+       auto fit=propose_recipe(s,candidate,planning,local,1,"local-paired-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail,nullptr,nullptr,true);
        evidence.push_back(detail);if(!fit){fitted=false;break;}candidate=apply_recipe(candidate,*fit,contact_index(candidate));
       }
       if(fitted)try_candidate(std::move(candidate),"macro-local-paired-responsibility-fit");
@@ -413,7 +434,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    for(bool anchors:anchor_choices)for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent})for(auto shape:{RouteShape::Smooth,RouteShape::Stationary}){
     if(budget.states>=proposal_end)break;ConstraintMode mode{clock,shape,SafeBox|Transit|TAClock,false,false};json evidence;
     region["preserveNativeAcquisitions"]=anchors&&partial_write&&refinement_nominal_clean(result.seed.drc_assessment);
-    auto fit=window_recipe(s,result.seed.physical_layout,result.seed.drc_assessment,region,1,"mapped-region-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(result.seed.physical_layout,window.finger),objects,ticks,evidence,nullptr,nullptr,anchors);
+    auto fit=propose_recipe(s,result.seed.physical_layout,result.seed.drc_assessment,region,1,"mapped-region-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(result.seed.physical_layout,window.finger),objects,ticks,evidence,nullptr,nullptr,anchors);
     if(fit)try_candidate(apply_recipe(result.seed.physical_layout,*fit,contact_index(result.seed.physical_layout)),"macro-selected-clock-fit");
     else result.attempts.push_back({{"operation","macro-selected-clock-fit"},{"admitted",false},{"defect",{{"kind","selected-clock-region"},{"contact",window.contact},{"clockPolicy",int(clock)},{"shape",int(shape)},{"evidence",evidence},{"wholeChartImpossibility",false}}}});
    }
@@ -481,11 +502,22 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  proposal_end=budget.maximum_states;
  if(!partial_write&&budget.states<budget.maximum_states){
   auto motion=review_route_motion(result.seed.physical_layout);
+  std::size_t joint_windows=0;
   for(const auto &region:motion.at("yellowRegions")){
    bool writable=false;for(const auto &w:result.cone.write)if(!w.contact.empty()&&w.begin<=region.at("endMs").get<double>()&&w.end>=region.at("startMs").get<double>())for(const auto &id:region.value("contacts",json::array()))writable|=id==w.contact;
    if(!writable)continue;
-   if(budget.states>=budget.maximum_states)break;json audit=json::array();
-   auto proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},ReplanReason::Motion,audit);
+   if(joint_windows++>=4||!budget.spend())break;json audit=json::array();
+   if(native_limit&&work_usage.replayChecks-native_begin>=native_limit)throw NativeReplayBudget{};
+   std::optional<ReplanResult> proposal;
+   {
+    struct ReplaySlice {
+     WorkLimits saved=work_limits;
+     ReplaySlice(){work_limits.replayChecks=std::min(saved.replayChecks,work_usage.replayChecks+8);work_limits.stageReplayChecks=std::min<std::size_t>(saved.stageReplayChecks,8);}
+     ~ReplaySlice(){work_limits=saved;}
+    } slice;
+    try {proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},ReplanReason::Motion,audit);}
+    catch(const RepairDeadlineReached &){audit.push_back({{"reason","joint-replay-slice-exhausted"},{"retainedCommittedComponents",result.committed_components}});}
+   }
    if(proposal)try_candidate(proposal->plan,"macro-joint-placement-timing-route");
    result.attempts.push_back({{"operation","joint-proposal"},{"audit",audit},{"signoffIssued",false}});
   }
@@ -539,6 +571,9 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   }
   }
  }
+ }catch(const NativeReplayBudget &){
+  result.search_exhausted=true;
+  result.attempts.push_back({{"reason","native-or-geometric-candidate-budget"},{"maximumNativeCandidateReplays",native_limit},{"geometricProposalChecks",geometric_attempts},{"retainedCommittedComponents",result.committed_components},{"signoffIssued",false}});
  }catch(const AcquisitionClear &){
   result.attempts.push_back({{"reason","native-acquisition-defects-cleared"},{"motionStillRequiresReview",true},{"signoffIssued",false}});
  }catch(const NominalClear &){

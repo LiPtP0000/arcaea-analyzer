@@ -510,16 +510,26 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   std::vector<long double> movement_time(groups.size(),0);
   for(std::size_t i=1;i<groups.size();++i)movement_time[i]=movement_time[i-1]+static_cast<long double>(v[groups[i].first].time)-v[groups[i-1].last].time;
   const bool camera_motion=!motion_projection_description().at("keys").empty();
+  // Each rectangle endpoint has one immutable projected clock. The pair
+  // scan used to project it again for every partner (quadratic camera work).
+  struct ProjectedBox {Point entry_low,entry_high,exit_low,exit_high;bool fixed=true;};
+  std::vector<ProjectedBox> projected;projected.reserve(groups.size());
+  for(const auto &g:groups){
+    ProjectedBox box{screen_motion_point(g.low,v[g.first].time),screen_motion_point(g.high,v[g.first].time),
+      screen_motion_point(g.low,v[g.last].time),screen_motion_point(g.high,v[g.last].time)};
+    if(seed_only)for(std::size_t k=g.first;k<=g.last;++k)box.fixed&=v[k].fixed;
+    projected.push_back(box);
+  }
   double required_peak=0;std::size_t from=0,to=0;Point required_delta{};
   const auto bound_started=std::chrono::steady_clock::now();
   for(std::size_t i=0;i<groups.size();++i)for(std::size_t j=i+1;j<groups.size();++j){
-    if(seed_only){bool fixed=true;for(auto g:{i,j})for(std::size_t k=groups[g].first;k<=groups[g].last;++k)fixed&=v[k].fixed;if(fixed)continue;}
+    if(seed_only&&projected[i].fixed&&projected[j].fixed)continue;
     // Invalid intersections cannot serve as speed-bound premises. A bound
     // using two remaining valid groups is still independently necessary.
     if(groups[i].low[0]>groups[i].high[0]||groups[i].low[1]>groups[i].high[1]||groups[j].low[0]>groups[j].high[0]||groups[j].low[1]>groups[j].high[1])continue;
     const double ti=v[groups[i].last].time,tj=v[groups[j].first].time;
-    auto ilow=screen_motion_point(groups[i].low,ti),ihigh=screen_motion_point(groups[i].high,ti);
-    auto jlow=screen_motion_point(groups[j].low,tj),jhigh=screen_motion_point(groups[j].high,tj);
+    const auto &ilow=projected[i].exit_low,&ihigh=projected[i].exit_high;
+    const auto &jlow=projected[j].entry_low,&jhigh=projected[j].entry_high;
     Point delta{};for(int d=0;d<2;++d)delta[d]=std::max({0.,jlow[d]-ihigh[d],ilow[d]-jhigh[d]});
     // A world-stationary down dwell can move on screen while the camera
     // changes. Use full elapsed time for a conservative screen-space bound;
