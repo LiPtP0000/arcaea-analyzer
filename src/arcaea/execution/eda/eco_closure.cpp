@@ -10,9 +10,44 @@
 
 namespace arcaea::schedule::eda {
 namespace {
-bool overlap(const json &a,const json &b){return a.at("startMs").get<double>()<b.at("endMs").get<double>()&&b.at("startMs").get<double>()<a.at("endMs").get<double>();}
 bool base_finger(const DesignSpec &design,const std::string &name){const auto &base=design.profile().at("baseFingers");return std::find(base.begin(),base.end(),name)!=base.end();}
-json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"}});return out;}
+json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"},{"auxiliaryGrants",w.auxiliary_grants}});return out;}
+}
+
+EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double target_begin,double target_end){
+  EcoAuxiliaryGrants out;
+  const auto intersects=[&](const json &scope){
+    return scope.at("startMs").get<double>()<=target_end&&scope.at("endMs").get<double>()>=target_begin;
+  };
+  const int maximum=design.profile().at("maximumSimultaneousContacts");
+  for(const auto &proof:design.finger_grants().certificates){
+    if(proof.value("basis",std::string())!="necessary"||proof.at("minimumDistinctFingers").get<int>()<=2||
+       proof.at("minimumDistinctFingers").get<int>()>maximum||proof.at("extraBeyondTwo").get<int>()<=0||!intersects(proof))continue;
+    out[proof.at("id")]={"L.thumb","R.thumb","L.middle","R.middle"};
+  }
+  for(const auto &tool:design.tools())if(intersects(tool)){
+    auto &fingers=out["invocation/"+tool.at("id").get<std::string>()];
+    for(const auto &binding:tool.at("bindings")){
+      const std::string finger=binding.at("finger");
+      if(finger=="L.thumb"||finger=="R.thumb")fingers.insert(finger);
+    }
+  }
+  return out;
+}
+
+std::set<std::string> admitted_eco_grants(const json &native_policy,const std::string &contact,
+                                         const EcoAuxiliaryGrants &local){
+  for(const auto &episode:native_policy.at("extraEpisodes"))if(episode.at("contact")==contact){
+    if(episode.at("status")=="two-index-search-unresolved")return {};
+    std::set<std::string> evidence;
+    for(const auto &id:episode.at("certificates")){
+      const auto allowed=local.find(id);
+      if(allowed==local.end()||!allowed->second.count(episode.at("finger")))return {};
+      evidence.insert(id);
+    }
+    return evidence;
+  }
+  return {};
 }
 bool unchanged_prefix_release(const json &before,const json &after){
   auto a=before,b=after;for(const char *key:{"path","endMs"}){a.erase(key);b.erase(key);}
@@ -54,9 +89,10 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
   double write_begin=INFINITY,write_end=-INFINITY;
   for(auto window:requested){
     if(!std::isfinite(window.begin)||!std::isfinite(window.end)||window.begin>window.end){cone.status=ConeStatus::Unsupported;cone.defects.push_back({{"reason","invalid-write-window"}});continue;}
-    if(index.count(window.contact))window.finger=contacts[index.at(window.contact)].at("finger");
-    else if(!base_finger(design,window.finger)){cone.status=ConeStatus::NeedsWiderCone;cone.defects.push_back({{"reason","unknown-contact-without-base-Finger-domain"},{"contact",window.contact}});continue;}
-    if(!base_finger(design,window.finger)){
+    const bool scoped_auxiliary=atomic_window&&!window.auxiliary_grants.empty();
+    if(index.count(window.contact)&&!scoped_auxiliary)window.finger=contacts[index.at(window.contact)].at("finger");
+    else if(!scoped_auxiliary&&!base_finger(design,window.finger)){cone.status=ConeStatus::NeedsWiderCone;cone.defects.push_back({{"reason","unknown-contact-without-base-Finger-domain"},{"contact",window.contact}});continue;}
+    if(!scoped_auxiliary&&!base_finger(design,window.finger)){
       bool granted=false;
       for(const auto &proof:design.finger_grants().certificates){
         if(window.begin<proof.at("startMs").get<double>()||window.end>proof.at("endMs").get<double>())continue;

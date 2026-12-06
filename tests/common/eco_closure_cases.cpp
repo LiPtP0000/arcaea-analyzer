@@ -1,6 +1,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/repair.hpp"
 #include "eco_closure_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/eco_closure.hpp"
@@ -41,6 +42,37 @@ void eco_closure_regressions(bool components_only){
  auto rejected=commit_eco_components(design,missing,recovered,bounded,nullptr,&wrong);
  require(rejected.committed==0&&rejected.layout.at("contacts")==missing.at("contacts"),
    "An unrelated improvement was committed as a target defect reduction");
+
+ // Two color locks require a short extra real down. The same physical change
+ // must fail when its commit target does not intersect that certificate.
+ judgment::Source packet_source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+   "arc(0,3000,.1,.1,s,1,1,0,none,false);arc(0,3000,.9,.9,s,1,1,1,none,false);(1000,1);"));
+ auto packet_design=elaborate(packet_source);
+ const auto &p=packet_design.source();
+ json packet={{"format","execution-plan/2"},{"contacts",json::array()}};
+ std::string tap;
+ for(const auto &o:p.objects){
+  if(o.kind=="tap"){tap=o.id;continue;}
+  const auto q=p.target(o,o.time);
+  packet["contacts"].push_back({{"id",o.id},{"finger",int(o.arc.color)==0?"L.index":"R.index"},
+    {"startMs",o.time},{"endMs",o.end},{"pressSource",nullptr},{"sources",{o.id}},
+    {"path",{{{"timeMs",o.time},{"point",q}},{{"timeMs",o.end},{"point",q}}}}});
+ }
+ DrcOracle oracle(p);packet["report"]=oracle.assess(packet);
+ auto completed=schedule::complete_necessary_packets(p,packet,packet_design.finger_grants(),tap);
+ require(completed.at("contacts").size()==packet.at("contacts").size()+1,"The necessary three-down fixture yields a local extra episode");
+ const auto &extra=completed.at("contacts").back();
+ const std::string id=extra.at("id"),finger=extra.at("finger");
+ const auto local=legality_auxiliary_grants(packet_design,1000,1000);
+ const auto evidence=admitted_eco_grants(completed.at("fingerPolicy"),id,local);
+ require(!evidence.empty(),"Actual necessary packet replay binds the extra to the local certificate");
+ auto auxiliary=derive_eco_cone(packet_design,packet,{{id,finger,975,1030,EditPermission::PhysicalEdit,evidence}},0,true);
+ const EcoLegalityTarget packet_target{1000,1000,"missing-down",tap};
+ auto repaired=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&packet_target);
+ require(repaired.committed==1&&repaired.layout.at("report").at("coverage")==1,"A verified packet extra commits in the certified defect window");
+ const EcoLegalityTarget outside_packet{2000,2000,"missing-down",tap};
+ auto out_of_scope=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&outside_packet);
+ require(out_of_scope.committed==0&&out_of_scope.layout.at("contacts")==packet.at("contacts"),"Claimed local write evidence cannot expand the native auxiliary clock scope");
  if(components_only)return;
  plan["contacts"][1]["finger"]="L.index";
  require(derive_eco_cone(design,plan,write).components.size()==1,"Same-Finger state and transfer must not split");

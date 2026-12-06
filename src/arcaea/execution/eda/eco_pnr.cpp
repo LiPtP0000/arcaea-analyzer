@@ -9,6 +9,9 @@
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/invocations.hpp"
+#include "arcaea/execution/repair.hpp"
+#include "arcaea/execution/policy.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include <chrono>
 #include <limits>
 #include <string_view>
@@ -153,25 +156,131 @@ json offload_rolled_down(const json &plan,const LegalityDefect &defect){
  return nullptr;
 }
 
-std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &current,const json &candidate,double first,double last){
+template<class Accept>
+void ambiguity_placements(const json &plan,const LegalityDefect &defect,Accept accept){
+ const double clock=defect.begin;
+ const double first=clock-150.,last=clock+150.;
+ const auto &contacts=plan.at("contacts");
+ std::vector<std::size_t> touched;
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &c=contacts[i];
+  if(base_finger(c)&&c.at("startMs").get<double>()<=clock&&c.at("endMs").get<double>()>=clock)
+   touched.push_back(i);
+ }
+ if(std::none_of(touched.begin(),touched.end(),[&](std::size_t i){
+   return std::find(defect.contacts.begin(),defect.contacts.end(),contacts[i].at("id").get<std::string>())!=defect.contacts.end();
+ }))return;
+ for(auto i:touched){
+  const auto &c=contacts[i];
+  const double start=c.at("startMs"),end=c.at("endMs");
+  for(double lead:{1.,2.})if(end-lead>=first&&end-lead<=clock&&end-lead>start&&end<=last){
+   auto proposal=plan;
+   proposal["contacts"][i]=route_edits::clip_contact(c,start,end-lead);
+   proposal["contacts"][i]["method"]="dye-ambiguity-early-release";
+   if(accept(std::move(proposal)))return;
+  }
+ }
+ if(touched.size()!=2)return;
+ const auto &a=contacts[touched[0]],&b=contacts[touched[1]];
+ if(a.at("finger")==b.at("finger"))return;
+ const auto pa=route_edits::path_at(a,clock),pb=route_edits::path_at(b,clock);
+ const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+ // Offer opposite in-plane placements around the actual ambiguity. Keep the
+ // two physical down clocks and let the ordinary Oracle verify their duties.
+ for(int axis:{0,1}){
+  const double radius=axis?2.5/8.5:1.9/8.5;
+  const double order=pa[axis]>pb[axis]?1.:-1.;
+  for(double fraction:{.125,.25,.50})for(double direction:{order,-order}){
+   auto proposal=plan;
+   for(std::size_t side=0;side<touched.size();++side){
+    const auto i=touched[side];
+    const auto &original=contacts[i];
+    const double offset=(side?-direction:direction)*fraction*radius;
+    auto placed=route_edits::overlay_fn(original,clock-phase,clock+phase,[&](double time){
+     auto point=route_edits::path_at(original,time);point[axis]+=offset;return point;
+    },phase,false);
+    placed["method"]="dye-ambiguity-separated-downs";
+    proposal["contacts"][i]=std::move(placed);
+   }
+   if(accept(std::move(proposal)))return;
+  }
+ }
+}
+
+std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &current,const json &candidate,double first,double last,
+                                    const json &before_policy,const EcoAuxiliaryGrants &grants){
  std::map<std::string,const json *> old_contacts,new_contacts;
  for(const auto &contact:current.at("contacts"))old_contacts.emplace(contact.at("id"),&contact);
  for(const auto &contact:candidate.at("contacts"))if(!new_contacts.emplace(contact.at("id"),&contact).second)return {};
  std::vector<EcoWindow> write;
+ json after_policy;
+ const auto window_for=[&](const auto &id,const json *old,const json *next)->std::optional<EcoWindow>{
+  EcoWindow window{id,(next?next:old)->at("finger"),first,last};
+  const auto grant_contact=[&](const json *contact,bool prior){
+   if(!contact||base_finger(*contact))return true;
+   if(grants.empty()||contact->at("startMs").get<double>()<first||contact->at("endMs").get<double>()>last)return false;
+   if(!prior&&after_policy.is_null()){
+    const auto &report=candidate.at("report");
+    after_policy=assess_finger_scope(design.source(),candidate,design.finger_grants(),report,
+      arc_hand_violations(design.source(),candidate,report));
+   }
+   auto required=admitted_eco_grants(prior?before_policy:after_policy,id,grants);
+   window.auxiliary_grants.insert(required.begin(),required.end());
+   return !required.empty();
+  };
+  if(!grant_contact(old,true)||!grant_contact(next,false))return {};
+  if(!old&&(next->at("startMs").get<double>()<first||next->at("endMs").get<double>()>last))return {};
+  return window;
+ };
  for(const auto &[id,contact]:old_contacts){
   auto found=new_contacts.find(id);
   if(found!=new_contacts.end()&&*found->second==*contact)continue;
-  if(!base_finger(*contact)||(found!=new_contacts.end()&&!base_finger(*found->second)))return {};
-  write.push_back({id,contact->at("finger"),first,last});
+  auto window=window_for(id,contact,found==new_contacts.end()?nullptr:found->second);
+  if(!window)return {};
+  write.push_back(std::move(*window));
  }
  for(const auto &[id,contact]:new_contacts)if(!old_contacts.count(id)){
-  if(!base_finger(*contact)||contact->at("startMs").get<double>()<first||contact->at("endMs").get<double>()>last)return {};
-  write.push_back({id,contact->at("finger"),first,last});
+  auto window=window_for(id,nullptr,contact);
+  if(!window)return {};
+  write.push_back(std::move(*window));
  }
  if(write.empty())return {};
  // Changed paths, moved downs and new episodes in one PnR window must
  // replay as one transaction. They may depend on one another for coverage.
  return derive_eco_cone(design,current,write,0,true);
+}
+
+PnrWindowScope pnr_window_scope(const json &layout,const json &policy,const EcoAuxiliaryGrants &grants,double first,double last){
+ PnrWindowScope scope;
+ for(const auto &[id,fingers]:grants){(void)id;scope.auxiliary_fingers.insert(fingers.begin(),fingers.end());}
+ for(const auto &contact:layout.at("contacts")){
+  if(contact.at("startMs").get<double>()<first||contact.at("endMs").get<double>()>last)continue;
+  const auto id=contact.at("id").get<std::string>();
+  if(base_finger(contact)||!admitted_eco_grants(policy,id,grants).empty())scope.editable_contact_ids.insert(id);
+ }
+ return scope;
+}
+
+std::optional<double> next_idle_join(const judgment::Source &s,const json &layout,double last,double limit){
+ // The next real idle gap is a safe search boundary. A fresh suffix replay
+ // still owns outstanding judgments, protection and cooldown across it.
+ std::vector<judgment::Interval> occupied;
+ for(const auto &contact:layout.at("contacts")){
+  const double down=contact.at("startMs"),up=contact.at("endMs");
+  if(up>=last&&down<=limit)occupied.push_back({down,up});
+ }
+ for(const auto &o:s.objects)if(!o.auxiliary&&!o.ticks.empty()&&o.end>=last&&o.end>o.time&&o.time<=limit)
+  occupied.push_back({o.time,o.end});
+ std::sort(occupied.begin(),occupied.end());
+ const double idle=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+ double cursor=last+idle;
+ for(const auto &interval:occupied){
+  if(interval[1]<=cursor)continue;
+  if(interval[0]>=cursor+idle)break;
+  cursor=std::max(cursor,interval[1]);
+ }
+ if(cursor+idle>limit)return {};
+ return cursor+idle/2;
 }
 }
 
@@ -214,10 +323,12 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
  const char *stop_reason="no-admitted-local-route";
  try{
   RepairBudget budget(0.);
-  const auto policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
+  auto policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
     arc_hand_violations(design.source(),result,result.at("report")));
-  if(!policy.value("fingerScopeSupported",false)&&!repair_work_exhausted())
+  if(!policy.value("fingerScopeSupported",false)&&!repair_work_exhausted()){
    result=remove_unused_auxiliary(design.source(),result);
+   policy=result.at("fingerPolicy");
+  }
   int windows=0;
   while(windows<maximum_windows&&s.issues.empty()){
    const auto defects=legality_defects(design.source(),result.at("report"));
@@ -225,6 +336,8 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
    bool changed=false;
    for(const auto &defect:defects){
     const EcoLegalityTarget target{defect.begin,defect.end,defect.kind,defect.source};
+    const auto grants=legality_auxiliary_grants(design,defect.begin,defect.end);
+    const auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==defect.source;});
     for(int expansion=0;expansion<3&&windows<maximum_windows;++expansion){
      repair_checkpoint();
      if(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=maximum_seconds){
@@ -233,13 +346,13 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      }
      const double padding=120.*(1<<expansion);
      double first=defect.begin-padding,last=defect.end+padding;
-     for(const auto &contact:result.at("contacts"))if(base_finger(contact)&&
+     for(const auto &contact:result.at("contacts"))if((base_finger(contact)||
+       !admitted_eco_grants(policy,contact.at("id"),grants).empty())&&
        std::find(defect.contacts.begin(),defect.contacts.end(),contact.at("id").get<std::string>())!=defect.contacts.end()){
       const double left=std::min(first,contact.at("startMs").get<double>()),right=std::max(last,contact.at("endMs").get<double>());
       if(right-left<=maximum_span){first=left;last=right;}
      }
      if(expansion>0&&!defect.source.empty()){
-      auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==defect.source;});
       if(object!=s.objects.end()&&object->end-object->time+2*padding<=maximum_span){
        first=std::min(first,object->time-padding);
        last=std::max(last,object->end+padding);
@@ -268,20 +381,23 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      local_settings["maximumPnrWindowStates"]=std::max(16,maximum_states>>(4-2*expansion));
      json event={{"defect",defect.kind},{"source",defect.source},{"startMs",first},{"endMs",last},
        {"beamWidth",local_settings.at("beamWidth")},{"accepted",false}};
-     auto try_transaction=[&](json proposal){
+     auto try_transaction=[&](json proposal,bool preserve_route_peak=false){
       if(proposal.is_null()){event["reason"]="no-window-route";return;}
       auto expected=target;
+      expected.preserve_route_peak=preserve_route_peak;
       if(proposal.contains("windowPnR")){
        expected.preserved_down_contacts=preserve_down_identities(result,proposal);
        event["preservedDownIdentities"]=expected.preserved_down_contacts.size();
       }
-      auto cone=legality_cone(design,result,proposal,first,last);
+      auto cone=legality_cone(design,result,proposal,first,last,policy,grants);
       if(!cone){event["reason"]="unchanged-or-unauthorized-window-route";return;}
       event.erase("reason");
       auto transaction=commit_eco_components(design,result,proposal,*cone,&ledger,&expected);
       event["components"]=std::move(transaction.components);
       if(!transaction.committed)return;
       result=std::move(transaction.layout);
+      policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
+        arc_hand_violations(design.source(),result,result.at("report")));
       committed+=transaction.committed;
       event["accepted"]=changed=true;
       event["suffixVerifiedByFreshReplay"]=true;
@@ -289,6 +405,19 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      };
      if(defect.kind=="E007")try_transaction(advance_required_entry(design.source(),result,defect));
      if(defect.kind=="T001")try_transaction(offload_rolled_down(result,defect));
+     if(!changed&&expansion<=1&&object!=s.objects.end()){
+      const auto holds=result.at("report").at("timelineAudit").value("holdStartedSources",std::set<std::string>{});
+      if(object->kind=="hold"&&!holds.count(object->id)){
+       auto candidate=recover_hold_activations(design.source(),result,design.finger_grants(),object->id);
+       event["holdActivation"]=candidate.value("holdActivationRecoveryAudit",json::array());
+       try_transaction(std::move(candidate));
+      }
+      if(!changed&&!grants.empty()&&(object->kind=="tap"||object->kind=="sky")){
+       auto candidate=complete_necessary_packets(design.source(),result,design.finger_grants(),object->id);
+       event["necessaryPacket"]=candidate.value("packetCompletion",json::object());
+       try_transaction(std::move(candidate));
+      }
+     }
      if(!changed&&expansion<=1&&(defect.kind=="E007"||defect.kind=="E006"||defect.kind=="dye-ambiguity")){
       int proposals=0;
       json placement=json::array();
@@ -296,19 +425,47 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        try_transaction(std::move(*route));
       event["acquisitionPlacement"]=std::move(placement);
      }
-     if(!changed){
+     if(!changed&&expansion==0&&defect.kind=="dye-ambiguity"){
+      const double saved_first=first,saved_last=last;
+      first=defect.begin-150.;
+      last=defect.end+150.;
+      ambiguity_placements(result,defect,[&](json placement){
+       repair_checkpoint();
+       try_transaction(std::move(placement),true);
+       event["directedAmbiguityPlacements"]=event.value("directedAmbiguityPlacements",0)+1;
+       if(changed){event["startMs"]=first;event["endMs"]=last;}
+       return changed;
+      });
+      first=saved_first;
+      last=saved_last;
+     }
+     auto window_routes=[&]{
       if(!shared_window_search){
        window_search=prepare_pnr_window_search(owned_design);
        shared_window_search=window_search.get();
       }
-      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings);
+      const auto scope=pnr_window_scope(result,policy,grants,first,last);
+      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,
+        scope.auxiliary_fingers.empty()?nullptr:&scope);
       if(proposals.empty())event["reason"]="no-window-route";
+      if(!scope.auxiliary_fingers.empty())event["scopedAuxiliaryFingers"]=scope.auxiliary_fingers;
       for(auto &proposal:proposals){
        repair_checkpoint();
        event.erase("components");
        try_transaction(std::move(proposal));
        event["windowRoutesChecked"]=event.value("windowRoutesChecked",0)+1;
        if(changed)break;
+      }
+     };
+     if(!changed)window_routes();
+     if(!changed&&expansion>0&&windows<maximum_windows&&(defect.kind=="E006"||defect.kind=="E007")){
+      if(auto join=next_idle_join(design.source(),result,last,first+maximum_span)){
+       const double initial_exit=last;
+       last=*join;
+       ++windows;
+       event["suffixRestitch"]={{"initialExitMs",initial_exit},{"naturalJoinMs",last},{"combinedWindow",true}};
+       event["endMs"]=last;
+       window_routes();
       }
      }
      audit.push_back(std::move(event));

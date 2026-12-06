@@ -61,6 +61,32 @@ def add_parallel_arguments(parser):
     parser.add_argument('--threads-per-job', type=positive_int, default=1)
 
 
+def supplement_binding(value):
+    chart_id, separator, path = value.partition('=')
+    if not separator or not chart_id or not path:
+        raise argparse.ArgumentTypeError('Expected CHART_ID=FILE')
+    return chart_id, Path(path)
+
+
+def attach_supplements(items, bindings):
+    """Materialize chart-local authorizations by manifest ID before selecting a shard."""
+    by_id = {item['id']: item for item in items}
+    loaded = {}
+    for chart_id, path in bindings:
+        if chart_id not in by_id:
+            raise ValueError(f'Supplement references unknown chart ID: {chart_id}')
+        if chart_id in loaded:
+            raise ValueError(f'Duplicate supplement binding: {chart_id}')
+        supplement = json.loads(path.read_text())
+        if not isinstance(supplement, dict) or not isinstance(supplement.get('tools'), list):
+            raise ValueError(f'Supplement for {chart_id} must contain a tools array')
+        if 'supplement' in by_id[chart_id] and by_id[chart_id]['supplement'] != supplement:
+            raise ValueError(f'Supplement conflicts with the manifest entry for {chart_id}')
+        loaded[chart_id] = supplement
+    return [dict(item, supplement=loaded[item['id']]) if item['id'] in loaded else item
+            for item in items]
+
+
 def clamp_threads(threads):
     for key in THREAD_ENV:
         os.environ[key] = str(threads)
@@ -291,7 +317,8 @@ def replay_input(plan, **options):
     return dict(payload, **options)
 
 
-def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, work_scale=1):
+def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, work_scale=1,
+                  congestion=None):
     """Generate from AFF once. The native flow owns ECO and independent Signoff."""
     clamp_threads(threads_per_job)
     start = time.monotonic()
@@ -303,6 +330,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
     work.mkdir(parents=True, exist_ok=True)
     try:
         settings = dict(beamWidth=beam_width, workScale=work_scale)
+        if congestion is not None:
+            settings['congestion'] = congestion
         if 'supplement' in item:
             settings['supplement'] = item['supplement']
         native_started = time.monotonic()
@@ -327,6 +356,15 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
             row['nativeInitialDraft'] = {key: draft[key] for key in (
                 'stage', 'seconds', 'missedJudgments', 'actualWrongHandEvents', 'redLineClear',
             ) if key in draft}
+        search = plan.get('search', {})
+        row['generationProbes'] = search.get('candidates')
+        row['congestionRequested'] = congestion
+        if 'congestion' in search:
+            row['congestion'] = search['congestion']
+        if 'legalityEco' in plan:
+            row['legalityEco'] = {key: plan['legalityEco'][key] for key in (
+                'initialDefectCount', 'remainingDefectCount', 'committedWindows', 'stopReason',
+            ) if key in plan['legalityEco']}
         row.update(plan_telemetry(plan), recordedWork=recorded_work, nativeSolveWallSeconds=native_elapsed,
                    flowStages=plan.get('flowStages', {}))
         row.update(runtime_diagnostics(plan, wall, cpu_seconds() - cpu_start))
@@ -347,7 +385,11 @@ def main():
     p.add_argument('--shard',type=int,default=0);p.add_argument('--num-shards',type=int,default=1)
     add_parallel_arguments(p);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--chart-id',action='append',default=[]);p.add_argument('--limit',type=int,default=0)
+    p.add_argument('--supplement',action='append',type=supplement_binding,default=[],
+                   metavar='CHART_ID=FILE',help='Attach explicit chart-local tools before sharding')
     p.add_argument('--beam-width',type=int,choices=range(1,65),default=12)
+    p.add_argument('--congestion',action=argparse.BooleanOptionalAction,default=None,
+                   help='Override congestion-driven Global PnR for an A/B run')
     p.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
     p.add_argument('--timeout',type=float,default=0)
     p.add_argument('--chart-timeout-seconds', type=float, default=0.0, help='Optional external watchdog; disabled by default')
@@ -363,6 +405,10 @@ def main():
     items=json.loads(a.manifest.read_text())
     if isinstance(items,dict):items=items['charts']
     if len({item['id'] for item in items})!=len(items):p.error('Duplicate chart IDs in manifest')
+    try:
+        items=attach_supplements(items,a.supplement)
+    except (ValueError,OSError) as error:
+        p.error(str(error))
     if a.chart_id:
         unknown=set(a.chart_id)-{x['id'] for x in items}
         if unknown:p.error('Unknown chart IDs: '+','.join(sorted(unknown)))
@@ -378,6 +424,8 @@ def main():
         cpuAffinity=affinity[:a.jobs*a.threads_per_job],
         failFast=a.fail_fast,
         scope='Full native AFF generation and independent replay; motion screening and human validity separate.')
+    if a.congestion is not None:
+        protocol['congestion'] = a.congestion
     path=out/'protocol.json'
     if path.exists() and json.loads(path.read_text())!=protocol:
         raise ValueError('Run rules, inputs or options changed; use a new output directory')
@@ -440,6 +488,8 @@ def main():
             remaining=[item for item in items if item['id'] not in previous]
             indices={item['id']:i for i,item in enumerate(items)}
             options=dict(beam_width=a.beam_width,timeout=a.timeout,work_scale=a.work_scale)
+            if a.congestion is not None:
+                options['congestion'] = a.congestion
             for _,row in run_charts(remaining,out,jobs=a.jobs,threads_per_job=a.threads_per_job,
                                     fail_fast=a.fail_fast,chart_timeout_seconds=a.chart_timeout_seconds,**options):
                 log.write(json.dumps(row)+'\n');log.flush();os.fsync(log.fileno())

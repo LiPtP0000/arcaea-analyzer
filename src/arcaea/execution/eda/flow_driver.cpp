@@ -31,7 +31,12 @@ bool required_multifinger(const json &proof){
 
 json stage_snapshot(const Source &source,const json &plan,const json &motion){
   const auto &report=plan.at("report");
+  const auto &timeline=report.at("timelineAudit");
   return {{"redLineClear",layout_red_clear(source,plan)},{"coverage",report.at("coverage")},
+    {"judgmentHits",report.at("judgmentHits").size()},
+    {"realDiscreteInputs",timeline.at("physicalInputConsumptions").size()},
+    {"activatedHolds",timeline.at("holdStartedSources").size()},
+    {"ambiguities",timeline.at("ambiguities").size()},
     {"constraintErrors",layout_constraint_errors(report)},
     {"yellowLineClear",motion.at("yellowLineClear")}};
 }

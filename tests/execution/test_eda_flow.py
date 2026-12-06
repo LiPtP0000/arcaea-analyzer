@@ -28,6 +28,20 @@ class EdaFlowTest(unittest.TestCase):
         self.assertFalse(quality['touchAreaStability']['requiredForAcceptance'])
         self.assertEqual(plan['softwareAccepted'],native_signoff_complete(plan['signoff']))
 
+    def test_congestion_override_keeps_native_hold_and_down_ledgers(self):
+        text=chart('(1000,1);hold(1500,2300,2);(2700,4);(3200,3);')
+        outcomes=[]
+        for congestion in (False,True):
+            plan=engine('solve',text,settings=dict(congestion=congestion))
+            self.assertTrue(plan['search']['generationCompleted'])
+            self.assertTrue(native_signoff_complete(plan['signoff']))
+            stage=plan['flowStages']['draft']
+            self.assertEqual(stage['realDiscreteInputs'],3)
+            self.assertEqual(stage['activatedHolds'],1)
+            self.assertEqual(stage['coverage'],1.)
+            outcomes.append(stage)
+        self.assertEqual(outcomes[0],outcomes[1])
+
     def test_dual_nominal_protocol_and_missing_mirror_rejected(self):
         text=chart('(1000,1);')
         source=engine('judgment',text)

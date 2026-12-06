@@ -76,7 +76,8 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   }
   return out;
 }
-bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,bool strict_eco,bool allow_recover_inputs){
+bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,
+               bool strict_eco,bool allow_recover_inputs,const std::set<std::string> &mutable_extras){
   auto fail=[&](const char *why){if(reason)*reason=why;return false;};
   json checked,policy;
   auto checked_plan=[&]()->const json&{if(checked.is_null()){checked=p;checked["report"]=r;}return checked;};
@@ -114,7 +115,29 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
        (old.policy.at("fingerScopeSupported").get<bool>()&&!policy.at("fingerScopeSupported").get<bool>()))return fail("finger-policy-regression");
   }
   bool local_roles=false;
-  if(strict_eco){
+  if(!mutable_extras.empty()){
+    const auto &scope=checked_policy();
+    if(!scope.value("fingerScopeSupported",false)||!scope.value("sameHandGeometryCompliant",false))return fail("eco-finger-policy");
+    auto frozen=old.extra_ids;
+    for(const auto &id:mutable_extras)frozen.erase(id);
+    if(!frozen.empty()){
+      for(const char *key:{"judgmentHits","dye","physicalInputConsumptions"}){
+        const auto &before=std::string(key)=="judgmentHits"?old.report:before_audit;
+        const auto &after=std::string(key)=="judgmentHits"?r:after_audit;
+        if(rows(selected_rows(before.value(key,json::array()),frozen))!=
+           rows(selected_rows(after.value(key,json::array()),frozen)))return fail("changed-frozen-extra-contribution");
+      }
+      auto activation_rows=[&](const json &finger_policy){
+        std::map<std::string,std::set<std::string>> out;
+        for(const auto &episode:finger_policy.at("extraEpisodes"))if(frozen.count(episode.at("contact")))
+          out.emplace(episode.at("contact"),episode.at("holdActivationSources").get<std::set<std::string>>());
+        return out;
+      };
+      if(activation_rows(old.policy)!=activation_rows(scope))return fail("changed-frozen-extra-activation");
+    }
+    local_roles=true;
+  }
+  if(strict_eco&&!local_roles){
     local_roles=old.contacts!=p.at("contacts")&&local_roles_scoped(s,old.contacts,p.at("contacts"),necessity)&&
       checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p)&&same_hand_techniques_compliant(s,p);
   }
@@ -207,20 +230,50 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     auxiliary_edit=true;const auto &a=*old.at(id),&b=*candidate.at(id);
     all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
    }
-   const bool scoped_auxiliary_edit=auxiliary_edit&&all_auxiliary_edits_granted;
-   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,scoped_auxiliary_edit,target!=nullptr);bool accepted=native_admitted;
+   auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
+   std::set<std::string> mutable_extras;
+   bool authorized_auxiliary=true;
+   if(target){
+    const auto eligible=legality_auxiliary_grants(design,target->begin,target->end);
+    for(const auto &entry:authorized){
+     const auto &id=entry.first;
+     const auto &windows=entry.second;
+     const json *prior=old.count(id)?old.at(id):nullptr,*proposed=candidate.count(id)?candidate.at(id):nullptr;
+     if((prior&&proposed&&*prior==*proposed)||(!prior&&!proposed))continue;
+     const bool modifies_aux=(prior&&!pnr_detail::base(*prior))||(proposed&&!pnr_detail::base(*proposed));
+     if(!modifies_aux)continue;
+     mutable_extras.insert(id);
+     const auto check_grants=[&](const json *c,const json &native_policy){
+      if(!c||pnr_detail::base(*c))return true;
+      const auto grants=admitted_eco_grants(native_policy,id,eligible);
+      return !grants.empty()&&std::any_of(windows.begin(),windows.end(),[&](const auto &w){
+       return w.permission==EditPermission::PhysicalEdit&&w.begin<=c->at("startMs").get<double>()&&
+              w.end>=c->at("endMs").get<double>()&&std::includes(w.auxiliary_grants.begin(),w.auxiliary_grants.end(),grants.begin(),grants.end());
+      });
+     };
+     authorized_auxiliary&=check_grants(prior,ref.policy)&&check_grants(proposed,policy);
+    }
+   }
+   const bool scoped_auxiliary_edit=target?!mutable_extras.empty()&&authorized_auxiliary:auxiliary_edit&&all_auxiliary_edits_granted;
+   const bool native_admitted=authorized_auxiliary&&eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),
+     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras);
+   if(!authorized_auxiliary)reason="unlicensed-auxiliary-edit";
+   bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
    json ta_witness;const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&ta_witness);accepted&=ta_admitted;
    evidence["nativeAdmitted"]=native_admitted;evidence["nativeAdmissionReason"]=reason;evidence["taWitness"]=ta_witness;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
+   const auto &old_peak=a.at("route").at("peakSpeed"),&new_peak=b.at("route").at("peakSpeed");
+   const bool peak_admitted=!target||!target->preserve_route_peak||
+     (old_peak.is_number()&&new_peak.is_number()&&new_peak.get<double>()<=old_peak.get<double>()+1e-7);
    const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&
      b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>()&&
-     (!target||continuous_red_repair_admitted(design.source(),out.layout,next));
+     peak_admitted&&(!target||continuous_red_repair_admitted(design.source(),out.layout,next));
+   if(!peak_admitted&&reason.is_null())reason="directed-placement-peak-regression";
    accepted&=motion_admitted;
    evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;
    evidence["beforeYellowCount"]=a.at("yellowRegionCount");evidence["afterYellowCount"]=b.at("yellowRegionCount");
-   evidence["beforePeakSpeed"]=a.at("route").at("peakSpeed");evidence["afterPeakSpeed"]=b.at("route").at("peakSpeed");
-   auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
+   evidence["beforePeakSpeed"]=old_peak;evidence["afterPeakSpeed"]=new_peak;
    if(ref.policy.value("fingerScopeSupported",false))accepted&=policy.value("fingerScopeSupported",false);
    // An already invalid seed may be inspected and reduced, but it cannot
    // authorize a new or changed auxiliary Finger episode.

@@ -99,13 +99,49 @@ def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
         return result
     monkeypatch.setattr(runner, 'native', with_tools)
     monkeypatch.setattr(runner, 'rule_definitions', lambda: {})
-    row = runner.process_chart(dict(id='a', path='a.aff', supplement=supplement), tmp_path)
+    path = tmp_path / 'approved-tools.json'
+    path.write_text(json.dumps(supplement))
+    items = [dict(id='a', path='a.aff'), dict(id='b', path='b.aff')]
+    bound = runner.attach_supplements(items,[runner.supplement_binding(f'a={path}')])
+    assert 'supplement' not in items[0]
+    assert 'supplement' not in bound[1]
+    row = runner.process_chart(bound[0], tmp_path)
     assert 'error' not in row
     assert row['softwareAccepted']
     assert calls == ['solve']
     saved = json.loads(gzip.decompress((tmp_path/'plans/a.json.gz').read_bytes()))
     assert saved['supplement'] == supplement
     assert saved['techniqueInvocations'] == invocations
+
+
+def test_supplement_cannot_silently_rebind_chart(tmp_path):
+    path = tmp_path / 'approved-tools.json'
+    path.write_text(json.dumps({'tools': [{'tool': 'single-hand-dual-arc'}]}))
+    items = [dict(id='a', path='a.aff')]
+    with pytest.raises(ValueError, match='unknown chart'):
+        runner.attach_supplements(items,[('b',path)])
+    with pytest.raises(ValueError, match='Duplicate supplement'):
+        runner.attach_supplements(items,[('a',path),('a',path)])
+    items[0]['supplement']={'tools': []}
+    with pytest.raises(ValueError, match='conflicts with the manifest'):
+        runner.attach_supplements(items,[('a',path)])
+
+
+def test_congestion_override_reaches_native_solve(tmp_path, monkeypatch):
+    overrides = []
+    def with_override(command, aff, **kwargs):
+        overrides.append(kwargs['settings'].get('congestion'))
+        plan = fake_native(command, aff, **kwargs)
+        plan['search']['candidates'] = 12
+        return plan
+
+    monkeypatch.setattr(runner, 'native', with_override)
+    item = dict(id='a', path='a.aff')
+    for flag in (True, False, None):
+        row = runner.process_chart(item, tmp_path, congestion=flag)
+        assert row['generationProbes'] == 12
+        assert row['congestionRequested'] is flag
+    assert overrides == [True, False, None]
 
 
 def test_atomic_replace_uses_pid(tmp_path, monkeypatch):

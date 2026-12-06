@@ -181,6 +181,13 @@ keeps its physical history and outstanding obligations. Reports identify
 budget exhaustion or an empty frontier and indicate whether every Macro was
 visited.
 
+`PnrContext` builds the congestion index once per solve from opposite-color
+Arc proximity, dye cooldown and re-entry, Hold duties, finger grants and
+explicit tools. With the congestion switch enabled, low-risk packets use a
+beam of four or six and skip the expensive joint proposals. Full search
+resumes on high-risk packets. ECO uses the full policy. The search report
+records packet counts and the underlying risk flags.
+
 A closed Macro can contribute a template after its interior has been routed.
 An identity template shifts contact clocks. A mirror template also reflects
 horizontal coordinates and swaps hands. Both require a bijection of owned
@@ -195,6 +202,11 @@ beam up to the configured work limits. The widest attempt can include entire
 base-finger episodes crossing a window edge if they were down at the defect
 and fit together within the configured span. The commit gate can try another
 exit from the same search when the first exit fails the target-specific check.
+For E006 and E007, a failed splice can extend to the next idle join within
+the local window budget. For a defect inside an applicable necessary grant
+or explicit tool binding, an authorized auxiliary episode can be replaced
+with the base contacts. Actual Source use and finger scope are checked again
+by independent replay at commit.
 Contact changes are atomic. Each commit
 replays the whole chart with the retained suffix present, preserves the
 previous judgment, real input and Hold activation ledgers, admits no new red
@@ -207,6 +219,14 @@ then records `legalityRepair`, `motionOptimization` and `finalSignoff` on the sa
 clock. The summary keeps unfinished and failed charts in the original
 denominator. Each worker and its native subprocess inherit the worker's fixed
 CPU assignment and thread limits.
+
+Use `--congestion` and `--no-congestion` with separate output directories for
+paired runs. Both arms record generation probes, the draft's actual replay
+coverage, the counts of real inputs and activated Holds, and the independent
+Signoff verdict.
+An AFF input can carry a `supplement` object in the manifest. The runner also
+accepts `--supplement CHART_ID=FILE` to attach one explicitly before shard
+selection. The resolved inputs and switch are recorded in `protocol.json`.
 
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The

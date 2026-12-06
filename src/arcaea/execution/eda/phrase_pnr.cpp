@@ -45,7 +45,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   DrcOracle oracle(design.source());
   WholePlanningBudget planning;
   const auto initial_budget=budget.states;
-  const auto context=prepare_phrase_search(partition.design,std::move(graph));
+  const bool congestion=settings.value("congestion",false);
+  const auto context=prepare_phrase_search(partition.design,std::move(graph),congestion);
   if(shared_search)*shared_search=context;
   const bool templates_enabled=settings.value("phraseTemplateReuse",true)&&design.tools().empty();
   std::set<std::size_t> needed_templates;
@@ -55,6 +56,9 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   PhraseFrontier frontier;
   json stages=json::array();
   std::size_t completed=0,continued_with_defects=0,reused=0,fallbacks=0;
+  json congestion_audit={{"enabled",congestion},{"ecoPolicy","full-search"},
+    {"lowRiskPackets",0u},{"fullSearchPackets",0u},{"lowRiskSources",0u},{"fullSearchSources",0u},
+    {"riskPackets",{{"oppositeColorProximity",0u},{"cooldownReentry",0u},{"hold",0u},{"fingerGrant",0u},{"tool",0u}}}};
   bool stopped=false;
   const auto limit=settings.value("diagnosticPhraseLimit",partition.macros.size());
   for(const auto &phrase:partition.macros){
@@ -89,6 +93,12 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     const auto &best=next.front();
     const auto &inner=best.layout.physical_layout.at("search");
     const bool visited=inner.value("generationCompleted",false);
+    const auto &profile=inner.at("congestion");
+    for(const auto *key:{"lowRiskPackets","fullSearchPackets","lowRiskSources","fullSearchSources"})
+      congestion_audit[key]=congestion_audit.at(key).get<std::size_t>()+profile.at(key).get<std::size_t>();
+    auto &risk_packets=congestion_audit["riskPackets"];
+    for(auto it=risk_packets.begin();it!=risk_packets.end();++it)
+      it.value()=it.value().get<std::size_t>()+profile.at("riskPackets").at(it.key()).get<std::size_t>();
     const bool native_ready=std::any_of(next.begin(),next.end(),clean_exit);
     stage["nativeBoundaryAdmitted"]=native_ready;
     stage["bestLocalComplete"]=best.complete;
@@ -140,6 +150,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     {"adoptedPhraseTemplates",best.state_frontier.value("adoptedPhraseTemplates",json::array())},
     {"templateReuse",{{"cachedInteriors",templates.size()},{"admittedTargets",reused},{"fallbackTargets",fallbacks}}},
     {"generationCompleted",!stopped&&completed==partition.macros.size()},
+    {"congestion",std::move(congestion_audit)},
     {"completedMacros",completed},{"continuedWithDefects",continued_with_defects},
     {"segmentedCoarse",{{"method","musical-phrase-native-state-transfer"},{"segmentCount",partition.macros.size()}}},
     {"generationBudget",{{"workBudgetReached",budget.states>=budget.maximum_states||optional_work_exhausted()},

@@ -64,7 +64,7 @@ struct PhraseTemplate {
 };
 struct PhraseSearchContext;
 std::shared_ptr<const PhraseSearchContext> prepare_phrase_search(
-    std::shared_ptr<const DesignSpec>,std::shared_ptr<const PhraseActionGraph>);
+    std::shared_ptr<const DesignSpec>,std::shared_ptr<const PhraseActionGraph>,bool congestion=false);
 PhraseFrontier advance_phrase_frontier(const PhraseSearchContext &,const PhraseMacro &,
     const PhraseFrontier &,PnrBudget &,const json &settings);
 PhraseFrontier replay_phrase_template(const PhraseSearchContext &,const PhrasePartition &,

@@ -296,21 +296,28 @@ json defer_pure_hold_returns(const judgment::Source &s,json best,const Necessity
   }return best;
 }
 }
-json recover_hold_activations(const judgment::Source &s,const json &input,const Necessity &necessity){
+json recover_hold_activations(const judgment::Source &s,const json &input,const Necessity &necessity,const std::string &focus){
   auto best=input;json audit=best.value("holdActivationRecoveryAudit",json::array());
   const auto settings=judgment::definition("techniques").at("ergonomicSustainedOverlap");
   const int limit=settings.at("maximumActivationRepressProposals");
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs"),dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
   std::vector<std::size_t> pending;
   for(const auto &e:input.at("report").at("issues"))if(e.at("rule")=="E001")for(auto oi:s.hold_objects)if(s.objects[oi].id==e.at("sources")[0]&&std::find(pending.begin(),pending.end(),oi)==pending.end())pending.push_back(oi);
+  if(!focus.empty()){
+    pending.clear();
+    for(auto oi:s.hold_objects)if(s.objects[oi].id==focus)pending.push_back(oi);
+  }
   int probes=0;
-  try{recover_stacked_heads(s,best,necessity,probes,limit,audit,phase,dwell);}
+  try{if(focus.empty())recover_stacked_heads(s,best,necessity,probes,limit,audit,phase,dwell);}
   catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   try{for(auto oi:pending){repair_checkpoint();const auto &o=s.objects[oi];
     double deadline=std::numeric_limits<double>::infinity();std::vector<double> times{o.time+phase};
     for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001"&&e.at("sources")[0]==o.id){
       deadline=std::min(deadline,e.at("endMs").get<double>());times.push_back(e.at("startMs").get<double>()+phase);}
-    if(!std::isfinite(deadline))continue;
+    if(!std::isfinite(deadline)){
+      if(focus.empty()||times.front()>o.end)continue;
+      deadline=o.end;
+    }
     bool activated=false;for(const auto &c:best.at("contacts")){double t=c.at("startMs");if(t<=deadline&&s.accepts(o,point_at(c,t),t))activated=true;}
     if(activated)continue;
     auto boundary=freeze_extra_boundary(s,best);if(!boundary.supported)continue;
@@ -345,7 +352,7 @@ json recover_hold_activations(const judgment::Source &s,const json &input,const 
       }
     }
   }}catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
-  try{best=defer_pure_hold_returns(s,best,necessity,probes,limit,audit,phase,dwell);}
+  try{if(focus.empty())best=defer_pure_hold_returns(s,best,necessity,probes,limit,audit,phase,dwell);}
   catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}
   try{visit_short_holds(s,best,necessity,pending,probes,limit,audit,phase,dwell);}
   catch(const RepairDeadlineReached &){audit.push_back({{"status","budget-exhausted"}});}

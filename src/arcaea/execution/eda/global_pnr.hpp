@@ -2,6 +2,7 @@
 #include "arcaea/execution/eda/region_macros.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include <chrono>
+#include <set>
 namespace arcaea::schedule::eda {
 struct LayoutSeed {
   json physical_layout;
@@ -29,7 +30,12 @@ json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,
     std::chrono::steady_clock::time_point *draft_ready=nullptr);
 const DesignSpec &window_search_design(const PhraseSearchContext &);
 std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared_ptr<const DesignSpec>);
-std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,const json &settings);
+struct PnrWindowScope {
+  std::set<std::string> editable_contact_ids;
+  std::set<std::string> auxiliary_fingers;
+};
+std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,
+    const json &settings,const PnrWindowScope *scope=nullptr);
 }
 
 namespace arcaea::schedule {

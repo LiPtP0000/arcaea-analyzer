@@ -10,7 +10,8 @@ struct Reference {
 };
 json gate_same_hand_geometry(const json &);
 Reference reference(const Source &,const json &,json,const Necessity &);
-bool admission(const Source &,const json &,const json &,const Reference &,const Necessity &,json *reason=nullptr,bool strict_eco=false,bool allow_recover_inputs=false);
+bool admission(const Source &,const json &,const json &,const Reference &,const Necessity &,json *reason=nullptr,
+               bool strict_eco=false,bool allow_recover_inputs=false,const std::set<std::string> &mutable_extras={});
 }
 
 #include "arcaea/execution/eda/eco_closure.hpp"
@@ -20,6 +21,7 @@ struct EcoLegalityTarget {
   double begin,end;
   std::string kind={},source={};
   std::map<std::string,std::string> preserved_down_contacts={};
+  bool preserve_route_peak=false;
 };
 // Only the commit authority can populate this single-baseline ledger. It is
 // scoped to one immutable DesignSpec, never seeded by a producer report.

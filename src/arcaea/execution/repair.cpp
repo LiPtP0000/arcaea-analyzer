@@ -161,7 +161,7 @@ json preserve_unsupported_six_packet_inputs(const judgment::Source &s,const json
     {"searchFailureIsNecessityProof",false},{"globalTwoIndexImpossibilityClaim",false}};
   best["jointEntryExitScheduleSolved"]=false;return best;
 }
-json complete_necessary_packets(const judgment::Source &s,const json &input,const Necessity &necessity){
+json complete_necessary_packets(const judgment::Source &s,const json &input,const Necessity &necessity,const std::string &focus){
   struct FreshPackets {
     std::chrono::steady_clock::time_point saved=repair_deadline;
     FreshPackets(){auto now=std::chrono::steady_clock::now();
@@ -198,7 +198,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001")uncovered.insert(e.at("sources")[0]);
   const bool base_reflected=source_search_mirror(s);
   for(std::size_t oi=0;oi<s.objects.size()&&base_window_checks<12;++oi){
-    const auto &o=s.objects[oi];if(!uncovered.count(o.id)||(o.kind!="tap"&&o.kind!="sky")||necessity.eligible_extra_sources.count(oi))continue;
+    const auto &o=s.objects[oi];if((!focus.empty()&&o.id!=focus)||!uncovered.count(o.id)||(o.kind!="tap"&&o.kind!="sky")||necessity.eligible_extra_sources.count(oi))continue;
     bool done=false;
     for(auto ti:o.ticks)for(auto window:s.windows(s.ticks[ti])){
       for(double t:{o.time,window[0]+1,window[1]-1}){
@@ -244,6 +244,10 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
       }current["downSources"].push_back(id);
     }if(!current["downSources"].empty())packets.push_back(current);
   }
+  if(!focus.empty())packets.erase(std::remove_if(packets.begin(),packets.end(),[&](const auto &proof){
+    const auto &downs=proof.at("downSources");
+    return proof.value("basis",std::string())!="necessary"||std::find(downs.begin(),downs.end(),json(focus))==downs.end();
+  }),packets.end());
   std::set<std::string> missed_sources;
   for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E001")missed_sources.insert(e.at("sources")[0]);
   std::stable_sort(packets.begin(),packets.end(),[&](const json &a,const json &b){
@@ -479,6 +483,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
   const auto calendar=std::hash<std::string>{}(best.at("contacts").dump());
   auto stalled=previous_completion.value("stalledCalendar",std::size_t(0))==calendar?previous_completion.value("stalledPackets",json::object()):json::object();
   try {for(const auto &proof:packets){
+    if(!focus.empty())break;
     if(proof.at("downSources").empty()||proof.at("minimumDistinctFingers").get<int>()>maximum)continue;
     std::set<std::string> actual;for(const auto &h:best.at("report").at("judgmentHits"))actual.insert(h.at("source"));
     std::vector<std::string> missing;
