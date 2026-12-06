@@ -269,6 +269,15 @@ static json solve_impl(const Source &s,const json &settings) {
     }
     if(!phrase_search&&!solve_expired(2)){timings.mark("winner-ergonomic-start");plan=apply_ergonomic_candidates(s,plan,necessity);timings.mark("winner-ergonomic-end");}
     plan=[&]{std::optional<RepairReplaySlice> work;if(phrase_search)work.emplace(64,32);return complete_certified(std::move(plan));}();
+    if(phrase_search&&plan.at("report").at("issues").empty()&&
+       !plan.at("report").at("timelineAudit").at("ambiguities").empty()&&!solve_expired()){
+      const auto before=layout_constraint_errors(plan.at("report")),replays=work_usage.replayChecks;
+      RepairReplaySlice work(64,32);
+      plan=refine_trajectory(s,plan,{{"maximumReplayChecks",16},{"acquisitionOnly",true},{"freezeTopology",true}});
+      plan["phraseAcquisitionRepair"]={{"before",before},{"after",layout_constraint_errors(plan.at("report"))},
+        {"replayChecks",work_usage.replayChecks-replays},{"audit",plan.at("trajectoryRefinement")},{"signoffIssued",false}};
+      timings.mark("phrase-native-acquisition-eco");
+    }
     if(phrase_search&&layout_constraint_errors(plan.at("report"))&&!solve_expired()){
       const auto quota=std::size_t(std::clamp(settings.value("phraseRepairReplayChecks",128),16,512));
       json audit=json::array();

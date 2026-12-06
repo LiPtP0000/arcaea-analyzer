@@ -32,7 +32,7 @@ bool within(const EcoWindow &w,const json &before,const json &after){
  return before.at("startMs").get<double>()>=w.begin&&before.at("endMs").get<double>()<=w.end;
 }
 }
-EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology){
+EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology,bool acquisition_only){
  const auto &s=design.source();DrcOracle oracle(s);EcoResult result;result.seed=input;
  result.seed.drc_assessment=oracle.assess(input.physical_layout);
  result.seed.violations=result.seed.drc_assessment.at("issues");
@@ -41,7 +41,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  // The reference is immutable until an authorized component is committed.
  // Measuring it for every rejected proposal needlessly replays the same AFF.
  auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment);
- struct NominalClear {};struct ContactClear {};
+ struct NominalClear {};struct ContactClear {};struct AcquisitionClear {};
  std::string active_contact;
  std::set<std::string> seen_proposals;
  json acquisition_replay;
@@ -90,6 +90,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;
    // This engine clears nominal defects. Absolute corners remain the
    // independent Signoff authority; unused nominal work cannot certify them.
+   if(acquisition_only&&std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0)throw AcquisitionClear{};
    if(std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0&&std::get<2>(committed_quality)==0&&std::get<3>(committed_quality)==0)throw NominalClear{};
    if(nominal_acceptance_only&&!active_contact.empty()&&std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0){
     bool still_yellow=false;
@@ -169,6 +170,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    }
   }
  }
+ if(acquisition_only)return result;
  if(nominal_acceptance_only&&refinement_nominal_clean(result.seed.drc_assessment)&&design.tools().empty()&&local_end>budget.states){
   using namespace pnr_detail;
   auto motion=review_route_motion(result.seed.physical_layout);std::set<std::string> yellow;
@@ -473,6 +475,8 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   }
   }
  }
+ }catch(const AcquisitionClear &){
+  result.attempts.push_back({{"reason","native-acquisition-defects-cleared"},{"motionStillRequiresReview",true},{"signoffIssued",false}});
  }catch(const NominalClear &){
   result.attempts.push_back({{"reason","nominal-defects-cleared"},{"signoffIssued",false}});
  }catch(const RepairDeadlineReached &){

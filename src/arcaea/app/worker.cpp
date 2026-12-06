@@ -93,6 +93,8 @@ int main(int argc,char **argv) {
           double seconds=plan.value("repairOptions",json::object()).value("maximumSeconds",1e9);
           if(argc>=6&&std::string(argv[4])=="--timeout")seconds=std::max(.01,std::stod(argv[5]));
           schedule::RepairBudget budget(seconds);plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);
+          if(plan.at("report").at("issues").empty()&&!plan.at("report").at("timelineAudit").at("ambiguities").empty())
+            plan=schedule::refine_trajectory(*chart.judgments,plan,{{"maximumReplayChecks",16},{"acquisitionOnly",true},{"freezeTopology",true}});
           if(plan.at("report").at("status")!="valid"||!plan.at("report").at("timelineAudit").at("ambiguities").empty())plan=schedule::repair_dye_tracks(*chart.judgments,plan);
         }
         if(command=="roles")plan=schedule::optimize_index_roles(*chart.judgments,plan);

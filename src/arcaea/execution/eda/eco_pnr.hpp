@@ -13,5 +13,5 @@ json refine_layout_seed(const judgment::Source &,const json &,const json &option
 namespace arcaea::schedule::eda {
 struct EcoResult {LayoutSeed seed;EcoCone cone;json attempts=json::array();bool improved=false,search_exhausted=false;std::size_t committed_components=0;};
 EcoResult repair_layout_seed(const DesignSpec &,const MacroGraph &,const LayoutSeed &,
-                            const std::vector<EcoWindow> &,PnrBudget &,bool allow_topology=true);
+                            const std::vector<EcoWindow> &,PnrBudget &,bool allow_topology=true,bool acquisition_only=false);
 }
