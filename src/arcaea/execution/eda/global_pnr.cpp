@@ -1575,6 +1575,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   // before ordinary shared heads that still have a continuous owner.
   for(auto step:transfer_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
   for(auto step:shared_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
+  if(note_domain&&settings.contains("_nativeAcquisitionSources")){
+    const auto requested=settings.at("_nativeAcquisitionSources").get<std::set<std::size_t>>();
+    acquisition_checkpoints.clear();
+    for(std::size_t begin=0;begin<order.size()&&acquisition_checkpoints.size()<2;){
+      std::size_t end=begin+1;while(end<order.size()&&s.objects[order[end]].time==s.objects[order[begin]].time)++end;
+      if(std::any_of(order.begin()+begin,order.begin()+end,[&](auto oi){return requested.count(oi)>0;}))acquisition_checkpoints.insert(end-1);
+      begin=end;
+    }
+  }
   const int prefix_limit=std::min(maximum_prefix,requested_prefix+int(acquisition_checkpoints.size()));
   const std::size_t prefix_stride=std::max(note_domain?std::size_t(1):prefix_rules.at("minimumObjects").get<std::size_t>(),
     (order.size()+std::max(1,requested_prefix)-1)/std::max(1,requested_prefix));
@@ -2617,7 +2626,9 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(mode==1)std::stable_sort(next.begin(),next.end(),prefer);
       // All simultaneous heads have been offered. Replay their acquisition
       // before pruning the choices needed by the next real input group.
-      const double raw_horizon=acquisition_due?(step+1<order.size()?s.objects[order[step+1]].time-judgment_parameter("earlyLostMs")-margin_ms():note_domain->phrase->end):
+      const double acquisition_shoulder=settings.contains("_nativeAcquisitionSources")?
+        judgment::definition("judgment").at("dye").at("replayStepMs").get<double>():judgment_parameter("earlyLostMs")+margin_ms();
+      const double raw_horizon=acquisition_due?(step+1<order.size()?s.objects[order[step+1]].time-acquisition_shoulder:note_domain->phrase->end):
         mode==1&&!note_domain?mf_segments[mf_segment][1]:o.time-judgment_parameter("earlyLostMs")-margin_ms();
       const double horizon=note_domain?std::min(raw_horizon,note_domain->phrase->end):raw_horizon;
       const auto safe_before=std::min(horizon,o.time-judgment_parameter("earlyLostMs")-margin_ms());
@@ -3322,6 +3333,39 @@ std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &design,
   // justify enabling it. It never changes the independent acceptance rules.
   const int requested=std::clamp(settings.value("phraseHoldProfile",0),0,2);
   auto baseline=run(requested==1?1:0);
+  if(domain.entry&&!baseline.empty()&&baseline.front().errors&&settings.value("phraseNativeFeedback",true)&&!optional_work_exhausted()){
+    const auto &source=design.source();const auto &plan=baseline.front().layout.physical_layout;
+    const auto &report=baseline.front().layout.drc_assessment;
+    auto events=arc_hand_violations(source,plan,report);
+    for(const auto &event:report.at("timelineAudit").at("ambiguities"))events.push_back(event);
+    std::stable_sort(events.begin(),events.end(),[](const auto &a,const auto &b){return a.at("timeMs").template get<double>()<b.at("timeMs").template get<double>();});
+    const std::set<std::size_t> owned(phrase.notes.begin(),phrase.notes.end());
+    std::set<std::size_t> causes;std::set<double> clocks;
+    for(const auto &event:events){
+      const double clock=event.at("timeMs");if(clock<phrase.begin||clock>=phrase.end||clocks.size()>=2)continue;
+      auto contact=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const auto &c){return c.at("id")==event.at("contact");});
+      if(contact==plan.at("contacts").end())continue;
+      std::optional<std::size_t> current,future;
+      for(const auto &id:contact->at("sources")){
+        auto found=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==id;});
+        if(found==source.objects.end())continue;const auto oi=std::size_t(found-source.objects.begin());
+        if(!owned.count(oi)||found->kind!="arc")continue;
+        if(found->time<=clock&&found->end>=clock&&(!current||source.objects[*current].time<found->time))current=oi;
+        if(found->time>clock&&(!future||source.objects[*future].time>found->time))future=oi;
+      }
+      const auto cause=current?current:future;if(cause&&clocks.insert(source.objects[*cause].time).second)causes.insert(*cause);
+    }
+    if(!causes.empty()){
+      // Re-search only this owning Macro at the exact same native entry.
+      // Actual acquisition feedback relocates the same two checkpoint slots;
+      // both attempts spend the caller's existing shared work allowance.
+      local["_nativeAcquisitionSources"]=causes;auto retry=run(requested==1?1:0);local.erase("_nativeAcquisitionSources");
+      const auto missed=baseline.front().missed,errors=baseline.front().errors;
+      const bool use_retry=!retry.empty()&&std::tie(retry.front().missed,retry.front().errors)<std::tie(missed,errors);
+      if(use_retry)baseline=std::move(retry);
+      for(auto &row:baseline)row.layout.physical_layout["search"]["nativeAcquisitionFeedback"]={{"attempts",2},{"causalSources",causes},{"beforeMissing",missed},{"beforeErrors",errors},{"selectedFeedback",use_retry},{"sameNativeEntry",true},{"sharedWorkBudget",true},{"wholeChartRetry",false}};
+    }
+  }
   if(requested!=2||baseline.empty()||mode!=1||optional_work_exhausted()||
      !std::any_of(phrase.notes.begin(),phrase.notes.end(),[&](auto oi){return design.source().objects[oi].kind=="hold";}))return baseline;
   auto observed=std::dynamic_pointer_cast<const NotesContinuation>(baseline.front().continuation);

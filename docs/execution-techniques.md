@@ -196,6 +196,15 @@ when all prior duties, the immutable prefix and existing handoff checks allow
 an air transfer. Accepting the continuous proposal does not remove this choice;
 fresh replay compares actual acquisition, cooling and scope before admission.
 
+An actual entry whose owning Macro still has acquisition errors may trigger
+one local Notes-beam retry. Native wrong-hand or ambiguous contacts identify
+the current or next owned Arc whose route caused the event. The retry moves
+the same two additional checkpoint slots to those Note groups and observes
+through the preceding portion of the next onset, so body crossings are visible.
+Both attempts share the original work allowance and exact entry state; failed
+feedback cannot advance the outer search. Reports retain before/after counts
+and causal Sources under `nativeAcquisitionFeedback`.
+
 
 ## Explicit local single-hand dual Arc
 
