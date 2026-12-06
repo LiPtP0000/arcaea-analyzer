@@ -1600,6 +1600,12 @@ static void search_with_proposals(const Source &s,const json &settings,int mode,
   std::set<std::pair<std::size_t,int>> continuation_diagnostics,release_diagnostics;
   std::size_t conservative_kept=0,exchange_kept=0,shared_kept=0,clock_variants_skipped=0,next_dye_history=1;
   for(const auto &state:beam)next_dye_history=std::max(next_dye_history,state.dye_history+1);
+  const bool prefer_base=mode==1&&solve_tool_invocations().empty()&&
+    std::none_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
+  auto uses_auxiliary=[](const State &state){
+    return std::any_of(state.active.begin()+2,state.active.end(),[](const auto &slot){return slot.has_value();})||
+      (state.trace&&std::any_of(state.trace->extra_counts.begin(),state.trace->extra_counts.end(),[](auto n){return n!=0;}));
+  };
   auto prefer=[&](const State &a,const State &b){
     // Only history before every still-mutable contact and future down window
     // is settled. Tentative coverage must not eliminate a viable continuation.
@@ -1617,6 +1623,9 @@ static void search_with_proposals(const Source &s,const json &settings,int mode,
     // checkpoint. Keep an observed hit ahead of equally clean guesses.
     if(!closed_tail_judgment.empty()&&a.prefix_tail_judged!=b.prefix_tail_judged)
       return a.prefix_tail_judged;
+    // Retain a two-index witness when ergonomic capacity adds no coverage.
+    // Competing auxiliary routes can still survive and improve native replay.
+    if(prefer_base&&uses_auxiliary(a)!=uses_auxiliary(b))return !uses_auxiliary(a);
     if(in_multi_region){
       // Continuous travel outranks digit economy inside certified windows.
       auto motion=[](const State &v){return proposal_scalar_key(v.speed_excess);};
@@ -2957,7 +2966,7 @@ static void search_with_proposals(const Source &s,const json &settings,int mode,
     PnrFinalization completion;
     auto &domain=*note_domain;const auto &phrase=*domain.phrase;
     const double seam=phrase.end-std::max(judgment_parameter("bigPureMs"),judgment_parameter("earlyLostMs"))-margin_ms();
-    using Quality=std::tuple<std::size_t,std::size_t,bool,double>;
+    using Quality=std::tuple<std::size_t,std::size_t,bool,bool,double>;
     std::vector<std::pair<Quality,PhraseAlternative>> checked;
     std::size_t boundary_steps=0,boundary_reused_steps=0,boundary_fallbacks=0;
     bool deferred_at_boundary=false;
@@ -3123,7 +3132,9 @@ static void search_with_proposals(const Source &s,const json &settings,int mode,
       if(risk_directed)plan["search"]["nativePrefixReplay"]["riskCheckpointPlan"]=risk_checkpoint_plan;
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
-      checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
+      const bool yellow=!motion.at("yellowLineClear").get<bool>();
+      checked.push_back({{missed,errors,yellow,prefer_base&&uses_auxiliary(state),speed},
+        {std::move(seed),continuation,view,missed,errors,complete}});
     }
     if(settings.value("diagnosticTimings",false))for(auto &candidate:checked)
       candidate.second.layout.physical_layout["search"]["nativeBoundaryReplayWork"]={
@@ -3162,7 +3173,7 @@ struct DomainScope {
 };
 
 int generation_mode(const DesignSpec &design,const json &settings){
-  const bool partitioned=!design.tools().empty()||
+  const bool partitioned=!design.tools().empty()||!design.finger_grants().eligible_extra_sources.empty()||
     std::any_of(design.finger_grants().certificates.begin(),design.finger_grants().certificates.end(),required_multifinger);
   return settings.value("_phraseGenerationMode",partitioned?1:0);
 }

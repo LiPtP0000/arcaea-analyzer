@@ -65,8 +65,12 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   auto identification=identify_aff_constraints(s,necessity.certificates);
   const bool required=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
   const bool tool_scoped=!solve_tool_invocations().empty();
-  const int mode=required||tool_scoped?1:0;
-  const char *strategy=required?"aff-required-segmented":tool_scoped?"tool-scoped":"two-index";
+  // Existing AFF grants can supply local ergonomic proposals in the same
+  // frontier. Only necessary certificates select the necessary route/report.
+  const bool scoped_capacity=!necessity.eligible_extra_sources.empty();
+  const int mode=required||tool_scoped||scoped_capacity?1:0;
+  const char *strategy=required?"aff-required-segmented":tool_scoped?"tool-scoped":
+    scoped_capacity?"phrase-scoped-capacity":"two-index";
   json draft;
   Clock::time_point draft_ready;
   std::shared_ptr<const PhraseSearchContext> window_search;
@@ -104,7 +108,8 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   result["search"]=search;
   result["nativeInitialDraft"]=std::move(draft);
   result["affIdentification"]=identification;
-  result["selection"]=required?"certified-extra-source-search":tool_scoped?"tool-scoped-search":"two-index-search";
+  result["selection"]=required?"certified-extra-source-search":tool_scoped?"tool-scoped-search":
+    scoped_capacity?"scoped-phrase-search":"two-index-search";
   if(result.value("sourceDemandRetention",json::object()).value("allPhysicalInputsRetained",false))
     result["selection"]="unsupported-source-demand-preserved";
   if(snapshots.at("motion").at("redLineClear")==false){

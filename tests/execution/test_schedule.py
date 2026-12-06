@@ -25,7 +25,7 @@ class ScheduleRulesTest(unittest.TestCase):
             ('(0,1);(0,4);','two-index',set()),
             ('(0,1);(0,3);(0,4);','aff-required-segmented',{'necessary'}),
             ('hold(0,480,1);arc(0,480,0,0,s,1,1,0,none,false);'
-             'arc(0,480,1,1,s,1,1,1,none,false);','two-index',{'ergonomic'}),
+             'arc(0,480,1,1,s,1,1,1,none,false);','phrase-scoped-capacity',{'ergonomic'}),
         ]
         for notes,strategy,bases in cases:
             for draft in (False,True):
@@ -38,8 +38,8 @@ class ScheduleRulesTest(unittest.TestCase):
                     self.assertEqual(first['searchUnit'],'PhraseMacro')
                     self.assertEqual(first['segmentedCoarse']['method'],'musical-phrase-native-state-transfer')
                     self.assertEqual({p['basis'] for p in plan['fingerPolicy']['certificates']},bases)
+                    self.assertNotIn('twoIndexSearch',plan)
                     if strategy=='aff-required-segmented':
-                        self.assertNotIn('twoIndexSearch',plan)
                         checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
                         self.assertTrue(checked['fingerPolicy']['accepted'])
                         self.assertEqual(checked['report']['coverage'],1)
