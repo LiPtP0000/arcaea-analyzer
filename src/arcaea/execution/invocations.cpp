@@ -88,6 +88,7 @@ json validated_technique_invocations(const judgment::Source &s, const json &plan
   if(plan.contains("supplement")&&plan.contains("techniqueInvocations")&&rows!=declared)
     throw std::invalid_argument("supplement.tools and techniqueInvocations disagree");
   if(!rows.is_array())throw std::invalid_argument("techniqueInvocations must be an array");
+  if(rows.empty())return rows;
   std::map<std::string,const judgment::Object*> objects;
   for(const auto &o:s.objects)objects[o.id]=&o;
   std::set<std::string> ids;

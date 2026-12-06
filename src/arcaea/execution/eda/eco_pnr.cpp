@@ -59,6 +59,24 @@ bool base_finger(const json &contact){
  return contact.at("finger")=="L.index"||contact.at("finger")=="R.index";
 }
 
+void include_crossing_defect_contacts(const json &contacts,const LegalityDefect &defect,
+                                      double maximum_span,double &first,double &last){
+ // A base contact present at the defect clock can prevent a replacement
+ // down or preserve the very acquisition the window is trying to change.
+ // Open the whole episode so the window PnR can move its entry or exit.
+ const double original_first=first,original_last=last;
+ for(const auto &contact:contacts){
+  if(!base_finger(contact))continue;
+  const double down=contact.at("startMs"),up=contact.at("endMs");
+  if(down>defect.end||up<=defect.begin||(down>=original_first&&up<=original_last))continue;
+  first=std::min(first,down);
+  last=std::max(last,up);
+ }
+ // Widen the dependency set together. Partial widening could edit one
+ // side of a coupled overlap while leaving its blocking peer immutable.
+ if(last-first>maximum_span){first=original_first;last=original_last;}
+}
+
 std::map<std::string,std::string> preserve_down_identities(const json &baseline,json &candidate){
  // Preserve the episode ID only when both actual replays consumed the
  // same Source down. Declarations and provisional ownership carry no weight.
@@ -243,6 +261,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        }
       }
      }
+     if(expansion==2)include_crossing_defect_contacts(result.at("contacts"),defect,maximum_span,first,last);
      ++windows;
      auto local_settings=settings;
      local_settings["beamWidth"]=std::min(32,4<<expansion);
@@ -258,6 +277,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       }
       auto cone=legality_cone(design,result,proposal,first,last);
       if(!cone){event["reason"]="unchanged-or-unauthorized-window-route";return;}
+      event.erase("reason");
       auto transaction=commit_eco_components(design,result,proposal,*cone,&ledger,&expected);
       event["components"]=std::move(transaction.components);
       if(!transaction.committed)return;
@@ -281,7 +301,15 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        window_search=prepare_pnr_window_search(owned_design);
        shared_window_search=window_search.get();
       }
-      try_transaction(replan_pnr_window(*shared_window_search,result,first,last,local_settings));
+      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings);
+      if(proposals.empty())event["reason"]="no-window-route";
+      for(auto &proposal:proposals){
+       repair_checkpoint();
+       event.erase("components");
+       try_transaction(std::move(proposal));
+       event["windowRoutesChecked"]=event.value("windowRoutesChecked",0)+1;
+       if(changed)break;
+      }
      }
      audit.push_back(std::move(event));
      if(changed)break;

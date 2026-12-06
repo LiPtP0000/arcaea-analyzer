@@ -191,7 +191,11 @@ the normal search to route the target Macro.
 
 DRC defects provide clock windows and affected Sources for Legality ECO.
 The local search reuses the PnR kernel. It may expand a window and widen its
-beam up to the configured work limits. Contact changes are atomic. Each commit
+beam up to the configured work limits. The widest attempt can include entire
+base-finger episodes crossing a window edge if they were down at the defect
+and fit together within the configured span. The commit gate can try another
+exit from the same search when the first exit fails the target-specific check.
+Contact changes are atomic. Each commit
 replays the whole chart with the retained suffix present, preserves the
 previous judgment, real input and Hold activation ledgers, admits no new red
 defect, and requires progress on the target. Motion ECO starts once this

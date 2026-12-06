@@ -29,7 +29,7 @@ json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,
     std::chrono::steady_clock::time_point *draft_ready=nullptr);
 const DesignSpec &window_search_design(const PhraseSearchContext &);
 std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared_ptr<const DesignSpec>);
-json replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,const json &settings);
+std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,const json &settings);
 }
 
 namespace arcaea::schedule {

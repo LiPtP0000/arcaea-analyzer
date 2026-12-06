@@ -102,6 +102,21 @@ struct ContactSpan {
   const json *contact;
   double start,end,latest_end;
 };
+struct MotionEvent {
+  std::string_view kind,finger;
+  double start,end,witness_start,witness_end,window,value,threshold,ratio;
+  bool free_transfer;
+  std::vector<const json*> contacts;
+
+  json serialize() const {
+    json ids=json::array();
+    for(const auto *id:contacts)ids.push_back(*id);
+    return {{"kind",kind},{"finger",finger},{"contacts",std::move(ids)},
+      {"startMs",start},{"endMs",end},{"witnessStartMs",witness_start},{"witnessEndMs",witness_end},
+      {"windowMs",window},{"value",value},{"threshold",threshold},{"ratio",ratio},
+      {"freeTransferLowerBound",free_transfer}};
+  }
+};
 
 template<class Visit>
 void intersecting_contacts(const std::vector<ContactSpan> &ordered,double begin,double end,Visit visit){
@@ -209,7 +224,8 @@ json review_route_motion(const json &plan){
   std::map<std::string,std::vector<const json*>> fingers;
   for(const auto &c:plan.at("contacts"))fingers[c.at("finger")].push_back(&c);
   std::map<std::string,std::vector<ContactSpan>> contact_spans;
-  json events=json::array(),windows=json::array(),regions=json::array();
+  std::vector<MotionEvent> events;
+  json windows=json::array(),regions=json::array();
   double peak=0,max_displacement_ratio=0,max_reversal_ratio=0;std::size_t invalid=0;
   std::size_t legacy_short=0,legacy_micro=0;
   const double packet=judgment::definition("techniques").at("taxonomy").at("packetMs");
@@ -236,13 +252,14 @@ json review_route_motion(const json &plan){
     }
     if(route.size()<2||invalid>invalid_before)continue;
     auto event=[&](const char *kind,double a,double b,double value,double limit,double window=0.){
-      json ids=json::array();double covered=0;
+      MotionEvent row{kind,finger,a,b,a,b,window,value,limit,value/limit,false,{}};
+      double covered=0;
       intersecting_contacts(spans,a,b,[&](const json &contact,double overlap){
-        ids.push_back(contact.at("id"));
+        row.contacts.push_back(&contact.at("id"));
         covered+=overlap;
       });
-      const bool free=covered<b-a-motion_eps;
-      events.push_back({{"kind",kind},{"finger",finger},{"contacts",ids},{"startMs",a},{"endMs",b},{"witnessStartMs",a},{"witnessEndMs",b},{"windowMs",window},{"value",value},{"threshold",limit},{"ratio",value/limit},{"freeTransferLowerBound",free}});
+      row.free_transfer=covered<b-a-motion_eps;
+      events.push_back(std::move(row));
     };
     std::vector<double> cumulative(route.size());
     for(std::size_t i=1;i<route.size();++i){double dt=route[i].time-route[i-1].time,d=length(route[i-1].point,route[i].point);cumulative[i]=cumulative[i-1]+d;
@@ -321,15 +338,33 @@ json review_route_motion(const json &plan){
   // Coalesce continuous supports by physical trigger/window, not by node
   // count. Interior reversal extrema and every partition endpoint contribute
   // witnesses, rather than exposing only one global maximum per finger.
-  std::sort(events.begin(),events.end(),[](const auto &a,const auto &b){return std::tuple{a.at("finger"),a.at("kind"),a.at("windowMs"),a.at("startMs")}<std::tuple{b.at("finger"),b.at("kind"),b.at("windowMs"),b.at("startMs")};});
-  json joined=json::array();for(const auto &event:events){
-    if(!joined.empty()){auto &last=joined.back();if(last.at("finger")==event.at("finger")&&last.at("kind")==event.at("kind")&&last.at("windowMs")==event.at("windowMs")&&event.at("startMs").get<double>()<=last.at("endMs").get<double>()+motion_eps){last["endMs"]=std::max(last.at("endMs").get<double>(),event.at("endMs").get<double>());last["freeTransferLowerBound"]=last.at("freeTransferLowerBound").get<bool>()||event.at("freeTransferLowerBound").get<bool>();for(const auto &id:event.at("contacts"))if(std::find(last["contacts"].begin(),last["contacts"].end(),id)==last["contacts"].end())last["contacts"].push_back(id);if(event.at("ratio").get<double>()>last.at("ratio").get<double>())for(const char *key:{"value","threshold","ratio","witnessStartMs","witnessEndMs"})last[key]=event.at(key);continue;}}
-    joined.push_back(event);
-  }events=std::move(joined);
+  std::sort(events.begin(),events.end(),[](const auto &a,const auto &b){
+    return std::tie(a.finger,a.kind,a.window,a.start)<std::tie(b.finger,b.kind,b.window,b.start);
+  });
+  std::vector<MotionEvent> joined;
+  for(auto &event:events){
+    if(!joined.empty()){
+      auto &last=joined.back();
+      if(last.finger==event.finger&&last.kind==event.kind&&last.window==event.window&&event.start<=last.end+motion_eps){
+        last.end=std::max(last.end,event.end);
+        last.free_transfer|=event.free_transfer;
+        for(const auto *id:event.contacts)if(std::none_of(last.contacts.begin(),last.contacts.end(),[&](const auto *known){return *known==*id;}))last.contacts.push_back(id);
+        if(event.ratio>last.ratio){
+          last.value=event.value;
+          last.threshold=event.threshold;
+          last.ratio=event.ratio;
+          last.witness_start=event.witness_start;
+          last.witness_end=event.witness_end;
+        }
+        continue;
+      }
+    }
+    joined.push_back(std::move(event));
+  }
   // Merge trigger support before adding the one-phase editing context. The
   // regions, rather than adjacent-node counts, authorize local shape relief.
   for(const auto &[finger,contacts]:contact_spans){std::vector<std::pair<double,double>> spans;
-    for(const auto &e:events)if(e.at("finger")==finger)spans.push_back({e.at("startMs").get<double>()-phase,e.at("endMs").get<double>()+phase});
+    for(const auto &e:joined)if(e.finger==finger)spans.push_back({e.start-phase,e.end+phase});
     std::sort(spans.begin(),spans.end());std::vector<std::pair<double,double>> merged;
     for(auto span:spans){if(!merged.empty()&&span.first<=merged.back().second+motion_eps)merged.back().second=std::max(merged.back().second,span.second);else merged.push_back(span);}
     for(auto [a,b]:merged){
@@ -338,9 +373,12 @@ json review_route_motion(const json &plan){
       regions.push_back({{"finger",finger},{"startMs",a},{"endMs",b},{"contacts",ids}});
     }
   }
-  bool clear=events.empty()&&invalid==0;json examples=events;
+  const bool clear=joined.empty()&&invalid==0;
+  json event_rows=json::array();
+  for(const auto &event:joined)event_rows.push_back(event.serialize());
+  json examples=event_rows;
   std::sort(examples.begin(),examples.end(),[](const auto &a,const auto &b){if(std::abs(a.at("ratio").template get<double>()-b.at("ratio").template get<double>())>1e-9)return a.at("ratio")>b.at("ratio");return std::tie(a.at("finger"),a.at("startMs"))<std::tie(b.at("finger"),b.at("startMs"));});
   if(examples.size()>16)examples.erase(examples.begin()+16,examples.end());
-  return {{"format","execution-motion-review/2"},{"status",clear?"yellow-clear":"yellow-triggered"},{"yellowLineClear",clear},{"yellowRegions",regions},{"yellowEvents",events},{"yellowRegionCount",regions.size()},{"windowMeasurements",windows},{"peakSpeedThreshold",speed_limit},{"peakSpeedRatio",peak/speed_limit},{"maximumDisplacementRatio",max_displacement_ratio},{"maximumReversalRatio",max_reversal_ratio},{"invalidRouteConditions",invalid},{"segmentationInvariant",!motion_view||motion_view->keys.empty()},{"motionProjection",motion_projection_description()},{"shortWideTransitions",legacy_short},{"microWideTransitions",legacy_micro},{"legacyAdjacentCountsDiagnosticOnly",true},{"phaseMs",phase},{"distanceRadius",radius},{"examples",examples},{"route",measure_route_motion(plan)},{"humanFeasibilityCertified",false},{"gameLegalityRule",false},{"thresholdBasis","Fixed-screen reference Source radius / phase; camera-projected paths; not calibrated human capability limits"}};
+  return {{"format","execution-motion-review/2"},{"status",clear?"yellow-clear":"yellow-triggered"},{"yellowLineClear",clear},{"yellowRegions",regions},{"yellowEvents",std::move(event_rows)},{"yellowRegionCount",regions.size()},{"windowMeasurements",windows},{"peakSpeedThreshold",speed_limit},{"peakSpeedRatio",peak/speed_limit},{"maximumDisplacementRatio",max_displacement_ratio},{"maximumReversalRatio",max_reversal_ratio},{"invalidRouteConditions",invalid},{"segmentationInvariant",!motion_view||motion_view->keys.empty()},{"motionProjection",motion_projection_description()},{"shortWideTransitions",legacy_short},{"microWideTransitions",legacy_micro},{"legacyAdjacentCountsDiagnosticOnly",true},{"phaseMs",phase},{"distanceRadius",radius},{"examples",examples},{"route",measure_route_motion(plan)},{"humanFeasibilityCertified",false},{"gameLegalityRule",false},{"thresholdBasis","Fixed-screen reference Source radius / phase; camera-projected paths; not calibrated human capability limits"}};
 }
 }
