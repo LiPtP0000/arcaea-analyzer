@@ -347,9 +347,39 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
      }
     }
    }
-   for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent})for(auto shape:{RouteShape::Smooth,RouteShape::Stationary}){
+   if(nominal_acceptance_only&&partial_write&&base(original)&&refinement_nominal_clean(result.seed.drc_assessment)){
+    const double begin=std::max(window.begin,original.at("startMs").get<double>()),end=std::min(window.end,original.at("endMs").get<double>());
+    for(const auto &opposite:result.seed.physical_layout.at("contacts")){
+     if(!base(opposite)||opposite.at("finger")==window.finger||opposite.at("startMs").get<double>()>begin||opposite.at("endMs").get<double>()<end)continue;
+     bool authorized=false;for(const auto &w:result.cone.write)authorized|=w.permission==EditPermission::PhysicalEdit&&w.contact==opposite.at("id")&&w.begin<=begin&&w.end>=end;
+     if(!authorized)continue;const auto other=opposite;
+     auto planning=result.seed.drc_assessment;std::size_t reassigned=0;
+     for(auto &hit:planning["judgmentHits"]){
+      if((hit.at("contact")!=original.at("id")&&hit.at("contact")!=other.at("id"))||hit.at("timeMs").get<double>()<begin||hit.at("timeMs").get<double>()>end)continue;
+      const auto &o=*objects.at(hit.at("source"));if(o.kind!="arc")continue;
+      const auto hand=required_arc_hand(int(o.arc.color));if(hand!="L"&&hand!="R")continue;
+      const auto &target=window.finger.substr(0,1)==hand?original:other;
+      if(hit.at("contact")!=target.at("id")){hit["contact"]=target.at("id");++reassigned;}
+     }
+     for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent}){
+      if(budget.states>=proposal_end)break;auto candidate=result.seed.physical_layout;bool fitted=true;json evidence=json::array();
+      for(const auto &contact:{original,other}){
+       json local={{"startMs",begin},{"endMs",end},{"finger",contact.at("finger")},{"contacts",{contact.at("id")}},{"preserveNativeAcquisitions",true}};
+       ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock,false,false};json detail;
+       auto fit=window_recipe(s,candidate,planning,local,1,"local-paired-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail,nullptr,nullptr,true);
+       evidence.push_back(detail);if(!fit){fitted=false;break;}candidate=apply_recipe(candidate,*fit,contact_index(candidate));
+      }
+      if(fitted)try_candidate(std::move(candidate),"macro-local-paired-responsibility-fit");
+      else result.attempts.push_back({{"operation","macro-local-paired-responsibility-fit"},{"admitted",false},{"reassignedCredits",reassigned},{"planningEvidenceOnly",true},{"evidence",evidence},{"signoffIssued",false}});
+     }
+     break;
+    }
+   }
+   const auto anchor_choices=nominal_acceptance_only&&partial_write&&refinement_nominal_clean(result.seed.drc_assessment)?std::vector<bool>{true,false}:std::vector<bool>{false};
+   for(bool anchors:anchor_choices)for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent})for(auto shape:{RouteShape::Smooth,RouteShape::Stationary}){
     if(budget.states>=proposal_end)break;ConstraintMode mode{clock,shape,SafeBox|Transit|TAClock,false,false};json evidence;
-    auto fit=window_recipe(s,result.seed.physical_layout,result.seed.drc_assessment,region,1,"mapped-region-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(result.seed.physical_layout,window.finger),objects,ticks,evidence);
+    region["preserveNativeAcquisitions"]=anchors&&partial_write&&refinement_nominal_clean(result.seed.drc_assessment);
+    auto fit=window_recipe(s,result.seed.physical_layout,result.seed.drc_assessment,region,1,"mapped-region-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(result.seed.physical_layout,window.finger),objects,ticks,evidence,nullptr,nullptr,anchors);
     if(fit)try_candidate(apply_recipe(result.seed.physical_layout,*fit,contact_index(result.seed.physical_layout)),"macro-selected-clock-fit");
     else result.attempts.push_back({{"operation","macro-selected-clock-fit"},{"admitted",false},{"defect",{{"kind","selected-clock-region"},{"contact",window.contact},{"clockPolicy",int(clock)},{"shape",int(shape)},{"evidence",evidence},{"wholeChartImpossibility",false}}}});
    }

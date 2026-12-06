@@ -420,6 +420,25 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       }
     }
   }
+  // Preserve an already observed native acquisition as one proposal family.
+  // These pointwise anchors come from the fresh physical ledger, not labels
+  // or static Source walls. Unanchored clock families remain available.
+  if(nominal_acceptance_only&&region.value("preserveNativeAcquisitions",false)){
+    std::size_t anchors=0;
+    for(const auto &event:report.at("timelineAudit").at("dye")){
+      if(event.value("kind",std::string())!="acquire"||!event.contains("source")||
+         !contacts.count(event.at("contact"))||!objects.count(event.at("source")))continue;
+      const double t=event.at("timeMs");if(t<a||t>b)continue;
+      const auto &own=*objects.at(event.at("source"));if(own.kind!="arc")continue;
+      auto &n=node(t);source_box(s,own,t,0,n,true);const auto original=at(route,t);
+      for(auto oi:local_arcs){const auto &other=s.objects[oi];
+        if(other.auxiliary||other.arc.color==own.arc.color||!s.present(other,t)||s.color_released(other,t))continue;
+        if(!s.region(other,t).contains(original))preserve_exclusive_side(n,original,s.target(other,t));
+      }
+      ++anchors;
+    }
+    detail["nativeAcquisitionAnchors"]={{"count",anchors},{"scope","selected-proposal-only"},{"signoffIssued",false}};
+  }
   // A fresh ambiguity witness can select an acquisition-side proposal at
   // that exact clock. This is not a Source keepout: other clocks and all
   // ordinary passage decisions retain their native meaning. Replay decides.
