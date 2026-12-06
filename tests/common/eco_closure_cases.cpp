@@ -26,6 +26,14 @@ void eco_closure_regressions(bool components_only){
  auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
  require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
  require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+   "arc(500,1200,.1,.1,s,1,1,0,none,false);hold(1000,1800,1);hold(1600,2200,4);"));
+  require(close_pnr_window_right(source,400,800,2500)==2200,
+   "A window must close over continuous duties starting in its expanded right shoulder");
+  require(close_pnr_window_right(source,400,800,1900)==1800,
+   "An oversized carry belongs to the frozen suffix past the bounded window");
+ }
  // A repaired early down and the frozen later episode share one fresh replay.
  auto missing=plan;
  missing["contacts"].erase(missing["contacts"].begin());

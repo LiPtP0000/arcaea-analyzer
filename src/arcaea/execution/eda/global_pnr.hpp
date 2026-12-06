@@ -34,6 +34,7 @@ struct PnrWindowScope {
   std::set<std::string> editable_contact_ids;
   std::set<std::string> auxiliary_fingers;
 };
+double close_pnr_window_right(const judgment::Source &,double begin,double end,double limit);
 std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,
     const json &settings,const PnrWindowScope *scope=nullptr,json *evidence=nullptr);
 }

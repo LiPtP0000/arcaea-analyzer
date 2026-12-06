@@ -211,8 +211,12 @@ outstanding obligations and the incoming transfer. A rejected template leaves
 the normal search to route the target Macro.
 
 DRC defects provide clock windows and affected Sources for Legality ECO.
-The local search reuses the PnR kernel. It may expand a window and widen its
-beam up to the configured work limits. The widest attempt can include entire
+The local search reuses the PnR kernel. It closes the right edge over Arc
+and Hold duties that start inside the window and fit within its span limit.
+Its probe allowance is 262,144 for up to eight owned Notes, 524,288 for up to
+24 and 1,048,576 for larger windows, subject to the remaining chart budget.
+Directed repair candidates run before window search consumes the shared
+replay allowance. The widest attempt can include entire
 base-finger episodes and eligible auxiliary episodes crossing a window edge
 if they were down at the defect and fit together within the configured span.
 Frozen auxiliary episodes starting after the window stay in the suffix used

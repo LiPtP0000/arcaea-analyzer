@@ -580,16 +580,18 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
   const double packet_quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
   std::vector<std::size_t> packet_end(order.size());
   std::vector<bool> coupled_packet(order.size());
+  std::vector<std::optional<double>> four_down_carry_clock(order.size());
   std::vector<unsigned> packet_risks(order.size());
   if(note_domain)for(std::size_t begin=0;begin<order.size();){
     const double clock=s.objects[order[begin]].time;
-    std::size_t end=begin,downs=0,holds=0,arcs=0;
+    std::size_t end=begin,downs=0,ground_downs=0,holds=0,arcs=0;
     bool embedded_hold=false;
     unsigned risks=0;
     while(end<order.size()&&s.objects[order[end]].time<=clock+packet_quantum){
       const auto oi=order[end++];
       const auto &source=s.objects[oi];
       downs+=discrete(source);arcs+=source.kind=="arc";holds+=source.kind=="hold";
+      ground_downs+=source.kind=="tap";
       if(source.kind=="hold")for(auto ai:preparation.input_arcs[oi]){
         const auto &arc=s.objects[ai];
         if(arc.time>=source.time||!s.present(arc,source.time))continue;
@@ -608,9 +610,17 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     const bool coupled=downs>=3||embedded_hold||(arcs&&holds)||
       (downs>=2&&(arcs||holds||continuation>end));
     end=continuation;
+    std::set<int> carry_colors;
+    if(downs>=4&&ground_downs>=2)for(auto k=begin;k<end;++k){
+      const auto &source=s.objects[order[k]];
+      if(source.kind=="arc")carry_colors.insert(int(source.arc.color));
+    }
     for(auto k=begin;k<end;++k)if(congestion_enabled)risks|=risks_for(order[k]);
     if(coupled)risks|=1u<<static_cast<unsigned>(CongestionReason::proximity);
-    for(auto k=begin;k<end;++k){packet_end[k]=end;coupled_packet[k]=coupled;packet_risks[k]=risks;}
+    for(auto k=begin;k<end;++k){
+      packet_end[k]=end;coupled_packet[k]=coupled;packet_risks[k]=risks;
+      if(carry_colors.size()>=2)four_down_carry_clock[k]=clock;
+    }
     begin=end;
   }
   std::set<std::size_t> acquisition_checkpoints,shared_checkpoints,transfer_checkpoints;
@@ -1481,6 +1491,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         if(!schedule_hand_allowed(s,o,owners[other],o.time)&&s.accepts(o,at(s,*state.active[other],o.time),o.time))shared_onset=true;
       }
       bool possible=false,base_available=false;
+      std::array<bool,finger_count> offered_ground_carry{};
       for(int fallback=0;fallback<(in_multi_region?1:2)&&!possible;++fallback){
         auto coarse_valid=[&](const Contact &v,const State *retained=nullptr){
           if(!valid(s,v)||!holds_activated(s,retained?*retained:state,v))return false;
@@ -1765,8 +1776,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             // A sky/tap down may remain on screen and become a later Arc/Hold
             // control. Do not invent a fresh down in an approaching sky's Far
             // window. The original press and every continuous tick remain.
-            if(carrier_only)continue;
-            if(!discrete(o)&&old.press&&old.end<=a&&discrete_carry_clear(s,old,c)){
+            const bool same_packet_ground=f>=6&&o.kind=="arc"&&four_down_carry_clock[step]&&old.press&&
+              s.objects[*old.press].kind=="tap"&&
+              std::abs(s.objects[*old.press].time-*four_down_carry_clock[step])<=packet_quantum&&
+              old.start<=o.time&&old.ticks.empty();
+            const bool offer_ground=same_packet_ground&&!offered_ground_carry[f];
+            if(offer_ground)offered_ground_carry[f]=true;
+            if(!discrete(o)&&old.press&&(offer_ground||(!carrier_only&&old.end<=a))&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
               joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
               if(coarse_valid(joined)&&stable_after_valid(s,joined)&&scoped_contact(candidate,joined)&&(capacity(s,candidate,joined,f)&&(mode!=1||same_hand_span_ok(s,candidate,joined,f)))){
@@ -1774,6 +1790,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
                 possible=true;if(f<2)base_available=true;++searched;
               }
             }
+            if(carrier_only)continue;
             // Merge a new down into the entry of a continuous control. One down
             // consumes one discrete object while supporting continuous ticks.
             if(discrete(o)&&!old.press) {
@@ -2020,6 +2037,27 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           entry.push_back(std::move(parent));
           auto children=expand_source(action,entry);
           rank_pool(children,stop-next.size());
+          if(four_down_carry_clock[action]){
+            const auto oi=order[action];
+            const auto &source=s.objects[oi];
+            auto carry_allocation=[&](const State &row){
+              if(source.kind=="sky")
+                return std::any_of(row.active.begin(),row.active.begin()+2,[&](const auto &contact){
+                  return contact&&contact->press==oi;
+                });
+              if(source.kind=="tap")
+                return std::any_of(row.active.begin()+6,row.active.end(),[&](const auto &contact){
+                  return contact&&contact->press==oi;
+                });
+              if(source.kind!="arc")return false;
+              return std::any_of(row.active.begin()+6,row.active.end(),[&](const auto &contact){
+                return contact&&contact->press&&s.objects[*contact->press].kind=="tap"&&
+                  std::abs(s.objects[*contact->press].time-*four_down_carry_clock[action])<=packet_quantum&&
+                  std::find(contact->objects.begin(),contact->objects.end(),oi)!=contact->objects.end();
+              });
+            };
+            std::stable_partition(children.begin(),children.end(),carry_allocation);
+          }
           std::set<std::string> identical,allocations;
           std::vector<std::size_t> distinct,phases;
           for(std::size_t i=0;i<children.size();++i)if(identical.insert(signature(children[i],true,true)).second){

@@ -425,6 +425,51 @@ std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared
   return prepare_phrase_search(std::move(design),std::move(graph));
 }
 
+double close_pnr_window_right(const judgment::Source &source,double begin,double end,double limit){
+  std::vector<judgment::Interval> spans;
+  for(const auto &o:source.objects)if(!o.auxiliary&&!o.ticks.empty()&&
+      (o.kind=="arc"||o.kind=="hold")&&o.time>=begin&&o.time<limit&&o.end>o.time)
+    spans.push_back({o.time,o.end});
+  std::sort(spans.begin(),spans.end());
+  for(const auto &span:spans){
+    if(span[0]>=end)break;
+    // A duty over the locality cap stays in the frozen suffix.
+    if(span[1]<=limit)end=std::max(end,span[1]);
+  }
+  return end;
+}
+
+namespace {
+struct GroundCarryEvidence {std::size_t packets=0,carries=0,thumb_carries=0;};
+GroundCarryEvidence replayed_ground_carriers(const judgment::Source &source,
+    const json &contacts,const json &report,double begin,double end){
+  std::map<std::string,const judgment::Object *> discrete;
+  for(auto index:source.discrete_order)discrete.emplace(source.objects[index].id,&source.objects[index]);
+  std::map<double,std::set<std::string>> packets,ground;
+  for(const auto &down:report.at("timelineAudit").at("physicalInputConsumptions")){
+    const auto found=discrete.find(down.at("source"));
+    if(found==discrete.end())continue;
+    const auto &object=*found->second;
+    if(object.time<begin||object.time>=end)continue;
+    packets[object.time].insert(down.at("contact"));
+    if(object.kind=="tap")ground[object.time].insert(down.at("contact"));
+  }
+  std::set<std::string> controllers;
+  for(const auto &hit:report.at("judgmentHits"))if(hit.contains("nativeColorReleased"))controllers.insert(hit.at("contact"));
+  std::set<std::string> thumbs;
+  for(const auto &c:contacts)if(c.at("finger")=="L.thumb"||c.at("finger")=="R.thumb")thumbs.insert(c.at("id"));
+  GroundCarryEvidence evidence;
+  for(const auto &[clock,downs]:packets)if(downs.size()>=4){
+    ++evidence.packets;
+    for(const auto &id:ground[clock])if(controllers.count(id)){
+      ++evidence.carries;
+      evidence.thumb_carries+=thumbs.count(id);
+    }
+  }
+  return evidence;
+}
+}
+
 std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const json &plan,double begin,double end,
     const json &settings,const PnrWindowScope *scope,json *evidence){
   using namespace global_detail;
@@ -446,10 +491,33 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     const auto known=std::find(owners.begin(),owners.end(),name);
     if(known!=owners.end())window_fingers.insert(int(known-owners.begin()));
   }
+  PhraseMacro window;
+  window.id=1;window.begin=begin;window.end=end;
+  std::set<std::string> beyond_window;
+  for(std::size_t oi=0;oi<s.objects.size();++oi){
+    const auto &o=s.objects[oi];
+    if(o.auxiliary||o.ticks.empty())continue;
+    if(o.time>=begin&&o.time<end){
+      if(o.end<=end)window.notes.push_back(oi);
+      else beyond_window.insert(o.id);
+    }else if(o.time<begin&&o.end>=begin)window.incoming_carry.push_back(oi);
+  }
+  if(evidence){
+    (*evidence)["ownedSources"]=window.notes.size();
+    (*evidence)["rightBoundaryFrozenSources"]=beyond_window;
+  }
+  if(window.notes.empty())return stop(beyond_window.empty()?"no-owned-sources":"right-boundary-limit");
+  const auto configured=settings.value("maximumPnrWindowStates",std::size_t(1048576));
+  const std::size_t note_allowance=std::size_t(262144)<<(window.notes.size()>24?2:window.notes.size()>8?1:0);
+  PnrBudget budget;
+  budget.maximum_states=std::min({configured,note_allowance,work_limits.probeChecks-work_usage.probeChecks});
+  if(!budget.maximum_states)return stop("no-local-probe-budget");
   auto inside_window=[&](const json &c){
     return c.at("startMs").get<double>()>=begin&&c.at("endMs").get<double>()<=end;
   };
   auto editable=[&](const json &c){
+    if(!beyond_window.empty()&&c.contains("sources"))
+      for(const auto &id:c.at("sources"))if(beyond_window.count(id.get<std::string>()))return false;
     return inside_window(c)&&(scope?scope->editable_contact_ids.count(c.at("id").get<std::string>())>0:
       finger(c.at("finger"))<2);
   };
@@ -474,19 +542,6 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     (*evidence)["frozenSuffixAuxiliaryContacts"]=frozen_suffix_auxiliary;
   }
   std::stable_sort(prefix.begin(),prefix.end(),[](const auto *a,const auto *b){return a->at("startMs")<b->at("startMs");});
-  PnrBudget budget;
-  budget.maximum_states=std::min(settings.value("maximumPnrWindowStates",std::size_t(2097152)),
-    work_usage.probeChecks<work_limits.probeChecks?work_limits.probeChecks-work_usage.probeChecks:0);
-  if(!budget.maximum_states)return stop("no-local-probe-budget");
-  PhraseMacro window;
-  window.id=1;window.begin=begin;window.end=end;
-  for(std::size_t oi=0;oi<s.objects.size();++oi){
-    const auto &o=s.objects[oi];
-    if(o.auxiliary||o.ticks.empty())continue;
-    if(o.time>=begin&&o.end<=end)window.notes.push_back(oi);
-    else if(o.time<begin&&o.end>=begin)window.incoming_carry.push_back(oi);
-  }
-  if(window.notes.empty())return stop("no-owned-sources");
   auto entry=std::make_shared<NotesContinuation>();
   entry->owner=design;entry->graph=preparation.graph;entry->phrase=0;
   WorkCache assembly(preparation);
@@ -529,7 +584,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   }
   if(rows.empty())return stop("no-native-beam-exit");
   std::map<std::string,std::size_t> rejected;
-  std::size_t four_down_packets=0,ground_arc_carries=0;
+  GroundCarryEvidence carries;
   std::vector<std::pair<std::size_t,json>> candidates;
   DrcOracle oracle(s);
   const auto before=plan.contains("report")?plan.at("report"):oracle.assess(plan);
@@ -550,6 +605,9 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     return std::includes(superset.begin(),superset.end(),subset.begin(),subset.end());
   };
   for(const auto &row:rows){
+    if(!row.layout.physical_layout.at("search").value("generationCompleted",false)){
+      ++rejected["incomplete-window"];continue;
+    }
     auto candidate=plan;
     auto &contacts=candidate["contacts"];
     contacts=frozen;
@@ -573,19 +631,10 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     const auto report=oracle.assess(candidate);
     const auto &audit=report.at("timelineAudit");
     if(evidence){
-      std::map<double,std::set<std::string>> packets,ground;
-      for(const auto &down:audit.at("physicalInputConsumptions")){
-        const auto &source=s.objects[preparation.source_lookup.at(down.at("source"))];
-        if(source.time<begin||source.time>=end)continue;
-        packets[source.time].insert(down.at("contact"));
-        if(source.kind=="tap")ground[source.time].insert(down.at("contact"));
-      }
-      std::set<std::string> arc_controllers;
-      for(const auto &hit:report.at("judgmentHits"))if(hit.contains("nativeColorReleased"))arc_controllers.insert(hit.at("contact"));
-      for(const auto &[clock,downs]:packets)if(downs.size()>=4){
-        ++four_down_packets;
-        for(const auto &id:ground[clock])ground_arc_carries+=arc_controllers.count(id);
-      }
+      const auto actual=replayed_ground_carriers(s,contacts,report,begin,end);
+      carries.packets+=actual.packets;
+      carries.carries+=actual.carries;
+      carries.thumb_carries+=actual.thumb_carries;
     }
     if(!includes_all(identities(report.at("judgmentHits"),"judgment"),old_hits)){
       ++rejected["lost-judgments"];continue;
@@ -627,8 +676,9 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     (*evidence)["outcome"]=candidates.empty()?"no-native-suffix-admission":"candidates-ready";
     (*evidence)["admissibleExits"]=candidates.size();
     (*evidence)["rejectedExits"]=rejected;
-    (*evidence)["nativeFourDownPackets"]=four_down_packets;
-    (*evidence)["nativeGroundDownArcCarries"]=ground_arc_carries;
+    (*evidence)["nativeFourDownPackets"]=carries.packets;
+    (*evidence)["nativeGroundDownArcCarries"]=carries.carries;
+    (*evidence)["nativeThumbGroundDownArcCarries"]=carries.thumb_carries;
   }
   std::stable_sort(candidates.begin(),candidates.end(),[](const auto &left,const auto &right){return left.first<right.first;});
   std::vector<json> proposals;
@@ -658,6 +708,10 @@ json solve_pnr(const DesignSpec &design,const json &settings,int mode,const Nece
   budget.maximum_states=work_usage.probeChecks<work_limits.probeChecks?work_limits.probeChecks-work_usage.probeChecks:0;
   auto seed=search_phrase_layout(design,partition,project_phrase_actions(partition,graph),budget,config,draft_ready,shared_search);
   auto plan=std::move(seed.physical_layout);
+  const auto ground=replayed_ground_carriers(s,plan.at("contacts"),plan.at("report"),-INFINITY,INFINITY);
+  plan["search"]["nativeFourDownPackets"]=ground.packets;
+  plan["search"]["nativeGroundDownArcCarries"]=ground.carries;
+  plan["search"]["nativeThumbGroundDownArcCarries"]=ground.thumb_carries;
   auto policy=assess_finger_scope(s,plan,grants,plan.at("report"),arc_hand_violations(s,plan,plan.at("report")));
   plan["fingerPolicy"]=policy;
   auto gate=global_detail::coarse_drc_assessment(s,plan,plan.at("report"),plan.at("search").value("generationCompleted",false));

@@ -6,6 +6,7 @@
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/invocations.hpp"
@@ -504,6 +505,81 @@ void redistribute_excess_downs(const json &layout,const EcoTarget &target,double
  }
 }
 
+// Move unauthorized long controllers back to their same-hand indices and
+// offer the conflicting real downs to a thumb only when the local grant
+// names that down Source. The entire duty exchange is replayed atomically.
+std::optional<json> restore_base_arc_roles(const DesignSpec &design,const json &layout,
+    const EcoTarget &target,const EcoAuxiliaryGrants &grants,double first,double last){
+ if(target.contacts.size()<2||grants.empty())return {};
+ const auto &contacts=layout.at("contacts"),&before=layout.at("report");
+ const auto &downs=before.at("timelineAudit").at("physicalInputConsumptions");
+ const double tap_limit=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+ std::map<std::string,const judgment::Object *> sources;
+ for(const auto &o:design.source().objects)sources.emplace(o.id,&o);
+ auto proposal=layout;
+ std::set<std::string> hands;
+ for(const auto &id:target.contacts){
+  auto track=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+  if(track==contacts.end()||base_finger(*track)||!track->at("pressSource").is_null()||
+     track->at("sources").empty()||std::any_of(track->at("sources").begin(),track->at("sources").end(),[&](const auto &source){
+      auto o=sources.find(source.template get<std::string>());return o==sources.end()||o->second->kind!="arc";
+     }))return {};
+  const std::string hand=track->at("finger").get<std::string>().substr(0,1);
+  if(!hands.insert(hand).second)return {};
+  double start=track->at("startMs"),end=track->at("endMs");
+  if(start<first||end>last)return {};
+  const double last_duty=last_observed_duty(before,*track);
+  const std::string index=hand+".index",thumb=hand+".thumb";
+  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+  auto transfer_gap=[&](const json &fixed,double clock,bool incoming){
+   double gap=quantum;
+   for(int attempt=0;attempt<4;++attempt){
+    const double edge=clock+(incoming?gap:-gap);
+    const auto fixed_point=route_edits::path_at(fixed,clock),arc_point=route_edits::path_at(*track,edge);
+    const auto transfer=incoming?assess_air_transfer(design,{index,fixed_point,arc_point,clock,edge}):
+      assess_air_transfer(design,{index,arc_point,fixed_point,edge,clock});
+    if(!transfer.yellow)return gap;
+    gap=1000.*transfer.projected_distance/route_peak_speed_trigger()+quantum;
+   }
+   return gap;
+  };
+  for(std::size_t i=0;i<contacts.size();++i){
+   const auto &other=contacts[i];
+   if(other.at("finger")!=index)continue;
+   const double down=other.at("startMs"),up=other.at("endMs");
+   if(down>=end||up<=start)continue;
+   if(down<=start){start=std::max(start,up+transfer_gap(other,up,true));continue;}
+   if(down>last_duty){end=std::min(end,down-transfer_gap(other,down,false));continue;}
+   if(down<first||up>last||up-down>tap_limit)return {};
+   auto input=std::find_if(downs.begin(),downs.end(),[&](const auto &row){return row.at("contact")==other.at("id");});
+   if(input==downs.end()||input->at("source")!=other.at("pressSource"))return {};
+   const auto source=sources.find(input->at("source").get<std::string>());
+   if(source==sources.end()||(source->second->kind!="tap"&&source->second->kind!="sky"))return {};
+   // Grant authorizes only named Sources and only the original clock range.
+   // Independent admission below resolves the exact witness for this down.
+   const auto &certificates=design.finger_grants().certificates;
+   if(std::none_of(certificates.begin(),certificates.end(),[&](const auto &proof){
+    const auto scope=grants.find(proof.at("id").template get<std::string>());
+    if(scope==grants.end()||!scope->second.count(thumb))return false;
+    const auto &inputs=proof.at("downSources");
+    return std::find(inputs.begin(),inputs.end(),input->at("source"))!=inputs.end();
+   }))return {};
+   proposal["contacts"][i]["finger"]=thumb;
+  }
+  if(start>=end)return {};
+  auto reassigned=route_edits::clip_contact(*track,start,end);
+  const auto new_id=id+"/base-arc";
+  if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==new_id;}))return {};
+  reassigned["id"]=new_id;
+  reassigned["finger"]=index;
+  reassigned["method"]="certified-down-base-arc-exchange";
+  proposal["contacts"][std::size_t(track-contacts.begin())]=std::move(reassigned);
+ }
+ DrcOracle oracle(design.source());
+ proposal["report"]=oracle.assess(proposal);
+ return proposal;
+}
+
 template<class Accept>
 void ambiguity_placements(const json &plan,const EcoTarget &defect,Accept accept){
  const double clock=defect.begin;
@@ -674,7 +750,6 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
  };
  const auto initial=targets().size();
  const auto maximum_windows=std::clamp(settings.value("maximumLegalityWindows",32),0,256);
- const auto maximum_states=std::clamp(settings.value("maximumPnrWindowStates",32768),16,262144);
  const auto maximum_seconds=settings.contains("maximumLegalitySeconds")?
   std::clamp(settings.at("maximumLegalitySeconds").get<double>(),0.,120.):std::numeric_limits<double>::infinity();
  const auto maximum_span=std::clamp(settings.value("maximumLegalityWindowMs",5000.),480.,12000.);
@@ -689,14 +764,16 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
    result=remove_unused_auxiliary(design.source(),result);
    policy=result.at("fingerPolicy");
   }
-  int windows=0;
+  int windows=0,directed_windows=0;
   while(windows<maximum_windows&&s.issues.empty()){
    const auto defects=targets();
    if(defects.empty())break;
    bool changed=false;
-   // Give each independent cause its local attempt before widening earlier
-   // windows. Every successful transaction rebuilds the queue on fresh state.
-   for(int expansion=0;expansion<3&&windows<maximum_windows;++expansion){
+   // Finish the directed candidates before any one cause spends the common
+   // replay allowance enumerating full PnR exits. Rebuild the queue on commit.
+   for(const bool window_search_pass:{false,true}){
+   auto &attempted=window_search_pass?windows:directed_windows;
+   for(int expansion=0;expansion<3&&attempted<maximum_windows;++expansion){
     for(const auto &defect:defects){
      EcoLegalityTarget target{defect.begin,defect.end,defect.kind,defect.source};
      if(defect.kind=="finger-authorization")target.unauthorized_episodes.insert(defect.contacts.begin(),defect.contacts.end());
@@ -739,7 +816,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      }
      if(expansion==2)include_crossing_defect_contacts(result.at("contacts"),defect,policy,grants,
        target.unauthorized_episodes,maximum_span,first,last);
-     ++windows;
+     ++attempted;
      auto local_settings=settings;
      const auto &search=judgment::definition("execution").at("search");
      const int normal_width=settings.value("beamWidth",search.at("beamWidth").get<int>());
@@ -747,9 +824,9 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      const bool coupled=!grants.empty()||defect.kind=="dye-ambiguity"||defect.kind=="dye-cascade";
      local_settings["beamWidth"]=std::clamp(coupled?std::max(narrow_width,normal_width):narrow_width,
        1,search.at("maximumBeamWidth").get<int>());
-     local_settings["maximumPnrWindowStates"]=std::max(16,maximum_states>>(4-2*expansion));
      json event={{"defect",defect.kind},{"source",defect.source},{"startMs",first},{"endMs",last},
-       {"beamWidth",local_settings.at("beamWidth")},{"accepted",false}};
+       {"beamWidth",local_settings.at("beamWidth")},{"mechanism",window_search_pass?"window-pnr":"directed"},
+       {"accepted",false}};
      auto try_transaction=[&](json proposal,bool preserve_route_peak=false){
       if(proposal.is_null()){event["reason"]="no-window-route";return;}
       auto expected=target;
@@ -772,7 +849,10 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       event["suffixVerifiedByFreshReplay"]=true;
       event.erase("reason");
      };
-     if(expansion==0&&defect.kind=="finger-authorization")redistribute_excess_downs(result,defect,first,last,[&](json proposal){
+     if(!window_search_pass){
+     if(expansion==0&&defect.kind=="finger-authorization")
+      if(auto route=restore_base_arc_roles(design,result,defect,grants,first,last))try_transaction(std::move(*route));
+     if(!changed&&expansion==0&&defect.kind=="finger-authorization")redistribute_excess_downs(result,defect,first,last,[&](json proposal){
       repair_checkpoint();
       try_transaction(std::move(proposal));
       return changed;
@@ -838,16 +918,21 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        try_transaction(std::move(proposal));
        return changed;
       });
+     }else{
      auto window_routes=[&]{
       if(!shared_window_search){
        window_search=prepare_pnr_window_search(owned_design);
        shared_window_search=window_search.get();
       }
+      const double requested_exit=last;
+      last=close_pnr_window_right(design.source(),first,last,std::max(last,first+maximum_span));
+      event["endMs"]=last;
       const auto scope=pnr_window_scope(result,policy,grants,first,last,target.unauthorized_episodes);
       json window_evidence;
       auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,
         scope.auxiliary_fingers.empty()&&target.unauthorized_episodes.empty()?nullptr:&scope,&window_evidence);
       window_evidence["startMs"]=first;
+      window_evidence["requestedEndMs"]=requested_exit;
       window_evidence["endMs"]=last;
       event["windowSearch"].push_back(std::move(window_evidence));
       if(proposals.empty())event["reason"]="no-window-route";
@@ -871,10 +956,13 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        window_routes();
       }
      }
+     }
      audit.push_back(std::move(event));
-     if(changed||windows>=maximum_windows)break;
+     if(changed||attempted>=maximum_windows)break;
     }
     if(changed)break;
+   }
+   if(changed)break;
    }
    if(!changed)break;
   }
