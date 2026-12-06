@@ -104,6 +104,51 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  const auto available=budget.maximum_states-budget.states;
  const auto joint_reserve=!partial_write&&available>=64?std::min<std::size_t>(16,available/4):0;
  const auto local_end=budget.maximum_states-joint_reserve;
+ if(nominal_acceptance_only&&design.tools().empty()&&local_end>budget.states){
+  using namespace pnr_detail;
+  auto motion=review_route_motion(result.seed.physical_layout);std::set<std::string> yellow;
+  for(const auto &region:motion.at("yellowRegions"))for(const auto &id:region.at("contacts"))yellow.insert(id);
+  std::vector<json> paired_contacts;
+  for(const auto &c:result.seed.physical_layout.at("contacts"))if(base(c)&&yellow.count(c.at("id")))
+   for(const auto &w:result.cone.write)if(w.contact==c.at("id")&&within(w,c,c)){paired_contacts.push_back(c);break;}
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
+  std::size_t pairs=0;proposal_end=std::min(local_end,budget.states+6);
+  for(const auto &a:paired_contacts)for(const auto &b:paired_contacts){
+   if(a.at("finger")!="L.index"||b.at("finger")!="R.index"||budget.states>=proposal_end)continue;
+   const double begin=std::max(a.at("startMs").get<double>(),b.at("startMs").get<double>()),end=std::min(a.at("endMs").get<double>(),b.at("endMs").get<double>());
+   if(begin>=end)continue;
+   auto planning=result.seed.drc_assessment;std::size_t reassigned=0;
+   for(auto &hit:planning["judgmentHits"]){
+    if(hit.at("contact")!=a.at("id")&&hit.at("contact")!=b.at("id"))continue;
+    auto found=objects.find(hit.at("source"));if(found==objects.end()||found->second->kind!="arc")continue;
+    const double time=hit.at("timeMs");if(time<begin||time>=end)continue;
+    const auto hand=required_arc_hand(int(found->second->arc.color));if(hand!="L"&&hand!="R")continue;
+    const auto &target=hand=="L"?a:b;
+    if(hit.at("contact")!=target.at("id")){hit["contact"]=target.at("id");++reassigned;}
+   }
+   if(pairs++>=4)continue;
+   // This is only a coupled proposal assignment for incidental gray credits;
+   // already aligned credits still need both routes to move together.
+   // Both existing base episodes need explicit complete write domains. The
+   // Oracle and commit authority replay the resulting physical pair afresh;
+   // no edited planning hit is used as acceptance evidence.
+   const double phase=design.techfile().technique_rules().at("margin").at("phaseMs");
+   for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent}){
+    if(budget.states>=proposal_end)break;
+    auto candidate=result.seed.physical_layout;bool fitted=true;json evidence=json::array();
+    for(const auto &contact:{a,b}){
+     json region={{"startMs",contact.at("startMs")},{"endMs",contact.at("endMs")},{"finger",contact.at("finger")},{"contacts",{contact.at("id")}}};
+     ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock,false,false};json detail;
+     auto fit=window_recipe(s,candidate,planning,region,1,"paired-native-responsibility-fit",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,contact.at("finger")),objects,ticks,detail);
+     evidence.push_back(detail);if(!fit){fitted=false;break;}
+     candidate=apply_recipe(candidate,*fit,contact_index(candidate));
+    }
+    if(fitted)try_candidate(std::move(candidate),"macro-paired-responsibility-fit");
+    else result.attempts.push_back({{"operation","macro-paired-responsibility-fit"},{"admitted",false},{"planningEvidenceOnly",true},{"reassignedCredits",reassigned},{"contacts",{a.at("id"),b.at("id")}},{"evidence",evidence},{"signoffIssued",false}});
+   }
+  }
+ }
  std::size_t remaining_windows=0;
  for(const auto &w:result.cone.write)remaining_windows+=std::any_of(result.seed.physical_layout.at("contacts").begin(),result.seed.physical_layout.at("contacts").end(),[&](const auto &c){return c.at("id")==w.contact;});
  for(const auto &window:result.cone.write){
