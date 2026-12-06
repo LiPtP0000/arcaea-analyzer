@@ -129,10 +129,20 @@ planning credits are candidate inputs only; full native replay and independent
 component commit reconstruct the actual consumers and retain all old duties.
 
 After a complete common-horizon Native replay of a Notes-beam cohort, its
-observed prefix defects rank ahead of motion and posture estimates. This
-ranking applies only to that freshly replayed cohort. Mutable defects do not
-become impossibility certificates, and every Macro exit still receives its
-own actual boundary replay.
+observed prefix defects rank ahead of motion and posture estimates. Descendant
+proposals retain the last observed defect count as a risk heuristic, alongside
+their hand history. Edited children are checked afresh; mutable defects do not
+become impossibility certificates. At most two additional checkpoints per Macro
+target simultaneous opposite-color heads with overlapping native boxes, before
+the next input group can evict the required carrier/Hold alternatives. Existing
+global work limits and the Macro's final boundary replay remain mandatory.
+
+Acquisition ranking and Macro exit completeness also reconstruct actual finger
+scope from the observed contact prefix and its native consumption ledger.
+Incidental gray judgments count against the actual auxiliary episode's scope;
+full score coverage cannot certify an unauthorized carrier. Prefix evaluation
+does not certify unexecuted suffix geometry, and final Signoff still replays
+the complete original and mirrored trajectories independently.
 
 Expired active slots inherited from a Macro boundary retain their original
 native up. Once that up lies in the immutable replayed prefix, retiring the
