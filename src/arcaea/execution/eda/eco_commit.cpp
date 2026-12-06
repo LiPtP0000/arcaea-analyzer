@@ -162,8 +162,9 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
   json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
   if(allowed&&changed){repair_checkpoint();const auto &before=current_report;auto after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
-   bool accepted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);
-   const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&reason);accepted&=ta_admitted;
+   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);bool accepted=native_admitted;
+   json ta_witness;const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&ta_witness);accepted&=ta_admitted;
+   evidence["nativeAdmitted"]=native_admitted;evidence["nativeAdmissionReason"]=reason;evidence["taWitness"]=ta_witness;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
    const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>();accepted&=motion_admitted;
    evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;

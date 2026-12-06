@@ -36,10 +36,14 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
   // Writable domains come from fresh actual defects. Preparation and physical
   // dependencies enlarge the read cone only. No label grants a write.
   for(int round=0;round<2&&budget.states<budget.maximum_states;++round){
-   auto motion=review_route_motion(result);auto failed=nominal_acceptance_only?std::vector<json>{}:failing_touch_area_witnesses(s,result,result.at("report"));std::set<std::string> affected;
+   auto motion=review_route_motion(result);auto failed=nominal_acceptance_only?std::vector<json>{}:failing_touch_area_witnesses(s,result,result.at("report"));std::set<std::string> affected,native_defects;
    for(const auto &e:motion.at("yellowRegions"))for(const auto &id:e.value("contacts",json::array()))affected.insert(id);
    for(const auto &e:failed)if(e.contains("contact")&&e.at("contact").is_string())affected.insert(e.at("contact"));
-   for(const auto &e:result.at("report").at("issues"))for(const auto &id:e.value("sources",json::array()))for(const auto &c:result.at("contacts"))if(c.at("id")==id)affected.insert(id);
+   for(const auto &e:result.at("report").at("issues"))for(const auto &id:e.value("sources",json::array()))for(const auto &c:result.at("contacts"))if(c.at("id")==id){affected.insert(id);native_defects.insert(id);}
+   for(const auto &e:result.at("report").at("timelineAudit").at("ambiguities")){
+    if(e.contains("contact")&&e.at("contact").is_string()){affected.insert(e.at("contact"));native_defects.insert(e.at("contact"));}
+    for(const auto &id:e.value("contacts",json::array())){affected.insert(id);native_defects.insert(id);}
+   }
    if(affected.empty()&&!refinement_nominal_clean(result.at("report")))for(const auto &c:result.at("contacts"))affected.insert(c.at("id"));
    // A real simultaneous down packet is a placement choice as a whole.
    // Explicitly request its base-Finger episodes from the coordinator; cone
@@ -69,7 +73,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     if((domain.finger=="L.index"||domain.finger=="R.index")&&w.begin>=domain.begin&&w.begin<=domain.end)w.end=std::max(w.end,domain.end);
    if(options.contains("writeWindows")){
     write.clear();for(const auto &w:options.at("writeWindows"))write.push_back({w.value("contact",std::string()),w.value("finger",std::string()),w.at("startMs"),w.at("endMs")});
-   }
+   }else std::stable_sort(write.begin(),write.end(),[&](const auto &a,const auto &b){return native_defects.count(a.contact)>native_defects.count(b.contact);});
    if(write.empty())break;
    auto physical_domains=write;for(const auto &w:physical_domains)for(const std::string finger:{"L.index","R.index"})write.push_back({"",finger,w.begin,w.end});
    LayoutSeed seed;seed.physical_layout=result;auto eco=repair_layout_seed(design,graph,seed,write,budget,prior_eco+int(moves.size()-inherited_moves)<8&&!options.value("freezeTopology",false));if(eco.search_exhausted){completed=false;budget.states=budget.maximum_states;}cones.push_back(eco.cone.describe());for(const auto &a:eco.attempts)attempts.push_back(a);

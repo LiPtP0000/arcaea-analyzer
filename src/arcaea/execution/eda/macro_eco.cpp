@@ -44,6 +44,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  struct NominalClear {};struct ContactClear {};
  std::string active_contact;
  std::set<std::string> seen_proposals;
+ json acquisition_replay;
  std::size_t proposal_end=budget.maximum_states;
  auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt){
   if(budget.states>=proposal_end)return;
@@ -63,6 +64,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    }
   }
   auto report=oracle.assess(candidate);auto old=result.seed.drc_assessment;
+  if(operation=="native-acquisition-fit")acquisition_replay=report;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
@@ -72,7 +74,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   if(preserve&&policy.value("fingerScopeSupported",false))candidate_quality=quality(s,candidate,report);
   bool admitted=candidate_quality&&*candidate_quality<reference_quality;
   json reason;if(admitted)admitted=refinement_touch_area_admitted(s,result.seed.physical_layout,old,candidate,report,&reason);
-  result.attempts.push_back({{"operation",operation},{"candidateEligible",admitted},{"admitted",false},{"issues",report.at("issues")},{"taWitness",reason}});
+  result.attempts.push_back({{"operation",operation},{"candidateEligible",admitted},{"admitted",false},{"issues",report.at("issues")},{"ambiguities",report.at("timelineAudit").at("ambiguities")},{"taWitness",reason}});
   if(handoff)result.attempts.back()["handoffMode"]=*handoff==HandoffMode::Gap?"gap":"overlap";
   if(admitted){auto authorized=result.cone;
    // New base-Finger episodes require an explicit writable domain. Compose
@@ -104,7 +106,70 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  const auto available=budget.maximum_states-budget.states;
  const auto joint_reserve=!partial_write&&available>=64?std::min<std::size_t>(16,available/4):0;
  const auto local_end=budget.maximum_states-joint_reserve;
- if(nominal_acceptance_only&&design.tools().empty()&&local_end>budget.states){
+ // Real native ambiguities get their own bounded proposal share before
+ // motion-only pairing or idle-tail candidates consume the local budget.
+ if(nominal_acceptance_only&&!result.seed.drc_assessment.at("timelineAudit").at("ambiguities").empty()){
+  using namespace pnr_detail;
+  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
+  std::set<std::string> affected;for(const auto &e:result.seed.drc_assessment.at("timelineAudit").at("ambiguities"))if(e.contains("contact"))affected.insert(e.at("contact"));
+  proposal_end=std::min(local_end,budget.states+6);
+  for(const auto &w:result.cone.write)if(affected.count(w.contact)){
+   auto c=std::find_if(result.seed.physical_layout.at("contacts").begin(),result.seed.physical_layout.at("contacts").end(),[&](const auto &v){return v.at("id")==w.contact;});
+   if(c==result.seed.physical_layout.at("contacts").end()||!within(w,*c,*c))continue;
+   double lo=c->at("endMs"),hi=c->at("startMs");
+   for(const auto &e:result.seed.drc_assessment.at("timelineAudit").at("ambiguities"))if(e.value("contact",std::string())==w.contact&&e.contains("timeMs")){
+    const double t=e.at("timeMs");lo=std::min(lo,t-500);hi=std::max(hi,t+500);
+   }
+   if(lo>hi)continue;
+   std::vector<json> routes{*c};
+   if(base(*c))for(const auto &other:result.seed.physical_layout.at("contacts"))if(base(other)&&other.at("finger")!=c->at("finger")&&other.at("startMs").get<double>()<=lo+500&&other.at("endMs").get<double>()>lo+500)
+    for(const auto &domain:result.cone.write)if(domain.contact==other.at("id")&&within(domain,other,other)){routes.push_back(other);break;}
+   json feedback=json::array();
+   for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent})for(int retry=0;retry<6;++retry){
+    if(budget.states>=proposal_end||refinement_nominal_clean(result.seed.drc_assessment))break;
+    auto candidate=result.seed.physical_layout,planning=result.seed.drc_assessment;
+    // Gray credits are movable proposal duties, not declared physical hits.
+    // Reassign only to an explicitly writable existing episode and a native
+    // Source window; independent replay must recover all original hit IDs.
+    for(auto &hit:planning["judgmentHits"]){
+     if(std::none_of(routes.begin(),routes.end(),[&](const auto &r){return r.at("id")==hit.at("contact");}))continue;
+     auto object=objects.find(hit.at("source"));if(object==objects.end()||object->second->kind!="arc")continue;
+     const double actual=hit.at("timeMs");if(actual<lo||actual>hi)continue;
+     for(const auto &route:routes)if(arc_hand_allowed(*object->second,route.at("finger"))){
+      double t=std::max(actual,route.at("startMs").get<double>());bool legal=false;
+      if(t<=route.at("endMs").get<double>()&&ticks.count(hit.at("judgment")))for(auto span:s.windows(*ticks.at(hit.at("judgment"))))legal|=t>=span[0]&&t<=span[1];
+      if(legal){hit["contact"]=route.at("id");hit["timeMs"]=t;break;}
+     }
+    }
+    ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock|EcoSafety,false,false};json evidence=json::array();bool fitted=true;
+    for(const auto &route:routes){
+     // Include frozen neighboring contacts as read context, so an idle
+     // entry can move within its write domain instead of being fixed at up.
+     json local={{"startMs",lo},{"endMs",hi},{"finger",route.at("finger")},{"contacts",{route.at("id")}},{"nativeAcquisitionFeedback",feedback}};json detail;
+     auto fit=window_recipe(s,candidate,planning,local,1,"native-acquisition-fit",mode,0,0,route_peak_speed_trigger(),finger_route(candidate,route.at("finger")),objects,ticks,detail);
+     evidence.push_back(detail);if(!fit){fitted=false;break;}candidate=apply_recipe(candidate,*fit,contact_index(candidate));
+    }
+    if(fitted){
+     acquisition_replay=nullptr;try_candidate(std::move(candidate),"native-acquisition-fit");
+     const auto previous=feedback.size();
+     if(!acquisition_replay.is_null())for(const auto &issue:acquisition_replay.at("issues"))if(issue.at("rule")=="E007"&&issue.value("subtype",std::string())=="wrong-hand-acquisition"){
+      for(const auto &route:routes)for(const auto &id:issue.at("sources"))if(id==route.at("id"))for(const auto &source:issue.at("sources"))if(objects.count(source)){
+       json witness={{"contact",id},{"source",source},{"timeMs",issue.at("startMs")}};
+       if(std::find(feedback.begin(),feedback.end(),witness)==feedback.end())feedback.push_back(witness);
+      }
+     }
+     if(!acquisition_replay.is_null())for(const auto &event:acquisition_replay.at("timelineAudit").at("ambiguities"))if(event.contains("contact")&&event.contains("timeMs"))
+      for(const auto &route:routes)if(route.at("id")==event.at("contact"))for(const auto &source:event.value("sources",json::array()))if(objects.count(source)&&!arc_hand_allowed(*objects.at(source),route.at("finger"))){
+       json witness={{"contact",event.at("contact")},{"source",source},{"timeMs",event.at("timeMs")}};
+       if(std::find(feedback.begin(),feedback.end(),witness)==feedback.end())feedback.push_back(witness);
+      }
+     if(feedback.size()==previous)break;
+    }else{result.attempts.push_back({{"operation","native-acquisition-fit"},{"admitted",false},{"evidence",evidence},{"planningEvidenceOnly",true},{"signoffIssued",false}});break;}
+   }
+  }
+ }
+ if(nominal_acceptance_only&&refinement_nominal_clean(result.seed.drc_assessment)&&design.tools().empty()&&local_end>budget.states){
   using namespace pnr_detail;
   auto motion=review_route_motion(result.seed.physical_layout);std::set<std::string> yellow;
   for(const auto &region:motion.at("yellowRegions"))for(const auto &id:region.at("contacts"))yellow.insert(id);

@@ -84,7 +84,10 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       if(bound.high[d]-bound.low[d]<=2*inset)inset=std::max(0.,(bound.high[d]-bound.low[d])/4);
       bound.low[d]+=inset;bound.high[d]-=inset;
     }
-    if(o.kind=="arc"&&!exclusive){
+    // In nominal search an opposite-color Source is not a geometric wall.
+    // Acquisition depends on actual dye state; native witness proposals and
+    // fresh replay handle it. Robust diagnostic families keep their insets.
+    if(!nominal_acceptance_only&&o.kind=="arc"&&!exclusive){
       // The proposal Source already uses the canonical mirrored frame.
       // Choose the side occupied by the original physical knot, never a hand.
       for(auto oi:local_arcs){const auto &other=src.objects[oi];if(other.auxiliary||other.arc.color==o.arc.color)continue;
@@ -417,6 +420,51 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
       }
     }
   }
+  // A fresh ambiguity witness can select an acquisition-side proposal at
+  // that exact clock. This is not a Source keepout: other clocks and all
+  // ordinary passage decisions retain their native meaning. Replay decides.
+  if(nominal_acceptance_only)for(const auto &event:report.at("timelineAudit").at("ambiguities")){
+    if(!event.contains("timeMs")||event.value("contact",std::string()).empty()||!contacts.count(event.at("contact")))continue;
+    const double t=event.at("timeMs");if(t<a||t>b)continue;
+    const judgment::Object *own=nullptr;std::vector<const judgment::Object*> other;
+    for(const auto &id:event.value("sources",json::array()))if(objects.count(id)){
+      const auto *o=objects.at(id);if(o->kind!="arc"||!s.present(*o,t))continue;
+      if(arc_hand_allowed(*o,finger))own=o;else other.push_back(o);
+    }
+    if(!own||other.empty())continue;
+    auto &n=node(t);source_box(s,*own,t,0,n,true);
+    for(const auto *o:other){
+      const auto region=s.region(*o,t);const double guard=1e-6;
+      Point low{region.center[0]-region.radius_x,region.center[1]-region.radius_y};
+      Point high{region.center[0]+region.radius_x,region.clamp_low_sky&&region.center[1]+region.radius_y>=5.5/8.5?1e30:region.center[1]+region.radius_y};
+      int axis=-1;bool below=false;double distance=1e100;
+      for(int d=0;d<2;++d){
+        if(n.low[d]<=low[d]-guard){double delta=std::abs(n.point[d]-std::min(n.high[d],low[d]-guard));if(delta<distance){axis=d;below=true;distance=delta;}}
+        if(n.high[d]>=high[d]+guard){double delta=std::abs(n.point[d]-std::max(n.low[d],high[d]+guard));if(delta<distance){axis=d;below=false;distance=delta;}}
+      }
+      if(axis<0)return reject("no-selected-acquisition-side");
+      if(below)n.high[axis]=std::min(n.high[axis],low[axis]-guard);else n.low[axis]=std::max(n.low[axis],high[axis]+guard);
+      detail["nativeAcquisitionWitnesses"].push_back({{"timeMs",t},{"avoidSource",o->id},{"scope","selected-proposal-only"},{"axis",axis}});
+    }
+  }
+  // Rejected actual replays may expose the next acquisition in the same
+  // local transaction. They refine proposals only, never the native rules.
+  for(const auto &event:region.value("nativeAcquisitionFeedback",json::array())){
+    if(!contacts.count(event.at("contact"))||!objects.count(event.at("source")))continue;
+    const double t=event.at("timeMs");if(t<a||t>b)continue;
+    const auto &o=*objects.at(event.at("source"));const auto bound=s.region(o,t);if(!bound.active)continue;
+    auto &n=node(t);const double guard=1e-6;
+    Point low{bound.center[0]-bound.radius_x,bound.center[1]-bound.radius_y};
+    Point high{bound.center[0]+bound.radius_x,bound.clamp_low_sky&&bound.center[1]+bound.radius_y>=5.5/8.5?1e30:bound.center[1]+bound.radius_y};
+    int axis=-1;bool below=false;double distance=1e100;
+    for(int d=0;d<2;++d){
+      if(n.low[d]<=low[d]-guard){double delta=std::abs(n.point[d]-std::min(n.high[d],low[d]-guard));if(delta<distance){axis=d;below=true;distance=delta;}}
+      if(n.high[d]>=high[d]+guard){double delta=std::abs(n.point[d]-std::max(n.low[d],high[d]+guard));if(delta<distance){axis=d;below=false;distance=delta;}}
+    }
+    if(axis<0)return reject("no-selected-replay-acquisition-side");
+    if(below)n.high[axis]=std::min(n.high[axis],low[axis]-guard);else n.low[axis]=std::max(n.low[axis],high[axis]+guard);
+    detail["nativeAcquisitionWitnesses"].push_back({{"timeMs",t},{"avoidSource",o.id},{"scope","rejected-native-replay-proposal-only"},{"axis",axis}});
+  }
   detail["constraintSeconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-timer.start).count();
   json clocks=json::array();for(const auto &[t,n]:nodes)clocks.push_back(t);detail["nodeClocks"]=clocks;
   json constraints=json::array();for(const auto &[t,n]:nodes)constraints.push_back({t,n.low,n.high,n.fixed});
@@ -524,8 +572,17 @@ std::optional<Recipe> window_recipe(const Source &s,const json &p,const json &re
   auto local_plan=[&](const json &path){return json{{"contacts",{{{"id","local-window"},{"finger",finger},{"startMs",a},{"endMs",b},{"path",path}}}}};};
   auto candidate_review=review_route_motion(local_plan(fitted));
   if(seed_only){double lo=b,hi=a;for(const auto &[id,c]:contacts){lo=std::min(lo,c->at("startMs").get<double>());hi=std::max(hi,c->at("endMs").get<double>());}candidate_review=review_route_motion(clipped_route(fitted_route,finger,std::max(a,lo),std::min(b,hi)));}
-  if(!candidate_review.at("yellowLineClear").get<bool>()){detail["peakSpeed"]=candidate_review.at("route").at("peakSpeed");return reject("continuous-window-yellow-remains");}
   json old_path=clipped_route(route,finger,a,b).at("contacts")[0].at("path");
+  if(!candidate_review.at("yellowLineClear").get<bool>()){
+    const auto old_review=review_route_motion(local_plan(old_path));
+    const bool witness_proposal=detail.contains("nativeAcquisitionWitnesses")&&
+      candidate_review.at("yellowRegionCount").get<int>()<=old_review.at("yellowRegionCount").get<int>()&&
+      candidate_review.at("invalidRouteConditions").get<int>()<=old_review.at("invalidRouteConditions").get<int>();
+    detail["peakSpeed"]=candidate_review.at("route").at("peakSpeed");
+    detail["beforeYellowCount"]=old_review.at("yellowRegionCount");detail["afterYellowCount"]=candidate_review.at("yellowRegionCount");
+    if(!witness_proposal)return reject("continuous-window-yellow-remains");
+    detail["nativeDefectProposalOnly"]=true; // Full ECO non-regression still applies.
+  }
   double gain=measure_route_motion(local_plan(old_path)).at("motionDemand").get<double>()-measure_route_motion(local_plan(fitted)).at("motionDemand").get<double>();if(gain<=eps&&!mode.has(EcoSafety))return reject("no-local-motion-reduction");
   Recipe out;out.mode=mode;out.mode.tightened=tightened;out.family=tightened?"tightened-"+family:family;out.first=region_index;out.time=a;out.end_time=b;out.targets={region_index};out.gain=gain;
   for(const auto &[id,ptr]:contacts){const auto &c=*ptr;double lo=std::max(a,c.at("startMs").get<double>()),hi=release_source&&std::abs(c.at("endMs").get<double>()-release_source->end)<=eps?b:std::min(b,c.at("endMs").get<double>());if(hi<=lo)continue;json path={{{"timeMs",lo},{"point",at(fitted_route,lo)}}};
