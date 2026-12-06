@@ -3406,8 +3406,13 @@ std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &design,
     std::stable_sort(events.begin(),events.end(),[](const auto &a,const auto &b){return a.at("timeMs").template get<double>()<b.at("timeMs").template get<double>();});
     const std::set<std::size_t> owned(phrase.notes.begin(),phrase.notes.end());
     std::set<std::size_t> causes;std::set<double> clocks;
+    const auto native_entry=replay_state_view(domain.entry->state.replay_checkpoint);
+    const double frozen_through=native_entry.value("timeMs",phrase.begin);
     for(const auto &event:events){
-      const double clock=event.at("timeMs");if(clock<phrase.begin||clock>=phrase.end||clocks.size()>=2)continue;
+      const double clock=event.at("timeMs");
+      // The musical split can follow the exact native cut. The receiver's
+      // new down or extension can cause an acquisition in that mutable strip.
+      if((clock<phrase.begin&&clock<=frozen_through)||clock>=phrase.end||clocks.size()>=2)continue;
       auto contact=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const auto &c){return c.at("id")==event.at("contact");});
       if(contact==plan.at("contacts").end())continue;
       std::optional<std::size_t> current,future;
@@ -3428,7 +3433,7 @@ std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &design,
       const auto missed=baseline.front().missed,errors=baseline.front().errors;
       const bool use_retry=!retry.empty()&&std::tie(retry.front().missed,retry.front().errors)<std::tie(missed,errors);
       if(use_retry)baseline=std::move(retry);
-      for(auto &row:baseline)row.layout.physical_layout["search"]["nativeAcquisitionFeedback"]={{"attempts",2},{"causalSources",causes},{"beforeMissing",missed},{"beforeErrors",errors},{"selectedFeedback",use_retry},{"sameNativeEntry",true},{"sharedWorkBudget",true},{"wholeChartRetry",false}};
+      for(auto &row:baseline)row.layout.physical_layout["search"]["nativeAcquisitionFeedback"]={{"attempts",2},{"causalSources",causes},{"defectClocksMs",clocks},{"nativeEntryCutMs",frozen_through},{"beforeMissing",missed},{"beforeErrors",errors},{"selectedFeedback",use_retry},{"sameNativeEntry",true},{"sharedWorkBudget",true},{"wholeChartRetry",false}};
     }
   }
   if(requested!=2||baseline.empty()||mode!=1||optional_work_exhausted()||
