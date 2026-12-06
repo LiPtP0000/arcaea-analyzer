@@ -114,6 +114,12 @@ projection constructs candidates only; full native replay, actual scope and
 the unchanged final motion meter still decide admission. TA margins do not
 supply an acceptance condition or change any native hit box.
 
+A stationary Hold entry may move later within its native presence and explicit
+write cone, extending its own up when necessary for an incoming airborne
+transfer. The generator's old short episode is not a Hold deadline. Following
+finger occupancy stays fixed; full replay must retain every judgment, actual
+input, Hold activation and finger grant before the candidate can commit.
+
 
 ## Explicit local single-hand dual Arc
 

@@ -538,8 +538,13 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
        for(double padding:{.001,quantum})for(auto span:s.windows(s.ticks[hold.ticks.front()]))clocks.insert(clocks.begin(),std::clamp(needed+padding,span[0],span[1]));
       }
       for(double start:clocks){
-       if(budget.states>=proposal_end)break;if(start<window.begin||start>=original.at("endMs").get<double>()||original.at("endMs").get<double>()>window.end||!s.present(hold,start))continue;
-       auto replacement=original;replacement["startMs"]=start;replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",original.at("endMs")},{"point",point}}});
+       if(budget.states>=proposal_end)break;
+       // The old short episode's up is a searched choice, not the Hold's
+       // native deadline. A later activation may need a correspondingly
+       // later up so the incoming airborne transfer has enough time.
+       const double end=std::max(original.at("endMs").get<double>(),start+8.);
+       if(start<window.begin||end>window.end||following&&end>following->at("startMs").get<double>()||!s.present(hold,start))continue;
+       auto replacement=original;replacement["startMs"]=start;replacement["endMs"]=end;replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",end},{"point",point}}});
        auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-hold-entry-clock-and-placement");
       }
      }
