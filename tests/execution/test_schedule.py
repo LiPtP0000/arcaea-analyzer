@@ -234,7 +234,7 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertFalse(checked['fingerPolicy']['accepted'])
         self.assertEqual(len(checked['fingerPolicy']['arcHandAssignment']['violations']),2)
 
-    def test_arc_hand_constraint_applies_to_every_finger_and_incidental_dye(self):
+    def test_arc_hand_constraint_applies_to_credited_judgments_on_each_finger(self):
         text=chart('arc(0,1000,.2,.2,s,1,1,0,none,false);')
         y=5.5/8.5
         self.assertEqual(replay(text,[contact(0,'L.thumb',-20,1020,[.2,y])])['status'],'valid')
@@ -243,7 +243,8 @@ class ScheduleRulesTest(unittest.TestCase):
         # A label-free early contact acquires dye without earning any tick.
         r=replay(text,[contact(0,'R.index',-20,80,[.2,y])])
         self.assertEqual(r['judgmentHits'],[])
-        self.assertTrue(any(e['rule']=='E007' for e in r['issues']))
+        self.assertTrue(any(e['kind']=='acquire' for e in r['timelineAudit']['dye']))
+        self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
 
     def test_group_end_without_native_color_release_still_requires_assigned_hand(self):
         text=chart('arc(0,100,.5,.5,s,1,1,0,none,false);arc(100,200,.8,.8,s,1,1,0,none,false);')
@@ -296,16 +297,15 @@ class ScheduleRulesTest(unittest.TestCase):
             self.assertTrue(violations)
             self.assertTrue(all(e['startMs']>400 for e in violations))
 
-    def test_wrong_hand_acquisition_names_the_unit_actually_touched(self):
+    def test_incidental_acquisition_names_the_unit_actually_touched(self):
         text=chart('arc(0,1000,.1,.1,s,1,1,0,none,false);arc(0,1000,.9,.9,s,1,1,0,none,false);')
         source=engine('judgment',text)
         target=next(o for o in source['objects'] if o['kind']=='arc' and o['point'][0]>.5)
         r=replay(text,[contact(0,'R.index',-20,80,[.9,5.5/8.5])])
         acquire=next(e for e in r['timelineAudit']['dye'] if e['kind']=='acquire')
-        violation=next(e for e in r['issues'] if e['rule']=='E007')
         self.assertEqual(r['judgmentHits'],[])
         self.assertEqual(acquire['source'],target['id'])
-        self.assertEqual(violation['sources'][0],target['id'])
+        self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
 
     def test_replan_repairs_e007_without_missing_score(self):
         # This route earns every tick but illegally assigns blue to the right.
@@ -336,19 +336,22 @@ class ScheduleRulesTest(unittest.TestCase):
                 if e['kind']=='acquire' and e['color'] in (0,1):
                     self.assertEqual(owners[e['contact']],('L','R')[e['color']],command)
 
-    def test_repair_moves_discrete_down_clear_of_wrong_color(self):
+    def test_repair_preserves_discrete_down_with_harmless_tail_acquisition(self):
         text=chart('arc(0,1000,.63,.63,s,.5,.5,0,none,false);arc(1000,1001,.5,.5,s,1,1,3,none,true)[arctap(1000)];')
         source=engine('judgment',text)
         sky=next(o for o in source['objects'] if o['kind']=='sky')
         cs=[contact(0,'L.index',-20,1000,[.63,(1+4.5*.5)/8.5]),
             contact(1,'R.index',1000,1008,sky['point'],sky['id'])]
         p=engine('check',text,plan=dict(format='execution-plan/2',contacts=cs))
-        self.assertTrue(any(e['rule']=='E007' for e in p['report']['issues']))
+        self.assertTrue(any(e['kind']=='acquire' and e.get('contact')==cs[1]['id']
+                            for e in p['report']['timelineAudit']['dye']))
+        self.assertEqual(p['report']['issues'],[])
         fixed=engine('repair',text,plan=p)
         self.assertEqual(fixed['report']['status'],'valid',fixed['report']['issues'])
         before={(h['source'],h['contact']) for h in p['report']['timelineAudit']['physicalInputConsumptions']}
         after={(h['source'],h['contact']) for h in fixed['report']['timelineAudit']['physicalInputConsumptions']}
         self.assertEqual(before,after)
+        self.assertEqual(fixed['contacts'],p['contacts'])
         self.assertEqual(fixed['contacts'][1]['finger'],'R.index')
         self.assertTrue(fixed['fingerPolicy']['arcHandAssignment']['accepted'])
 

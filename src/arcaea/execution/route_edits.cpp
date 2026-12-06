@@ -381,14 +381,29 @@ json repair_acquisition_packets(const judgment::Source &s,const json &input){
     auto c=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==cid;});
     if(c!=best.at("contacts").end()&&is_index(c->at("finger"))&&!arc_hand_allowed(s.objects[ai],c->at("finger")))acquisitions.push_back({t,&s.objects[ai],cid});
   }};
-  for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E007"&&e.value("subtype",std::string())!="wrong-hand-judgment"&&e.at("sources").size()>1)append(e.at("startMs"),{e.at("sources")[0]},{e.at("sources")[1]});
+  const auto causes_defect=[&](const json &report,double time,int color,const std::string &contact){
+    return std::any_of(report.at("issues").begin(),report.at("issues").end(),[&](const auto &issue){
+      if(issue.at("startMs").template get<double>()+kEps<time)return false;
+      const auto &ids=issue.at("sources");
+      if(issue.at("rule")=="E007")return issue.value("color",-1)==color&&
+        std::find(ids.begin(),ids.end(),contact)!=ids.end();
+      if(issue.at("rule")!="E006")return false;
+      return std::any_of(s.arc_objects.begin(),s.arc_objects.end(),[&](auto ai){
+        const auto &arc=s.objects[ai];
+        return int(arc.arc.color)==color&&std::find(ids.begin(),ids.end(),arc.id)!=ids.end();
+      });
+    });
+  };
+  for(const auto &event:best.at("report").at("timelineAudit").at("dye"))
+    if(event.at("kind")=="acquire"&&causes_defect(best.at("report"),event.at("timeMs"),event.at("color"),event.at("contact")))
+      append(event.at("timeMs"),{event.at("source")},{event.at("contact")});
   for(const auto &e:best.at("report").at("timelineAudit").at("ambiguities"))append(e.at("timeMs"),e.contains("source")?json::array({e.at("source")}):e.at("sources"),e.contains("contact")?json::array({e.at("contact")}):e.at("contacts"));
   std::stable_sort(acquisitions.begin(),acquisitions.end(),[&](const auto &a,const auto &b){if(a.time!=b.time)return a.time<b.time;return source_search_key(*a.object,mirror)<source_search_key(*b.object,mirror);});
   acquisitions.erase(std::unique(acquisitions.begin(),acquisitions.end(),[](const auto &a,const auto &b){return std::abs(a.time-b.time)<kEps&&a.object==b.object&&a.contact==b.contact;}),acquisitions.end());
   for(std::size_t first=0;first<acquisitions.size();){
     std::size_t last=first+1;while(last<acquisitions.size()&&std::abs(acquisitions[last].time-acquisitions[first].time)<kEps)++last;
     double at=acquisitions[first].time;bool unresolved=false;
-    for(const auto &e:best.at("report").at("issues"))if(e.at("rule")=="E007"&&std::abs(e.at("startMs").get<double>()-at)<kEps)unresolved=true;
+    for(std::size_t k=first;k<last;++k)if(causes_defect(best.at("report"),at,int(acquisitions[k].object->arc.color),acquisitions[k].contact))unresolved=true;
     for(const auto &e:best.at("report").at("timelineAudit").at("ambiguities"))if(std::abs(e.at("timeMs").get<double>()-at)<kEps)unresolved=true;
     if(!unresolved){first=last;continue;}
     bool applied=false;

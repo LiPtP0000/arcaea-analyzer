@@ -33,6 +33,9 @@ std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared
 struct PnrWindowScope {
   std::set<std::string> editable_contact_ids;
   std::set<std::string> auxiliary_fingers;
+  bool dye_progress=false;
+  std::optional<double> suffix_join;
+  double suffix_limit=0;
 };
 double close_pnr_window_right(const judgment::Source &,double begin,double end,double limit);
 std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,

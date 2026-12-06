@@ -972,6 +972,10 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
   auto source_quota=[&](const Contact &contact,std::size_t oi)->std::optional<std::size_t>{
     auto direct=necessity.extra_limit.find(oi);if(direct!=necessity.extra_limit.end())return direct->second;
     if(contact.owner!=6&&contact.owner!=7)return std::nullopt;
+    if(contact.press){
+      auto found=necessity.ground_arc_carry_limits.find({*contact.press,oi});
+      if(found!=necessity.ground_arc_carry_limits.end())return found->second;
+    }
     std::optional<std::size_t> result;
     for(auto root:contact.objects){
       // Historical references survive split/restarted Hold episodes. A new
@@ -2183,7 +2187,6 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           ++state.prefix_errors;
           if(event.time<before-eps)++state.fixed_prefix_errors;
         };
-        for(const auto &event:facts.arc_acquisitions)observe(event);
         for(const auto &event:facts.arc_judgments)observe(event);
         if(mode==1&&state.replay_checkpoint){
           const auto scope=assess_prefix_finger_scope(s,necessity,actual,*state.replay_checkpoint,horizon,
@@ -2376,12 +2379,17 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         const int color=int(source.arc.color);
         const auto &hand=required_arc_hand(color);
         if(event.color_released||hand.empty()||event.finger.substr(0,1)==hand||
-           preparation.tool_exempts(event,witnessed)||!wrong.emplace(event.contact,color).second)return;
+           preparation.tool_exempts(event,witnessed))return;
+        json observation={{"contact",replay_contacts[event.contact].id},{"finger",event.finger},{"color",color},
+          {"requiredHand",hand},{"timeMs",event.time},{"source",source.id},{"evidence",evidence}};
+        if(std::string_view(evidence)=="actual-dye-acquisition"){
+          if(wrong_acquisitions.insert(event.contact).second)causal_events.push_back(std::move(observation));
+          return;
+        }
+        if(!wrong.emplace(event.contact,color).second)return;
         ++errors;
-        defects.push_back({{"contact",replay_contacts[event.contact].id},{"finger",event.finger},{"color",color},
-          {"requiredHand",hand},{"timeMs",event.time},{"source",source.id},{"evidence",evidence}});
-        causal_events.push_back(defects.back());
-        if(std::string_view(evidence)=="actual-dye-acquisition")wrong_acquisitions.insert(event.contact);
+        causal_events.push_back(observation);
+        defects.push_back(std::move(observation));
       };
       for(const auto &event:facts.arc_acquisitions)observe(event,"actual-dye-acquisition");
       for(const auto &event:facts.arc_judgments)observe(event,"actual-arc-judgment");

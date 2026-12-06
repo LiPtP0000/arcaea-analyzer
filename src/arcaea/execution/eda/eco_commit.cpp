@@ -77,9 +77,38 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   }
   return out;
 }
+bool zipper_dye_progress(const json &before,const json &after,double begin,double end){
+  if(!(begin<end))return false;
+  struct Ledger {
+    EventRows frozen,other;
+    std::size_t local=0, total=0;
+    double first_after=std::numeric_limits<double>::infinity();
+  };
+  auto ledger=[&](const json &report){
+    Ledger out;
+    auto add=[&](json event,double start,double stop,bool dye){
+      if(start<begin)out.frozen.insert(event.dump());
+      if(start<=end&&stop>=begin)++out.local;
+      ++out.total;
+      if(start>end)out.first_after=std::min(out.first_after,start);
+      if(!dye){out.other.insert(stable_event_key(event));return;}
+    };
+    for(const auto &issue:report.at("issues"))
+      add(issue,issue.at("startMs"),issue.at("endMs"),issue.at("rule")=="E006"||issue.at("rule")=="E007");
+    for(const auto &event:report.at("timelineAudit").at("ambiguities")){
+      const double clock=event.at("timeMs");
+      add(event,clock,clock,true);
+    }
+    return out;
+  };
+  const auto old=ledger(before),now=ledger(after);
+  return old.local>0&&now.local==0&&includes(old.frozen,now.frozen)&&includes(old.other,now.other)&&
+    (now.total<old.total||now.first_after>old.first_after);
+}
+
 bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,
                bool strict_eco,bool allow_recover_inputs,const std::set<std::string> &mutable_extras,
-               const std::set<std::string> &removed_unauthorized){
+               const std::set<std::string> &removed_unauthorized,std::optional<judgment::Interval> zipper_window){
   auto fail=[&](const char *why){if(reason)*reason=why;return false;};
   json checked,policy;
   auto checked_plan=[&]()->const json&{if(checked.is_null()){checked=p;checked["report"]=r;}return checked;};
@@ -89,8 +118,11 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   if(!includes(hits(r),old.hit_ids))return fail("lost-existing-judgment");
   if(!includes(old.risk_ids,risks(r)))return fail("new-precision-risk");
   if(r.at("sourceIssues")!=old.report.at("sourceIssues"))return fail("changed-source-issues");
-  if(!includes(old.rule_events,stable_rule_events(r)))return fail("new-rule-issue");
-  if(!includes(old.ambiguities,stable_event_rows(r.at("timelineAudit").at("ambiguities"))))return fail("new-dye-ambiguity");
+  const bool same_rules=includes(old.rule_events,stable_rule_events(r));
+  const bool same_ambiguities=includes(old.ambiguities,stable_event_rows(r.at("timelineAudit").at("ambiguities")));
+  if((!same_rules||!same_ambiguities)&&
+     (!zipper_window||!zipper_dye_progress(old.report,r,(*zipper_window)[0],(*zipper_window)[1])))
+    return fail(!same_rules?"new-rule-issue":"new-dye-ambiguity");
   auto input_duties=[&](const json &report){
     auto rows=report.at("timelineAudit").at("physicalInputConsumptions");
     for(auto &row:rows)for(const char *key:{"contact","finger","timeMs","targetJudgmentHit"})row.erase(key);
@@ -277,7 +309,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    }
    const bool scoped_auxiliary_edit=target?!mutable_extras.empty()&&authorized_auxiliary:auxiliary_edit&&all_auxiliary_edits_granted;
    const bool native_admitted=authorized_auxiliary&&eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),
-     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,removed_unauthorized);
+     &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,removed_unauthorized,target?target->zipper_window:std::nullopt);
    if(!authorized_auxiliary)reason="unlicensed-auxiliary-edit";
    bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
@@ -343,7 +375,9 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     };
     const bool reduced=defects(after)<defects(before)&&local_defects(next,after)<local_defects(out.layout,before);
     const bool relinquished=target->kind=="finger-authorization"&&!removed_unauthorized.empty();
-    const bool progress=reduced||relinquished||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
+    const bool zipper_progress=target->zipper_window&&eco_detail::zipper_dye_progress(
+      before,after,(*target->zipper_window)[0],(*target->zipper_window)[1]);
+    const bool progress=reduced||zipper_progress||relinquished||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
        ((target->kind.empty()||target->kind=="missing-hold-activation")&&recovered_duty("holdStartedSources"));
     evidence["targetDefectReduced"]=progress;
     if(!progress&&accepted){accepted=false;reason="no-reduction-in-target-defect";}
@@ -364,7 +398,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     const auto mirror_ref=eco_detail::reference(mirrored_source,old_mirror,mirror_before,mirror_design->finger_grants());
     json mirror_reason;
     accepted=eco_detail::admission(mirrored_source,new_mirror,mirror_after,mirror_ref,mirror_design->finger_grants(),
-      &mirror_reason,false,true,mutable_extras);
+      &mirror_reason,false,true,mutable_extras,{},target->zipper_window);
     const auto mirror_motion_before=review_route_motion(old_mirror),mirror_motion_after=review_route_motion(new_mirror);
     if(mirror_motion_after.at("invalidRouteConditions")>mirror_motion_before.at("invalidRouteConditions")||
        mirror_motion_after.at("yellowRegionCount")>mirror_motion_before.at("yellowRegionCount")){

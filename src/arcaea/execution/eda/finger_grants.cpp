@@ -501,6 +501,7 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     };
     std::vector<bool> onset_used(independent.size(),false);
     std::vector<std::size_t> unmerged_downs;
+    std::vector<std::pair<std::size_t,std::size_t>> ground_arc_pairs;
     for(auto di:downs){
       bool merged=false;
       for(std::size_t ci=0;ci<independent.size();++ci){
@@ -522,7 +523,12 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
         }
         if(already_active)continue;
         for(auto oi:independent[ci].members){
-          if(discrete_merges_with_onset(s.objects[di],s.objects[oi])){onset_used[ci]=true;merged=true;break;}
+          if(discrete_merges_with_onset(s.objects[di],s.objects[oi])){
+            onset_used[ci]=true;merged=true;
+            if(s.objects[di].kind=="tap"&&s.objects[oi].kind=="arc"&&
+               std::abs(s.objects[di].time-s.objects[oi].time)<=eps)ground_arc_pairs.emplace_back(di,oi);
+            break;
+          }
         }
         if(merged)break;
       }
@@ -540,9 +546,21 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     for(const auto &control:independent){json sources=json::array();for(auto oi:control.members)sources.push_back(s.objects[oi].id);
       controls.push_back({{"sources",sources},{"nominalSupport",{t,t+pure}},{"extraEligible",false}});
     }
-    emit({{"kind","ergonomic-concurrent-occupancy"},{"minimumDistinctFingers",std::min(5,int(independent.size()+unmerged_downs.size()))},
+    auto proof=json{{"kind","ergonomic-concurrent-occupancy"},{"minimumDistinctFingers",std::min(5,int(independent.size()+unmerged_downs.size()))},
       {"spanMs",{lo,hi}},{"sources",all},{"continuousSources",ids},{"downSources",ds},
-      {"continuousCount",independent.size()},{"discreteCount",unmerged_downs.size()},{"controls",controls}},eligible);
+      {"continuousCount",independent.size()},{"discreteCount",unmerged_downs.size()},{"controls",controls}};
+    if(downs.size()==4&&count==2&&ground_arc_pairs.size()==2&&unmerged_downs.size()==2&&
+       std::all_of(unmerged_downs.begin(),unmerged_downs.end(),[&](auto oi){return s.objects[oi].kind=="sky";})&&
+       required_arc_hand(int(s.objects[ground_arc_pairs[0].second].arc.color))!=
+       required_arc_hand(int(s.objects[ground_arc_pairs[1].second].arc.color))){
+      json pairs=json::array();
+      for(const auto &[down,arc]:ground_arc_pairs){
+        pairs.push_back({{"down",s.objects[down].id},{"arc",s.objects[arc].id}});
+        result.ground_arc_carry_limits[{down,arc}]=2;
+      }
+      proof["groundArcCarryPairs"]=std::move(pairs);
+    }
+    emit(std::move(proof),eligible);
   }
   // A one-judgment Hold still needs a fresh physical down. When two old,
   // separate color controls occupy its whole actual input window, record

@@ -27,6 +27,27 @@ void eco_closure_regressions(bool components_only){
  require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
  require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
  {
+  const auto issue=[](const char *rule,const char *source,const char *contact,double time){
+   return json{{"rule",rule},{"sources",{source,contact}},{"startMs",time},{"endMs",time}};
+  };
+  const auto report=[](json issues){
+   return json{{"issues",std::move(issues)},{"timelineAudit",{{"ambiguities",json::array()}}}};
+  };
+  const auto before=report(json::array({issue("E007","target","a",100),issue("E007","suffix","b",200)}));
+  const auto rebound=report(json::array({issue("E007","suffix","c",201)}));
+  require(eco_detail::zipper_dye_progress(before,rebound,75,125),
+          "A cleared dye window can rebind an existing suffix Source");
+  require(eco_detail::zipper_dye_progress(before,
+          report(json::array({issue("E007","unrelated","c",201)})),75,125),
+          "A cleared window with a later and smaller dye suffix is monotone");
+  require(!eco_detail::zipper_dye_progress(before,
+          report(json::array({issue("E007","unrelated","c",60)})),75,125),
+          "A smaller dye suffix cannot introduce a frozen-prefix defect");
+  require(!eco_detail::zipper_dye_progress(before,
+          report(json::array({issue("E003","suffix","c",201)})),75,125),
+          "A cleared dye window cannot trade for a new physical violation");
+ }
+ {
   judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
    "arc(500,1200,.1,.1,s,1,1,0,none,false);hold(1000,1800,1);hold(1600,2200,4);"));
   require(close_pnr_window_right(source,400,800,2500)==2200,

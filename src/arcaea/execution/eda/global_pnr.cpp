@@ -1,4 +1,5 @@
 #include "arcaea/execution/eda/global_pnr.hpp"
+#include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/pnr_beam.hpp"
 #include "arcaea/execution/eda/pnr_cost.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -604,6 +605,67 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   auto includes_all=[](const auto &superset,const auto &subset){
     return std::includes(superset.begin(),superset.end(),subset.begin(),subset.end());
   };
+  std::optional<json> restitch_seed;
+  auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
+    auto &contacts=candidate["contacts"];
+    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
+    ++work_usage.replayChecks;
+    auto report=oracle.assess(candidate);
+    const auto &audit=report.at("timelineAudit");
+    if(evidence){
+      const auto actual=replayed_ground_carriers(s,contacts,report,begin,write_end);
+      carries.packets+=actual.packets;
+      carries.carries+=actual.carries;
+      carries.thumb_carries+=actual.thumb_carries;
+    }
+    auto offer_suffix=[&]{
+      if(restitched||!scope||!scope->suffix_join||restitch_seed)return;
+      const auto new_hits=identities(report.at("judgmentHits"),"judgment");
+      for(const auto &old:before.at("judgmentHits"))if(!new_hits.count(old.at("judgment"))&&
+          (old.at("timeMs")<end||old.at("timeMs")>scope->suffix_limit))return;
+      candidate["report"]=report;
+      restitch_seed=std::move(candidate);
+    };
+    if(!includes_all(identities(report.at("judgmentHits"),"judgment"),old_hits)){
+      ++rejected["lost-judgments"];offer_suffix();return;
+    }
+    if(!includes_all(identities(audit.at("physicalInputConsumptions"),"source"),old_inputs)||
+       !includes_all(audit.value("holdStartedSources",std::set<std::string>{}),old_holds)){
+      ++rejected["lost-down-or-hold-activation"];return;
+    }
+    const bool changed_dye_or_rules=!includes_all(old_issues,stable_rule_events(report))||
+       !includes_all(old_ambiguities,stable_event_rows(audit.at("ambiguities")));
+    const bool zipper=scope&&scope->dye_progress&&
+      eco_detail::zipper_dye_progress(before,report,begin,write_end);
+    if(changed_dye_or_rules&&!zipper){
+      ++rejected["new-rule-or-dye-defect"];offer_suffix();return;
+    }
+    const auto policy=assess_finger_scope(s,candidate,design->finger_grants(),report,arc_hand_violations(s,candidate,report));
+    if((before_policy.value("fingerScopeSupported",false)&&!policy.value("fingerScopeSupported",false))||
+       (before_policy.value("sameHandGeometryCompliant",false)&&!policy.value("sameHandGeometryCompliant",false))){
+      ++rejected["finger-policy-regression"];return;
+    }
+    if(!proposed_auxiliary.empty()){
+      auto unresolved=proposed_auxiliary;
+      for(const auto &episode:policy.at("extraEpisodes"))
+        if(episode.at("status")!="two-index-search-unresolved")unresolved.erase(episode.at("contact"));
+      if(!unresolved.empty()||!policy.value("sameHandGeometryCompliant",false)){
+        ++rejected["new-auxiliary-without-native-witness"];return;
+      }
+    }
+    const auto motion=review_route_motion(candidate);
+    if(motion.at("invalidRouteConditions")>before_motion.at("invalidRouteConditions")||
+       motion.at("yellowRegionCount")>before_motion.at("yellowRegionCount")||
+       motion.at("route").at("untimedDisplacements")>before_motion.at("route").at("untimedDisplacements")){
+      ++rejected["motion-regression"];return;
+    }
+    const auto defects=constraint_errors(report)+s.ticks.size()-report.at("judgmentHits").size();
+    candidate["report"]=std::move(report);
+    candidate["windowPnR"]={{"beginMs",begin},{"endMs",write_end},{"probes",budget.states},
+      {"suffixReplayed",true},{"congestionPolicy","full-search"},{"zipperProgress",zipper},
+      {"nativeSuffixRestitched",restitched}};
+    candidates.emplace_back(defects,std::move(candidate));
+  };
   for(const auto &row:rows){
     if(!row.layout.physical_layout.at("search").value("generationCompleted",false)){
       ++rejected["incomplete-window"];continue;
@@ -625,56 +687,56 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       contacts.push_back(std::move(c));
       ++new_contacts;
     }
-    if(!new_contacts){++rejected["no-editable-contact"];continue;}
-    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
-    ++work_usage.replayChecks;
-    const auto report=oracle.assess(candidate);
-    const auto &audit=report.at("timelineAudit");
-    if(evidence){
-      const auto actual=replayed_ground_carriers(s,contacts,report,begin,end);
-      carries.packets+=actual.packets;
-      carries.carries+=actual.carries;
-      carries.thumb_carries+=actual.thumb_carries;
+    if(!new_contacts&&frozen.size()==plan.at("contacts").size()){
+      ++rejected["no-editable-contact"];continue;
     }
-    if(!includes_all(identities(report.at("judgmentHits"),"judgment"),old_hits)){
-      ++rejected["lost-judgments"];continue;
+    evaluate(std::move(candidate),end,new_auxiliary,false);
+  }
+  if(candidates.empty()&&restitch_seed&&!repair_work_exhausted()&&budget.states<budget.maximum_states){
+    double join=*scope->suffix_join;
+    const auto sync_state=[&](const json &layout,double clock){
+      std::vector<TimelineContact> prefix;
+      for(const auto &c:layout.at("contacts"))if(c.at("startMs")<clock)
+        prefix.push_back(timeline_contact_from_json(c));
+      ++work_usage.replayChecks;
+      auto state=replay_timeline_checkpoint(preparation.timeline,prefix,clock);
+      return replay_state_view(state.checkpoint);
+    };
+    const auto idle=[](const json &state){
+      return state.value("observed",false)&&state.at("activeContacts").empty()&&state.at("cooldowns").empty();
+    };
+    auto baseline_sync=sync_state(plan,join);
+    while(!idle(baseline_sync)&&baseline_sync.value("observed",false)&&!repair_work_exhausted()){
+      double next=join;
+      for(const auto &c:baseline_sync.at("activeContacts"))next=std::max(next,c.at("upMs").get<double>());
+      for(const auto &dye:baseline_sync.at("cooldowns"))next=std::max(next,dye.at("expiresAtMs").get<double>());
+      next=close_pnr_window_right(s,end,next+preparation.timeline.quantum,scope->suffix_limit);
+      if(next<=join||next>scope->suffix_limit)break;
+      join=next;
+      baseline_sync=sync_state(plan,join);
     }
-    if(!includes_all(identities(audit.at("physicalInputConsumptions"),"source"),old_inputs)||
-       !includes_all(audit.value("holdStartedSources",std::set<std::string>{}),old_holds)){
-      ++rejected["lost-down-or-hold-activation"];continue;
-    }
-    if(!includes_all(old_issues,stable_rule_events(report))||
-       !includes_all(old_ambiguities,stable_event_rows(audit.at("ambiguities")))){
-      ++rejected["new-rule-or-dye-defect"];continue;
-    }
-    const auto policy=assess_finger_scope(s,candidate,design->finger_grants(),report,arc_hand_violations(s,candidate,report));
-    if((before_policy.value("fingerScopeSupported",false)&&!policy.value("fingerScopeSupported",false))||
-       (before_policy.value("sameHandGeometryCompliant",false)&&!policy.value("sameHandGeometryCompliant",false))){
-      ++rejected["finger-policy-regression"];continue;
-    }
-    if(!new_auxiliary.empty()){
-      for(const auto &episode:policy.at("extraEpisodes"))
-        if(episode.at("status")!="two-index-search-unresolved")new_auxiliary.erase(episode.at("contact"));
-      if(!new_auxiliary.empty()||!policy.value("sameHandGeometryCompliant",false)){
-        ++rejected["new-auxiliary-without-native-witness"];continue;
+    if(idle(baseline_sync)&&!repair_work_exhausted()){
+      auto suffix_settings=settings;
+      suffix_settings["maximumPnrWindowStates"]=budget.maximum_states-budget.states;
+      json suffix_evidence;
+      auto suffixes=replan_pnr_window(context,*restitch_seed,end,join,suffix_settings,nullptr,&suffix_evidence);
+      for(auto &joined:suffixes){
+        const auto new_sync=sync_state(joined,join);
+        if(!idle(new_sync)||new_sync.at("protectionTokens")!=baseline_sync.at("protectionTokens"))continue;
+        std::set<std::string> extras;
+        for(const auto &c:joined.at("contacts"))if(finger(c.at("finger"))>=2&&!occupied_ids.count(c.at("id")))extras.insert(c.at("id"));
+        evaluate(std::move(joined),join,extras,true);
       }
+      if(evidence)(*evidence)["suffixContinuation"]={{"joinMs",join},{"search",std::move(suffix_evidence)}};
     }
-    const auto motion=review_route_motion(candidate);
-    if(motion.at("invalidRouteConditions")>before_motion.at("invalidRouteConditions")||
-       motion.at("yellowRegionCount")>before_motion.at("yellowRegionCount")||
-       motion.at("route").at("untimedDisplacements")>before_motion.at("route").at("untimedDisplacements")){
-      ++rejected["motion-regression"];continue;
-    }
-    const auto defects=constraint_errors(report)+s.ticks.size()-report.at("judgmentHits").size();
-    candidate["report"]=report;
-    candidate["windowPnR"]={{"beginMs",begin},{"endMs",end},{"probes",budget.states},
-      {"untouchedContacts",frozen.size()},{"newContacts",new_contacts},
-      {"suffixReplayed",true},{"congestionPolicy","full-search"}};
-    candidates.emplace_back(defects,std::move(candidate));
   }
   if(evidence){
     (*evidence)["outcome"]=candidates.empty()?"no-native-suffix-admission":"candidates-ready";
     (*evidence)["admissibleExits"]=candidates.size();
+    for(const auto *field:{"zipperProgress","nativeSuffixRestitched"})
+      (*evidence)[field]=std::count_if(candidates.begin(),candidates.end(),[&](const auto &row){
+        return row.second.at("windowPnR").value(field,false);
+      });
     (*evidence)["rejectedExits"]=rejected;
     (*evidence)["nativeFourDownPackets"]=carries.packets;
     (*evidence)["nativeGroundDownArcCarries"]=carries.carries;

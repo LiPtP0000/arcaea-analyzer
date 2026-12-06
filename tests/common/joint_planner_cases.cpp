@@ -235,17 +235,18 @@ void joint_planner_regressions(){
   // color survives. Return through a later native gray span before the
   // borrowed index's next genuine down; retain the opening Sky unchanged.
   for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,199,.5,.5,s,0,0,0,none,false);arc(0,200,.5,.5,s,0,0,1,none,false);arc(200,400,.5,.6,s,0,1,0,none,false);arc(400,600,.6,.7,s,1,1,0,none,false);timinggroup(noinput){arc(400,600,.6,.7,s,1,1,1,none,false);};arc(0,0,.5,.5,s,0,0,0,none,true)[arctap(0)];(400,1);");
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,199,.5,.5,s,0,0,0,none,false);arc(0,200,.5,.5,s,0,0,1,none,false);arc(200,649,.5,.6,s,0,1,0,none,false);arc(649,849,.6,.7,s,1,1,0,none,false);timinggroup(noinput){arc(649,849,.6,.7,s,1,1,1,none,false);};arc(0,0,.5,.5,s,0,0,0,none,true)[arctap(0)];(649,1);");
     if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
     auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
     auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
-    auto carrier=fixture_contact("gray-carrier",reflected?"L.index":"R.index",0,624,{k(0,.5,1./8.5),k(8,.5,1./8.5),k(199,.5,1./8.5),k(200,.5,1./8.5),k(400,.6,y),k(600,.7,y),k(624,.7,y)});
-    json down;for(const auto &o:source.objects){if(o.kind=="tap"){down=contact("later-real-down",reflected?"R.index":"L.index",400,408,o.point,o.point);down["pressSource"]=o.id;down["sources"]={o.id};}
+    auto carrier=fixture_contact("gray-carrier",reflected?"L.index":"R.index",0,873,{k(0,.5,1./8.5),k(8,.5,1./8.5),k(199,.5,1./8.5),k(200,.5,1./8.5),k(649,.6,y),k(849,.7,y),k(873,.7,y)});
+    json down;for(const auto &o:source.objects){if(o.kind=="tap"){down=contact("later-real-down",reflected?"R.index":"L.index",649,657,o.point,o.point);down["pressSource"]=o.id;down["sources"]={o.id};}
       else {carrier["sources"].push_back(o.id);if(o.kind=="sky")carrier["pressSource"]=o.id;}}
-    auto peak=fixture_contact("unchanged-transfer",carrier.at("finger").get<std::string>().c_str(),1000,1100,{k(1000,0,y),k(1100,1,y)});
+    auto peak=fixture_contact("unchanged-transfer",carrier.at("finger").get<std::string>().c_str(),1300,1400,{k(1300,0,y),k(1400,1,y)});
     auto input=plan({carrier,down,peak});input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").size()==1&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==1,"Single gray carrier reproduces only the real opposite-color acquisition after separation");
+    require(input.at("report").at("issues").size()==1&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Single gray carrier consumes a nonreleased wrong-hand judgment after separation");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    if(!replay.at("issues").empty())std::cerr<<fixed.at("arcHandRepairAudit").dump()<<"\n";
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Real idle-index entry and native gray return close the entire ordinary-color duty");
     require(fixed.at("contacts")[0].at("id")==carrier.at("id")&&fixed.at("contacts")[0].at("pressSource")==carrier.at("pressSource")&&fixed.at("contacts")[0].at("startMs")==0&&fixed.at("contacts")[0].at("path")[0]==carrier.at("path")[0]&&fixed.at("contacts")[0].at("path")[1]==carrier.at("path")[1],"The original Sky down and complete opening dwell remain on the original controller");
     require(fixed.at("contacts")[1]==down&&fixed.at("contacts")[2]==peak&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Both real input identities/clocks and the unrelated transfer remain exact");
@@ -255,14 +256,14 @@ void joint_planner_regressions(){
   // The proper index already owns a separate Hold when the shared gray
   // head separates. The freed index must take that same Hold on its calendar.
   for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,95,4);arc(0,157,.5,.5,s,1,1,1,none,false)[arctap(0)];arc(158,315,.5,.5,s,1,1,0,none,false);arc(158,316,.5,.5,s,1,1,1,none,false);arc(316,474,.5,.5,s,1,1,0,none,false);hold(316,474,4);");
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,95,4);arc(0,157,.5,.5,s,1,1,1,none,false)[arctap(0)];arc(158,315,.5,.5,s,1,1,0,none,false);arc(158,316,.5,.5,s,1,1,1,none,false);arc(316,950,.5,.5,s,1,1,0,none,false);hold(316,474,4);");
     if(reflected)for(auto &e:aff["events"]){
       if(e["kind"]=="arc")e["color"]=1-e.at("color").get<int>();
       if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<int>();
     }
     auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
     const char *old_hand=reflected?"L.index":"R.index",*proper=reflected?"R.index":"L.index";
-    auto carrier=contact("shared-prefix",old_hand,0,474,{.5,y},{.5,y});
+    auto carrier=contact("shared-prefix",old_hand,0,950,{.5,y},{.5,y});
     json peer;
     for(const auto &o:source.objects){
       if(o.kind=="hold"){peer=contact("hold-duty",proper,337,339,o.point,o.point);peer["sources"]={o.id};}
@@ -270,7 +271,7 @@ void joint_planner_regressions(){
     }
     auto remote=contact("remote-transfer",old_hand,1100,1160,{0,y},{1,y});
     auto input=plan({carrier,peer,remote});input["report"]=schedule::check(source,input);
-    require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==1,"Shared head and concurrent Hold expose one true opposite-hand acquisition");
+    require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Shared head and concurrent Hold expose a true wrong-hand judgment");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("timelineAudit").at("ambiguities").empty(),"Both separated roles and the complete prior score replay cleanly");
     auto exchanged=peer;exchanged["finger"]=old_hand;
@@ -374,9 +375,8 @@ void joint_planner_regressions(){
     bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="required-hand-source-head-margin-hold";
     require(used,"Late incidental fixture exercises the Source-head candidate in both frames");
   }
-  // A timinggroup with a delayed first timing exposes its future first Arc
-  // at earlier scroll positions. Avoid the real acquisition until a proper
-  // present-time duty releases both colors; do not use authored time bounds.
+  // A timinggroup with a delayed first timing can expose a future Arc.
+  // Keep the real acquisition in the timeline without charging E007.
   for(bool reflected:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,3);arc(400,500,1,1,s,1,1,1,none,false);timinggroup(){timing(6000,150,4);arc(6000,6200,1,1,s,1,1,0,none,false);};");
     if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
@@ -388,13 +388,14 @@ void joint_planner_regressions(){
     auto late=fixture_contact("future-proper-owner",reflected?"R.index":"L.index",5980,6240,{k(5980,1,y),k(6240,1,y)});
     for(const auto &o:source.objects){if(o.kind=="tap"){early["pressSource"]=o.id;early["sources"].push_back(o.id);}else if(o.kind=="arc")(o.time==400?early:late)["sources"].push_back(o.id);}
     auto input=plan(json::array({early,late}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Delayed timinggroup fixture reproduces a future Source acquisition");
+    const auto &dye=input.at("report").at("timelineAudit").at("dye");
+    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
+      return event.at("kind")=="acquire"&&event.at("contact")=="early-carried-down"&&event.at("color")==int(reflected);
+    }),"Delayed timinggroup fixture reproduces a future Source acquisition");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Actual visible-episode clearance keeps present and future judgments with their proper hands");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Visible-episode clearance retains the original physical peak");
+    require(fixed.at("contacts")==input.at("contacts"),"A future Arc acquisition alone must leave this route intact");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Visible-episode clearance retains the real carried down");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="revisited-source-control-clearance";
-    require(used,"Delayed timinggroup fixture exercises the actual visibility-based candidate in both frames");
   }
   // Both separated columns contain both colors. Native color release makes
   // one physical controller per column legal; no cross-column weave is needed.
@@ -419,9 +420,8 @@ void joint_planner_regressions(){
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Shared-column control remains independently legal in both frames");
     require(fixed.at("contacts")==input.at("contacts")&&schedule::measure_route_motion(fixed)==schedule::measure_route_motion(input)&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Native released columns retain every contact and their complete physical motion without a weave");
   }
-  // A short alternating chain releases and reacquires color repeatedly. A
-  // controller which drifts into the common box must be separated together
-  // with its peer, not move the steal to the next authored unit.
+  // A short alternating chain can release and reacquire color repeatedly
+  // without any wrong-hand judgment. Preserve the distinct ambiguity ledger.
   for(bool reflected:{false,true})for(bool crossed:{false,true}){
     std::string text="AudioOffset:0\n-\ntiming(0,150,4);";
     for(int i=0;i<16;++i){const int start=200+44*i;const double x=i%2?.58:.42;
@@ -437,13 +437,15 @@ void joint_planner_regressions(){
     auto right=fixture_contact("chain-right",reflected?"L.index":"R.index",0,1400,{k(0,.58),k(1400,.58)});
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,left.at("finger"))?left:right)["sources"].push_back(o.id);
     auto input=plan(json::array({left,right}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Alternating chain reproduces actual wrong-hand acquisitions");
+    require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
+            "Alternating acquisitions do not become wrong-hand judgments");
+    require(!input.at("report").at("timelineAudit").at("ambiguities").empty(),
+            "Alternating priority conflicts remain visible as native ambiguity");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1,"Paired clearance preserves every alternating-chain judgment");
     require(schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&replay.at("physicalContactPeak").get<int>()==2,"Paired clearance eliminates actual events with two fingers");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Paired clearance retains transition-motion admission");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="paired-controller-clearance-corridor";
-    require(used,"Alternating-chain regression exercises atomic paired clearance in both orientations");
+    require(fixed.at("contacts")==input.at("contacts")&&replay.at("timelineAudit").at("ambiguities")==input.at("report").at("timelineAudit").at("ambiguities"),
+            "The hand-responsibility pass leaves the ambiguity ledger for legality ECO");
   }
   // An opposite-color neighbor releases both sibling colors; the actual
   // common carrier can score both without changing fingers or declarations.
@@ -472,7 +474,7 @@ void joint_planner_regressions(){
   }
   // Staggered static endpoints alternate which color is present alone. A
   // shared box needs both controllers' real gray reentries; Source ordering
-  // must not select the incidental older hand at the next sibling endpoint.
+  // may select the incidental older hand after the last relevant judgment.
   for(bool reflected:{false,true})for(bool future_tail:{false,true}){
     std::string text="AudioOffset:0\n-\ntiming(0,150,4);";
     for(int i=0;i<5;++i){int t=200+76*i;
@@ -490,16 +492,22 @@ void joint_planner_regressions(){
     if(future_tail){right["endMs"]=1400;right["path"]={k(200,.5),k(700,.5),k(900,0),k(1000,1),k(1400,1)};}
     for(const auto &o:source.objects)if(o.kind=="arc")right["sources"].push_back(o.id);
     auto input=plan(future_tail?json::array({left,right}):json::array({left,right,transfer}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Staggered siblings reproduce actual wrong-color ownership");
+    const auto &dye=input.at("report").at("timelineAudit").at("dye");
+    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
+      return event.at("kind")=="acquire"&&event.at("contact")=="gray-shared-red"&&event.at("color")==int(reflected);
+    }),"Staggered siblings retain their endpoint acquisition evidence");
+    require(input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
+            "Staggered endpoints consume no wrong-hand colored judgments");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    require(replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Paired common boxes remove the real non-released sibling acquisitions");
+    require(replay.at("issues").empty()&&fixed.at("contacts")==input.at("contacts"),
+            "An endpoint acquisition with no defect leaves the authored contacts intact");
     if(future_tail){
       bool future_hit=false;for(const auto &h:replay.at("judgmentHits"))if(h.at("timeMs").get<double>()>=1100){future_hit=true;require(h.value("nativeColorReleased",false),"The independent coincident future pair is natively released");}
       require(future_hit,"Gray prefix repair preserves actual future tail coverage");
     }
     require(replay.at("coverage")==1,"Paired common boxes preserve every old judgment");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Gray reentries retain the existing physical peak");
-    require(schedule::actual_arc_hand_event_count(source,fixed,replay)<schedule::actual_arc_hand_event_count(source,input,input.at("report")),"Staggered common-box repair makes strict actual-event progress in both frames");
+    require(schedule::measure_route_motion(fixed)==schedule::measure_route_motion(input),
+            "Keeping an endpoint acquisition leaves the measured route motion intact");
   }
   // A short lifted gap lets the future blue controller steal red. Recovering
   // only nominal color exposes both handoff margins; close them atomically.
@@ -519,13 +527,15 @@ void joint_planner_regressions(){
     for(const auto &o:source.objects){if(o.kind=="tap"){auto &c=o.time==0?red:blue;c["pressSource"]=o.id;c["sources"].push_back(o.id);}
       else if(o.kind=="arc"){bool is_red=schedule::arc_hand_allowed(o,red.at("finger"));auto &c=is_red?(o.time<300?red:red_next):(o.time<500?blue:blue_next);c["sources"].push_back(o.id);}}
     auto input=plan(json::array({red,blue,red_next,blue_next}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Lifted handoff fixture reproduces actual wrong-color ingress");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    const auto &issues=input.at("report").at("issues");
+    require(std::any_of(issues.begin(),issues.end(),[](const auto &e){return e.at("rule")=="E006";})&&
+            schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
+            "The lifted gap produces blocked judgments without a wrong-hand hit");
+    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Smooth ingress and real continuous handoffs close color and margin together");
     require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Continuous handoffs preserve the original transfer peak");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Continuous handoffs preserve both actual downs");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="incidental-owner-smooth-continuation-corridor";
-    require(used,"Lifted handoff fixture exercises the atomic smooth continuation candidate");
+    require(fixed.at("legalityEco").at("remainingDefectCount")==0,"Legality ECO clears the lifted-gap cooldown cascade");
   }
   // A terminal tick shared with an opposite-color neighbor is natively
   // released. Keeping the real exclusive up requires no hand repair.
@@ -612,13 +622,15 @@ void joint_planner_regressions(){
     auto l=fixture_contact("gray-blue",reflected?"R.index":"L.index",1000,2301,left),r=fixture_contact("gray-red",reflected?"L.index":"R.index",1000,2301,right);
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,l.at("finger"))?l:r)["sources"].push_back(o.id);
     auto input=plan(json::array({r,l}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Gray crossing fixture exposes real ownership reentry");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    require(!input.at("report").at("timelineAudit").at("ambiguities").empty()&&
+            schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
+            "Gray crossing exposes acquisition priority ambiguity without a wrong-hand hit");
+    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
     if(!replay.at("issues").empty())std::cerr<<json{{"pairedGrayReflected",reflected},{"issues",replay.at("issues")},{"dye",input.at("report").at("timelineAudit").at("dye")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Paired reentry closes the whole crossing without moving a steal to its peer");
     require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Paired gray reentry retains physical motion admission");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="paired-gray-source-window-reentry";
-    require(used,"Both crossing orientations exercise the complete paired reentry candidate");
+    require(replay.at("timelineAudit").at("ambiguities").empty()&&fixed.at("legalityEco").at("remainingDefectCount")==0,
+            "Legality ECO clears the gray crossing priority conflict in both orientations");
   }
   // Tight handoff and coincident diverging heads must replay in either frame.
   for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
@@ -650,14 +662,17 @@ void joint_planner_regressions(){
       require(fixed.at("contacts")==input.at("contacts")&&schedule::check(source,fixed).at("issues").empty(),"Legal native released divergence preserves both original controller paths");
       continue;
     }
-    require(!input.at("report").at("issues").empty(),"Tight handoff fixture reproduces a genuine acquisition conflict");
+    const auto &dye=input.at("report").at("timelineAudit").at("dye");
+    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
+      return event.at("kind")=="acquire"&&event.at("color")==int(reflected)&&
+             event.at("contact")==std::string(reflected?"blue":"red");
+    }),"Tight handoff reproduces the late incidental acquisition");
+    require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1,
+            "Tight handoff has no blocked or wrong-hand colored judgments");
     schedule::RedRepairPhase phase(input.at("report"));json audit;
     auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    if(!fixed)std::cerr<<"shape "<<shape<<" "<<input.at("report").at("issues").dump()<<" "<<audit.dump()<<"\n";
-    require(fixed&&schedule::actual_arc_hand_event_count(source,*fixed,schedule::check(source,*fixed))==0,"Tight/overlapping repair clears actual E007 in both orientations");
-    auto replay=schedule::check(source,*fixed);
-    require(replay.at("issues").empty()&&replay.at("physicalContactPeak").get<int>()<=2,"Tight/overlapping repair preserves coverage and two-index peak");
-    const auto policy=schedule::finger_policy(source,*fixed,schedule::finger_necessity(source));
+    require(!fixed,"The tight handoff requires no repair in either orientation");
+    const auto policy=schedule::finger_policy(source,input,schedule::finger_necessity(source));
     require(policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),"Tight/overlapping repair preserves physical finger policy");
   }
   // The steal occurs upstream of a missing tick: lifting the wrong owner
@@ -690,15 +705,23 @@ void joint_planner_regressions(){
     cs={fixture_contact("prev","L.index",0,200,{knot(0,.3),knot(200,.3)}),fixture_contact("next","L.index",220,1000,{knot(220,.3),knot(1000,.3)}),fixture_contact("bad","R.index",10,1000,{knot(10,.8),knot(150,.8),knot(190,.3),knot(200,.3),knot(240,.8),knot(1000,.8)})};}
     auto prepared=execution::prepare(parse_aff(text),false);const auto &source=*prepared.judgments;
     auto input=plan(cs);input["report"]=schedule::check(source,input);
-    require(std::any_of(input["report"]["issues"].begin(),input["report"]["issues"].end(),[](const json &e){return e.at("rule")=="E007";}),"Action fixture starts with an actual wrong-hand steal");
-    schedule::RedRepairPhase repair_phase(input.at("report"));json audit;
-    auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    const char *action=n==0?"post-gray-age-reset":n==1?"crossing-avoidance-bump":"legal-owner-bridge";
-    require(fixed&&audit.at("clearedByAction").value(action,0)>0,"Dedicated action independently clears its physical conflict");
-    require(fixed->at("report")==schedule::check(source,*fixed),"Action result independently replays");
-    require(fixed->at("report").at("judgmentHits").size()>=input.at("report").at("judgmentHits").size(),"Action preserves every old hit");
-    if(n==0)for(const auto &d:fixed->at("report").at("timelineAudit").at("dye"))require(d.at("kind")!="cooldown-start"||d.at("timeMs").get<double>()>=1000,"Gray age reset introduces no cooldown in the colorless gap");
-    if(n==2)require(fixed->at("contacts").size()==2,"Protected-up bridge deletes the unpressed suffix after stitching");
+    const auto &initial=input.at("report");
+    const bool colored_defect=std::any_of(initial.at("issues").begin(),initial.at("issues").end(),[](const json &e){
+      return e.at("rule")=="E006"||e.at("rule")=="E007";
+    })||!initial.at("timelineAudit").at("ambiguities").empty();
+    const auto fixed=schedule::repair_dye_tracks(source,input);
+    const auto replay=schedule::check(source,fixed);
+    if(!replay.at("issues").empty()||!replay.at("timelineAudit").at("ambiguities").empty())
+      std::cerr<<"Dye fixture "<<n<<": "<<replay.at("issues").dump()<<" "<<replay.at("timelineAudit").at("ambiguities").dump()<<"\n";
+    require(fixed.at("report")==replay,"Action result independently replays");
+    require(replay.at("issues").empty()&&replay.at("timelineAudit").at("ambiguities").empty()&&replay.at("coverage")==1.,
+            "Legality ECO clears the physical conflict and preserves every judgment");
+    require(replay.at("physicalContactPeak").get<int>()<=2,"Conflict repair retains the two-index limit");
+    if(!colored_defect){
+      require(initial.at("issues").empty()&&initial.at("coverage")==1.,
+              "A harmless acquisition fixture must be complete before ECO");
+      require(fixed.at("contacts")==input.at("contacts"),"ECO leaves a complete harmless acquisition untouched");
+    }
   }
 
   // Two gray-released ages must reset together across staggered endpoints.
@@ -713,19 +736,17 @@ void joint_planner_regressions(){
     auto peer=fixture_contact("peer",mirror?"L.index":"R.index",20,800,{k(20,.86),k(201,.5),k(500,0),k(800,0)});
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,older.at("finger"))?older:peer)["sources"].push_back(o.id);
     auto input=plan({older,peer});input["report"]=schedule::check(source,input);
-    bool staggered=false;for(const auto &e:input.at("report").at("issues"))staggered|=e.at("rule")=="E007"&&e.value("subtype","")=="wrong-hand-acquisition"&&std::abs(e.value("startMs",0.)-200)<.001;
+    bool staggered=false;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))
+      staggered|=e.at("kind")=="acquire"&&e.at("contact")=="older"&&e.at("color")==int(!mirror)&&std::abs(e.at("timeMs").get<double>()-200)<.001;
     require(staggered,"Staggered gray fixture reproduces the endpoint acquisition");
-    json audit;schedule::RedRepairPhase phase(input.at("report"));auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    if(!fixed)std::cerr<<audit.dump()<<"\n";
-    require(fixed&&audit.at("clearedByAction").value("post-gray-age-reset",0)>0,"Atomic gray age reset clears the staggered handoff in both orientations");
-    auto replay=schedule::check(source,*fixed);
-    require(replay.at("issues").empty(),"Paired reset introduces no downstream E006 or other issue");
-    require(replay.at("judgmentHits").size()>=input.at("report").at("judgmentHits").size(),"Paired reset preserves hits");
-    require(fixed->at("contacts").size()==4,"Paired reset creates two non-press suffixes atomically");
-    for(const auto &w:audit.at("windows"))if(w.contains("finalistReplays"))require(w.at("finalistReplays").get<int>()<=16,"Paired reset respects the replay cap");
+    require(input.at("report").at("coverage")==1.&&input.at("report").at("issues").empty(),
+            "The endpoint acquisition leaves both authored judgments and cooldown intact");
+    json audit;schedule::RedRepairPhase phase(input.at("report"));
+    require(!schedule::plan_joint_conflict_windows(source,input,audit),
+            "An endpoint acquisition with no defect requires no gray age reset");
   }
-  // Identical opposite-color heads one ms apart require an onset-safe peer
-  // dodge, since a single lift or bump merely transfers the wrong-hand hit.
+  // Equal-position staggered heads can briefly acquire the other color
+  // without consuming a wrong-hand judgment.
   for(bool mirror:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,170,4);arc(0,200,0,1,s,1,1,0,none,false);arc(200,553,1,.1,s,1,1,1,none,false);arc(201,554,1,-.2,s,1,0,0,none,false);");
     if(mirror)for(auto &e:aff["events"])if(e["kind"]=="arc"){
@@ -737,11 +758,19 @@ void joint_planner_regressions(){
     auto peer=fixture_contact("peer",mirror?"L.index":"R.index",150,553,{k(150,1.25,0),k(200,1,y),k(553,.1,y)});
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,older.at("finger"))?older:peer)["sources"].push_back(o.id);
     auto input=plan({older,peer});input["report"]=schedule::check(source,input);
-    require(!input.at("report").at("issues").empty(),"Staggered equal-head fixture starts with a real conflict");
-    json audit;schedule::RedRepairPhase phase(input.at("report"));auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    if(!fixed)std::cerr<<audit.dump()<<"\n";
-    require(fixed&&fixed->at("report").at("issues").empty(),"Paired onset dodge clears both staggered equal-head judgments");
-    require(schedule::check(source,*fixed)==fixed->at("report"),"Paired onset dodge independently replays");
+    const auto &initial=input.at("report");
+    const auto &dye=initial.at("timelineAudit").at("dye");
+    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
+      return event.at("kind")=="acquire"&&event.at("contact")=="older"&&event.at("color")==int(!mirror);
+    }),"The older contact really acquires the opposite color at the staggered heads");
+    require(initial.at("issues").empty()&&initial.at("coverage")==1.,
+            "Both staggered heads score without a wrong-hand colored judgment");
+    const auto fixed=schedule::repair_dye_tracks(source,input);
+    const auto replay=schedule::check(source,fixed);
+    require(replay==fixed.at("report")&&replay.at("issues").empty()&&replay.at("coverage")==1.,
+            "Staggered heads preserve every judgment under fresh replay");
+    if(initial.at("timelineAudit").at("ambiguities").empty())
+      require(fixed.at("contacts")==input.at("contacts"),"A harmless staggered acquisition leaves the contacts intact");
   }
 
   // A Source-certified thumb keeps its identity and duties when a natively

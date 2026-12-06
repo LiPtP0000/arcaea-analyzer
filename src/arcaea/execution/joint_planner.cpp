@@ -389,7 +389,7 @@ std::optional<json> plan_joint_conflict_windows(const judgment::Source &s,const 
               }
         }
         json causal_errors=json::array();
-        if(residual_window)for(const auto &e:old.at("issues"))if(e.at("rule")=="E006"){
+        if(!coarse_e007_only)for(const auto &e:old.at("issues"))if(e.at("rule")=="E006"){
           double tick=e.value("startMs",0.);if(tick<cl||tick>ch)continue;
           for(const auto &id:e.value("sources",json::array()))for(auto oi:s.arc_objects)if(s.objects[oi].id==id)
             for(const auto &d:old.at("timelineAudit").at("dye")){

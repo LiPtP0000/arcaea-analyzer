@@ -32,6 +32,49 @@ void drc_oracle_regressions(){
     auto missing=oracle.assess(empty);
     require(missing.at("coverage")==0.&&!missing.at("issues").empty(),"Removing a margin veto waived actual missed judgments");
   }
+  {
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.2,.2,s,1,1,0,none,false);"));
+    auto episode=[](const char *id,const char *finger,double a,double b){
+      return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},
+        {"sources",json::array()},{"pressSource",nullptr},
+        {"path",{{{"timeMs",a},{"point",{.2,5.5/8.5}}},{{"timeMs",b},{"point",{.2,5.5/8.5}}}}}};
+    };
+    schedule::eda::DrcOracle oracle(source);
+    json plan={{"format","execution-plan/2"},{"contacts",{episode("brief","R.index",0,10),episode("owner","L.index",200,1100)}}};
+    const auto audit=oracle.assess(plan);
+    bool acquired=false,blocked=false,wrong=false;
+    for(const auto &e:audit.at("timelineAudit").at("dye"))acquired|=e.at("kind")=="acquire"&&e.at("contact")=="brief";
+    for(const auto &e:audit.at("issues")){blocked|=e.at("rule")=="E006";wrong|=e.at("rule")=="E007";}
+    require(acquired&&blocked&&!wrong,"A zero-judgment acquisition must remain causal dye evidence without E007");
+    plan["contacts"]=json::array({episode("wrong","R.index",0,1100)});
+    const auto wrong_report=oracle.assess(plan);
+    require(std::any_of(wrong_report.at("issues").begin(),wrong_report.at("issues").end(),[](const auto &e){
+      return e.at("rule")=="E007"&&e.at("subtype")=="wrong-hand-judgment";
+    }),"An actual nonreleased wrong-hand hit must retain E007");
+  }
+  {
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,2);(0,3);"
+      "arc(0,1,.25,.25,s,1,1,0,none,true)[arctap(0)];arc(0,1,.75,.75,s,1,1,1,none,true)[arctap(0)];"
+      "arc(0,250,.25,.25,s,0,0,0,none,false);arc(0,250,.75,.75,s,0,0,1,none,false);"));
+    const auto grants=schedule::eda::derive_finger_grants(source);
+    require(grants.ground_arc_carry_limits.size()==2,"A true four-down dual-Arc onset must register two exact ground-carry pairs");
+    json contacts=json::array();
+    for(const auto &o:source.objects)if(o.kind=="tap"||o.kind=="sky"){
+      const bool ground=o.kind=="tap";
+      const bool right=o.point[0]>.5;
+      const std::string finger=std::string(right?"R.":"L.")+(ground?"thumb":"index");
+      const double end=ground?250.:8.;
+      contacts.push_back({{"id",finger},{"finger",finger},{"startMs",0},{"endMs",end},
+        {"pressSource",o.id},{"sources",{o.id}},
+        {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",end},{"point",o.point}}}}});
+    }
+    schedule::eda::DrcOracle oracle(source);
+    const json plan={{"format","execution-plan/2"},{"contacts",contacts}};
+    const auto carried=oracle.assess(plan);
+    const auto scope=schedule::eda::assess_finger_scope(source,plan,grants,carried,json::array());
+    require(carried.at("coverage")==1.&&carried.at("issues").empty()&&scope.at("fingerScopeSupported")==true,
+            "Both certified ground contacts must carry their paired Arcs through native replay");
+  }
   for(const auto &notes:{"(0,1);", "hold(0,1000,1);",
       "arc(0,1000,.5,.5,s,1,1,0,none,false);",
       "arc(0,1000,.4,.4,s,1,1,0,none,false);arc(0,1000,.6,.6,s,1,1,1,none,false);",

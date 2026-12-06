@@ -46,12 +46,13 @@ void prefix_replay_regressions(){
     });
     for(const auto &o:s.objects){int i=o.kind=="hold"?2:o.kind=="arc"&&o.time==316?1:0;contacts[i]["sources"].push_back(o.id);if(o.kind=="tap")contacts[0]["pressSource"]=o.id;}
     json before={{"format","execution-plan/2"},{"contacts",contacts}};before["report"]=schedule::check(s,before);
-    require(before["report"]["coverage"]==1.&&before["report"]["issues"].size()==1&&before["report"]["issues"][0]["rule"]=="E007","A gray head is scored before its foreign controller reacquires the separated colored tail");
-    schedule::RedRepairPhase red(before.at("report"));json audit;auto after=schedule::plan_joint_conflict_windows(s,before,audit,true);
-    require(after&&after->at("report").at("issues").empty()&&after->at("report").at("coverage")==1.,"A shared-budget role exchange clears the restored color and preserves all actual credits");
-    require(audit["acceptedByAction"].value("gray-continuation-role-exchange",0)==1,"The solver constructs the complete gray-prefix release and paired Arc/Hold exchange");
-    require(after->at("report").at("timelineAudit").at("physicalInputConsumptions")==before["report"]["timelineAudit"]["physicalInputConsumptions"],"The paired duty exchange preserves the exact real input records");
-    require(after->at("contacts")[0]["endMs"]<316&&after->at("contacts")[1]["finger"]==own(0)&&after->at("contacts")[2]["finger"]==own(1),"The real idle gray tail supplies transfer time without deleting its preceding input or future Hold activation");
+    const auto &report=before.at("report");
+    const auto &dye=report.at("timelineAudit").at("dye");
+    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
+      return event.at("kind")=="acquire"&&event.at("contact")=="gray-to-blue-tail"&&event.at("color")==int(mirrored);
+    }),"The foreign controller reacquires the separated colored tail after the gray hit");
+    require(report.at("coverage")==1.&&report.at("issues").empty(),
+            "Reacquisition without a colored hit does not invalidate the native inputs or judgment");
   }
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
@@ -64,14 +65,14 @@ void prefix_replay_regressions(){
     for(const auto &h:r.at("judgmentHits"))require(h.value("nativeColorReleased",false),"Every gray Arc hit carries the true native replay release decision");
     require(r.at("coverage")==1.&&std::none_of(r.at("issues").begin(),r.at("issues").end(),[](const json &e){return e.at("rule")=="E007";}),"One actual controller may consume both colored Sources while native dye is released");
     auto x=[&](double v){return mirrored?1-v:v;};
-    std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(200,600,"+std::to_string(x(.3))+","+std::to_string(x(.3))+",s,0,0,"+std::to_string(int(mirrored))+",none,false);";
+    std::string text="AudioOffset:0\n-\ntiming(0,150,4);arc(200,800,"+std::to_string(x(.3))+","+std::to_string(x(.3))+",s,0,0,"+std::to_string(int(mirrored))+",none,false);";
     text+="arc(200,400,"+std::to_string(x(.3))+","+std::to_string(x(.3))+",s,0,0,"+std::to_string(1^int(mirrored))+",none,false);";
-    text+="arc(400,600,"+std::to_string(x(.3))+","+std::to_string(x(.8))+",s,0,0,"+std::to_string(1^int(mirrored))+",none,false);";
+    text+="arc(400,800,"+std::to_string(x(.3))+","+std::to_string(x(1.25))+",s,0,0,"+std::to_string(1^int(mirrored))+",none,false);";
     auto split=execution::prepare(parse_aff(text),false);const auto &ss=*split.judgments;json contacts=json::array();
     for(int color:{0,1}){json ids=json::array();for(const auto &o:ss.objects)if(int(o.arc.color)==(color^int(mirrored)))ids.push_back(o.id);
-      json path=json::array();for(double t:{180.,200.,400.,600.,620.})path.push_back({{"timeMs",t},{"point",{x(color?.3+.5*std::clamp((t-400)/200,0.,1.):.3),1./8.5}}});
+      json path=json::array();for(double t:{180.,200.,400.,800.,820.})path.push_back({{"timeMs",t},{"point",{x(color?.3+.95*std::clamp((t-400)/400,0.,1.):.3),1./8.5}}});
       contacts.push_back({{"id",color?"moving-controller":"stationary-controller"},{"finger",(color^int(mirrored))?"L.index":"R.index"},
-        {"startMs",180.},{"endMs",620.},{"pressSource",nullptr},{"sources",ids},{"path",path}});
+        {"startMs",180.},{"endMs",820.},{"pressSource",nullptr},{"sources",ids},{"path",path}});
     }
     auto separated=schedule::check(ss,{{"format","execution-plan/2"},{"contacts",contacts}});bool restored=false;
     for(const auto &e:separated.at("issues"))if(e.at("rule")=="E007"){

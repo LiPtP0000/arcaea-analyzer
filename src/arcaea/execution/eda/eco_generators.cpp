@@ -66,6 +66,30 @@ json invoke_techniques(const judgment::Source &s,const json &input){
 namespace arcaea::schedule {
 using namespace eda::hand_detail;
 namespace {
+json causal_hand_acquisitions(const json &report,const json &wrong_judgments){
+  json out=json::array();
+  const auto &dye=report.at("timelineAudit").at("dye");
+  for(const auto &hit:wrong_judgments){
+    for(auto event=dye.rbegin();event!=dye.rend();++event){
+      if(event->at("timeMs").get<double>()>hit.at("timeMs").get<double>()||
+         event->at("color")!=hit.at("color"))continue;
+      const auto kind=event->at("kind");
+      if(kind=="proximity-release"||kind=="cooldown-start"||kind=="protected-up")break;
+      if(kind!="acquire")continue;
+      if(event->at("contact")==hit.at("contact")&&event->contains("source")){
+        auto cause=hit;
+        cause.erase("judgment");
+        cause["source"]=event->at("source");
+        cause["timeMs"]=event->at("timeMs");
+        cause["evidence"]="actual-dye-acquisition";
+        if(std::find(out.begin(),out.end(),cause)==out.end())out.push_back(std::move(cause));
+      }
+      break;
+    }
+  }
+  return out;
+}
+
 // A hand exchange must include every overlapping index episode or two
 // originally independent contacts could end up on the same physical finger.
 std::optional<json> exchanged_index_calendar(const json &plan,const json &event,
@@ -289,7 +313,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
       // Repeated acquisition clocks alone are not progress: stable Source
       // identities and judgment IDs above form a multiset. A candidate must
       // remove actual events without introducing any other wrong-hand event.
-      bad=before_observations;
+      bad=causal_hand_acquisitions(best.at("report"),before_observations);
+      for(const auto &hit:before_observations)bad.push_back(hit);
       auto old_motion=measure_route_motion(best);const auto &old_peak=old_motion.at("peakSpeed");
       double peak_limit=route_peak_speed_trigger();
       if(!old_peak.is_null())peak_limit=std::max(peak_limit,old_peak.get<double>());
@@ -323,7 +348,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(!policy.at("fingerScopeSupported").get<bool>()||!policy.at("sameHandGeometryCompliant").get<bool>()||!contains(stable_rule_keys(best.at("report"),{"E001","E002","E003","E004","E005","E006"}),stable_rule_keys(r,{"E001","E002","E003","E004","E005","E006"})))return false;
         candidate["fingerPolicy"]=std::move(policy);
         if(repair_outer_gate())for(double shift:{-phase,phase}){OuterNominalReplay outer_probe;auto old=shifted(best,shift),next=shifted(candidate,shift);auto before=check(s,old),after=check(s,next);old["report"]=before;auto shifted_boundary=freeze_extra_boundary(s,old);if(!preserves(next,after,old,before)||!preserves_extra_boundary(s,shifted_boundary,next,after))return false;}
-        audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
+        audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","stable consumed judgment IDs; Source-keyed multiset"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
       for(const auto &v:bad){
@@ -383,7 +408,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           auto prior=objects.find(h.at("source"));if(prior!=objects.end()&&prior->second->kind=="arc"&&s.present(*prior->second,cut)&&s.color_released(*prior->second,cut))gray_cut=true;
         }
         if(!gray_cut)continue;
-        for(double finish:{end,entry+phase+dwell,entry+2*phase+dwell}){
+        double last_colored_judgment=entry;
+        for(const auto &hit:before_observations)
+          if(hit.at("contact")==carrier.at("id")&&hit.at("source")==o.id)
+            last_colored_judgment=std::max(last_colored_judgment,hit.at("timeMs").get<double>());
+        for(double finish:{end,last_colored_judgment+phase+dwell,last_colored_judgment+2*phase+dwell}){
           if(progress||single_gray_proposals>=6||proposals>=proposal_limit)break;
           if(finish<=entry||finish>end)continue;bool free=true;
           for(const auto &c:best.at("contacts"))if(c.at("finger")==proper&&c.at("startMs").get<double>()<finish&&c.at("endMs").get<double>()>entry)free=false;

@@ -54,10 +54,8 @@ std::vector<EcoTarget> legality_defects(const judgment::Source &source,const jso
        event->at("kind")!="proximity-release"&&event->at("kind")!="protected-up")continue;
     const std::string root=event->value("contact",std::string());
     const bool active_cooldown=kind=="E006"&&cooling&&first<clock+cooldown;
-    const bool observed_wrong_owner=acquisition&&std::any_of(report.at("issues").begin(),report.at("issues").end(),[&](const auto &issue){
-     return issue.at("rule")=="E007"&&issue.at("startMs")==clock&&issue.value("color",-1)==color&&
-       std::find(issue.at("sources").begin(),issue.at("sources").end(),json(root))!=issue.at("sources").end();
-    });
+    const bool observed_wrong_owner=kind=="E007"&&acquisition&&
+      std::find(contacts.begin(),contacts.end(),root)!=contacts.end();
     if(root.empty()||(!active_cooldown&&!observed_wrong_owner))break;
     contacts.push_back(root);
     const auto [found,inserted]=causal_targets.emplace(Cause{color,clock,root},defects.size());
@@ -319,11 +317,10 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
     competing.push_back(&object);
    if(competing.size()!=2)continue;
   }else{
-   for(const auto &issue:report.at("issues")){
-    if(issue.at("rule")!="E007"||issue.value("subtype",std::string())!="wrong-hand-acquisition"||
-       issue.at("startMs")!=target.begin||std::find(issue.at("sources").begin(),issue.at("sources").end(),id)==issue.at("sources").end())continue;
+   for(const auto &event:audit.at("dye")){
+    if(event.at("kind")!="acquire"||event.at("timeMs")!=target.begin||event.at("contact")!=id)continue;
     auto wrong=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &object){
-     return object.kind=="arc"&&std::find(issue.at("sources").begin(),issue.at("sources").end(),json(object.id))!=issue.at("sources").end();
+     return object.kind=="arc"&&object.id==event.at("source")&&!arc_hand_allowed(object,episode.at("finger"));
     });
     if(wrong!=source.objects.end())competing.push_back(&*wrong);
    }
@@ -816,7 +813,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      }
      if(expansion==2)include_crossing_defect_contacts(result.at("contacts"),defect,policy,grants,
        target.unauthorized_episodes,maximum_span,first,last);
-     ++attempted;
+     if(!window_search_pass)++attempted;
      auto local_settings=settings;
      const auto &search=judgment::definition("execution").at("search");
      const int normal_width=settings.value("beamWidth",search.at("beamWidth").get<int>());
@@ -831,7 +828,10 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       if(proposal.is_null()){event["reason"]="no-window-route";return;}
       auto expected=target;
       expected.preserve_route_peak=preserve_route_peak;
-      if(proposal.contains("windowPnR")){
+      if(window_search_pass&&proposal.contains("windowPnR")){
+       const auto &route=proposal.at("windowPnR");
+       if(route.value("zipperProgress",false))expected.zipper_window=judgment::Interval{
+         route.at("beginMs"),route.at("endMs")};
        expected.preserved_down_contacts=preserve_down_identities(result,proposal,target.unauthorized_episodes);
        event["preservedDownIdentities"]=expected.preserved_down_contacts.size();
       }
@@ -847,6 +847,9 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       committed+=transaction.committed;
       event["accepted"]=changed=true;
       event["suffixVerifiedByFreshReplay"]=true;
+      if(expected.zipper_window)event["zipperProgress"]=true;
+      if(window_search_pass&&proposal.at("windowPnR").value("nativeSuffixRestitched",false))
+       event["nativeSuffixRestitched"]=true;
       event.erase("reason");
      };
      if(!window_search_pass){
@@ -920,6 +923,27 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       });
      }else{
      auto window_routes=[&]{
+      const bool dye=defect.kind=="E006"||defect.kind=="E007"||defect.kind=="dye-cascade"||defect.kind=="dye-ambiguity";
+      auto in_scope=[&](const json &c){
+       const auto id=c.at("id").get<std::string>();
+       return base_finger(c)||target.unauthorized_episodes.count(id)||!admitted_eco_grants(policy,id,grants).empty();
+      };
+      bool known_cause=false,writable_cause=false;
+      for(const auto &c:result.at("contacts")){
+       const auto id=c.at("id").get<std::string>();
+       if(std::find(defect.contacts.begin(),defect.contacts.end(),id)==defect.contacts.end())continue;
+       known_cause=true;
+       if(!in_scope(c))continue;
+       const double start=std::min(first,c.at("startMs").get<double>());
+       const double stop=std::max(last,c.at("endMs").get<double>());
+       if(stop-start>std::max(maximum_span,last-first))continue;
+       if(!writable_cause){first=start;last=stop;writable_cause=true;}
+      }
+      if(known_cause&&!writable_cause){
+       event["windowSearch"].push_back({{"outcome","frozen-defect-contact"},{"startMs",first},{"endMs",last}});
+       return false;
+      }
+      ++windows;
       if(!shared_window_search){
        window_search=prepare_pnr_window_search(owned_design);
        shared_window_search=window_search.get();
@@ -927,10 +951,18 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       const double requested_exit=last;
       last=close_pnr_window_right(design.source(),first,last,std::max(last,first+maximum_span));
       event["endMs"]=last;
-      const auto scope=pnr_window_scope(result,policy,grants,first,last,target.unauthorized_episodes);
+      auto scope=pnr_window_scope(result,policy,grants,first,last,target.unauthorized_episodes);
+      scope.dye_progress=dye;
+      if(dye){
+       const double limit=std::min(last+1000.,first+maximum_span);
+       if(auto join=next_idle_join(design.source(),result,last,limit))
+        if(close_pnr_window_right(design.source(),last,*join,limit)==*join){
+         scope.suffix_join=join;
+         scope.suffix_limit=limit;
+        }
+      }
       json window_evidence;
-      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,
-        scope.auxiliary_fingers.empty()&&target.unauthorized_episodes.empty()?nullptr:&scope,&window_evidence);
+      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,&scope,&window_evidence);
       window_evidence["startMs"]=first;
       window_evidence["requestedEndMs"]=requested_exit;
       window_evidence["endMs"]=last;
@@ -940,17 +972,21 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       for(auto &proposal:proposals){
        repair_checkpoint();
        event.erase("components");
+       const double primary_exit=last;
+       last=proposal.at("windowPnR").at("endMs");
        try_transaction(std::move(proposal));
+       if(changed)event["endMs"]=last;
+       else last=primary_exit;
        event["windowRoutesChecked"]=event.value("windowRoutesChecked",0)+1;
        if(changed)break;
       }
+      return true;
      };
-     if(!changed)window_routes();
-     if(!changed&&expansion>0&&windows<maximum_windows&&(defect.kind=="E006"||defect.kind=="E007"||defect.kind=="dye-cascade")){
+     const bool routed=window_routes();
+     if(routed&&!changed&&expansion>0&&windows<maximum_windows&&(defect.kind=="E006"||defect.kind=="E007"||defect.kind=="dye-cascade")){
       if(auto join=next_idle_join(design.source(),result,last,first+maximum_span)){
        const double initial_exit=last;
        last=*join;
-       ++windows;
        event["suffixRestitch"]={{"initialExitMs",initial_exit},{"naturalJoinMs",last},{"combinedWindow",true}};
        event["endMs"]=last;
        window_routes();

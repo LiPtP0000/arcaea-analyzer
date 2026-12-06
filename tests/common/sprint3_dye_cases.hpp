@@ -37,7 +37,9 @@ static void sprint3_dye_cases(){
     wrong["path"]={{{"timeMs",-200},{"point",{.4,5.5/8.5}}},{{"timeMs",0},{"point",{.4,5.5/8.5}}},{{"timeMs",500},{"point",{1.,5.5/8.5}}},{{"timeMs",1100},{"point",{1.,5.5/8.5}}}};
     json p={{"format","execution-plan/2"},{"contacts",{contact("proper","L.index",100,1100,{.2,5.5/8.5}),wrong}}};
     p["report"]=schedule::check(s,p);
-    require(std::any_of(p["report"]["issues"].begin(),p["report"]["issues"].end(),[](const json &e){return e["rule"]=="E007";}),"Cascade fixture starts with actual wrong-hand acquisition");
+    const auto &dye=p["report"]["timelineAudit"]["dye"];
+    require(std::any_of(dye.begin(),dye.end(),[](const json &e){return e["kind"]=="acquire"&&e["contact"]=="early"&&e["color"]==0;}),"Cascade fixture starts with actual wrong-hand acquisition");
+    require(std::none_of(p["report"]["issues"].begin(),p["report"]["issues"].end(),[](const json &e){return e["rule"]=="E007";}),"Only the resulting blocked judgment is a defect in this fixture");
     require(std::any_of(p["report"]["issues"].begin(),p["report"]["issues"].end(),[](const json &e){return e["rule"]=="E006";}),"Cascade fixture must contain a dye-blocked judgment");
     auto fixed=schedule::repair_acquisition_packets(s,p);
     require(fixed["report"]["issues"].empty()&&fixed["report"]["timelineAudit"]["ambiguities"].empty(),"Removing the causal acquisition recovers the dye-blocked judgments");

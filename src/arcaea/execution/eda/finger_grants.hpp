@@ -17,6 +17,7 @@ struct Necessity {
   std::set<std::size_t> necessary_extra_sources;
   std::set<std::size_t> thumb_only_extra_sources;
   std::map<std::size_t,std::size_t> extra_limit;
+  std::map<std::pair<std::size_t,std::size_t>,std::size_t> ground_arc_carry_limits;
 };
 }
 namespace arcaea::schedule::eda {

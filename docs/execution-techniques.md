@@ -16,8 +16,19 @@ claimed hits and claimed Source ownership cannot certify a plan.
 `views.mirror` point to them. `softwareAccepted` is their joint native decision.
 Fixed time/space offsets, the TA disk floor of 0.995 and phase margin probes
 are not final acceptance conditions, including through intermediate fields.
-No game scoring windows, native dye rules, E007 rules or additional-finger
-permissions changed with this policy.
+E007 checks the hand that actually consumes each colored Arc judgment.
+Native release still allows either hand. An acquisition without a colored
+judgment stays in the dye ledger, where it can cause an E006 block, a missed
+judgment, or an acquisition ambiguity. These timeline checks still decide
+whether the acquisition disrupts execution.
+
+A certified four-down chord with two ground taps and two sky downs may
+identify an exact same-onset pair between each ground tap and its matching
+Arc. Replay can authorize the carry when the matching thumb consumes the
+ground tap and continues the paired Arc on the same contact, and both indices
+consume the two sky downs. The carry ends within its paired Arc. It adds no
+down or quota and cannot authorize extra simultaneous contacts after the
+existing chord window closes.
 
 `includeRobustnessDiagnostics: true` in native solve settings or the native
 signoff request enables the former multicorner checks under
@@ -255,6 +266,23 @@ clock. The summary keeps unfinished and failed charts in the original
 denominator. Each worker and its native subprocess inherit the worker's fixed
 CPU assignment and thread limits.
 
+For ECO development, run `python3 -m arcaea.execution.eco_replay_runner` with
+`--baseline` pointing to a completed corpus run. The default cohort is the
+failed formal charts with at most five reported issues. Run with `--capture`
+once to save their complete initial drafts. Subsequent runs use that output
+as `--seeds` and run repair, any eligible motion refinement, and fresh dual
+Signoff. `--saved-layout` uses the saved post-ECO contacts as the development
+seed. Both replay modes publish separate development results.
+
+When a dye window clears its local defects, the remaining suffix can change
+dye events if the first suffix defect moves later or the total defect count
+decreases. The original and mirror commit gates retain all prior judgments,
+real inputs and Hold activations, and check the frozen prefix and non-dye
+rules. If a candidate collides with the
+immediate suffix, search can continue from its actual exit to a bounded idle
+join. The join requires empty contact and cooldown ledgers and matching
+protection tokens in both routes. The combined write passes fresh replay.
+
 Use `--congestion` and `--no-congestion` with separate output directories for
 paired runs. Both arms record generation probes, the draft's actual replay
 coverage, the counts of real inputs and activated Holds, and the independent
@@ -360,8 +388,8 @@ enable any exception at the terminal stationary-cover passage.
 
 Independent replay revalidates Source IDs, colors, fingers and intervals, and
 requires actual overlapping controller witnesses for both bindings. Only matching
-Source/finger/time acquisitions and Arc judgments are exempt. Another Source of
-the same color, another finger, and events outside the interval still receive
+Source/finger/time Arc judgments are exempt from E007. Another Source of
+the same color, another finger, and judgments outside the interval still receive
 E007 when their color is not natively released. `report.arcHandExemptions` retains
 declarations, witnessed invocations and each actual exempt event, including its Source/contact/time. Auxiliary admission
 is limited to the bound Arc-only episode and one extra contact beyond two; it

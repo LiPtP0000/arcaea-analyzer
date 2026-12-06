@@ -211,6 +211,36 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
   std::map<std::string,bool> applicable;std::set<std::string> applied;
   std::map<std::string,std::string> source_kinds;std::map<std::string,const judgment::Object*> source_objects;
   for(const auto &o:s.objects){source_kinds[o.id]=o.kind;source_objects[o.id]=&o;}
+  // A new carry permission is an exact pair inside an existing chord.
+  // Recover its two thumbs and two indices from native consumed downs.
+  std::map<std::string,std::map<std::string,std::string>> chord_carries;
+  if(has_extras&&!necessity.ground_arc_carry_limits.empty()){
+    std::map<std::string,const TimelineContact *> actual_contacts;
+    std::map<std::string,std::string> actual_downs;
+    for(const auto &c:layout)actual_contacts.emplace(c.id,&c);
+    for(const auto &down:evidence.downs)if(down.hit)actual_downs.emplace(down.source,down.contact);
+    for(const auto &proof:necessity.certificates){
+      if(!proof.contains("groundArcCarryPairs"))continue;
+      std::set<std::string> fingers;
+      std::map<std::string,std::string> carries;
+      for(const auto &down:proof.at("downSources")){
+        const auto found=actual_downs.find(down.get<std::string>());
+        if(found==actual_downs.end())break;
+        const auto &contact=*actual_contacts.at(found->second);
+        if(contact.start<proof.at("startMs").get<double>()||contact.start>proof.at("endMs").get<double>())break;
+        const auto &pairs=proof.at("groundArcCarryPairs");
+        auto pair=std::find_if(pairs.begin(),pairs.end(),[&](const auto &row){return row.at("down")==down;});
+        if(pair!=pairs.end()){
+          const auto arc=pair->at("arc").template get<std::string>();
+          if(contact.finger!=required_arc_hand(int(source_objects.at(arc)->arc.color))+".thumb")break;
+          carries.emplace(contact.id,arc);
+        }else if(contact.finger!="L.index"&&contact.finger!="R.index")break;
+        fingers.insert(contact.finger);
+      }
+      if(fingers==std::set<std::string>{"L.index","R.index","L.thumb","R.thumb"}&&carries.size()==2)
+        chord_carries.emplace(proof.at("id"),std::move(carries));
+    }
+  }
   std::map<std::string,std::vector<judgment::Interval>> carrier_support;
   auto support=[&](const std::string &id)->const std::vector<judgment::Interval>&{
     auto found=carrier_support.find(id);if(found!=carrier_support.end())return found->second;
@@ -235,6 +265,12 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     const auto cid=c.id;
     const auto &sources=actual[cid];std::set<std::string> unique(sources.begin(),sources.end()),covered,evidence_ids,incidental;
     double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+    std::map<std::string,std::string> permitted_carries;
+    for(const auto &[proof,carriers]:chord_carries)if(auto found=carriers.find(cid);found!=carriers.end()){
+      const auto &arc=*source_objects.at(found->second);
+      if(c.end<=arc.end+eps&&(unique.count(arc.id)||carrier_acquisitions[cid].count(arc.id)))
+        permitted_carries.emplace(proof,arc.id);
+    }
     bool stationary=!c.path.empty();
     for(const auto &k:c.path)if(k.point!=c.path.front().point)stationary=false;
     if(stationary&&c.press&&c.end-c.start<=short_press+eps){
@@ -254,6 +290,10 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       if(!applicable.at(proof.at("id"))||proof.at("kind")=="single-hand-dual-arc")continue;
       bool relevant=false;for(const auto &id:proof.at("sources"))relevant|=unique.count(id)>0;
       if(relevant)spans.push_back({proof.at("startMs"),proof.at("endMs")});
+      if(auto carry=permitted_carries.find(proof.at("id"));carry!=permitted_carries.end()){
+        const auto &arc=*source_objects.at(carry->second);
+        carrier_intervals.push_back({arc.time,arc.end});
+      }
       // Continuous roots already authorize their actual carrier, including
       // preparation and valid post-tail score support. Include that exact
       // Source presence when joining a down to the same physical episode;
@@ -344,7 +384,10 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
           bool shared_middle=false;if(auto it=shared_middles.find(cid);it!=shared_middles.end())shared_middle=it->second.count(proof.at("id"));
           if(name!="L.thumb"&&name!="R.thumb"&&!shared_middle)continue;
           double lo=proof.at("startMs"),hi=proof.at("endMs");
-          if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())continue;
+          if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end()){
+            auto carry=permitted_carries.find(proof.at("id"));
+            if(carry==permitted_carries.end()||carry->second!=source)continue;
+          }
           if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.start<=hi&&c.end>=lo;
           else if(closure[proof.at("id")].count(source))serves=true;
           else {
@@ -407,7 +450,7 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
         }
         if(peer_witness)limit=std::max(limit,proof->at("extraBeyondTwo").get<int>());
       }
-      return limit?limit:common_limit;
+      return limit?limit:permitted_carries.empty()?common_limit:0;
     };
     entry_limit=limit_at(start);bool within_quota=entry_extras<=std::size_t(entry_limit);
     std::size_t peak_extras=entry_extras,peak_auxiliary=auxiliary_at(start+eps);
@@ -636,7 +679,7 @@ json DrcOracle::assess(const json &plan) const {
   for(const auto &v:arc_hand_violations(s,plan,{{"judgmentHits",hits},{"timelineAudit",timeline}})){
     auto sources=json::array();if(!v.at("source").is_null())sources.push_back(v.at("source"));sources.push_back(v.at("contact"));
     emit("E007","Arc color requires hand "+v.at("requiredHand").get<std::string>()+" but actual finger is "+v.at("finger").get<std::string>(),v.at("timeMs"),v.at("timeMs"),sources);
-    issues.back()["subtype"]=v.at("evidence")=="actual-dye-acquisition"?"wrong-hand-acquisition":"wrong-hand-judgment";issues.back()["color"]=v.at("color");issues.back()["actualFinger"]=v.at("finger");issues.back()["requiredHand"]=v.at("requiredHand");
+    issues.back()["subtype"]="wrong-hand-judgment";issues.back()["color"]=v.at("color");issues.back()["actualFinger"]=v.at("finger");issues.back()["requiredHand"]=v.at("requiredHand");
   }
   timeline.erase("judgmentHits");timeline.erase("issues");
   std::map<std::size_t,std::pair<int,double>> discrete_owners;
@@ -755,18 +798,8 @@ json arc_hand_observations(const judgment::Source &s,const json &plan,const json
     out.push_back({{"contact",id},{"finger",f->second},{"color",color},{"requiredHand",hand},{"timeMs",time},{"source",source},{"evidence",kind}});
     if(!deduplicate&&!tick.is_null())out.back()["judgment"]=tick;
   };
-  // Acquisition counts even if no tick was earned; labels on a contact do not
-  // authorize a hand. Incidental control and auxiliary dye are included.
-  if(report.contains("timelineAudit"))for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire"){
-    // Native replay records the unit that actually acquired this contact.
-    // Other simultaneously present units of the same color are not evidence.
-    json source=e.value("source",json(nullptr));
-    if(source.is_null())for(const auto &c:plan.at("contacts"))if(c.at("id")==e.at("contact")){
-      double t=e.at("timeMs");auto p=route_edits::path_at(c,t);
-      for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(o.arc.color==e.at("color").get<int>()&&s.present(o,t)&&s.accepts(o,p,t)){source=o.id;break;}}
-    }
-    observe(e.at("contact"),e.at("color"),e.at("timeMs"),source,"actual-dye-acquisition",nullptr);
-  }
+  // Acquisition remains in the native dye ledger. E007 attributes earned
+  // colored judgments, while the timeline still enforces ownership and cooldown.
   if(report.contains("judgmentHits"))for(const auto &h:report.at("judgmentHits")){
     auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc"){
       auto f=fingers.find(h.at("contact"));
@@ -786,8 +819,7 @@ bool ledger_contains(const HandLedger &before,const HandLedger &after){
 using namespace eda::hand_detail;
 json arc_hand_violations(const judgment::Source &s,const json &plan,const json &report){
   // Public E007 accounting stays one issue per actual contact/color pair.
-  // Repair progress additionally needs every acquisition and judgment, so
-  // correcting one episode does not require clearing all other episodes first.
+  // Repair progress retains the identity of each wrong-hand episode.
   return arc_hand_observations(s,plan,report,true);
 }
 json arc_hand_exemption_audit(const judgment::Source &s,const json &plan,const json &report){
@@ -803,7 +835,7 @@ std::size_t actual_arc_hand_event_count(const judgment::Source &s,const json &pl
 json actual_arc_hand_events(const judgment::Source &s,const json &plan,const json &report){
   auto observations=arc_hand_observations(s,plan,report);json ledger=json::object();
   for(const auto &[key,count]:hand_ledger(observations))ledger[key]=count;
-  return {{"count",observations.size()},{"ledger",ledger},{"identity","Source-keyed actual acquisitions and stable consumed judgment IDs, with multiplicity; clocks excluded"}};
+  return {{"count",observations.size()},{"ledger",ledger},{"identity","Source-keyed consumed colored judgments; clocks excluded"}};
 }
 bool preserves_actual_arc_hand_events(const judgment::Source &s,const json &before,const json &old,const json &after,const json &next){
   return ledger_contains(hand_ledger(arc_hand_observations(s,before,old)),hand_ledger(arc_hand_observations(s,after,next)));
