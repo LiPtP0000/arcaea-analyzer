@@ -165,6 +165,13 @@ the entire historical episode incorrectly mixes earlier three- and four-control
 intervals. This changes proposal filtering only: actual full-prefix and final
 whole-chart finger admission keep the original certificate and time limits.
 
+Within a Notes beam, a decision packet can contain the original onsets within
+one native replay quantum. A packet with two Arc controls and a Hold retains
+at most twice the configured beam until its own alternatives are expanded,
+then restores the original width. Lookahead keeps such a packet together.
+Only search grouping changes: every contact and native judgment retains its
+real clock, and no packet creates a finger permission or scoring window.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

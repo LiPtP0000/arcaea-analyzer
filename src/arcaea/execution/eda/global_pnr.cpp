@@ -1967,6 +1967,16 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   };
   std::size_t visited_objects=0,probe_limit_stops=0,maximum_source_probes=0,hand_swap_states=0;
   std::size_t hold_gap_proposals=0,native_hold_gaps_admitted=0;
+  const double packet_quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+  std::vector<std::size_t> packet_end(order.size());std::vector<bool> mixed_packet(order.size());
+  if(note_domain)for(std::size_t begin=0;begin<order.size();){
+    std::size_t end=begin,arcs=0,holds=0;
+    while(end<order.size()&&s.objects[order[end]].time<=s.objects[order[begin]].time+packet_quantum){
+      arcs+=s.objects[order[end]].kind=="arc";holds+=s.objects[order[end]].kind=="hold";++end;
+    }
+    for(auto k=begin;k<end;++k){packet_end[k]=end;mixed_packet[k]=arcs>=2&&holds>0;}begin=end;
+  }
+  std::size_t maximum_packet_width=base_width;
   bool generation_deadline=placement_deadline;
   for(std::size_t step=0;step<order.size();++step) {
     prefix_ranking=false;
@@ -1979,14 +1989,22 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     in_multi_region=mf_segment>=0;
     retain_pools|=in_multi_region&&work_cache.diverse_beam;
     if(mode==1)width=!note_domain&&in_multi_region?std::min<std::size_t>(base_width,10):base_width;
+    if(note_domain){width=base_width;
+      if(mixed_packet[step]&&step+1<packet_end[step])width=std::min(base_width*2,judgment::definition("execution").at("search").at("maximumBeamWidth").get<std::size_t>());
+      maximum_packet_width=std::max(maximum_packet_width,width);
+    }
     {
     ScheduleProbeBudget probes;
     try {
     future_duties.clear();
-    if(reserve_future){double group=-1e99;int groups=0;
-      for(std::size_t j=step+1;j<order.size()&&future_duties.size()<planning.value("maximumFutureSources",8u);++j){
+    if(reserve_future){double group=note_domain?o.time:-1e99;int groups=0;
+      const auto maximum=planning.value("maximumFutureSources",8u),cap=maximum+(note_domain?contact_limit():0);
+      for(std::size_t j=step+1;maximum&&j<order.size()&&future_duties.size()<cap;++j){
         const auto &future=s.objects[order[j]];
-        if(future.time!=group){group=future.time;if(++groups>planning.value("futureGroups",2))break;}
+        if(future.time>group+(note_domain?packet_quantum:0.)){
+          if(future_duties.size()>=maximum)break;
+          group=future.time;if(++groups>planning.value("futureGroups",2))break;
+        }
         future_duties.push_back(order[j]);
       }
     }
@@ -2628,6 +2646,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }
     json preference_step;
     if(settings.value("diagnosticFingerPreference",false))preference_step={{"source",s.objects[oi].id},{"before",finger_stats(next)}};
+    if(settings.value("diagnosticPhraseStates",false)&&note_domain&&o.kind=="hold"){
+      json counts=json::object();for(int f:work_cache.fingers){std::size_t n=0;for(const auto &v:next)if(v.active[f]&&std::find(v.active[f]->objects.begin(),v.active[f]->objects.end(),oi)!=v.active[f]->objects.end())++n;counts[owners[f]]=n;}
+      std::cerr<<json{{"stage","phrase-hold-candidates-before-prune"},{"phrase",note_domain->phrase->id},{"source",oi},{"fingers",counts},{"beamWidth",width}}.dump()<<'\n';
+    }
     beam=prune(std::move(next),width);
     if(settings.value("diagnosticPhraseStates",false)){
       json rows=json::array();for(const auto &v:beam){json active=json::array();
@@ -2729,7 +2751,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"holdGapProposals",hold_gap_proposals},{"nativeHoldGapsAdmitted",native_hold_gaps_admitted},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
-      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"objectStride",prefix_stride},{"acquisitionCheckpoints",acquisition_checkpoints.size()},{"maximumAdditionalAcquisitionCheckpoints",2}};
+      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"maximumPacketWidth",maximum_packet_width},{"objectStride",prefix_stride},{"acquisitionCheckpoints",acquisition_checkpoints.size()},{"maximumAdditionalAcquisitionCheckpoints",2}};
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
       checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
