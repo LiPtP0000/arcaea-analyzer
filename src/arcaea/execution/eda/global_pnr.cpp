@@ -1456,7 +1456,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   const int maximum_prefix=prefix_rules.at("maximumCheckpoints").get<int>();
   const int prefix_limit=std::clamp(settings.value("prefixCheckpoints",mode==1?
     std::min(int(mf_segments.size()),maximum_prefix):prefix_rules.at("checkpoints").get<int>()),0,maximum_prefix);
-  const std::size_t prefix_stride=std::max(prefix_rules.at("minimumObjects").get<std::size_t>(),
+  const std::size_t prefix_stride=std::max(note_domain?std::size_t(1):prefix_rules.at("minimumObjects").get<std::size_t>(),
     (order.size()+std::max(1,prefix_limit)-1)/std::max(1,prefix_limit));
   double prefix_seconds=0;
   std::vector<State> beam(1);std::size_t searched=0,prefix_calls=0,checkpoints=0,last_checkpoint=0;json preference_beam=json::array();
@@ -1834,7 +1834,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     const int mf_segment=mode==1?segment_at(o.time):-1;
     in_multi_region=mf_segment>=0;
     retain_pools|=in_multi_region&&work_cache.diverse_beam;
-    if(mode==1)width=in_multi_region?std::min<std::size_t>(base_width,10):base_width;
+    if(mode==1)width=!note_domain&&in_multi_region?std::min<std::size_t>(base_width,10):base_width;
     {
     ScheduleProbeBudget probes;
     try {
@@ -2417,7 +2417,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
-      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width}};
+      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"objectStride",prefix_stride}};
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
       checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
