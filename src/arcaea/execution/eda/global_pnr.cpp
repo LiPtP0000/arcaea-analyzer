@@ -2840,6 +2840,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       view["motion"]=motion;view["conditionalTransferRow"]=true;view["signoffIssued"]=false;
       view["actualFingerScopeSupported"]=scoped;
       view["closedMissingObligations"]=closed_missing;
+      view["unfinishedObligations"]=continuation->missed_duties;
       if(settings.value("diagnosticTimings",false))view["diagnosticMissing"]=missing;
       plan["search"]={{"method","phrase-conditioned-note-beam/1"},{"phrase",phrase.id},{"candidates",searched},{"ownedNotesVisited",visited_objects},{"ownedNotesExpected",order.size()},{"generationCompleted",visited_objects==order.size()}};
       plan["search"]["upstreamPlanning"]={{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},

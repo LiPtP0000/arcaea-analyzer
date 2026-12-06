@@ -181,6 +181,14 @@ evidence; the suffix is not searched and whole-chart repair is not run over
 unvisited Notes. Reports expose `nativeBoundaryBlocked` and `stoppedAtMacro`.
 Final Signoff still independently rejects incomplete full-chart trajectories.
 
+The outer beam assigns exit slots by activity, dye ownership, actual Source
+bindings, protection, cooldown class, Hold state, pending duties and coarse
+hand position. Each retained alternative keeps its own precise contact paths,
+clocks and native checkpoint. The default budget remains two buckets and two
+realizations per bucket. Within a bucket, the best-ranked exit is kept first
+and another exit of comparable quality can cover a different pose or release
+time. The receiving Macro still starts from each alternative's actual state.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

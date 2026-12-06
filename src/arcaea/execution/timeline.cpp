@@ -555,7 +555,8 @@ json replay_state_view(const std::shared_ptr<const TimelineReplayState> &checkpo
   }
   for(const auto &[color,index]:state.owner)holders.push_back({{"color",color},{"contact",state.contacts.at(index).at("id")}});
   for(const auto &[color,until]:state.cooling)if(until>state.time+eps)cooldowns.push_back({{"color",color},{"expiresAtMs",until}});
-  for(const auto &[color,available]:state.protection)if(available)tokens.push_back({{"color",color},{"nextUpProtected",true}});
+  for(const auto &[color,available]:state.protection)if(available)tokens.push_back({{"color",color},{"nextUpProtected",true},
+    {"originSource",state.protection_origin.count(color)&&state.source?json(state.source->objects.at(state.protection_origin.at(color)).id):json(nullptr)}});
   return {{"observed",true},{"timeMs",state.time},{"activeContacts",contacts},{"colorHolders",holders},{"cooldowns",cooldowns},{"protectionTokens",tokens},
     {"holdStarted",state.hold_started},{"judgmentsDone",state.done},{"discreteConsumed",state.consumed},{"spatiallySeen",state.spatial_seen},
     {"activeGeometry",state.active_objects},{"pendingJudgments",state.pending},{"nativeState",true},{"compositionCertified",false}};
