@@ -399,7 +399,12 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     const auto *down_tick=static_cast<const judgment::Tick*>(nullptr),*arc_tick=static_cast<const judgment::Tick*>(nullptr);
     for(const auto &tick:s.ticks){if(tick.id==downs.front()->at("judgment"))down_tick=&tick;if(tick.id==tail_hits.front()->at("judgment"))arc_tick=&tick;}
     if(down_tick&&arc_tick&&s.objects[arc_tick->object].kind=="arc"){
-     const auto &o=s.objects[down_tick->object];const double witnessed=tail_hits.front()->at("timeMs"),suffix=original.at("endMs").get<double>()-witnessed;
+     const auto &o=s.objects[down_tick->object];double witnessed=tail_hits.front()->at("timeMs");
+     // Native acquisition can occur partway through a steep generator leg.
+     // Freeze from its next geometric knot, rather than retaining the still
+     // infeasible remainder of that same leg after the first credited tick.
+     for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>=witnessed){witnessed=k.at("timeMs");break;}
+     const double suffix=original.at("endMs").get<double>()-witnessed;
      const auto target=layout_detail::path_at(original,witnessed);
      const json *previous=nullptr,*following=nullptr;
      for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==original.at("finger")&&c.at("id")!=original.at("id")){
