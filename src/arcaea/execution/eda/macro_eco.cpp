@@ -35,6 +35,59 @@ bool within(const EcoWindow &w,const json &before,const json &after){
  // never silently cut off to make an undersized cone appear sufficient.
  return before.at("startMs").get<double>()>=w.begin&&before.at("endMs").get<double>()<=w.end;
 }
+
+std::optional<json> round_native_reversals(const judgment::Source &s,const json &contact,
+                                           const json &report,const json &events){
+ const auto &path=contact.at("path"),&id=contact.at("id");
+ if(path.size()<3)return {};
+ std::vector<judgment::Interval> regions;
+ for(const auto &event:events)if(event.at("kind")=="acute-reversal"&&
+     !event.value("freeTransferLowerBound",false)&&
+     std::find(event.at("contacts").begin(),event.at("contacts").end(),id)!=event.at("contacts").end())
+  regions.push_back({event.at("witnessStartMs"),event.at("witnessEndMs")});
+ if(regions.empty())return {};
+ std::map<std::string,const judgment::Object *> objects;
+ for(const auto &o:s.objects)objects.emplace(o.id,&o);
+ std::vector<std::pair<double,const judgment::Object *>> hits;
+ for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==id)
+  hits.emplace_back(hit.at("timeMs"),objects.at(hit.at("source")));
+ json result=contact,rounded=json::array({path.front()});
+ bool changed=false;
+ for(std::size_t i=1;i+1<path.size();++i){
+  const double prev=path[i-1].at("timeMs"),time=path[i].at("timeMs"),next=path[i+1].at("timeMs");
+  double radius=0;
+  for(const auto &span:regions)if(time>span[0]&&time<span[1])
+   radius=std::max(radius,std::min({(time-prev)/2,(next-time)/2,time-span[0],span[1]-time}));
+  if(radius<=route_edits::kEps){rounded.push_back(path[i]);continue;}
+  const auto apex=path[i].at("point").get<judgment::Point>();
+  const auto before=route_edits::path_at(contact,time-radius),after=route_edits::path_at(contact,time+radius);
+  if((apex[0]-before[0])*(after[0]-apex[0])+(apex[1]-before[1])*(after[1]-apex[1])>=0){
+   rounded.push_back(path[i]);continue;
+  }
+  const auto curve=[&](double clock){
+   const double u=(clock-time+radius)/(2*radius),v=1-u;
+   return judgment::Point{v*v*before[0]+2*u*v*apex[0]+u*u*after[0],v*v*before[1]+2*u*v*apex[1]+u*u*after[1]};
+  };
+  std::set<double> clocks{time-radius,time-radius/2,time,time+radius/2,time+radius};
+  for(const auto &[clock,source]:hits)if(clock>=time-radius&&clock<=time+radius)clocks.insert(clock);
+  bool supported=true;
+  for(const auto &[clock,source]:hits){
+   if(clock>=time-radius&&clock<=time+radius&&!s.accepts(*source,curve(clock),clock))supported=false;
+   if(source->kind!="arc")continue;
+   // Retain authored box support wherever this already credited Arc could
+   // use the original shoulder, including between the credited clocks.
+   for(const double check:clocks)if(s.accepts(*source,route_edits::path_at(contact,check),check)&&
+                                  !s.accepts(*source,curve(check),check))supported=false;
+  }
+  if(!supported){rounded.push_back(path[i]);continue;}
+  for(const double clock:clocks)route_edits::push_knot(rounded,clock,curve(clock));
+  changed=true;
+ }
+ if(!changed)return {};
+ rounded.push_back(path.back());
+ result["path"]=std::move(rounded);
+ return result;
+}
 }
 EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology){
  const auto &s=design.source();DrcOracle oracle(s);EcoResult result;result.seed=input;
@@ -133,6 +186,103 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  try {
  bool partial_write=false;
  for(const auto &w:result.cone.write)for(const auto &c:input.physical_layout.at("contacts"))if(c.at("id")==w.contact)partial_write|=w.begin>c.at("startMs").get<double>()||w.end<c.at("endMs").get<double>();
+ if(nominal_acceptance_only){
+  // A straight ingress can start at a different point of the same native
+  // down box. Keep its down clock and the next control pose. A path with
+  // interior knots or another consumed duty is handled by the normal fit.
+  const auto events=reference_motion.at("yellowEvents");
+  for(const auto &event:events){
+   if(event.at("kind")!="peak-speed"||event.value("freeTransferLowerBound",false)||event.at("contacts").size()!=1)continue;
+   const auto &id=event.at("contacts")[0];
+   const double start=event.at("startMs"),end=event.at("endMs");
+   const auto &contacts=result.seed.physical_layout.at("contacts");
+   const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+   if(it==contacts.end()||!eco_detail::base(*it)||it->at("startMs")!=start||it->at("path").size()<2||it->at("path")[1].at("timeMs")!=end)continue;
+   const auto window=std::find_if(result.cone.write.begin(),result.cone.write.end(),[&](const auto &w){
+    return w.contact==id&&w.permission==EditPermission::PhysicalEdit&&w.begin<=start&&w.end>=end;
+   });
+   if(window==result.cone.write.end())continue;
+   const auto &report=result.seed.drc_assessment;
+   const auto &downs=report.at("timelineAudit").at("physicalInputConsumptions");
+   const auto down=std::find_if(downs.begin(),downs.end(),[&](const auto &row){
+    return row.at("contact")==id&&row.at("timeMs")==start;
+   });
+   if(down==downs.end()||std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &row){
+      const double t=row.at("timeMs");
+      return row.at("contact")==id&&t>start&&t<end;
+   }))continue;
+   const auto source=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==down->at("source");});
+   if(source==s.objects.end()||(source->kind!="tap"&&source->kind!="sky"))continue;
+   const auto origin=it->at("path")[0].at("point").get<judgment::Point>();
+   const auto destination=it->at("path")[1].at("point").get<judgment::Point>();
+   const double distance=compat::hypot(destination[0]-origin[0],destination[1]-origin[1]);
+   const double reach=route_peak_speed_trigger()*(end-start)/1000.*(1.-1e-8);
+   if(!(distance>reach&&reach>0))continue;
+   auto move_within_box=[](judgment::Point from,judgment::Point toward,double fraction,auto accepts){
+    auto point=[&](double u){return judgment::Point{from[0]+u*(toward[0]-from[0]),from[1]+u*(toward[1]-from[1])};};
+    if(accepts(point(fraction)))return point(fraction);
+    double low=0,high=fraction;
+    while(high-low>route_edits::kEps){
+     const double mid=(low+high)/2;
+     if(accepts(point(mid)))low=mid;else high=mid;
+    }
+    return point(low);
+   };
+   const auto moved=move_within_box(origin,destination,1.-reach/distance,[&](auto point){return s.accepts(*source,point,start);});
+   auto endpoint=destination;
+   const double remaining=compat::hypot(destination[0]-moved[0],destination[1]-moved[1]);
+   if(remaining>reach){
+    std::set<std::string> end_sources;
+    for(const auto &row:report.at("judgmentHits"))if(row.at("contact")==id&&row.at("timeMs")==end)end_sources.insert(row.at("source"));
+    for(const auto &row:report.at("timelineAudit").at("dye"))
+     if(row.at("kind")=="acquire"&&row.at("contact")==id&&row.at("timeMs")==end&&row.contains("source"))
+      end_sources.insert(row.at("source"));
+    if(end_sources.empty())continue;
+    endpoint=move_within_box(destination,moved,1.-reach/remaining,[&](auto point){
+     return std::all_of(end_sources.begin(),end_sources.end(),[&](const auto &key){
+      auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==key;});
+      return object!=s.objects.end()&&s.accepts(*object,point,end);
+     });
+    });
+   }
+   auto candidate=result.seed.physical_layout;
+   const auto index=std::size_t(it-contacts.begin());
+   auto &path=candidate["contacts"][index]["path"];
+   path[0]["point"]=moved;
+   path[1]["point"]=endpoint;
+   const double adjusted_distance=compat::hypot(endpoint[0]-moved[0],endpoint[1]-moved[1]);
+   if(allow_topology&&adjusted_distance>reach&&!source->ticks.empty()){
+    // If both poses reached their native box edges, spend only the
+    // additional travel time required by the existing speed limit.
+    const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+    const double needed=1000.*adjusted_distance/route_peak_speed_trigger()-(end-start);
+    const double earlier=start-std::ceil(needed/quantum)*quantum;
+    const auto &score_windows=s.windows(s.ticks[source->ticks.front()]);
+    if(earlier>=window->begin&&s.accepts(*source,moved,earlier)&&
+       std::any_of(score_windows.begin(),score_windows.end(),[&](const auto &w){return w[0]<=earlier&&earlier<=w[1];})){
+     auto shifted=candidate;
+     shifted["contacts"][index]["startMs"]=earlier;
+     shifted["contacts"][index]["path"][0]["timeMs"]=earlier;
+     try_candidate(std::move(shifted),"native-down-ingress-required-travel-time");
+    }
+   }
+   if(endpoint!=destination||moved!=origin)try_candidate(std::move(candidate),"native-down-box-straight-ingress");
+  }
+  const auto motion_events=reference_motion.at("yellowEvents");
+  std::set<std::string> tried;
+  for(const auto &window:result.cone.write){
+   if(window.contact.empty()||window.permission!=EditPermission::PhysicalEdit||!tried.insert(window.contact).second)continue;
+   const auto &contacts=result.seed.physical_layout.at("contacts");
+   const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &row){return row.at("id")==window.contact;});
+   if(c==contacts.end()||!eco_detail::base(*c))continue;
+   if(auto rounded=round_native_reversals(s,*c,result.seed.drc_assessment,motion_events)){
+    if(!within(window,*c,*rounded))continue;
+    auto proposal=result.seed.physical_layout;
+    proposal["contacts"][std::size_t(c-contacts.begin())]=std::move(*rounded);
+    try_candidate(std::move(proposal),"round-reversal-with-native-box-support");
+   }
+  }
+ }
  // Cheap isolated proposals run first. Reserve a bounded final share for
  // coupled replanning only on the hotspots that actually remain afterwards.
  const auto available=budget.maximum_states-budget.states;

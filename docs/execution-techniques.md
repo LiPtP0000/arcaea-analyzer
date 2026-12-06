@@ -241,7 +241,11 @@ extend from several beam exits within their shared window budget. The join
 checks the active contacts, cooldown expiries, protection origins, live Hold
 activations and the free fingers' transfers to their next downs. An incidental
 acquisition can use a release and re-entry between observed duties or avoid
-the blocking color within a long contact's local write window. A
+the blocking color within a long contact's local write window. When a
+color-released judgment immediately precedes the wrong-hand acquisition,
+ECO can propose routing the wrong-hand contact outside the box if the
+required index is already present for both events. The judgment must
+still replay and the later wrong-hand judgment must disappear. A
 cooldown caused by a lift can use one continuous episode when the next
 episode has no required down. Both edits retain the existing trajectory
 outside the gap. Dye repairs also pass a fresh replay of the reflected
@@ -255,8 +259,9 @@ its certified Arc so a base index can take later duties. For an unresolved
 long auxiliary episode, ECO can shorten the unchanged contact prefix and
 route the uncovered tail on its same-hand index. An offloaded down needs
 its own applicable certificate and an actual replayed consumption.
-A missing discrete input can also use an episode's idle tail after its actual
-judgments and physical input have finished. Independent causes receive local
+A missing discrete input can use a gap between actual duties. The proposal
+uses the native input window and preserves the original episode's judged
+prefix and any required re-entry. Independent causes receive local
 attempts before the search widens their windows. Each changed auxiliary
 episode needs its own Source or tool grant. A scoped step can commit while
 unresolved episodes outside that step retain their existing witnesses.
@@ -268,7 +273,10 @@ legality gate clears. For airborne transfer defects it can test an earlier up
 after the last native duty. The projected distance between that up and the next
 down supplies a speed lower bound. A topology proposal that needs to change a
 read-only episode is skipped before replay. The retained touch trajectory and
-all judgment and input duties are verified on the complete route.
+all judgment and input duties are verified on the complete route. A fast
+in-contact ingress can move its down within the native judgment window and
+box. A sharp reversal can use points within the native box at the affected
+clocks. Both edits must preserve all input and judgment duties on replay.
 
 The corpus runner calls the native `solve` flow once per AFF. The native command
 measures `generation` from before parsing through the initial full-chart route,
