@@ -295,6 +295,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             settings['supplement']=item['supplement']
         plan=native('solve',aff,settings=settings,timeout=timeout,work=work)
         native_seconds=time.monotonic()-native_started
+        atomic_gzip(out/'stages'/(slug+'.native-solve.json.gz'),plan)
         if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
         lineage={k:v for k,v in plan.items() if k not in ('format','contacts','report','measurements','fingerPolicy','executionQualityMeasurements','inputProfile','timeOriginMs')}

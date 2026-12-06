@@ -108,6 +108,27 @@ struct TimelineReplayState {
   std::vector<int> colors;
 };
 namespace {
+bool same_declared_prefix(const TimelineReplayState &previous,
+                          const json &before,const json &after){
+  if(before==after)return true;
+  if(!before.is_array()||!after.is_array())return false;
+  std::set<std::string> a,b;
+  for(const auto &id:before){if(!id.is_string())return false;a.insert(id);}
+  for(const auto &id:after){if(!id.is_string())return false;b.insert(id);}
+  std::vector<std::string> changed;
+  std::set_symmetric_difference(a.begin(),a.end(),b.begin(),b.end(),std::back_inserter(changed));
+  // Declarations only break ties between actual continuous consumers. A
+  // future declaration cannot change the checkpoint if none of its native
+  // ticks has entered the pending set yet. Past/current declarations retain
+  // the strict fallback: changing them can change an already credited owner.
+  const auto &source=*previous.source;
+  for(const auto &id:changed){
+    auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==id;});
+    if(object==source.objects.end()||object->ticks.empty())return false;
+    for(auto ti:object->ticks)if(source.ticks[ti].time<=previous.time+eps)return false;
+  }
+  return true;
+}
 bool identical_prefix(const TimelineReplayState &previous,
                       const std::vector<const json*> &contacts,double through){
   if(through<previous.time)return false;
@@ -116,8 +137,9 @@ bool identical_prefix(const TimelineReplayState &previous,
     if(c->at("startMs").get<double>()>previous.time+eps)break;
     if(index>=previous.contacts.size())return false;
     const auto &old=previous.contacts[index++];
-    for(const char *key:{"id","finger","startMs","pressSource","sources"})
+    for(const char *key:{"id","finger","startMs","pressSource"})
       if(old.value(key,json())!=c->value(key,json()))return false;
+    if(!same_declared_prefix(previous,old.value("sources",json()),c->value("sources",json())))return false;
     const double end=c->at("endMs"),old_end=old.at("endMs");
     if(std::min(end,previous.time)!=std::min(old_end,previous.time))return false;
     const auto &a=old.at("path"),&b=c->at("path");std::size_t k=0;

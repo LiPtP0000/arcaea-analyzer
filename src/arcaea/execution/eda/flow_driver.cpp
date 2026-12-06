@@ -299,10 +299,15 @@ static json solve_impl(const Source &s,const json &settings) {
     return plan;
   };
   const bool required=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),required_multifinger);
-  const int first_mode=required||!solve_tool_invocations().empty()?1:0;
-  const char *strategy=required?"aff-required-segmented":first_mode==1?"tool-scoped":"two-index";
+  const bool phrase_search=settings.value("phraseMacroSearch",!settings.value("macroGraphSearch",false));
+  // The phrase kernel already restricts every extra episode to its native
+  // grant. Search that capacity in the owning Macro instead of reserving
+  // most of the chart allowance for repeated whole-chart mode portfolios.
+  const bool scoped_phrases=phrase_search&&!necessity.eligible_extra_sources.empty();
+  const int first_mode=required||!solve_tool_invocations().empty()||scoped_phrases?1:0;
+  const char *strategy=required?"aff-required-segmented":!solve_tool_invocations().empty()?"tool-scoped":scoped_phrases?"phrase-scoped-capacity":"two-index";
   auto primary_started=std::chrono::steady_clock::now();
-  const bool reserve_for_mode1=!required&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
+  const bool reserve_for_mode1=!phrase_search&&!required&&!necessity.eligible_extra_sources.empty()&&!settings.value("nativeDraftOnly",false);
   auto base=[&]{
     std::optional<WorkSlice> work_slice;
     if(reserve_for_mode1)work_slice.emplace(.35);
@@ -371,6 +376,12 @@ static json solve_impl(const Source &s,const json &settings) {
       result["twoIndexCandidate"]=std::move(comparison);
     }
     return result;
+  }
+  if(phrase_search&&solve_tool_invocations().empty()){
+    base["selection"]=scoped_phrases?"scoped-phrase-search":"two-index-search";
+    base["search"]["capacitySearch"]={{"method","one-scope-constrained-phrase-portfolio"},
+      {"wholeChartModeRetries",0},{"extraEpisodeAdmission","unchanged-native-Source-grants"}};
+    return finish(std::move(base));
   }
   const char *attempt_field=first_mode==0?"twoIndexSearch":"toolScopedSearch";
   const char *base_field=first_mode==0?"twoIndexCandidate":"toolScopedCandidate";
