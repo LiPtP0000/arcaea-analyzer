@@ -1,5 +1,6 @@
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/eda/flow_driver.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -10,7 +11,7 @@
 namespace arcaea::schedule::eda {
 json refine_layout_seed(const judgment::Source &s,const json &input,const json &options){
  const auto replay_begin=work_usage.replayChecks;
- MotionFrame frame(s);auto result=input;DrcOracle oracle(s);result["report"]=oracle.assess(input);
+ MotionFrame frame(s);auto result=options.contains("writeWindows")?input:remove_unused_auxiliary(s,input);DrcOracle oracle(s);result["report"]=oracle.assess(result);
  const auto &settings=judgment::definition("execution").at("search").at("trajectoryRelaxation");
  const auto strength=options.value("strength",std::string("normal"));
  if(!settings.at("budgets").contains(strength))throw std::invalid_argument("Unknown trajectory refinement strength");

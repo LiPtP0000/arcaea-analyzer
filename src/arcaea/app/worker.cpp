@@ -115,6 +115,7 @@ int main(int argc,char **argv) {
           plan["trajectoryRefinement"]["fallbackReplayChecks"]=1;
           plan["trajectoryRefinement"]["replayChecks"]=plan.at("trajectoryRefinement").at("replayChecks").get<int>()+1;
         }
+        if(command=="repair"||command=="complete")plan=schedule::eda::remove_unused_auxiliary(*chart.judgments,plan);
         // A supplied report or cost is a claim. Recompute both against these
         // actual contacts so checked candidates share the current fixed W.
         plan["measurements"]=schedule::demands(*chart.judgments,plan);

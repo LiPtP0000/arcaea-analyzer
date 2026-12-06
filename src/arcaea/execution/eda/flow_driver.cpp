@@ -550,6 +550,7 @@ json construct_layout(const judgment::Source &s,const json &settings){
  const auto started=std::chrono::steady_clock::now();
  struct Restore {RepairMeasurement *before;~Restore(){active_repair_measurement=before;}} restore{before};
  auto result=solve_impl(s,settings);
+ if(!settings.value("nativeDraftOnly",false)){RepairTiming repair;result=remove_unused_auxiliary(s,result);}
  const double total=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
  result["stageSeconds"]={{"generation",std::max(0.,total-measured.seconds)},{"repair",measured.seconds}};
  result["stageTimingBasis"]="wall time; generation includes AFF setup/PnR/assembly; repair includes completion, transactions and refinement; nested repair scopes counted once";

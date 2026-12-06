@@ -1,5 +1,6 @@
 #include "arcaea/execution/eda/flow_driver.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -109,4 +110,31 @@ json complete_missing_continuous(const judgment::Source &s,const json &input,std
   }catch(const RepairDeadlineReached &){audit.push_back({{"status","work-budget-exhausted"},{"signoffIssued",false}});}
   best["continuousCompletionAudit"]=std::move(audit);return best;
 }
+json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::size_t maximum){
+  NominalAcceptanceScope nominal;DrcOracle oracle(s);const auto grants=derive_finger_grants(s);auto best=input;
+  best.erase("signoff");best.erase("softwareAccepted");best["report"]=oracle.assess(physical_layout(best));
+  auto policy=[&](const json &p,const json &r){return assess_finger_scope(s,p,grants,r,arc_hand_violations(s,p,r));};
+  auto ids=[](const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;};
+  auto contains=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
+  auto supported=policy(best,best.at("report"));json audit=best.value("unusedAuxiliaryCleanup",json::array());
+  std::vector<std::string> unused;
+  for(const auto &e:supported.at("extraEpisodes"))if(e.at("status")=="two-index-search-unresolved"&&e.at("sources").empty()&&
+      e.at("holdActivationSources").empty()&&e.at("carrierAcquisitionSources").empty())unused.push_back(e.at("contact"));
+  std::size_t checked=0;
+  for(const auto &id:unused){
+    if(checked++>=maximum)break;auto candidate=best;auto &contacts=candidate["contacts"];
+    contacts.erase(std::remove_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}),contacts.end());
+    auto report=oracle.assess(physical_layout(candidate));const auto &old=best.at("report");
+    const bool ledger=contains(ids(report),ids(old))&&contains(stable_rule_events(old),stable_rule_events(report))&&
+      contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(report.at("timelineAudit").at("ambiguities")))&&
+      stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"))==stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"));
+    const auto before=review_route_motion(best),after=review_route_motion(candidate);
+    const bool accepted=ledger&&after.at("invalidRouteConditions").get<int>()<=before.at("invalidRouteConditions").get<int>()&&
+      after.at("yellowRegionCount").get<int>()<=before.at("yellowRegionCount").get<int>();
+    audit.push_back({{"contact",id},{"removed",accepted},{"actualDutyEmpty",true},{"nativeLedgersPreserved",ledger},{"signoffIssued",false}});
+    if(accepted){candidate["report"]=std::move(report);best=std::move(candidate);}
+  }
+  best["fingerPolicy"]=policy(best,best.at("report"));best["unusedAuxiliaryCleanup"]=std::move(audit);return best;
+}
+
 }

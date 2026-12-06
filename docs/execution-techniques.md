@@ -34,6 +34,28 @@ set has 88 AFFs; failures, timeouts and incomplete samples remain in its
 denominator. Performance records generation, repair and Signoff separately.
 
 
+### Physical ownership, unused auxiliaries and continuous entry poses
+
+Continuous judgment consumers follow physical replay order; a contact's declared
+`sources` cannot move a judgment to another finger. Finger admission reconstructs
+Source and real-down identities from the fresh native ledger, including zero-score
+inputs. Declared `sources` and `pressSource` remain planning diagnostics and cannot
+supply authorization evidence. This agrees with the label-stripped independent
+Signoff; native timing, geometry, E007 and finger grants are unchanged.
+
+Global generation/repair and unconstrained refinement may remove an unsupported
+auxiliary episode only when actual judgment consumption, Hold activation and color
+acquisition are all empty. Each removal receives fresh physical replay and must
+preserve all old judgments/real inputs and avoid new rule, dye or motion defects.
+Explicit partial-write refinement does not perform this global cleanup.
+
+A stationary continuous Hold has a searchable entry pose within its native box
+and an activation clock within native support. ECO jointly offers these choices
+against the preceding airborne transfer. Real input consumption, full Hold support,
+finger authorization and motion remain native replay/commit conditions; no game
+window or additional-finger permission is widened.
+
+
 ## Explicit local single-hand dual Arc
 
 `single-hand-dual-arc` is an optional execution technique. It is invoked explicitly,

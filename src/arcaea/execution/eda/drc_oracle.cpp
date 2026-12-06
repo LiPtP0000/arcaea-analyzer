@@ -111,7 +111,7 @@ static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
   }
   return result;
 }
-json assess_finger_scope(const judgment::Source &s,const json &plan,const Necessity &source_necessity,const json &native_report,const json &hand_violations){
+static json assess_finger_scope_native(const judgment::Source &s,const json &plan,const Necessity &source_necessity,const json &native_report,const json &hand_violations){
   using namespace grant_detail;
   const auto invoked=invocation_certificates(s,plan,native_report);
   std::optional<Necessity> extended;
@@ -477,6 +477,19 @@ json assess_finger_scope(const judgment::Source &s,const json &plan,const Necess
     {"modeledNecessityFamilies",{"hold-only-locks","general-continuous-routing","stored-protection-swap"}},
     {"unmodeledNecessityFamilies",{"non-singleton-hold-routing","unresolved-stored-token-consumption"}},
     {"judgmentSemantics",judgment::version}};
+ }
+json assess_finger_scope(const judgment::Source &s,const json &input,const Necessity &necessity,const json &report,const json &hand_violations){
+  auto actual=input;std::map<std::string,std::size_t> indices;
+  for(std::size_t i=0;i<actual.at("contacts").size();++i){auto &c=actual["contacts"][i];indices[c.at("id")]=i;c["sources"]=json::array();c["pressSource"]=nullptr;}
+  auto source=[&](const json &event,bool down){
+    auto it=indices.find(event.at("contact"));if(it==indices.end())return;
+    auto &c=actual["contacts"][it->second];if(down)c["pressSource"]=event.at("source");
+    if(std::find(c["sources"].begin(),c["sources"].end(),event.at("source"))==c["sources"].end())c["sources"].push_back(event.at("source"));
+  };
+  for(const auto &hit:report.at("judgmentHits"))source(hit,false);
+  for(const auto &down:report.at("timelineAudit").at("physicalInputConsumptions"))source(down,true);
+  auto result=assess_finger_scope_native(s,actual,necessity,report,hand_violations);
+  result["sourceEvidence"]="fresh-native-consumption-and-activation; declared labels ignored";return result;
 }
 }
 

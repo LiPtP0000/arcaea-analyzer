@@ -421,12 +421,13 @@ json run_timeline(const judgment::Source &s,const std::vector<const json*> &cont
       auto tick=*it;const auto &t=s.ticks[tick];const auto &o=s.objects[t.object];
       if(t.end<time-eps){it=pending.erase(it);continue;}
       bool window=false;for(auto w:s.windows(t))if(time>=w[0]-eps&&time<=w[1]+eps)window=true;
-      int selected=-1;bool preferred=false;
+      int selected=-1;
       if(o.kind=="hold"&&!hold_started[t.object]){++it;continue;}
       if(window)for(auto index:active_inputs){if(!s.accepts(o,positions[index],time))continue;spatial_seen[tick]=true;
         if(o.kind=="arc"&&!released.count(int(o.arc.color))&&inputs[index].color!=int(o.arc.color))continue;
-        bool declared=inputs[index].declared.count(o.id);
-        if(selected<0||(declared&&!preferred)){selected=int(index);preferred=declared;}
+        // Source labels are planning claims. Keep the same physical-first
+        // consumer that independent Signoff gets after stripping all labels.
+        if(selected<0)selected=int(index);
       }
       if(selected>=0){add_hit(tick,selected,time);
         // Preserve the actual replay decision for E007. A geometry helper
