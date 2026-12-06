@@ -79,6 +79,23 @@ does not override that explicit write grant. `scopedPhysicalAuxiliaryEdit` in
 the component result records which admission path was used.
 
 
+### Hold detours inside a musical Macro
+
+The Notes beam may temporarily release an existing base index, activate a Hold
+with a real down, then return to the old continuous duties. A second Hold may
+use the same index before its deferred return, or use the late side of its
+unchanged native window. Completed Hold ticks permit an earlier up; no scoring
+window or finger entitlement is expanded. Previously frozen Macro prefixes
+remain immutable.
+
+Admission replays actual contacts and preserves the old physical down and
+judgment inventories, including incidental gray-Arc credits absent from the
+generator's assigned tick list. Actual auxiliary scope and hand responsibility
+remain mandatory. A speculative auxiliary carry may surrender only its tail,
+retaining its existing real opening down; fresh replay must retain every hit
+and input after that release. Motion yellow lines still require final Signoff.
+
+
 ## Explicit local single-hand dual Arc
 
 `single-hand-dual-arc` is an optional execution technique. It is invoked explicitly,
