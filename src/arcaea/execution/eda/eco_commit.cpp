@@ -185,7 +185,18 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
   json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
   if(allowed&&changed){repair_checkpoint();const auto &before=current_report;auto after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
-   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,false);bool accepted=native_admitted;
+   // An explicitly granted full-contact auxiliary write must use scoped
+   // admission, rather than the legacy frozen-extra comparison. The strict
+   // branch additionally requires a red-clean replay and accepted native
+   // finger policy; no preparation interval creates a new physical grant.
+   bool auxiliary_edit=false,all_auxiliary_edits_granted=true;
+   for(const auto &[id,windows]:authorized)if(old.count(id)&&candidate.count(id)&&old.at(id)->at("finger")!="L.index"&&old.at(id)->at("finger")!="R.index"&&*old.at(id)!=*candidate.at(id)){
+    auxiliary_edit=true;const auto &a=*old.at(id),&b=*candidate.at(id);
+    all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
+   }
+   const bool scoped_auxiliary_edit=auxiliary_edit&&all_auxiliary_edits_granted;
+   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,scoped_auxiliary_edit);bool accepted=native_admitted;
+   evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
    json ta_witness;const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&ta_witness);accepted&=ta_admitted;
    evidence["nativeAdmitted"]=native_admitted;evidence["nativeAdmissionReason"]=reason;evidence["taWitness"]=ta_witness;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);

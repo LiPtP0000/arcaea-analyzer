@@ -71,6 +71,13 @@ admission and the existing same-hand and motion checks. A producer's claim is
 insufficient. This lets a completed Arc lift before the next real down without
 turning an enlarged preparation window into extra-finger authorization.
 
+An already granted `physical-edit` domain covering an entire auxiliary contact
+uses strict scoped admission at commit: full native replay must be red-clean,
+the freshly reconstructed finger policy must accept it, and geometry outside
+existing certificate spans remains frozen. The legacy frozen-extra comparison
+does not override that explicit write grant. `scopedPhysicalAuxiliaryEdit` in
+the component result records which admission path was used.
+
 
 ## Explicit local single-hand dual Arc
 
