@@ -286,6 +286,19 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     const double time=path[i].at("timeMs");bool affected=false;
     if(end-i>=2&&path[end-1].at("timeMs").get<double>()>time)for(const auto &r:motion.at("yellowRegions"))if(r.at("startMs").get<double>()<=time&&r.at("endMs").get<double>()>=time)for(const auto &id:r.at("contacts"))affected|=id==window.contact;
     if(affected){const auto point=path[i].at("point").get<judgment::Point>(),previous=path[i-1].at("point").get<judgment::Point>();
+     // An avoidance plateau may be correct while its abrupt ingress is not.
+     // Spend existing idle time reaching the same pose; native replay keeps
+     // every acquisition, actual input and judgment as the admission authority.
+     if(nominal_acceptance_only)for(double lead:{20.,40.,60.}){
+      if(budget.states>=proposal_end)break;
+      const double begin=std::max(window.begin,time-lead);
+      if(begin<original.at("startMs").get<double>()||begin>=path[i-1].at("timeMs").get<double>())continue;
+      auto replacement=original;json ingress=json::array();
+      for(const auto &k:path)if(k.at("timeMs").get<double>()<begin)ingress.push_back(k);
+      ingress.push_back({{"timeMs",begin},{"point",layout_detail::path_at(original,begin)}});
+      for(std::size_t j=i;j<path.size();++j)ingress.push_back(path[j]);replacement["path"]=std::move(ingress);
+      if(within(window,original,replacement)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-stationary-core-ingress");}
+     }
      for(double fraction:{.025,.05,.1}){
       if(budget.states>=proposal_end)break;auto replacement=original;judgment::Point moved{point[0]+fraction*(previous[0]-point[0]),point[1]+fraction*(previous[1]-point[1])};
       for(std::size_t j=i;j<end;++j)replacement["path"][j]["point"]=moved;
@@ -370,6 +383,64 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     }
     std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
     for(auto &choice:choices){if(budget.states>=proposal_end)break;auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(choice.second);try_candidate(std::move(candidate),"macro-down-clock-and-placement");}
+   }
+  }
+  // A discrete Down followed by one Arc tail is a coupled clock problem.
+  // Re-time both native duties, keeping the tail pose, and release an earlier
+  // discrete-only episode in the same explicit write cone when necessary.
+  if(nominal_acceptance_only&&window.permission==EditPermission::PhysicalEdit){
+   std::vector<const json*> downs,tail_hits;
+   for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(event.at("contact")==window.contact)downs.push_back(&event);
+   for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact){
+    auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==hit.at("source");});
+    if(object!=s.objects.end()&&object->kind!="tap"&&object->kind!="sky")tail_hits.push_back(&hit);
+   }
+   if(downs.size()==1&&tail_hits.size()==1){
+    const auto *down_tick=static_cast<const judgment::Tick*>(nullptr),*arc_tick=static_cast<const judgment::Tick*>(nullptr);
+    for(const auto &tick:s.ticks){if(tick.id==downs.front()->at("judgment"))down_tick=&tick;if(tick.id==tail_hits.front()->at("judgment"))arc_tick=&tick;}
+    if(down_tick&&arc_tick&&s.objects[arc_tick->object].kind=="arc"){
+     const auto &o=s.objects[down_tick->object];const double witnessed=tail_hits.front()->at("timeMs"),suffix=original.at("endMs").get<double>()-witnessed;
+     const auto target=layout_detail::path_at(original,witnessed);
+     const json *previous=nullptr,*following=nullptr;
+     for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==original.at("finger")&&c.at("id")!=original.at("id")){
+      if(c.at("endMs")<=original.at("startMs")&&(!previous||c.at("endMs")>previous->at("endMs")))previous=&c;
+      if(c.at("startMs")>=original.at("endMs")&&(!following||c.at("startMs")<following->at("startMs")))following=&c;
+     }
+     std::optional<json> released;
+     if(previous){
+      bool discrete_only=true;double last=-INFINITY;
+      for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==previous->at("id")){
+       auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &x){return x.id==hit.at("source");});
+       discrete_only&=object!=s.objects.end()&&(object->kind=="tap"||object->kind=="sky");last=std::max(last,hit.at("timeMs").get<double>());
+      }
+      const double up=last+8.;
+      if(discrete_only&&std::isfinite(last)&&up<previous->at("endMs").get<double>())for(const auto &w:result.cone.write)if(w.contact==previous->at("id")&&w.permission==EditPermission::PhysicalEdit){
+       auto c=*previous;c["endMs"]=up;json path=json::array();for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()<up)path.push_back(k);path.push_back({{"timeMs",up},{"point",layout_detail::path_at(*previous,up)}});c["path"]=std::move(path);if(within(w,*previous,c))released=std::move(c);
+      }
+     }
+     std::vector<double> clocks{original.at("startMs")},tails{witnessed};
+     for(auto w:s.windows(*down_tick)){clocks.push_back(w[0]+1e-6);clocks.push_back(w[1]-1e-6);}
+     for(auto w:s.windows(*arc_tick))if(w[1]>witnessed)tails.push_back(w[1]-1e-6);
+     std::vector<std::pair<double,json>> choices;
+     for(double start:clocks)for(double anchor:tails){
+      const double end=anchor+suffix,dwell=std::min(8.,(anchor-start)/2);
+      if(start<window.begin||end>window.end||start+dwell>=anchor||suffix<0||following&&end>following->at("startMs").get<double>())continue;
+      WindowNode box;if(!source_box(s,o,start,0,box,false))continue;
+      auto project=[&](judgment::Point q){for(int d=0;d<2;++d)q[d]=std::clamp(q[d],box.low[d],box.high[d]);return q;};
+      for(auto point:{project(target),project(o.point)}){
+       auto replacement=original;replacement["startMs"]=start;replacement["endMs"]=end;
+       replacement["path"]=json::array({json{{"timeMs",start},{"point",point}},json{{"timeMs",start+dwell},{"point",point}},json{{"timeMs",anchor},{"point",target}}});
+       for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>witnessed){auto shifted=k;shifted["timeMs"]=k.at("timeMs").get<double>()+anchor-witnessed;replacement["path"].push_back(std::move(shifted));}
+       double peak=assess_air_transfer(design,{window.finger,point,target,start+dwell,anchor}).speed;
+       if(previous){const auto &prior=released?*released:*previous;peak=std::max(peak,assess_air_transfer(design,{window.finger,prior.at("path").back().at("point"),point,prior.at("endMs"),start}).speed);}
+       auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);
+       if(released)for(auto &c:candidate["contacts"])if(c.at("id")==released->at("id"))c=*released;
+       choices.push_back({peak,std::move(candidate)});
+      }
+     }
+     std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+     for(auto &choice:choices){if(budget.states>=proposal_end)break;try_candidate(std::move(choice.second),"macro-down-and-arc-tail-clock");}
+    }
    }
   }
   if(window.permission==EditPermission::PhysicalEdit&&original.at("pressSource").is_null()){
