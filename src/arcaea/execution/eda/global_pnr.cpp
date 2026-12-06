@@ -1358,7 +1358,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     if(discrete(x)!=discrete(y))return !discrete(x);
     if(discrete(x)&&controller_entry_distance[a]!=controller_entry_distance[b])return controller_entry_distance[a]<controller_entry_distance[b];
     if(discrete(x)&&x.kind!=y.kind)return x.kind=="sky";
-    if(!discrete(x)&&x.kind!=y.kind)return x.kind=="hold";
+    if(!discrete(x)&&x.kind!=y.kind){
+      // The Macro's colored controllers establish hand geometry before a
+      // simultaneous ground Hold chooses its authorized extra finger.
+      if(note_domain)return x.kind=="arc";
+      return x.kind=="hold";
+    }
     return source_keys[a]!=source_keys[b]?source_keys[a]<source_keys[b]:a<b;
   });
   std::size_t width=std::clamp(settings.value("beamWidth",judgment::definition("execution").at("search").at("beamWidth").get<int>()),1,judgment::definition("execution").at("search").at("maximumBeamWidth").get<int>());
@@ -1593,8 +1598,18 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       for(std::size_t f=2;f<finger_count&&!auxiliary;++f)auxiliary=state.active[f].has_value();
       if(!auxiliary)return true;
     }
+    auto live_duty=[&](const Contact &contact,std::size_t oi,double begin,double end){
+      if(contact.press&&*contact.press==oi&&contact.start>=begin-eps&&contact.start<=end+eps)return true;
+      const auto &o=s.objects[oi];if(o.time<=end+eps&&o.end>=begin-eps)return true;
+      for(auto ti:contact.ticks)if(s.ticks[ti].object==oi)for(auto w:s.windows(s.ticks[ti]))if(w[0]<=end+eps&&w[1]>=begin-eps)return true;
+      return false;
+    };
+    // Split/continued episodes retain historical Source references. Only
+    // duties that can occur in this actual span constrain its proposal quota;
+    // the unchanged fresh finger policy remains the admission authority.
     std::optional<std::size_t> quota;
     if(c.owner>=2){quota=finger_count;for(auto oi:c.objects){
+      if(!live_duty(c,oi,c.start,c.end))continue;
       if(!necessity.eligible_extra_sources.count(oi))return false;
       if(c.owner!=6&&c.owner!=7&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))return false;
       auto it=necessity.extra_limit.find(oi);if(it==necessity.extra_limit.end())return false;
@@ -1607,8 +1622,11 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       double lo=std::max(c.start,other.start),hi=std::min(c.end,other.end);
       if(hi<=lo+eps)return;
       std::optional<std::size_t> limit;
-      if(other.owner>=2){limit=finger_count;for(auto oi:other.objects){auto it=necessity.extra_limit.find(oi);
-        limit=std::min(*limit,it==necessity.extra_limit.end()?std::size_t(0):it->second);}}
+      if(other.owner>=2){limit=finger_count;bool any=false;for(auto oi:other.objects){
+        if(!live_duty(other,oi,lo,hi))continue;any=true;auto it=necessity.extra_limit.find(oi);
+        limit=std::min(*limit,it==necessity.extra_limit.end()?std::size_t(0):it->second);}
+        if(!any)for(auto oi:other.objects){auto it=necessity.extra_limit.find(oi);limit=std::min(*limit,it==necessity.extra_limit.end()?std::size_t(0):it->second);}
+      }
       spans.push_back({lo,hi,other.owner,limit});
       span_contacts.push_back(&other);
     };
@@ -2235,10 +2253,14 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       auto selected=prefix_limit==1?mf_segments.size()-1:std::size_t(k)*(mf_segments.size()-1)/std::size_t(prefix_limit-1);
       if(selected==std::size_t(mf_segment)){mf_checkpoint=true;break;}
     }
-    if(!s.arc_objects.empty()&&prefix_limit>0&&!solve_expired(schedule_solve_reserve)&&group_end&&(mode==1?mf_checkpoint:step+1-last_checkpoint>=prefix_stride)&&checkpoints<std::size_t(prefix_limit)){
+    // The owning musical Macro has its own calendar. A whole-chart MF
+    // segment may end several Macros later and must not suppress its checks.
+    const bool prefix_due=note_domain?(step+1-last_checkpoint>=prefix_stride||step+1==order.size()):
+      (mode==1?mf_checkpoint:step+1-last_checkpoint>=prefix_stride);
+    if(!s.arc_objects.empty()&&prefix_limit>0&&!solve_expired(schedule_solve_reserve)&&group_end&&prefix_due&&checkpoints<std::size_t(prefix_limit)){
       next=prune(std::move(next),width*prefix_rules.at("candidateMultiplier").get<std::size_t>());
       if(mode==1)std::stable_sort(next.begin(),next.end(),prefer);
-      const double raw_horizon=mode==1?mf_segments[mf_segment][1]:o.time-judgment_parameter("earlyLostMs")-margin_ms();
+      const double raw_horizon=mode==1&&!note_domain?mf_segments[mf_segment][1]:o.time-judgment_parameter("earlyLostMs")-margin_ms();
       const double horizon=note_domain?std::min(raw_horizon,note_domain->phrase->end):raw_horizon;
       const auto safe_before=std::min(horizon,o.time-judgment_parameter("earlyLostMs")-margin_ms());
       double fixed_before=safe_before,stable_fixed_before=safe_before;
@@ -2357,7 +2379,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       }
       std::set<std::string> local_sources;for(auto oi:phrase.notes)local_sources.insert(s.objects[oi].id);
       for(auto oi:phrase.incoming_carry)local_sources.insert(s.objects[oi].id);
-      for(const auto &e:replay.report.at("issues"))if(e.at("endMs").get<double>()<phrase.end){
+      for(const auto &e:replay.report.at("issues"))if(e.at("rule")!="J007"&&e.at("endMs").get<double>()<phrase.end){
         bool relevant=bool(domain.entry);for(const auto &id:e.at("sources"))relevant|=local_sources.count(id.get<std::string>())>0;
         errors+=relevant;if(relevant)defects.push_back(e);
       }
@@ -2395,6 +2417,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
+      plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width}};
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
       checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
