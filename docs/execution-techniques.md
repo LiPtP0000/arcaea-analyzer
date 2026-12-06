@@ -120,6 +120,14 @@ transfer. The generator's old short episode is not a Hold deadline. Following
 finger occupancy stays fixed; full replay must retain every judgment, actual
 input, Hold activation and finger grant before the candidate can commit.
 
+Incidental gray-Arc credits can move to the opposite base index in one of its
+actual free intervals. Existing occupancy is subtracted from explicit empty
+base-finger write domains; an earlier occupied interval does not reserve all
+later gaps. Only actually credited opposite-hand Arc duties are proposed, and
+both the added route and original route are fitted together. These edited
+planning credits are candidate inputs only; full native replay and independent
+component commit reconstruct the actual consumers and retain all old duties.
+
 
 ## Explicit local single-hand dual Arc
 

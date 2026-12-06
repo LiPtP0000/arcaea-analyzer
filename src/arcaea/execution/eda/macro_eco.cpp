@@ -87,7 +87,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    }
   }
   auto report=[&]{TraceWork trace(trace_work,"producer-native-replay");return oracle.assess(candidate);}();auto old=result.seed.drc_assessment;
-  if(operation=="native-acquisition-fit")acquisition_replay=report;
+  if(operation=="native-acquisition-fit"||operation=="macro-responsibility-split-and-fit")acquisition_replay=report;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
@@ -562,33 +562,64 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    // routes are one authorized transaction, never independently certified.
    if(nominal_acceptance_only&&design.tools().empty()&&(window.finger=="L.index"||window.finger=="R.index")){
     const std::string other=window.finger=="L.index"?"R.index":"L.index";
-    std::vector<std::size_t> transferred;
-    for(auto oi:duties)if(s.objects[oi].kind=="arc"&&required_arc_hand(int(s.objects[oi].arc.color))==other.substr(0,1))transferred.push_back(oi);
-    if(!transferred.empty()){
+    std::set<std::size_t> credited;
+    for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact)
+     for(auto oi:duties)if(s.objects[oi].id==hit.at("source")&&s.objects[oi].kind=="arc"&&required_arc_hand(int(s.objects[oi].arc.color))==other.substr(0,1))credited.insert(oi);
+    // Partition the opposite base index's actual free calendar. An earlier
+    // occupied episode must not forbid a later, independently writable gap.
+    std::vector<std::pair<double,double>> gaps;
+    for(const auto &domain:result.cone.write)if(domain.permission==EditPermission::PhysicalEdit&&domain.contact.empty()&&domain.finger==other){
+     std::vector<std::pair<double,double>> free{{domain.begin,domain.end}};
+     for(const auto &contact:result.seed.physical_layout.at("contacts"))if(contact.at("finger")==other){
+      std::vector<std::pair<double,double>> next;
+      for(auto [lo,hi]:free){const double down=contact.at("startMs"),up=contact.at("endMs");
+       if(up<=lo||down>=hi)next.push_back({lo,hi});else{if(lo<down)next.push_back({lo,down});if(up<hi)next.push_back({up,hi});}
+      }free=std::move(next);
+     }
+     for(auto gap:free)if(std::find(gaps.begin(),gaps.end(),gap)==gaps.end())gaps.push_back(gap);
+    }
+    const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+    for(auto [gap_begin,gap_end]:gaps){
+     std::vector<std::size_t> transferred;
+     for(auto oi:credited)if(s.objects[oi].time>=gap_begin&&s.objects[oi].end+quantum<=gap_end)transferred.push_back(oi);
+     if(transferred.empty())continue;
      double begin=INFINITY,end=-INFINITY;
-     for(auto oi:transferred){begin=std::min(begin,s.objects[oi].time);end=std::max(end,s.objects[oi].end);}
-     const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");end+=quantum;
-     bool free=begin<end;
-     for(const auto &c:result.seed.physical_layout.at("contacts"))if(c.at("finger")==other&&c.at("startMs").get<double>()<end&&c.at("endMs").get<double>()>begin)free=false;
-     bool authorized=false;
-     for(const auto &w:result.cone.write)authorized|=w.permission==EditPermission::PhysicalEdit&&w.contact.empty()&&w.finger==other&&w.begin<=begin&&w.end>=end;
-     if(free&&authorized&&budget.states<proposal_end){
-      json added={{"id",window.contact+"/responsibility-"+other},{"finger",other},{"startMs",begin},{"endMs",end},{"pressSource",nullptr},{"sources",json::array()},
-       {"path",json::array({json{{"timeMs",begin},{"point",s.target(s.objects[transferred.front()],begin)}},json{{"timeMs",end},{"point",s.target(s.objects[transferred.back()],end)}}})}};
-      for(auto oi:transferred)added["sources"].push_back(s.objects[oi].id);
-      if(auto corridor=route_macro_contact(s,added,transferred)){
-       auto paired=result.seed.physical_layout;paired["contacts"].push_back(*corridor);
-       auto actual=oracle.assess(paired);json evidence;
-       for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Independent,ClockPolicy::Source}){
-        if(budget.states>=proposal_end)break;ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit,false,false};
-        auto fit=propose_recipe(s,paired,actual,region,1,"native-responsibility-split",mode,0,phase,route_peak_speed_trigger(),finger_route(paired,window.finger),objects,ticks,evidence);
-        if(fit)try_candidate(apply_recipe(paired,*fit,contact_index(paired)),"macro-responsibility-split-and-fit");
-        else result.attempts.push_back({{"operation","macro-responsibility-split-and-fit"},{"admitted",false},{"contact",window.contact},{"otherFinger",other},{"evidence",evidence},{"signoffIssued",false}});
-       }
+     for(auto oi:transferred){begin=std::min(begin,s.objects[oi].time);
+      for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact&&hit.at("source")==s.objects[oi].id)end=std::max(end,hit.at("timeMs").get<double>());
+     }
+     end+=quantum;if(begin>=end||budget.states>=proposal_end)continue;
+     json added={{"id",window.contact+"/responsibility-"+other+"-"+std::to_string(transferred.front())},{"finger",other},{"startMs",begin},{"endMs",end},{"pressSource",nullptr},{"sources",json::array()},
+      {"path",json::array({json{{"timeMs",begin},{"point",s.target(s.objects[transferred.front()],begin)}},json{{"timeMs",end},{"point",s.target(s.objects[transferred.back()],end)}}})}};
+     for(auto oi:transferred)added["sources"].push_back(s.objects[oi].id);
+     if(auto corridor=route_macro_contact(s,added,transferred)){
+      auto paired=result.seed.physical_layout;paired["contacts"].push_back(*corridor);
+      auto planning=result.seed.drc_assessment;json evidence;
+      for(auto &hit:planning["judgmentHits"])if(hit.at("contact")==window.contact)
+       for(auto oi:transferred)if(hit.at("source")==s.objects[oi].id)hit["contact"]=added.at("id");
+      json feedback=json::array();
+      for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Independent,ClockPolicy::Source})for(int retry=0;retry<3;++retry){
+       if(budget.states>=proposal_end)break;ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit,false,false};
+       auto candidate=paired;
+       json other_region={{"startMs",begin},{"endMs",end},{"finger",other},{"contacts",{added.at("id")}},{"nativeAcquisitionFeedback",feedback}};
+       auto other_fit=propose_recipe(s,candidate,planning,other_region,1,"native-responsibility-new-route",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,other),objects,ticks,evidence);
+       if(!other_fit){result.attempts.push_back({{"operation","macro-responsibility-new-route-fit"},{"admitted",false},{"evidence",evidence}});break;}
+       candidate=apply_recipe(candidate,*other_fit,contact_index(candidate));
+       auto local=region;local["nativeAcquisitionFeedback"]=feedback;
+       auto fit=propose_recipe(s,candidate,planning,local,1,"native-responsibility-split",mode,0,phase,route_peak_speed_trigger(),finger_route(candidate,window.finger),objects,ticks,evidence);
+       if(!fit){result.attempts.push_back({{"operation","macro-responsibility-split-and-fit"},{"admitted",false},{"contact",window.contact},{"otherFinger",other},{"evidence",evidence},{"signoffIssued",false}});break;}
+       acquisition_replay=nullptr;try_candidate(apply_recipe(candidate,*fit,contact_index(candidate)),"macro-responsibility-split-and-fit");
+       const auto previous=feedback.size();
+       if(!acquisition_replay.is_null())for(const auto &issue:acquisition_replay.at("issues"))if(issue.at("rule")=="E007"&&issue.value("subtype",std::string())=="wrong-hand-acquisition")
+        for(const auto &id:issue.at("sources"))if(id==window.contact||id==added.at("id"))for(const auto &source:issue.at("sources"))if(objects.count(source)){
+         json witness={{"contact",id},{"source",source},{"timeMs",issue.at("startMs")}};
+         if(std::find(feedback.begin(),feedback.end(),witness)==feedback.end())feedback.push_back(witness);
+        }
+       if(feedback.size()==previous)break;
       }
      }
     }
    }
+
    if(nominal_acceptance_only&&partial_write&&base(original)&&refinement_nominal_clean(result.seed.drc_assessment)){
     const double begin=std::max(window.begin,original.at("startMs").get<double>()),end=std::min(window.end,original.at("endMs").get<double>());
     for(const auto &opposite:result.seed.physical_layout.at("contacts")){
