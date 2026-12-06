@@ -1,122 +1,96 @@
 #include "arcaea/execution/eda/phrase_macros.hpp"
+#include "arcaea/execution/aff_identify.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace arcaea::schedule::eda {
 std::shared_ptr<const PhraseActionGraph> project_phrase_actions(
     const PhrasePartition &partition,const MacroGraph &original){
-  const auto &design=*partition.design;const auto &s=design.source();
-  if(original.design->source().input()!=s.input())
-    throw std::invalid_argument("Phrase/action AFF mismatch");
-  auto out=std::make_shared<PhraseActionGraph>();out->graph.design=partition.design;
-  auto note_actions=std::make_shared<MacroGraph>(original);out->whole_note_actions=note_actions;
-  out->actions.resize(partition.macros.size());
-  const double quantum=design.techfile().judgment_rules().at("dye").at("replayStepMs");
-  const double phase=design.techfile().technique_rules().at("margin").at("phaseMs");
-  std::vector<std::size_t> domain(s.objects.size(),std::numeric_limits<std::size_t>::max());
-  for(const auto &p:partition.macros)for(auto oi:p.notes)domain.at(oi)=p.id;
-  std::map<std::size_t,std::size_t> activation;
-  for(const auto &p:partition.macros){
-    const std::set<std::size_t> owned_notes(p.notes.begin(),p.notes.end());
-    std::set<std::string> owned_dwells;
-    std::set<std::size_t> local_ticks(p.ticks.begin(),p.ticks.end());
-    std::set<std::string> implementations;
-    for(const auto &source:original.macros){
-      // The Note kernel owns complete Notes, including a crossing Note's
-      // future ticks. Project a serial Dwell onto that exact owned footprint;
-      // a whole-AFF Dwell would otherwise be discarded as foreign, while the
-      // Tick-domain projection below would truncate a crossing controller.
-      if(source.kind==MacroKind::Dwell&&source.sources.size()>1){
-        auto local=source;
-        local.sources.erase(std::remove_if(local.sources.begin(),local.sources.end(),[&](auto oi){return !owned_notes.count(oi);}),local.sources.end());
-        if(!local.sources.empty()&&local.sources.size()<source.sources.size()){
-          auto foreign_tick=[&](auto ti){return !owned_notes.count(s.ticks[ti].object);};
-          local.covers.erase(std::remove_if(local.covers.begin(),local.covers.end(),foreign_tick),local.covers.end());
-          local.keep_in.erase(std::remove_if(local.keep_in.begin(),local.keep_in.end(),[&](const auto &c){return foreign_tick(c.tick);}),local.keep_in.end());
-          local.presses.erase(std::remove_if(local.presses.begin(),local.presses.end(),[&](auto oi){return !owned_notes.count(oi);}),local.presses.end());
-          for(auto it=local.selected_clocks.begin();it!=local.selected_clocks.end();)if(foreign_tick(it->first))it=local.selected_clocks.erase(it);else ++it;
-          for(auto it=local.required_hands.begin();it!=local.required_hands.end();)if(!owned_notes.count(it->first))it=local.required_hands.erase(it);else ++it;
-          double begin=INFINITY,end=-INFINITY,first=INFINITY,last=-INFINITY,deadline=-INFINITY;
-          for(auto oi:local.sources){begin=std::min(begin,s.objects[oi].time);end=std::max(end,s.objects[oi].end);}
-          for(auto ti:local.covers){const auto &t=s.ticks[ti];first=std::min(first,t.time);last=std::max(last,t.time);deadline=std::max(deadline,t.end);}
-          if(!local.covers.empty()){
-            local.entry={{std::min(begin,first),std::max(begin,first),begin,true},true,false};
-            local.exit={{std::min(last,end),std::max(deadline,end),end,true},false,true};
-            auto key=json{local.sources,local.covers,*local.dwell_point,local.selected_clocks}.dump();
-            if(owned_dwells.insert(key).second){local.id=note_actions->macros.size();note_actions->macros.push_back(std::move(local));}
-          }
-        }
+  const auto &s=partition.design->source();
+  if(&original.design->source()!=&s)
+    throw std::invalid_argument("Phrase/action Source mismatch");
+  auto choices=std::make_shared<MacroGraph>(original);
+  std::vector<std::size_t> owner(s.objects.size(),std::numeric_limits<std::size_t>::max());
+  for(const auto &phrase:partition.macros)for(auto oi:phrase.notes)owner.at(oi)=phrase.id;
+  using Implementation=std::tuple<std::vector<std::size_t>,std::vector<std::size_t>,
+    judgment::Point,std::map<std::size_t,double>>;
+  std::set<Implementation> implementations;
+  for(const auto &action:original.macros){
+    if(action.kind!=MacroKind::Dwell||action.sources.size()<2||!action.dwell_point)continue;
+    std::map<std::size_t,std::size_t> owners;
+    for(auto oi:action.sources)++owners[owner[oi]];
+    if(owners.size()==1)continue;
+    for(const auto &entry:owners){
+      const auto phrase=entry.first,count=entry.second;
+      if(phrase>=partition.macros.size()||count==action.sources.size())continue;
+      auto candidate=action;
+      auto foreign=[&](std::size_t oi){return owner[oi]!=phrase;};
+      auto foreign_tick=[&](std::size_t ti){return foreign(s.ticks[ti].object);};
+      auto erase_vector=[](auto &rows,auto predicate){
+        rows.erase(std::remove_if(rows.begin(),rows.end(),predicate),rows.end());
+      };
+      auto erase_map=[](auto &rows,auto predicate){
+        for(auto it=rows.begin();it!=rows.end();)
+          if(predicate(it->first))it=rows.erase(it);else ++it;
+      };
+      erase_vector(candidate.sources,foreign);
+      erase_vector(candidate.covers,foreign_tick);
+      if(candidate.covers.empty())continue;
+      erase_vector(candidate.keep_in,[&](const auto &keep){return foreign_tick(keep.tick);});
+      erase_vector(candidate.presses,foreign);
+      erase_map(candidate.selected_clocks,foreign_tick);
+      erase_map(candidate.required_hands,foreign);
+      double begin=INFINITY,end=-INFINITY,first=INFINITY,last=-INFINITY,deadline=-INFINITY;
+      for(auto oi:candidate.sources){begin=std::min(begin,s.objects[oi].time);end=std::max(end,s.objects[oi].end);}
+      for(auto ti:candidate.covers){
+        const auto &t=s.ticks[ti];
+        first=std::min(first,t.time);last=std::max(last,t.time);deadline=std::max(deadline,t.end);
       }
-      auto action=source;action.covers.clear();action.presses.clear();action.keep_in.clear();action.selected_clocks.clear();
-      if(source.kind==MacroKind::Handoff){
-        if(source.entry.time.latest<p.begin||source.entry.time.earliest>=p.end)continue;
-        action.entry.time.earliest=std::max(p.begin,source.entry.time.earliest);
-        action.entry.time.latest=std::min(p.end,source.entry.time.latest);
-      }else{
-        for(auto ti:source.covers)if(local_ticks.count(ti)){
-          action.covers.push_back(ti);action.keep_in.push_back({ti,s.windows(s.ticks[ti])});
-          if(source.selected_clocks.count(ti))action.selected_clocks[ti]=source.selected_clocks.at(ti);
-        }
-        for(auto oi:source.presses)if(domain.at(oi)==p.id)action.presses.push_back(oi);
-        if(action.covers.empty()&&action.presses.empty())continue;
-        // A discrete Down has precisely its real input Note as footprint.
-        // Continuous action Sources follow only the local covered Tick set.
-        std::set<std::size_t> sources(action.presses.begin(),action.presses.end());
-        for(auto ti:action.covers)sources.insert(s.ticks[ti].object);
-        action.sources.assign(sources.begin(),sources.end());
-        if(source.kind!=MacroKind::Down){
-          double first=INFINITY,last=-INFINITY,deadline=-INFINITY;
-          for(auto ti:action.covers){const auto &t=s.ticks[ti];
-            first=std::min(first,t.time);last=std::max(last,t.time);deadline=std::max(deadline,t.end);
-          }
-          action.entry.time.earliest=std::max(source.entry.time.earliest,p.begin-phase);
-          action.entry.time.latest=std::max(action.entry.time.earliest,std::min(source.entry.time.latest,first));
-          action.entry.time.preferred=std::clamp(std::max(source.entry.time.preferred,p.begin),action.entry.time.earliest,action.entry.time.latest);
-          action.exit.time.earliest=std::min(source.exit.time.earliest,last)+quantum;
-          action.exit.time.latest=std::max(action.exit.time.earliest,std::min(source.exit.time.latest,std::max(p.end,deadline)+quantum));
-          action.exit.time.preferred=std::clamp(std::min(source.exit.time.preferred,p.end+quantum),action.exit.time.earliest,action.exit.time.latest);
-        }
-      }
-      // Distinct whole-chart fragments can become the exact same action
-      // after clipping to one phrase. They must not consume separate beam
-      // slots or repeat the same physical/native probes.
-      auto clocks=[](const SearchClock &c){return json{c.earliest,c.latest,c.preferred,c.adjustable};};
-      json implementation={int(action.kind),action.sources,action.covers,action.presses,
-        clocks(action.entry.time),clocks(action.exit.time),action.dwell_point?json(*action.dwell_point):json(nullptr),
-        int(action.handoff),action.selected_clocks};
-      if(!implementations.insert(implementation.dump()).second)continue;
-      action.id=out->graph.macros.size();out->actions.at(p.id).push_back(action.id);
-      if(action.kind==MacroKind::Down)for(auto oi:action.presses)activation[oi]=action.id;
-      out->graph.macros.push_back(std::move(action));
+      candidate.entry={{std::min(begin,first),std::max(begin,first),begin,true},true,false};
+      candidate.exit={{std::min(last,end),std::max(deadline,end),end,true},false,true};
+      if(!implementations.emplace(candidate.sources,candidate.covers,*candidate.dwell_point,candidate.selected_clocks).second)continue;
+      candidate.id=choices->macros.size();
+      choices->macros.push_back(std::move(candidate));
     }
   }
-  std::map<std::size_t,std::vector<std::size_t>> ticks;
-  for(const auto &action:out->graph.macros){
-    if(action.kind==MacroKind::Handoff)continue;
-    for(auto ti:action.covers)ticks[ti].push_back(action.id);
-    if(action.kind!=MacroKind::Down)for(auto oi:action.sources)
-      if(s.objects[oi].kind=="hold"&&activation.count(oi))
-        out->graph.requires.push_back({activation.at(oi),action.id,true});
-  }
-  for(const auto &[ti,alternatives]:ticks){(void)ti;
-    for(std::size_t i=0;i<alternatives.size();++i)for(std::size_t j=i+1;j<alternatives.size();++j)
-      out->graph.excludes.push_back({alternatives[i],alternatives[j],false});
-  }
-  // The native checkpoint carries cross-domain dye/Hold dependencies. Keep
-  // their declared edges explicit as well, without making alternatives into
-  // mandatory prerequisites of one another.
-  std::vector<std::vector<std::size_t>> prior(s.objects.size());
-  for(const auto &b:out->graph.macros)if(b.kind!=MacroKind::Handoff){
-    std::set<std::size_t> predecessors;
-    for(auto oi:b.sources){predecessors.insert(prior[oi].begin(),prior[oi].end());
-      for(auto previous:s.objects[oi].predecessors)predecessors.insert(prior[previous].begin(),prior[previous].end());
+  // Offer a common real down before ranking either long control alone.
+  // Extending an Arc only after selecting its early entry cannot activate a
+  // Hold that appeared later. A same-onset cover has a genuine common down
+  // inside both geometries, so it can retain the whole coupled packet.
+  std::map<double,std::vector<std::size_t>> holds;
+  for(auto oi:s.hold_objects)if(!s.objects[oi].ticks.empty())holds[s.objects[oi].time].push_back(oi);
+  for(auto oi:s.arc_objects){
+    const auto &arc=s.objects[oi];
+    const auto at_onset=holds.find(arc.time);
+    if(arc.auxiliary||arc.ticks.empty()||at_onset==holds.end())continue;
+    for(auto hi:at_onset->second){
+      if(owner[oi]!=owner[hi])continue;
+      const auto cover=stationary_cover(s,{oi,hi});
+      if(!cover||cover->mixed_colors)continue;
+      const auto &hold=s.objects[hi];
+      for(auto point:cover->points){
+        if(!s.accepts(arc,point,arc.time)||!s.accepts(hold,point,hold.time))continue;
+        RegionMacro choice;
+        choice.id=choices->macros.size();choice.kind=MacroKind::Dwell;
+        // The Arc is offered first in the packet. The Hold's later visit
+        // sees its original ticks already assigned to this same real down.
+        choice.sources={oi,hi};
+        choice.presses={hi};
+        choice.covers=arc.ticks;
+        choice.covers.insert(choice.covers.end(),hold.ticks.begin(),hold.ticks.end());
+        for(auto ti:choice.covers)choice.keep_in.push_back({ti,s.windows(s.ticks[ti])});
+        choice.dwell_point=point;
+        const double end=std::max(arc.end,hold.end);
+        choice.entry={{arc.time,arc.time,arc.time,false},true,false};
+        choice.exit={{end,end,end,false},false,true};
+        choices->macros.push_back(std::move(choice));
+      }
     }
-    for(auto a:predecessors)out->graph.state_dependencies.push_back({a,b.id,true});
-    for(auto oi:b.sources)prior[oi].push_back(b.id);
   }
-  return out;
+  return std::make_shared<const PhraseActionGraph>(PhraseActionGraph{std::move(choices)});
 }
 namespace {
 std::optional<json> copy_phrase_candidate(const PhrasePartition &partition,

@@ -65,8 +65,9 @@ void phrase_macro_regressions(){
   auto pieces=partition_phrases(input,two);auto actions=project_phrase_actions(pieces,synthesize_macros(input));
   require(pieces.macros.size()==2,"Two two-bar musical domains were not retained");
   PnrBudget first;first.maximum_states=10000;
-  auto rows=search_phrase(input,actions,pieces.macros.front(),{},first,{{"beamWidth",12}});
-  require(rows.size()>1&&rows.front().complete,"The inner beam must return multiple native boundary alternatives");
+  auto context=prepare_phrase_search(pieces.design,actions);
+  auto rows=advance_phrase_frontier(*context,pieces.macros.front(),{},first,{{"beamWidth",12}});
+  require(rows.size()>1&&rows.front().complete,"The continuous beam must retain multiple native boundary alternatives");
   require(rows.front().layout.physical_layout.at("contacts").size()==2,"A phrase interior solved Notes owned by its neighbor");
   auto mirrored=mirror_phrase_candidate(pieces,pieces.macros.back(),rows.front().layout.physical_layout);
   require(mirrored.has_value(),"A complete closed AFF mirror lost its directly copied physical candidate");
@@ -74,37 +75,23 @@ void phrase_macro_regressions(){
   for(const auto &c:mirrored->at("contacts"))mirrored_composition["contacts"].push_back(c);
   auto mirrored_report=DrcOracle(input.source()).assess(mirrored_composition);
   require(mirrored_report.at("coverage")==1.&&mirrored_report.at("issues").empty(),"Copied mirrored hand sequence failed fresh native composition");
-  // The receiver has its own mutable Source caches; an immutable native
-  // boundary is explicitly rebound, never shared by borrowed cache address.
-  auto worker=elaborate(taps);PnrBudget second;second.maximum_states=10000;
-  auto composed=search_phrase(worker,actions,pieces.macros.back(),rows.front().continuation,second,{{"beamWidth",12}});
-  require(!composed.empty()&&composed.front().complete,"Boundary-conditioned receiver lost the prior physical inputs");
-  DrcOracle fresh(worker.source());auto report=fresh.assess(composed.front().layout.physical_layout);
-  require(report.at("coverage")==1.&&report.at("issues").empty(),"Two composed phrase interiors failed a fresh complete native replay");
-  std::vector<PhraseJob> jobs{{pieces.macros.front(),{},{}},{pieces.macros.back(),{},{}}};
-  auto run_batch=[&](int threads){schedule::WorkOperation isolated;PnrBudget work;work.maximum_states=20000;
-    return search_phrase_jobs(input,actions,jobs,work,{{"beamWidth",12},{"phraseThreads",threads}});
-  };
-  auto serial=run_batch(1),parallel=run_batch(2);
-  require(parallel.execution.at("threads")==2&&parallel.execution.at("maximumConcurrentJobs").get<int>()<=2,"Phrase work exceeded the shared thread limit");
-  require(parallel.results.size()==serial.results.size(),"Parallel phrase solve lost a job");
-  for(std::size_t i=0;i<serial.results.size();++i){
-    require(!serial.results[i].empty()&&serial.results[i].size()==parallel.results[i].size(),"Parallel inner solve changed its boundary alternatives");
-    for(std::size_t j=0;j<serial.results[i].size();++j){
-      auto a=serial.results[i][j].layout.physical_layout,b=parallel.results[i][j].layout.physical_layout;
-      // Search diagnostics include measured joint-planning durations. Compare
-      // the physical output and actual native boundary, independent of timing.
-      a.erase("search");b.erase("search");
-      require(a==b&&serial.results[i][j].boundary==parallel.results[i][j].boundary&&
-        serial.results[i][j].complete==parallel.results[i][j].complete,"Serial and parallel native transfer rows differ");
-    }
-  }
+  PnrBudget second;second.maximum_states=10000;
+  auto composed=advance_phrase_frontier(*context,pieces.macros.back(),rows,second,{{"beamWidth",12}});
+  require(!composed.empty()&&composed.front().complete,"Continuing one frontier lost prior physical inputs");
+  auto report=DrcOracle(input.source()).assess(composed.front().layout.physical_layout);
+  require(report.at("coverage")==1.&&report.at("issues").empty(),"The continued frontier failed fresh complete native replay");
+  auto other=elaborate(taps);auto foreign=partition_phrases(other,two);
+  auto foreign_context=prepare_phrase_search(foreign.design,project_phrase_actions(foreign,synthesize_macros(other)));
+  bool refused=false;
+  try{advance_phrase_frontier(*foreign_context,foreign.macros.back(),rows,second,{{"beamWidth",12}});}
+  catch(const std::invalid_argument &){refused=true;}
+  require(refused,"A native search checkpoint was admitted across Source identities");
   schedule::WorkOperation topdown_work;PnrBudget hierarchy;hierarchy.maximum_states=20000;
-  auto full=search_phrase_layout(input,pieces,actions,hierarchy,{{"phraseThreads",2}});
+  auto full=search_phrase_layout(input,pieces,actions,hierarchy);
   require(full.drc_assessment.at("coverage")==1.&&full.drc_assessment.at("issues").empty(),"Top-down phrase planning lost real physical downs");
   require(full.physical_layout.at("search").at("searchUnit")=="PhraseMacro","Musical Macro did not become the outer search unit");
   const auto &hierarchy_search=full.physical_layout.at("search");
-  require(hierarchy_search.at("parallelInteriorPrecomputation").at("directMirrorInteriors").get<int>()>0,
+  require(hierarchy_search.at("templateReuse").at("admittedTargets").get<int>()>0,
     "The AFF mirror target was re-solved instead of deriving its physical hand sequence");
   require(hierarchy_search.at("phraseStages").back().contains("mirroredFromPhrase"),
     "The receiving Macro discarded the validated mirrored interior");
@@ -115,7 +102,7 @@ void phrase_macro_regressions(){
   auto input=elaborate(hold);PhrasePartitionOptions two;two.target_bars=2;two.maximum_bars=2;
   auto pieces=partition_phrases(input,two);auto actions=project_phrase_actions(pieces,synthesize_macros(input));
   PnrBudget work;work.maximum_states=20000;
-  auto result=search_phrase_layout(input,pieces,actions,work,{{"phraseThreads",2}});
+  auto result=search_phrase_layout(input,pieces,actions,work);
   require(result.drc_assessment.at("coverage")==1.&&result.drc_assessment.at("issues").empty(),"A Hold crossing the musical seam lost activation/native credits");
   auto fresh=DrcOracle(input.source()).assess(result.physical_layout);
   require(fresh.at("judgmentHits")==result.drc_assessment.at("judgmentHits"),"Conditional Hold carry was not preserved by a fresh full-clock replay");
@@ -125,7 +112,7 @@ void phrase_macro_regressions(){
   judgment::Source taps(parse_aff("AudioOffset:0\n-\ntiming(0,120,4);(0,1);(0,4);(1000,2);(4000,1);(4000,4);"));
   auto input=elaborate(taps);PhrasePartitionOptions two;two.target_bars=2;two.maximum_bars=2;
   auto pieces=partition_phrases(input,two);auto actions=project_phrase_actions(pieces,synthesize_macros(input));
-  PnrBudget work;work.maximum_states=30000;auto result=search_phrase_layout(input,pieces,actions,work,{{"phraseThreads",2}});
+  PnrBudget work;work.maximum_states=30000;auto result=search_phrase_layout(input,pieces,actions,work);
   require(result.drc_assessment.at("coverage")==1.&&result.drc_assessment.at("issues").empty(),"A Finger released before the musical seam became permanently unavailable to the next down packet");
  }
 }
@@ -148,32 +135,24 @@ void pnr_regressions(){
  {
   schedule::WorkOperation independent;
   PnrBudget work;work.maximum_states=12000;
-  auto placed=search_macro_graph(design,graph,oracle,work,{{"beamWidth",12}});
-  require(placed.physical_layout.at("search").at("searchUnit")=="RegionMacro","Global expansion did not select macro actions");
+  auto placed=global_pnr_strategy().place_and_route(design,graph,oracle,work);
+  require(placed.physical_layout.at("search").at("method")=="continuous-global-pnr/1","Global PnR did not use the continuous frontier");
   require(placed.drc_assessment.at("coverage")==1.&&placed.drc_assessment.at("issues").empty(),"Composed macro layout lost native judgment/physical validity");
-  MacroSelection composition;std::set<std::size_t> pending;
-  for(const auto &id:placed.selected_macro_choices)pending.insert(id.get<std::size_t>());
-  while(!pending.empty()){bool advanced=false;for(auto it=pending.begin();it!=pending.end();){if(composition.choose(graph,*it)){it=pending.erase(it);advanced=true;}else ++it;}require(advanced,"Global result violated macro requires/excludes");}
-  require(composition.ticks.size()==s.ticks.size(),"Global result did not exactly cover native macro obligations");
  }
  {
   schedule::WorkOperation independent;
-  judgment::Source taps(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(500,4);(1000,1);(1500,4);"));
-  auto input=elaborate(taps);auto actions=synthesize_macros(input);DrcOracle ruler(input.source());PnrBudget work;work.maximum_states=20000;
-  auto placed=search_macro_graph(input,actions,ruler,work,{{"beamWidth",12},{"macroRealizationsPerTopology",2}});
-  const auto &beam=placed.physical_layout.at("search").at("hierarchicalBeam");
-  require(beam.at("maximumOuterTopologiesSeen")==12,"Internal clock variants compressed the twelve outer macro topology slots");
-  require(beam.at("maximumPhysicalStatesSeen").get<int>()>12&&beam.at("maximumPhysicalStatesSeen").get<int>()<=24,"Inner realization bundles must have a separate bounded allowance");
-  require(placed.drc_assessment.at("coverage")==1.&&placed.drc_assessment.at("issues").empty(),"Hierarchical macro beam lost the four real physical downs");
- }
- {
-  schedule::WorkOperation independent;
-  judgment::Source arc(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.5,.5,s,1,1,0,none,false);"));
-  auto input=elaborate(arc);MacroGraph actions;actions.design=std::make_shared<const DesignSpec>(input);
-  RegionMacro m;m.id=0;m.kind=MacroKind::Dwell;m.sources={0};m.covers=input.source().objects[0].ticks;m.dwell_point=judgment::Point{.5,5.5/8.5};
-  double up=input.source().windows(input.source().ticks[m.covers.back()]).front()[0];m.entry.time={0,0,0,false};m.exit.time={up,up,up,false};actions.macros.push_back(m);
-  DrcOracle ruler(input.source());PnrBudget work;work.maximum_states=200;
-  auto placed=search_macro_graph(input,actions,ruler,work);
-  require(!placed.physical_layout.at("search").at("generationCompleted").get<bool>(),"A release at the last Tick window's opening fabricated complete macro coverage");
+  judgment::Source taps(parse_aff("AudioOffset:0\n-\ntiming(0,120,4);(0,1);(0,2);(0,4);(4000,1);(5000,4);"));
+  auto input=elaborate(taps);PhrasePartitionOptions two;two.target_bars=2;two.maximum_bars=2;
+  auto pieces=partition_phrases(input,two);PnrBudget work;work.maximum_states=30000;
+  auto placed=search_phrase_layout(input,pieces,project_phrase_actions(pieces,synthesize_macros(input)),work,
+    {{"_phraseGenerationMode",0},{"phraseTemplateReuse",false}});
+  const auto &search=placed.physical_layout.at("search");
+  require(search.at("generationCompleted")==true&&search.at("continuedWithDefects").get<int>()>0,
+    "A defective two-index prefix prevented full-chart generation");
+  const auto &stages=search.at("phraseStages");
+  require(stages.size()>1&&stages.back().at("kernelPasses")==1,
+    "A later Macro did not advance the same bounded frontier once");
+  require(std::any_of(placed.physical_layout.at("contacts").begin(),placed.physical_layout.at("contacts").end(),
+    [](const auto &c){return c.at("startMs")>3000;}),"Continuing after a defect lost all later physical contacts");
  }
 }

@@ -14,7 +14,7 @@ class EdaFlowTest(unittest.TestCase):
         # enter generation; verify the actual output on a fresh native replay.
         text=(Path(__file__).parents[1]/'fixtures/eda_baseline_sayonara.aff').read_text()
         source=engine('judgment',text)
-        plan=engine('solve',text,settings=dict(beamWidth=12,workScale=1,deferTrajectoryRefinement=True),timeout=180)
+        plan=engine('solve',text,settings=dict(beamWidth=12,workScale=1),timeout=180)
         payload={k:plan[k] for k in ('format','contacts','supplement','techniqueInvocations') if k in plan}
         checked=engine('check',text,plan=payload,timeout=180)
         report=checked['report'];quality=checked['executionQualityMeasurements']

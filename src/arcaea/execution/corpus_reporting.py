@@ -1,34 +1,13 @@
-from arcaea.execution.signoff_audit import native_signoff_complete
-"""Parallel AFF-only B validation. Historical contacts never enter generation."""
-import argparse
-import bisect
-import copy
-import faulthandler
+"""Per-chart and aggregate evidence for fresh AFF validation."""
 from collections import Counter
-from datetime import datetime, timezone
-import gzip
-import os
 import math
-import multiprocessing
-from pathlib import Path
-from unittest.mock import Mock
-import time
-import resource
-import signal
-from arcaea.common.paths import ROOT
+import os
+
 from arcaea.common import json_codec as json
-from arcaea.common.runtime import atomic_json, guard_resources
-from arcaea.execution.representative_survey import normal_motion_audit as _raw_motion_audit, point_at
-from arcaea.execution.event_identity import event_rows, rule_events
-from arcaea.app.pipeline import native as _native, configuration, rule_definitions
+from arcaea.execution.signoff_audit import is_clean, motion_clear, native_signoff_complete
 
 
-
-
-from arcaea.execution.signoff_audit import normal_motion_audit, refinement_shape_audit, is_clean, ta_clear, ta_refinement_progress, motion_clear, repair_peak_admissible, partial_hand_repair_progress, nominal_repair_progress
-
-def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, native_repair_seconds=None):
-    stages = plan.get('stageSeconds',plan.get('generation', {}).get('stageSeconds', {})) or {}
+def runtime_diagnostics(plan, wall, cpu):
     reasons = []
     if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
            for entry in plan.get('generation', {}).get('freshRepairAudit', [])) and 'externalRepair' not in reasons:
@@ -143,7 +122,10 @@ def chart_record(row):
     rules = row.get('rules', row.get('issues', {}))
     rules = rules if isinstance(rules, dict) else {}
     result = dict(id=row['id'], seconds=row.get('seconds'), cpuSeconds=row.get('cpuSeconds'),
-        stageSeconds=row.get('stageSeconds') or {},
+        stageSeconds=row.get('stageSeconds') or {}, nativeSolveWallSeconds=row.get('nativeSolveWallSeconds'),
+        flowStages=row.get('flowStages') or {}, generationCompleted=row.get('generationCompleted'),
+        cpuAffinity=row.get('cpuAffinity'), nativePeakRssKiB=row.get('nativePeakRssKiB'),
+        workerPeakRssKiB=row.get('workerPeakRssKiB'),
         recordedWork=row.get('recordedWork') or {},
         redLineClear=row.get('redLineClear', row.get('valid', False)),
         yellowLineClear=row.get('yellowLineClear', False),
@@ -193,9 +175,10 @@ def aggregate_records(records):
     accepted_times=sorted(r['seconds'] for r in eligible if r.get('softwareAccepted'))
     accepted_latency=dict(observations=len(accepted_times),p50=percentile(accepted_times,.5),p95=percentile(accepted_times,.95))
     stages={}
-    for key in ('generation','repair','motionOptimization','signoff'):
-        sample=sorted(r['stageSeconds'][key] for r in eligible if number((r.get('stageSeconds') or {}).get(key)))
-        stages[key]=dict(observations=len(sample),p50=percentile(sample,.5),p95=percentile(sample,.95),
+    for key in ('generation','legalityRepair','motionOptimization','finalSignoff'):
+        sample=sorted(r['stageSeconds'][key] for r in records if number((r.get('stageSeconds') or {}).get(key)))
+        stages[key]=dict(observations=len(sample),p50=percentile(sample,.5),p90=percentile(sample,.9),
+                         p95=percentile(sample,.95),max=max(sample) if sample else None,
                          totalSeconds=sum(sample) if sample else None)
     work={}
     for key in ('probeChecks','replayChecks','checkpoints'):

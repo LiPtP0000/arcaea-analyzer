@@ -589,7 +589,10 @@ void joint_planner_regressions(){
     require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Idle-peer input roles preserve the actual transfer budget");
     for(const auto &old:cs){auto found=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[&](const json &c){return c.at("id")==old.at("id");});
       require(found!=fixed.at("contacts").end()&&found->at("pressSource")==old.at("pressSource")&&found->at("startMs")==old.at("startMs")&&found->at("endMs")==old.at("endMs"),"Offloading retains each real down, source and clock");}
-    require(fixed.contains("rolledInputRepairAudit")&&fixed.at("rolledInputRepairAudit").size()==2,"Both packets use ordinary idle-index offloading");
+    int committed=0;
+    for(const auto &attempt:fixed.at("legalityEco").at("attempts"))
+      if(attempt.at("defect")=="T001"&&attempt.at("accepted"))++committed;
+    require(committed==2,"Both packets commit as independently replayed local windows");
   }
   // A single-sided fix at a gray crossing can steal the opposite head two
   // milliseconds later. Both physical owners must return in one transaction.
@@ -608,7 +611,7 @@ void joint_planner_regressions(){
     add(left,301,left.back().at("point").get<judgment::Point>());add(right,301,right.back().at("point").get<judgment::Point>());
     auto l=fixture_contact("gray-blue",reflected?"R.index":"L.index",1000,2301,left),r=fixture_contact("gray-red",reflected?"L.index":"R.index",1000,2301,right);
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,l.at("finger"))?l:r)["sources"].push_back(o.id);
-    auto input=plan(json::array({r,l}));input["repairOptions"]=json::object();input["deferredGrayReentryOnly"]=true;input["report"]=schedule::check(source,input);
+    auto input=plan(json::array({r,l}));input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Gray crossing fixture exposes real ownership reentry");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     if(!replay.at("issues").empty())std::cerr<<json{{"pairedGrayReflected",reflected},{"issues",replay.at("issues")},{"dye",input.at("report").at("timelineAudit").at("dye")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;
@@ -863,11 +866,11 @@ void joint_planner_regressions(){
     require(dense_audit.at("beamExpansions").get<int>()>0,"Dense windows still generate candidates");
     for(const auto &window:dense_audit.at("windows"))if(window.contains("contacts"))require(window.at("contacts").get<int>()<=48,"Nearest-contact trim keeps 48 contacts");
     auto repaired=schedule::repair_dye_tracks(s,input);
-    require(repaired.contains("jointPlannerAudit")&&repaired.contains("legacyOperatorHits"),"Repair always exposes joint and legacy telemetry");
-    require(repaired["legacyOperatorHits"].contains("repair_arc_hand_controls")&&repaired["legacyOperatorHits"].contains("certified_continuous_portfolio"),"Pre-joint repair attempts are counted even without legacy fallback");
+    require(repaired.at("legalityEco").at("method")=="drc-window-pnr/1"&&
+      repaired.at("legalityEco").at("attempts").is_array(),"Repair exposes its window transactions");
     auto clean=*fixed;auto unchanged=schedule::repair_dye_tracks(s,clean);
-    require(unchanged.contains("jointPlannerAudit")&&unchanged.at("legacyOperatorHits").contains("repair_arc_hand_controls"),"Unchanged repair retains telemetry");
-    require(repaired["jointPlannerAudit"].is_object()&&repaired["legacyOperatorHits"].is_object(),"Telemetry is an operator map");
+    require(unchanged.at("legalityEco").at("attempts").empty()&&unchanged.at("contacts")==clean.at("contacts"),
+      "Clean input does not dispatch local repairs");
     // An expired caller budget must still return a complete, replayable result.
     for(bool expensive:{false,true})for(const auto *seed:{&input,&clean}){
       json exhausted;
@@ -878,8 +881,8 @@ void joint_planner_regressions(){
         const auto expired=schedule::repair_deadline;
         exhausted=schedule::repair_dye_tracks(s,*seed,expensive);
         require(schedule::repair_deadline==expired,"Repair restores the expired caller deadline after boundary/final replay");
-        require(exhausted.at("repairBudgetExhausted").get<bool>(),"Exhausted parent work budget is reported");
-        require(exhausted.contains("replayRepairAudit")&&exhausted.contains("measurements"),"Expired repair retains final diagnostics and measurements");
+        require(exhausted.at("legalityEco").at("committedWindows")==0,"Exhausted parent budget dispatched a repair");
+        require(exhausted.contains("measurements"),"Expired repair retains final diagnostics and measurements");
       }
       require(schedule::repair_deadline==previous,"Parent budget restores the enclosing deadline");
       require(exhausted.at("report")==schedule::check(s,exhausted),"Expired repair returns an independently replayable report");

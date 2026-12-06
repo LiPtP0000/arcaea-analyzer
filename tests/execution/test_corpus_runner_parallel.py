@@ -22,10 +22,10 @@ def fake_native(command, aff, **kwargs):
     assert work.name == Path(aff).stem.replace(':', '--')
     assert work.is_dir()
     assert all(os.environ[key] == '1' for key in runner.THREAD_ENV)
-    if command == 'judgment':
-        return {'fresh': True}
+    assert command == 'solve'
     return dict(signoff=protocol_report(), trajectoryRefinement=dict(status='unchanged',completed=False), format='test', contacts=[], generation={'method': 'aff-only-native-search/1'},
                 search={'generationCompleted': True},
+                stageSeconds=dict(generation=.1, legalityRepair=.2, motionOptimization=.3, finalSignoff=.4),
                 report=dict(status='valid', coverage=1, sourceIssues=[], issues=[], timelineAudit={}),
                 fingerPolicy=dict(accepted=True, fingerScopeSupported=True),
                 executionQualityMeasurements=dict(motionReview=dict(yellowLineClear=True,yellowRegionCount=0,yellowRegions=[],
@@ -44,7 +44,7 @@ def delayed_chart(item, out, **options):
     (['--jobs', '2'], 2), (['--workers', '2'], 2), (['--jobs', 'auto'], 4),
     (['--threads-per-job', '1'], 1)])
 def test_cli(monkeypatch, argv, expected):
-    monkeypatch.setattr(runner.os, 'cpu_count', lambda: 8)
+    monkeypatch.setattr(runner.os, 'sched_getaffinity', lambda _: set(range(8)))
     monkeypatch.setattr(runner, 'guard_resources', lambda: dict(availableBytes=16*1024**3, reserveBytes=2*1024**3))
     original_read = Path.read_text
     monkeypatch.setattr(Path, 'read_text', lambda path, *a, **kw: 'MemAvailable: 16777216 kB\n' if str(path) == '/proc/meminfo' else original_read(path, *a, **kw))
@@ -68,6 +68,7 @@ def test_environment(tmp_path, jobs):
     rows = list(runner.run_charts([dict(id='a')], tmp_path, jobs=jobs,
                 threads_per_job=2, function=delayed_chart))
     assert set(rows[0][1]['env'].values()) == {'2'}
+    assert rows[0][1]['cpuAffinity'] == sorted(os.sched_getaffinity(0))[:2]
 
 
 def test_chart_isolation_atomic_and_diagnostics(tmp_path, monkeypatch):
@@ -81,8 +82,7 @@ def test_chart_isolation_atomic_and_diagnostics(tmp_path, monkeypatch):
         assert row['cpuSeconds'] >= 0
         slug = cid.replace(':', '--')
         assert (tmp_path/'processes'/slug).is_dir()
-        for folder, name in [('judgment', slug+'.json.gz'), ('stages', slug+'.before-refine.json.gz'), ('plans', slug+'.json.gz')]:
-            assert json.loads(gzip.decompress((tmp_path/folder/name).read_bytes()))
+        assert json.loads(gzip.decompress((tmp_path/'plans'/f'{slug}.json.gz').read_bytes()))
     assert not list(tmp_path.rglob('*.tmp*'))
 
 
@@ -93,15 +93,8 @@ def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
     def with_tools(command, aff, **kwargs):
         calls.append(command)
         result = fake_native(command, aff, **kwargs)
-        if command == 'judgment':
-            return result
-        payload = kwargs['settings'] if command == 'solve' else kwargs['plan']
-        assert payload['supplement'] == supplement
-        if command != 'solve':
-            assert payload['techniqueInvocations'] == invocations
-            assert 'report' not in payload
-        else:
-            assert payload['phraseThreads'] == 1
+        assert kwargs['settings']['supplement'] == supplement
+        assert 'plan' not in kwargs
         result.update(supplement=supplement, techniqueInvocations=invocations)
         return result
     monkeypatch.setattr(runner, 'native', with_tools)
@@ -109,7 +102,7 @@ def test_manifest_tools_survive_independent_replay(tmp_path, monkeypatch):
     row = runner.process_chart(dict(id='a', path='a.aff', supplement=supplement), tmp_path)
     assert 'error' not in row
     assert row['softwareAccepted']
-    assert calls == ['judgment', 'solve', 'check', 'signoff']
+    assert calls == ['solve']
     saved = json.loads(gzip.decompress((tmp_path/'plans/a.json.gz').read_bytes()))
     assert saved['supplement'] == supplement
     assert saved['techniqueInvocations'] == invocations
@@ -154,7 +147,11 @@ def test_deterministic_main_order(tmp_path, monkeypatch):
     one = invoke_main(tmp_path/'one', monkeypatch, 1)
     two = invoke_main(tmp_path/'two', monkeypatch, 2)
     assert one[0] == two[0] == 0
-    assert one[1]['rows'] == two[1]['rows']
+    runtime_fields = {'cpuAffinity', 'workerPeakRssKiB', 'nativePeakRssKiB'}
+    assert [{k: v for k, v in row.items() if k not in runtime_fields} for row in one[1]['rows']] == [
+        {k: v for k, v in row.items() if k not in runtime_fields} for row in two[1]['rows']]
+    assert len({tuple(row['cpuAffinity']) for row in one[1]['rows']}) == 1
+    assert len({tuple(row['cpuAffinity']) for row in two[1]['rows']}) == 2
     assert snapshots
 
 
@@ -213,38 +210,28 @@ def test_fail_fast_reaps_native_session(tmp_path, monkeypatch):
 
 
 def test_auto_memory_limit(monkeypatch):
-    monkeypatch.setattr(runner.os, 'cpu_count', lambda: 32)
+    monkeypatch.setattr(runner.os, 'sched_getaffinity', lambda _: set(range(32)))
     monkeypatch.setattr(runner, 'guard_resources', lambda: dict(availableBytes=4*1024**3, reserveBytes=2*1024**3))
     assert runner.parse_jobs('auto') == 1
 
 
-@pytest.mark.parametrize('bypass,exhausted,expected_calls,expected_budget', [
-    (True, False, 0, None), (False, False, 1, 12), (False, True, 1, 12)])
-def test_completed_native_repair_is_not_repeated(tmp_path, monkeypatch, bypass, exhausted, expected_calls, expected_budget):
-    calls = []
+def test_unresolved_native_result_is_saved_without_external_repair(tmp_path, monkeypatch):
     def incomplete_native(command, aff, **kwargs):
-        if command == 'repair':
-            calls.append(kwargs['plan']['repairOptions']['maximumSeconds'])
         result = fake_native(command, aff, **kwargs)
-        if command == 'judgment':
-            return result
-        result['report'].update(status='unresolved', issues=[dict(rule='E001', sources=['source'])],
-                                judgmentHits=[], timelineAudit=dict(ambiguities=[]))
-        result['signoff']=protocol_report(False)
-        if command == 'solve':
-            result['repairBudgetExhausted'] = exhausted
-            result['multiFingerRepairBypass'] = dict(bypassed=bypass)
+        result['report'].update(status='unresolved', coverage=.5,
+                                issues=[dict(rule='E001', sources=['source'])])
+        result['legalityEco'] = dict(status='budget-exhausted')
+        result['signoff'] = protocol_report(False)
         return result
+
     monkeypatch.setattr(runner, 'native', incomplete_native)
-    monkeypatch.setattr(runner, 'rule_definitions', lambda: {})
     row = runner.process_chart(dict(id='mf:future', path='mf:future.aff'), tmp_path)
     assert 'error' not in row, row
-    assert len(calls) == expected_calls
-    if calls:
-        assert calls == [expected_budget]
-    if bypass:
-        plan = json.loads(gzip.decompress((tmp_path/'plans/mf--future.json.gz').read_bytes()))
-        assert plan['generation']['freshRepairAudit'][0]['skipped'] == 'multi-finger-certified-bypass'
+    assert row['coverage'] == .5
+    assert not row['softwareAccepted']
+    plan = json.loads(gzip.decompress((tmp_path/'plans/mf--future.json.gz').read_bytes()))
+    assert plan['legalityEco']['status'] == 'budget-exhausted'
+    assert row['stageSeconds'] == dict(generation=.1, legalityRepair=.2, motionOptimization=.3, finalSignoff=.4)
 
 
 def test_eco_shape_audit_requires_bounded_base_episode():
@@ -597,60 +584,6 @@ def test_clock_relax_can_trim_release_without_moving_real_press():
     assert runner.refinement_shape_audit(before,after,[dict(move,windowMs=[0,120])])['normalGeometryChanged']
 
 
-def test_progressing_work_repair_retains_configured_followup(tmp_path, monkeypatch):
-    calls=[]
-    def progressing(command,aff,**kwargs):
-        if command=='repair':calls.append(kwargs['plan']['repairOptions']['maximumSeconds'])
-        value=fake_native(command,aff,**kwargs)
-        if command=='judgment':return value
-        count=max(0,2-len(calls))
-        value['report'].update(status='unresolved' if count else 'valid',coverage=1,
-            issues=[dict(rule='E001',sources=[str(i)]) for i in range(count)],
-            judgmentHits=[],timelineAudit=dict(ambiguities=[]))
-        review=value['executionQualityMeasurements']['motionReview']
-        review.update(peakSpeedThreshold=10,route=dict(peakSpeed=0,motionDemand=0,untimedDisplacements=0))
-        return value
-    monkeypatch.setattr(runner,'native',progressing)
-    monkeypatch.setattr(runner,'rule_definitions',lambda:{})
-    row=runner.process_chart(dict(id='progress:future',path='progress:future.aff'),tmp_path)
-    assert 'error' not in row,row
-    assert calls==[12,12]
-    assert row['redLineClear']
-
-
-@pytest.mark.parametrize('eco',[False,True])
-def test_refinement_topology_cost_allowance_requires_authorized_eco(tmp_path, monkeypatch, eco):
-    import copy
-    def contact(cid, finger, lo, hi):
-        return dict(id=cid,finger=finger,startMs=lo,endMs=hi,pressSource=None,sources=[],
-                    path=[dict(timeMs=lo,point=[0,0]),dict(timeMs=hi,point=[0,0])])
-    def cost_native(command,aff,**kwargs):
-        value=fake_native(command,aff,**kwargs)
-        if command=='judgment':return value
-        contacts=copy.deepcopy(kwargs.get('plan',{}).get('contacts',[contact('donor','L.index',0,100)]))
-        polished=command=='refine' or any(c.get('method')=='polished' for c in contacts)
-        if command=='refine':
-            contacts[0]['method']='polished'
-            if eco:
-                added=contact('press','R.index',40,48);added['pressSource']='sky'
-                contacts.append(added)
-            value['trajectoryRefinement']=dict(status='refined',completed=True,searchCompleted=True,
-                ecoRoundsTriggered=1 if eco else 0,
-                appliedEcoMoves=[dict(kind='eco-task-replan',contacts=['donor','press'],windowMs=[0,100])] if eco else [])
-        value['contacts']=contacts
-        value['measurements']=dict(cost=dict(total=11 if polished else 10),tail2s=11 if polished else 10,
-            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
-        value['executionQualityMeasurements']['motionReview'].update(yellowRegionCount=0 if polished else 1,
-            yellowRegions=[dict(finger='L.index',startMs=0,endMs=100,contacts=['donor'])],
-            yellowLineClear=polished,route=dict(peakSpeed=5 if polished else 20,motionDemand=8 if polished else 10,untimedDisplacements=0))
-        return value
-    monkeypatch.setattr(runner,'native',cost_native)
-    monkeypatch.setattr(runner,'rule_definitions',lambda:{'execution.json':{'cost':{'nearTieFraction':.001},'search':{'trajectoryRelaxation':{'windowHeuristic':{}}}}})
-    row=runner.process_chart(dict(id='cost:future',path='cost:future.aff'),tmp_path,refine_rounds=1)
-    assert 'error' not in row,row
-    assert row['softwareAccepted'] is True  # the fresh native protocol, rather than Python cost, owns admission
-
-
 def test_clock_relax_early_nonpress_entry_requires_free_bounded_calendar():
     import copy
     def episode(cid, lo, hi):
@@ -674,42 +607,6 @@ def test_clock_relax_early_nonpress_entry_requires_free_bounded_calendar():
     overlap['contacts'][0]['endMs'] = 25
     overlap['contacts'][0]['path'][-1]['timeMs'] = 25
     assert runner.refinement_shape_audit(before, overlap, [move])['normalGeometryChanged']
-
-
-@pytest.mark.parametrize('progress', [True, False])
-def test_watchdog_round_continues_only_after_applied_region_progress(tmp_path, monkeypatch, progress):
-    import copy
-    calls = []
-    def progressing(command, aff, **kwargs):
-        value = fake_native(command, aff, **kwargs)
-        if command == 'judgment':
-            return value
-        contacts = copy.deepcopy(kwargs.get('plan', {}).get('contacts', [dict(
-            id='arc', finger='L.index', startMs=0, endMs=100, pressSource=None, sources=[],
-            path=[dict(timeMs=0, point=[0, 0]), dict(timeMs=100, point=[0, 0])])]))
-        if command == 'refine':
-            calls.append(command)
-            contacts[0]['round'] = len(calls)
-            value['trajectoryRefinement'] = dict(status='watchdog-interrupted' if len(calls) == 1 else 'refined',
-                completed=len(calls) > 1, searchCompleted=len(calls) > 1, appliedEcoMoves=[])
-        round_number = contacts[0].get('round', 0)
-        regions = max(0, 2-round_number) if progress else 2
-        value['contacts'] = contacts
-        value['measurements'] = dict(cost=dict(total=1), tail2s=1,
-            ergonomics=dict(baseIndexSideExposureCoordinateSquaredSeconds=0))
-        value['executionQualityMeasurements']['motionReview'].update(
-            yellowRegionCount=regions, yellowLineClear=regions == 0,
-            yellowRegions=[dict(finger='L.index',startMs=0,endMs=100,contacts=['arc'])],
-            route=dict(peakSpeed=20-regions if not progress else 20-round_number,
-                       motionDemand=10-round_number, untimedDisplacements=0))
-        value["signoff"]=protocol_report(regions==0)
-        return value
-    monkeypatch.setattr(runner, 'native', progressing)
-    monkeypatch.setattr(runner, 'rule_definitions', lambda: {'execution.json': {'cost': {'nearTieFraction': .001}, 'search': {'trajectoryRelaxation': {'windowHeuristic': {}}}}})
-    row = runner.process_chart(dict(id='rounds:future',path='rounds:future.aff'),tmp_path)
-    assert 'error' not in row, row
-    assert len(calls) == (2 if progress else 1)
-    assert row['softwareAccepted'] is progress
 
 
 def test_ta_polish_authorizes_only_hit_support_and_absolute_speed():
@@ -780,9 +677,9 @@ def test_ta_only_diagnostics_do_not_trigger_refinement_or_override_native_accept
             value['signoff']=protocol_report(nominal_passed)
         return value
     monkeypatch.setattr(runner,'native',replay)
-    row=runner.process_chart(dict(id='diagnostic:future',path='diagnostic:future.aff'),tmp_path,refine_rounds=3)
+    row=runner.process_chart(dict(id='diagnostic:future',path='diagnostic:future.aff'),tmp_path)
     assert 'error' not in row,row
-    assert calls==['judgment','solve','check','signoff']
+    assert calls==['solve']
     assert row['softwareAccepted'] is nominal_passed
 
 

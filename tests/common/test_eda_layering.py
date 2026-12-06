@@ -4,7 +4,7 @@ import re
 
 ROOT=Path(__file__).resolve().parents[2]
 EDA=ROOT/'src/arcaea/execution/eda'
-OPERATIONS={'global_pnr','pnr_candidates','pnr_constraints','eco_pnr','eco_generators','eco_closure','eco_commit','flow_driver','macro_eco','macro_routes','macro_search','phrase_macros','phrase_actions','phrase_workers','phrase_pnr'}
+OPERATIONS={'global_pnr','pnr_candidates','pnr_constraints','eco_pnr','eco_generators','eco_closure','eco_commit','flow_driver','macro_eco','macro_routes','phrase_macros','phrase_actions','phrase_pnr'}
 RULES={'techfile','finger_grants','drc_oracle','support_witness','elaboration','layout_dependencies'}
 INCLUDE=re.compile(r'^\s*#include\s+"([^"]+)"',re.M)
 

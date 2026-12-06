@@ -107,7 +107,7 @@ class TechniqueInvocationTest(unittest.TestCase):
                 self.assertEqual(checked['report']['coverage'],1)
                 self.assertFalse(checked['report']['issues'])
                 self.assertTrue(checked['fingerPolicy']['accepted'])
-                self.assertFalse(solved['search']['scopeSanitizer']['removedContacts'])
+                self.assertNotIn('scopeSanitizer',solved['search'])
                 arc_ids=set(bindings[0]['sources'])
                 carriers=[c for c in solved['contacts'] if arc_ids.intersection(c['sources'])]
                 self.assertEqual(len(carriers),1)

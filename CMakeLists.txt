@@ -38,7 +38,6 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/arcaea/aff/*.cpp src/arcaea/judgment/*.cpp src/arcaea/execution/*.cpp src/arcaea/execution/eda/*.cpp
   src/arcaea/demands/*.cpp src/arcaea/model/*.cpp src/arcaea/common/*.cpp)
 
-# src/arcaea/execution/window_replan.cpp is included by the execution glob above.
 list(REMOVE_ITEM CORE_SOURCES
   "${CMAKE_SOURCE_DIR}/src/arcaea/model/fit.cpp"
   "${CMAKE_SOURCE_DIR}/src/arcaea/model/local_fit.cpp"

@@ -2,14 +2,32 @@
 
 ```mermaid
 flowchart LR
-  AFF[AFF source] --> J[Judgment graph and windows]
-  J --> I[Joint AFF cover and multi-finger identification]
-  I --> E[Joint finger schedule]
-  S[Chart-local supplement.tools] --> E
-  E --> R[Independent replay and J/E/T checks]
-  R -->|valid plan| D[Eight demand measurements]
-  D --> M[Explicitly calibrated difficulty model]
+  AFF[AFF source] --> J[Judgment Source and AFF evidence]
+  J --> A[Elaboration / Action Macro Synthesis]
+  S[Chart-local supplement.tools] --> A
+  A --> P[Continuous Global PnR]
+  P --> D[DRC Oracle]
+  D --> L[Legality ECO]
+  L --> M[Motion ECO]
+  M --> R[Independent Signoff]
+  R -->|accepted| E[Eight demand measurements]
+  E --> C[Explicitly calibrated difficulty model]
 ```
+
+Global Placement & Routing advances one continuous frontier through the
+musical `PhraseMacro` boundaries. Each Note has one owner. Arc and Hold
+obligations, occupancy, position, dye, end protection, and cooldown cross
+boundaries on the same native timeline. Global PnR preserves defective
+prefixes as physical evidence and continues routing while it has a frontier
+and budget. A closed Macro can supply a template after its route has been
+generated. Reuse requires replay at the receiving Macro's actual entry.
+
+The DRC Oracle supplies physical defect witnesses to Legality ECO. The local
+PnR search can edit a bounded window and the commit gate checks the complete
+original chart, including the suffix, before publishing a change. Motion ECO
+runs after the red constraints clear. The independent `dual-nominal-native/1`
+Signoff reconstructs original and mirrored inputs and checks the final
+physical contacts. See [execution techniques](execution-techniques.md).
 
 `aff` parses and canonicalizes inputs. `judgment` reconstructs score ticks and physical input obligations before any hand assignment. It retains auxiliary noinput Arc geometry, signed-scroll presence and all judgment connections. The judgment graph is independent of the color/ownership control graph.
 

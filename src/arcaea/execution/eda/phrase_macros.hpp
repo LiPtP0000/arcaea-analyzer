@@ -36,13 +36,10 @@ struct PhrasePartition {
   json describe() const;
 };
 PhrasePartition partition_phrases(const DesignSpec &,const PhrasePartitionOptions &options={});
-// Global action IDs remain stable across independently owned worker Sources.
-// An action's scoring/input footprint belongs to one execution domain; crossing
-// authored Notes are references to the original owner, never duplicated Notes.
+// Whole-Note choices keep the original action IDs. A shared Dwell may also
+// supply a proposal for the subset of its Sources owned by one Macro.
 struct PhraseActionGraph {
-  MacroGraph graph;
   std::shared_ptr<const MacroGraph> whole_note_actions;
-  std::vector<std::vector<std::size_t>> actions;
 };
 std::shared_ptr<const PhraseActionGraph> project_phrase_actions(
     const PhrasePartition &,const MacroGraph &);
@@ -60,41 +57,20 @@ struct PhraseAlternative {
   std::size_t missed=0,errors=0;
   bool complete=false;
 };
-std::vector<PhraseAlternative> search_phrase(const DesignSpec &,
-    std::shared_ptr<const PhraseActionGraph>,const PhraseMacro &,
-    std::shared_ptr<const PhraseContinuation> entry,PnrBudget &,
-    const json &settings=json::object());
-std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &,
-    std::shared_ptr<const PhraseActionGraph>,const PhraseMacro &,
-    std::shared_ptr<const PhraseContinuation> entry,PnrBudget &,
-    const json &settings=json::object());
-struct PhraseJob {
-  PhraseMacro phrase;
-  std::shared_ptr<const PhraseContinuation> entry;
-  using Interiors=std::vector<PhraseAlternative>;
-  std::shared_ptr<const Interiors> precomputed;
-  std::shared_ptr<const PhrasePartition> reuse_partition;
-  std::shared_ptr<const Interiors> reuse_from;
-  PhraseJob(PhraseMacro p,std::shared_ptr<const PhraseContinuation> e={},std::shared_ptr<const Interiors> cached={}):
-    phrase(std::move(p)),entry(std::move(e)),precomputed(std::move(cached)){}
+using PhraseFrontier=std::vector<PhraseAlternative>;
+struct PhraseTemplate {
+  std::size_t source;
+  json contacts;
 };
-std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &,
-    std::shared_ptr<const PhraseActionGraph>,const PhraseJob &,PnrBudget &,
-    const json &settings=json::object());
-std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &,
-    std::shared_ptr<const PhraseActionGraph>,const PhraseJob &,PnrBudget &,
-    const json &settings=json::object());
-struct PhraseBatch {
-  std::vector<std::vector<PhraseAlternative>> results;
-  json execution;
-};
-// This is the sole level of native worker parallelism. The caller batches
-// either different musical Macros or different entry rows of one Macro;
-// inner search never starts a nested pool.
-PhraseBatch search_phrase_jobs(const DesignSpec &,
-    std::shared_ptr<const PhraseActionGraph>,const std::vector<PhraseJob> &,
-    PnrBudget &,const json &settings=json::object());
+struct PhraseSearchContext;
+std::shared_ptr<const PhraseSearchContext> prepare_phrase_search(
+    std::shared_ptr<const DesignSpec>,std::shared_ptr<const PhraseActionGraph>);
+PhraseFrontier advance_phrase_frontier(const PhraseSearchContext &,const PhraseMacro &,
+    const PhraseFrontier &,PnrBudget &,const json &settings);
+PhraseFrontier replay_phrase_template(const PhraseSearchContext &,const PhrasePartition &,
+    const PhraseMacro &,const PhraseTemplate &,const PhraseFrontier &,PnrBudget &,const json &settings);
 LayoutSeed search_phrase_layout(const DesignSpec &,const PhrasePartition &,
     std::shared_ptr<const PhraseActionGraph>,PnrBudget &,
-    const json &settings=json::object());
+    const json &settings=json::object(),std::chrono::steady_clock::time_point *draft_ready=nullptr,
+    std::shared_ptr<const PhraseSearchContext> *shared_search=nullptr);
 }

@@ -35,17 +35,21 @@ bool within(const EcoWindow &w,const json &before,const json &after){
  return before.at("startMs").get<double>()>=w.begin&&before.at("endMs").get<double>()<=w.end;
 }
 }
-EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology,bool acquisition_only){
+EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology){
  const auto &s=design.source();DrcOracle oracle(s);EcoResult result;result.seed=input;
  EcoCommitCache commit_cache(design);
  result.seed.drc_assessment=oracle.assess(input.physical_layout);
  result.seed.violations=result.seed.drc_assessment.at("issues");
  result.cone=derive_eco_cone(design,input.physical_layout,write);
  if(result.cone.status!=ConeStatus::Closed){result.attempts.push_back({{"reason",result.cone.describe().at("status")},{"defects",result.cone.defects}});return result;}
+ if(!refinement_nominal_clean(result.seed.drc_assessment)){
+  result.attempts.push_back({{"reason","requires-unambiguous-legal-input"},{"defects",result.seed.violations}});
+  return result;
+ }
  // The reference is immutable until an authorized component is committed.
  // Measuring it for every rejected proposal needlessly replays the same AFF.
  auto reference_quality=quality(s,result.seed.physical_layout,result.seed.drc_assessment);
- struct NominalClear {};struct ContactClear {};struct AcquisitionClear {};struct NativeReplayBudget {};
+ struct NominalClear {};struct ContactClear {};struct NativeReplayBudget {};
  const auto native_begin=work_usage.replayChecks,native_limit=budget.maximum_states-budget.states;
  std::size_t geometric_attempts=0;
  const bool trace_work=std::getenv("ARCAEA_ECO_TRACE")!=nullptr;
@@ -87,7 +91,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    }
   }
   auto report=[&]{TraceWork trace(trace_work,"producer-native-replay");return oracle.assess(candidate);}();auto old=result.seed.drc_assessment;
-  if(operation=="native-acquisition-fit"||operation=="macro-responsibility-split-and-fit")acquisition_replay=report;
+  if(operation=="macro-responsibility-split-and-fit")acquisition_replay=report;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
@@ -113,7 +117,6 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;
    // This engine clears nominal defects. Absolute corners remain the
    // independent Signoff authority; unused nominal work cannot certify them.
-   if(acquisition_only&&std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0)throw AcquisitionClear{};
    if(std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0&&std::get<2>(committed_quality)==0&&std::get<3>(committed_quality)==0)throw NominalClear{};
    if(nominal_acceptance_only&&!active_contact.empty()&&std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0){
     bool still_yellow=false;
@@ -130,70 +133,6 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  const auto available=budget.maximum_states-budget.states;
  const auto joint_reserve=!partial_write&&available>=64?std::min<std::size_t>(16,available/4):0;
  const auto local_end=budget.maximum_states-joint_reserve;
- // Real native ambiguities get their own bounded proposal share before
- // motion-only pairing or idle-tail candidates consume the local budget.
- if(nominal_acceptance_only&&!result.seed.drc_assessment.at("timelineAudit").at("ambiguities").empty()){
-  using namespace pnr_detail;
-  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
-  std::set<std::string> affected;for(const auto &e:result.seed.drc_assessment.at("timelineAudit").at("ambiguities"))if(e.contains("contact"))affected.insert(e.at("contact"));
-  proposal_end=std::min(local_end,budget.states+6);
-  for(const auto &w:result.cone.write)if(affected.count(w.contact)){
-   auto c=std::find_if(result.seed.physical_layout.at("contacts").begin(),result.seed.physical_layout.at("contacts").end(),[&](const auto &v){return v.at("id")==w.contact;});
-   if(c==result.seed.physical_layout.at("contacts").end()||!within(w,*c,*c))continue;
-   double lo=c->at("endMs"),hi=c->at("startMs");
-   for(const auto &e:result.seed.drc_assessment.at("timelineAudit").at("ambiguities"))if(e.value("contact",std::string())==w.contact&&e.contains("timeMs")){
-    const double t=e.at("timeMs");lo=std::min(lo,t-500);hi=std::max(hi,t+500);
-   }
-   if(lo>hi)continue;
-   std::vector<json> routes{*c};
-   if(base(*c))for(const auto &other:result.seed.physical_layout.at("contacts"))if(base(other)&&other.at("finger")!=c->at("finger")&&other.at("startMs").get<double>()<=lo+500&&other.at("endMs").get<double>()>lo+500)
-    for(const auto &domain:result.cone.write)if(domain.contact==other.at("id")&&within(domain,other,other)){routes.push_back(other);break;}
-   json feedback=json::array();
-   for(auto clock:{ClockPolicy::Aligned,ClockPolicy::Source,ClockPolicy::Independent})for(int retry=0;retry<6;++retry){
-    if(budget.states>=proposal_end||refinement_nominal_clean(result.seed.drc_assessment))break;
-    auto candidate=result.seed.physical_layout,planning=result.seed.drc_assessment;
-    // Gray credits are movable proposal duties, not declared physical hits.
-    // Reassign only to an explicitly writable existing episode and a native
-    // Source window; independent replay must recover all original hit IDs.
-    for(auto &hit:planning["judgmentHits"]){
-     if(std::none_of(routes.begin(),routes.end(),[&](const auto &r){return r.at("id")==hit.at("contact");}))continue;
-     auto object=objects.find(hit.at("source"));if(object==objects.end()||object->second->kind!="arc")continue;
-     const double actual=hit.at("timeMs");if(actual<lo||actual>hi)continue;
-     for(const auto &route:routes)if(arc_hand_allowed(*object->second,route.at("finger"))){
-      double t=std::max(actual,route.at("startMs").get<double>());bool legal=false;
-      if(t<=route.at("endMs").get<double>()&&ticks.count(hit.at("judgment")))for(auto span:s.windows(*ticks.at(hit.at("judgment"))))legal|=t>=span[0]&&t<=span[1];
-      if(legal){hit["contact"]=route.at("id");hit["timeMs"]=t;break;}
-     }
-    }
-    ConstraintMode mode{clock,RouteShape::Smooth,SafeBox|Transit|TAClock|EcoSafety,false,false};json evidence=json::array();bool fitted=true;
-    for(const auto &route:routes){
-     // Include frozen neighboring contacts as read context, so an idle
-     // entry can move within its write domain instead of being fixed at up.
-     json local={{"startMs",lo},{"endMs",hi},{"finger",route.at("finger")},{"contacts",{route.at("id")}},{"nativeAcquisitionFeedback",feedback}};json detail;
-     auto fit=propose_recipe(s,candidate,planning,local,1,"native-acquisition-fit",mode,0,0,route_peak_speed_trigger(),finger_route(candidate,route.at("finger")),objects,ticks,detail);
-     evidence.push_back(detail);if(!fit){fitted=false;break;}candidate=apply_recipe(candidate,*fit,contact_index(candidate));
-    }
-    if(fitted){
-     acquisition_replay=nullptr;try_candidate(std::move(candidate),"native-acquisition-fit");
-     const auto previous=feedback.size();
-     if(!acquisition_replay.is_null())for(const auto &issue:acquisition_replay.at("issues"))if(issue.at("rule")=="E007"&&issue.value("subtype",std::string())=="wrong-hand-acquisition"){
-      for(const auto &route:routes)for(const auto &id:issue.at("sources"))if(id==route.at("id"))for(const auto &source:issue.at("sources"))if(objects.count(source)){
-       json witness={{"contact",id},{"source",source},{"timeMs",issue.at("startMs")}};
-       if(std::find(feedback.begin(),feedback.end(),witness)==feedback.end())feedback.push_back(witness);
-      }
-     }
-     if(!acquisition_replay.is_null())for(const auto &event:acquisition_replay.at("timelineAudit").at("ambiguities"))if(event.contains("contact")&&event.contains("timeMs"))
-      for(const auto &route:routes)if(route.at("id")==event.at("contact"))for(const auto &source:event.value("sources",json::array()))if(objects.count(source)&&!arc_hand_allowed(*objects.at(source),route.at("finger"))){
-       json witness={{"contact",event.at("contact")},{"source",source},{"timeMs",event.at("timeMs")}};
-       if(std::find(feedback.begin(),feedback.end(),witness)==feedback.end())feedback.push_back(witness);
-      }
-     if(feedback.size()==previous)break;
-    }else{result.attempts.push_back({{"operation","native-acquisition-fit"},{"admitted",false},{"evidence",evidence},{"planningEvidenceOnly",true},{"signoffIssued",false}});break;}
-   }
-  }
- }
- if(acquisition_only)return result;
  if(nominal_acceptance_only&&refinement_nominal_clean(result.seed.drc_assessment)&&design.tools().empty()&&local_end>budget.states){
   using namespace pnr_detail;
   auto motion=review_route_motion(result.seed.physical_layout);std::set<std::string> yellow;
@@ -821,8 +760,6 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  }catch(const NativeReplayBudget &){
   result.search_exhausted=true;
   result.attempts.push_back({{"reason","native-or-geometric-candidate-budget"},{"maximumNativeCandidateReplays",native_limit},{"geometricProposalChecks",geometric_attempts},{"retainedCommittedComponents",result.committed_components},{"signoffIssued",false}});
- }catch(const AcquisitionClear &){
-  result.attempts.push_back({{"reason","native-acquisition-defects-cleared"},{"motionStillRequiresReview",true},{"signoffIssued",false}});
  }catch(const NominalClear &){
   result.attempts.push_back({{"reason","nominal-defects-cleared"},{"signoffIssued",false}});
  }catch(const RepairDeadlineReached &){

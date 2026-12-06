@@ -7,7 +7,6 @@
 #include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/local_roles.hpp"
 #include "arcaea/execution/joint_planner.hpp"
-#include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -61,7 +60,8 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   out.hit_ids=hits(out.report);out.risk_ids=risks(out.report);
   out.rule_events=stable_rule_events(out.report);out.ambiguities=stable_event_rows(out.report.at("timelineAudit").at("ambiguities"));
   auto inputs=out.report.at("timelineAudit").at("physicalInputConsumptions");out.input_duties=stable_event_rows(inputs);
-  for(auto &row:inputs){row.erase("contact");row.erase("finger");row.erase("timeMs");}out.eco_input_duties=stable_event_rows(inputs);
+  for(auto &row:inputs)for(const char *key:{"contact","finger","timeMs","targetJudgmentHit"})row.erase(key);
+  out.eco_input_duties=stable_event_rows(inputs);
   out.policy=finger_policy(s,checked,necessity);
   for(const auto &c:p.at("contacts"))if(!base(c)){out.extra_ids.insert(c.at("id"));out.extras[c.at("id").get<std::string>()]=c;}
   if(!out.extra_ids.empty()){
@@ -76,7 +76,7 @@ Reference reference(const Source &s,const json &p,json report,const Necessity &n
   }
   return out;
 }
-bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,bool strict_eco){
+bool admission(const Source &s,const json &p,const json &r,const Reference &old,const Necessity &necessity,json *reason,bool strict_eco,bool allow_recover_inputs){
   auto fail=[&](const char *why){if(reason)*reason=why;return false;};
   json checked,policy;
   auto checked_plan=[&]()->const json&{if(checked.is_null()){checked=p;checked["report"]=r;}return checked;};
@@ -88,8 +88,21 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   if(r.at("sourceIssues")!=old.report.at("sourceIssues"))return fail("changed-source-issues");
   if(!includes(old.rule_events,stable_rule_events(r)))return fail("new-rule-issue");
   if(!includes(old.ambiguities,stable_event_rows(r.at("timelineAudit").at("ambiguities"))))return fail("new-dye-ambiguity");
-  auto input_duties=[&](const json &report){auto rows=report.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
-  if(input_duties(r)!=old.eco_input_duties)return fail("changed-physical-inputs");
+  auto input_duties=[&](const json &report){
+    auto rows=report.at("timelineAudit").at("physicalInputConsumptions");
+    for(auto &row:rows)for(const char *key:{"contact","finger","timeMs","targetJudgmentHit"})row.erase(key);
+    return stable_event_rows(rows);
+  };
+  const auto inputs=input_duties(r);
+  if(allow_recover_inputs?!includes(inputs,old.eco_input_duties):inputs!=old.eco_input_duties)return fail("changed-physical-inputs");
+  const auto &before_audit=old.report.at("timelineAudit"),&after_audit=r.at("timelineAudit");
+  const auto after_holds=after_audit.value("holdStartedSources",std::set<std::string>{});
+  if(!includes(after_holds,before_audit.value("holdStartedSources",std::set<std::string>{})))return fail("lost-hold-activation");
+  if(allow_recover_inputs){
+    const auto &new_policy=checked_policy();
+    if((old.policy.value("fingerScopeSupported",false)&&!new_policy.value("fingerScopeSupported",false))||
+       (old.policy.value("sameHandGeometryCompliant",false)&&!new_policy.value("sameHandGeometryCompliant",false)))return fail("finger-policy-regression");
+  }
   if(r.at("physicalContactPeak").get<int>()>old.report.at("physicalContactPeak").get<int>()&&!checked_policy().value("fingerScopeSupported",false))return fail("increased-contact-peak-without-native-scope");
   // Fixed topology/fingers make ordinary two-index scope invariant. Rebuild
   // Source certificates only when actual auxiliary contacts require them.
@@ -156,7 +169,7 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
  return true;
 }
 }
-EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone,EcoCommitCache *cache){
+EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone,EcoCommitCache *cache,const EcoLegalityTarget *target){
  EcoCommitResult out;out.layout=baseline;DrcOracle oracle(design.source());
  if(cache&&cache->design_!=&design)throw std::invalid_argument("ECO ledger cache belongs to another immutable design");
  if(cone.status!=ConeStatus::Closed){out.components.push_back({{"accepted",false},{"reason","cone-not-closed"}});return out;}
@@ -179,7 +192,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   if(!proposed_change){out.components.push_back({{"component",component.id},{"accepted",false},{"reason","unchanged"}});continue;}
   auto next=out.layout;bool allowed=true,changed=false;std::set<std::string> handled;
   for(auto it=next["contacts"].begin();it!=next["contacts"].end();){auto id=it->at("id").get<std::string>();if(!authorized.count(id)){++it;continue;}handled.insert(id);
-   if(!candidate.count(id)){bool all=std::any_of(authorized[id].begin(),authorized[id].end(),[&](const auto &w){return w.begin<=it->at("startMs").template get<double>()&&w.end>=it->at("endMs").template get<double>();});if(!all){allowed=false;break;}it=next["contacts"].erase(it);changed=true;continue;}
+   if(!candidate.count(id)){bool all=std::any_of(authorized[id].begin(),authorized[id].end(),[&](const auto &w){return w.permission!=EditPermission::ReleaseOnly&&w.begin<=it->at("startMs").template get<double>()&&w.end>=it->at("endMs").template get<double>();});if(!all){allowed=false;break;}it=next["contacts"].erase(it);changed=true;continue;}
    const auto &c=*candidate.at(id);if(c!=*it){if(!frozen_exterior(*it,c,authorized[id])){allowed=false;break;}*it=c;changed=true;}++it;
   }
   for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
@@ -195,12 +208,15 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
    }
    const bool scoped_auxiliary_edit=auxiliary_edit&&all_auxiliary_edits_granted;
-   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,scoped_auxiliary_edit);bool accepted=native_admitted;
+   const bool native_admitted=eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),&reason,scoped_auxiliary_edit,target!=nullptr);bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
    json ta_witness;const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&ta_witness);accepted&=ta_admitted;
    evidence["nativeAdmitted"]=native_admitted;evidence["nativeAdmissionReason"]=reason;evidence["taWitness"]=ta_witness;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
-   const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>();accepted&=motion_admitted;
+   const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&
+     b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>()&&
+     (!target||continuous_red_repair_admitted(design.source(),out.layout,next));
+   accepted&=motion_admitted;
    evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;
    evidence["beforeYellowCount"]=a.at("yellowRegionCount");evidence["afterYellowCount"]=b.at("yellowRegionCount");
    evidence["beforePeakSpeed"]=a.at("route").at("peakSpeed");evidence["afterPeakSpeed"]=b.at("route").at("peakSpeed");
@@ -212,6 +228,48 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
     const auto finger=c.at("finger").get<std::string>();if(finger=="L.index"||finger=="R.index")continue;
     auto original=std::find_if(out.layout.at("contacts").begin(),out.layout.at("contacts").end(),[&](const json &v){return v.at("id")==c.at("id");});
     if(original==out.layout.at("contacts").end()||*original!=c){accepted=false;reason="unlicensed-auxiliary-edit";}
+   }
+   if(target&&accepted){
+    if(!target->preserved_down_contacts.empty()){
+     std::map<std::string,std::string> consumed;
+     for(const auto &row:after.at("timelineAudit").at("physicalInputConsumptions"))
+      consumed.emplace(row.at("source"),row.at("contact"));
+     if(!std::includes(consumed.begin(),consumed.end(),target->preserved_down_contacts.begin(),target->preserved_down_contacts.end())){
+      accepted=false;
+      reason="changed-preserved-down-identity";
+     }
+    }
+    const auto defects=[](const json &r){return stable_rule_events(r).size()+r.at("timelineAudit").at("ambiguities").size();};
+    const auto in_target=[&](double first,double last){return first<=target->end&&last>=target->begin;};
+    const auto local_defects=[&](const json &plan,const json &r){
+     std::size_t count=0;
+     for(const auto &row:r.at("issues"))if(row.at("rule")!="E007"&&
+       (target->kind.empty()||row.at("rule")==target->kind)&&
+       (target->source.empty()||std::find(row.at("sources").begin(),row.at("sources").end(),json(target->source))!=row.at("sources").end()))
+      count+=in_target(row.at("startMs"),row.at("endMs"));
+     if(target->kind.empty()||target->kind=="E007")
+      for(const auto &row:hand_detail::arc_hand_observations(design.source(),plan,r))if(target->source.empty()||row.at("source")==target->source)
+       count+=in_target(row.at("timeMs"),row.at("timeMs"));
+     if(target->kind.empty()||target->kind=="dye-ambiguity")
+      for(const auto &row:r.at("timelineAudit").at("ambiguities"))if(row.contains("timeMs"))count+=in_target(row.at("timeMs"),row.at("timeMs"));
+     return count;
+    };
+    const auto recovered_duty=[&](const char *field){
+     const auto duties=[&](const json &r){
+      std::set<std::string> ids;
+      for(const auto &row:r.at("timelineAudit").value(field,json::array()))ids.insert(row.is_object()?row.at("source").get<std::string>():row.get<std::string>());
+      return ids;
+     };
+     const auto old_duties=duties(before),new_duties=duties(after);
+     for(const auto &o:design.source().objects)if((target->source.empty()||o.id==target->source)&&
+       in_target(o.time,o.end)&&new_duties.count(o.id)&&!old_duties.count(o.id))return true;
+     return false;
+    };
+    const bool reduced=defects(after)<defects(before)&&local_defects(next,after)<local_defects(out.layout,before);
+    const bool progress=reduced||((target->kind.empty()||target->kind=="missing-down")&&recovered_duty("physicalInputConsumptions"))||
+       ((target->kind.empty()||target->kind=="missing-hold-activation")&&recovered_duty("holdStartedSources"));
+    evidence["targetDefectReduced"]=progress;
+    if(!progress&&accepted){accepted=false;reason="no-reduction-in-target-defect";}
    }
    evidence["reason"]=reason.is_null()?json(accepted?"fresh-full-replay":"physical-regression"):reason;evidence["accepted"]=accepted;evidence["beforeIssues"]=before.at("issues").size();evidence["afterIssues"]=after.at("issues").size();evidence["nativeReplayRebuilt"]=true;
    if(accepted){next["report"]=after;out.layout=std::move(next);current_report=std::move(after);++out.committed;}

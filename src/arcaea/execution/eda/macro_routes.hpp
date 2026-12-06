@@ -1,6 +1,7 @@
 #pragma once
 #include "arcaea/judgment/source.hpp"
 #include <optional>
+#include <utility>
 
 namespace arcaea::schedule::eda {
 struct MacroRouteClock {
@@ -38,5 +39,6 @@ std::optional<json> translate_macro_contact(const judgment::Source &,
     const json &contact,const judgment::Object &own,const MacroTranslation &,
     double entry_shift=0,double exit_shift=0);
 std::optional<json> propose_acquisition_eco(const judgment::Source &,
-    const json &plan,json &audit,int &shared_proposals);
+    const json &plan,json &audit,int &shared_proposals,
+    std::optional<std::pair<double,double>> window=std::nullopt);
 }

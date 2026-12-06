@@ -1,6 +1,6 @@
 #pragma once
 #include "arcaea/execution/control_roles.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -44,7 +44,7 @@ inline std::optional<json> paired_gray_fork(const judgment::Source &s,
         return q;
     };
     auto separate=[&](const json &c,const judgment::Object &own,const judgment::Object &rival,double direction){
-      return stage2_util::overlay_fn(c,begin,end,[&](double clock){return outside(own,rival,direction,clock);},(borrow_idle?4:5)*phase);
+      return route_edits::overlay_fn(c,begin,end,[&](double clock){return outside(own,rival,direction,clock);},(borrow_idle?4:5)*phase);
     };
     auto candidate=plan;
     if(borrow_idle){
@@ -63,8 +63,8 @@ inline std::optional<json> paired_gray_fork(const judgment::Source &s,
       json path=json::array();
       const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
       for(double clock=down;clock<up;clock+=step)
-        stage2_util::push_knot(path,clock,outside(branch,*peer,sign,clock));
-      stage2_util::push_knot(path,up,outside(branch,*peer,sign,up));
+        route_edits::push_knot(path,clock,outside(branch,*peer,sign,clock));
+      route_edits::push_knot(path,up,outside(branch,*peer,sign,up));
       candidate["contacts"].push_back({{"id",id},{"finger",finger},{"sources",json::array({branch.id})},
         {"startMs",down},{"endMs",up},{"path",std::move(path)},{"pressSource",nullptr}});
     }else candidate["contacts"][owner-contacts.begin()]=separate(*owner,branch,*peer,sign);

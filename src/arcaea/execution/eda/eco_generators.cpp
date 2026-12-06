@@ -52,7 +52,7 @@ json invoke_techniques(const judgment::Source &s,const json &input){
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/schedule.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/policy.hpp"
@@ -111,7 +111,7 @@ std::optional<json> exchanged_index_calendar(const json &plan,const json &event,
         for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==before.at("id"))last=std::max(last,hit.at("timeMs").get<double>());
         const double release=last+2*phase;
         if(release>=up||release>down-transfer)continue;
-        candidate["contacts"][j]=stage2_util::clip_contact(before,before.at("startMs"),release);
+        candidate["contacts"][j]=route_edits::clip_contact(before,before.at("startMs"),release);
         auto &clipped=candidate["contacts"][j];clipped.erase("judgmentHits");clipped.erase("sourceWindowExclusive");clipped.erase("upstreamShapeWitness");
       }
     }
@@ -156,7 +156,7 @@ int reenter_gray_pair(const judgment::Source &s,json &plan,double lo,double hi,d
     }
     if(gray_now){double next=propose();if(next+1<time)cut=next;}
     if(cut<lo||cut<0)return -1;
-    auto first=stage2_util::clip_contact(old,old.at("startMs"),cut),next=stage2_util::clip_contact(old,cut+1,old.at("endMs"));
+    auto first=route_edits::clip_contact(old,old.at("startMs"),cut),next=route_edits::clip_contact(old,cut+1,old.at("endMs"));
     first["id"]=old.at("id").get<std::string>()+"/gray-prefix-"+std::to_string(resets);next["pressSource"]=nullptr;
     first.erase("judgmentHits");next.erase("judgmentHits");first.erase("sourceWindowExclusive");next.erase("sourceWindowExclusive");
     json duties=json::array();for(const auto &id:next.at("sources")){
@@ -167,6 +167,77 @@ int reenter_gray_pair(const judgment::Source &s,json &plan,double lo,double hi,d
   }
   return resets;
 }
+
+// Return the correct hand before the incidental owner after a native
+// proximity release. The two paths are one geometry proposal.
+template<class Admit>
+bool place_paired_gray_reentry(const judgment::Source &s,const json &layout,const json &observations,
+    double phase,int &proposals,int limit,Admit &&admit,
+    std::optional<std::pair<double,double>> window=std::nullopt){
+  const auto &contacts=layout.at("contacts");
+  const auto &dye=layout.at("report").at("timelineAudit").at("dye");
+  for(const auto &event:observations){
+    if(proposals>=limit)break;
+    if(event.at("source").is_null()||event.at("evidence")!="actual-dye-acquisition")continue;
+    auto source=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==event.at("source");});
+    if(source==s.objects.end()||source->kind!="arc"||source->end-source->time>16*phase||
+       (source->arc.color!=0&&source->arc.color!=1))continue;
+    const double clock=event.at("timeMs");
+    const double begin=clock-phase;
+    if(window&&(begin-2*phase<window->first||clock+4*phase>window->second))continue;
+    const bool recent_release=std::any_of(dye.begin(),dye.end(),[&](const auto &row){
+      const double time=row.at("timeMs");
+      return row.at("kind")=="proximity-release"&&row.at("color")==int(source->arc.color)&&time>=clock-4*phase&&time<=clock+1e-7;
+    });
+    if(!recent_release)continue;
+    auto carrier=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==event.at("contact");});
+    if(carrier==contacts.end()||!route_edits::is_index(carrier->at("finger"))||
+       carrier->at("startMs").template get<double>()>clock-3*phase)continue;
+    const auto point=route_edits::path_at(*carrier,clock),target=s.target(*source,clock);
+    for(auto peer=contacts.begin();peer!=contacts.end()&&proposals<limit;++peer){
+      if(peer==carrier||!route_edits::is_index(peer->at("finger"))||!arc_hand_allowed(*source,peer->at("finger"))||
+         peer->at("startMs").get<double>()>clock-3*phase||peer->at("endMs").get<double>()<=clock)continue;
+      const auto wrong_index=std::size_t(carrier-contacts.begin()),right_index=std::size_t(peer-contacts.begin());
+      for(int axis:{1,0})for(double direction:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
+        if(proposals>=limit)break;
+        auto candidate=layout;
+        bool ready=true;
+        for(int hand=0;hand<2;++hand){
+          const auto &original=hand?*peer:*carrier;
+          const double end=clock+(hand?phase:2*phase),sign=hand?-direction:direction;
+          const double radius=axis?2.5/8.5:1.9/8.5;
+          const int competing_color=hand?1-int(source->arc.color):int(source->arc.color);
+          std::set<double> clocks{begin,end};
+          for(double time=begin;time<end;time+=4)clocks.insert(time);
+          for(auto index:s.arc_objects){
+            const auto &unit=s.objects[index];
+            if(unit.time>=begin&&unit.time<=end)clocks.insert(unit.time);
+            if(unit.end>=begin&&unit.end<=end)clocks.insert(unit.end);
+          }
+          double clearance=0;
+          for(double time:clocks){
+            const auto position=route_edits::path_at(original,time);
+            for(auto index:s.arc_objects){
+              const auto &unit=s.objects[index];
+              if(unit.auxiliary||unit.arc.color!=competing_color||unit.time>time||unit.end<time||!s.accepts(unit,position,time))continue;
+              clearance=std::max(clearance,radius*1.01-sign*(position[axis]-s.target(unit,time)[axis]));
+            }
+          }
+          if(clearance<=0){ready=false;break;}
+          auto &next=candidate["contacts"][hand?right_index:wrong_index];
+          next=route_edits::overlay_fn(original,begin,end,[&](double time){
+            auto position=route_edits::path_at(original,time);position[axis]+=sign*clearance;return position;
+          },2*phase);
+          next.erase("sourceWindowExclusive");
+        }
+        if(!ready)continue;
+        ++proposals;
+        if(admit(std::move(candidate)))return true;
+      }
+    }
+  }
+  return false;
+}
 }
 json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   RedRepairPhase repair_phase(input.at("report"));
@@ -174,13 +245,9 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
   // repair first closes composite input/margin obligations, then separates
   // the remaining physical acquisition packets.
   auto best=input;
-  const bool deferred_gray_only=input.value("deferredGrayReentryOnly",false);
   const bool has_extras=std::any_of(input.at("contacts").begin(),input.at("contacts").end(),[](const json &c){return c.at("finger")!="L.index"&&c.at("finger")!="R.index";});
   RepairBudget deadline(2.);
-  if(!deferred_gray_only&&input.contains("repairOptions")&&std::any_of(input.at("report").at("issues").begin(),input.at("report").at("issues").end(),[](const json &e){return e.at("rule")!="E007";})){
-    const auto &pending=input.at("report").at("issues");
-    bool composite=pending.size()>8&&std::any_of(pending.begin(),pending.end(),[](const json &e){return e.at("rule")=="E001"||e.at("rule")=="T003";});
-    if(composite){json history=json::array(),prelude=json::array();stage2_transactions_pass(s,best,history,prelude,repair_deadline);if(!prelude.empty())best["acquisitionPreludeAudit"]=prelude;}
+  if(input.contains("repairOptions")&&std::any_of(input.at("report").at("issues").begin(),input.at("report").at("issues").end(),[](const json &e){return e.at("rule")!="E007";})){
     best=repair_acquisition_packets(s,best);
   }
   json audit=json::array();
@@ -259,7 +326,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         audit.push_back({{"method",method},{"before",before_pairs},{"after",arc_hand_violations(s,candidate,r).size()},{"wrongHandEventsBefore",before_observations.size()},{"wrongHandEventsAfter",after_observations.size()},{"progressUnit","actual acquisitions and stable judgment IDs; Source-keyed multiset, not event-clock shifts"},{"peakSpeedBefore",old_peak},{"peakSpeedAfter",peak},{"peakSpeedLimit",peak_limit}});
         candidate["report"]=std::move(r);best=std::move(candidate);progress=true;return true;
       };
-      if(!deferred_gray_only)for(const auto &v:bad){
+      for(const auto &v:bad){
         if(progress||ownership_proposals>=4||proposals>=proposal_limit)break;
         if(v.at("source").is_null()||v.at("evidence")!="actual-dye-acquisition")continue;
         const auto &o=*objects.at(v.at("source"));double time=v.at("timeMs");if(o.kind!="arc"||o.auxiliary||time<o.time-1e-7||time>o.end+1e-7)continue;
@@ -272,8 +339,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("contact")==wrong.at("id")){const auto &unit=*objects.at(h.at("source"));if(unit.kind!="arc"||(!arc_hand_color_preferred(unit,wrong.at("finger"))&&unit.id!=o.id))ordinary=false;add_owned(unit.id);}
         if(!ordinary||owned.empty())continue;std::vector<std::size_t> units(owned.begin(),owned.end());std::sort(units.begin(),units.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
         double last=-1e30;for(auto oi:units)last=std::max(last,s.objects[oi].end);std::optional<json> own_calendar;
-        if(last<=o.time+1e-7)own_calendar=stage2_util::clip_contact(wrong,wrong.at("startMs"),std::min(last,wrong.at("endMs").get<double>()));
-        else{double start=std::max(wrong.at("startMs").get<double>(),s.objects[units.front()].time),finish=std::min(last,wrong.at("endMs").get<double>());if(start>=finish)continue;auto c=stage2_util::clip_contact(wrong,start,finish);c["sources"].erase(std::remove(c["sources"].begin(),c["sources"].end(),json(o.id)),c["sources"].end());own_calendar=eda::route_macro_contact(s,c,units);}
+        if(last<=o.time+1e-7)own_calendar=route_edits::clip_contact(wrong,wrong.at("startMs"),std::min(last,wrong.at("endMs").get<double>()));
+        else{double start=std::max(wrong.at("startMs").get<double>(),s.objects[units.front()].time),finish=std::min(last,wrong.at("endMs").get<double>());if(start>=finish)continue;auto c=route_edits::clip_contact(wrong,start,finish);c["sources"].erase(std::remove(c["sources"].begin(),c["sources"].end(),json(o.id)),c["sources"].end());own_calendar=eda::route_macro_contact(s,c,units);}
         if(!own_calendar||own_calendar->at("endMs").get<double>()<=own_calendar->at("startMs").get<double>())continue;
         auto proper=required_arc_hand(int(o.arc.color))+".index";double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
         // Keep the old proper owner's complete prefix. Only append the
@@ -284,7 +351,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             if(short_tail){finish=o.time+phase;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("source")==o.id)finish=std::max(finish,h.at("timeMs").get<double>()+phase);finish=std::min(finish,o.end);if(finish>=o.end-1e-7)continue;}
             auto p=best;p["contacts"][index]=*own_calendar;
             if(tail<o.time-1e-7){double down=std::max(o.time,tail+quantum);if(down+phase>finish)continue;json helper={{"id",wrong.at("id").get<std::string>()+"/proper-source/"+o.id},{"finger",proper},{"startMs",down},{"endMs",finish},{"pressSource",nullptr},{"sources",{o.id}},{"path",{{{"timeMs",down},{"point",s.target(o,down)}},{{"timeMs",finish},{"point",s.target(o,finish)}}}}};auto path=eda::route_macro_contact(s,helper,{std::size_t(&o-s.objects.data())});if(!path)continue;p["contacts"].push_back(std::move(*path));}
-            else{if(finish<=tail)continue;auto c=peer;auto a=stage2_util::path_at(peer,tail),b=s.target(o,tail);if(std::hypot(a[0]-b[0],a[1]-b[1])>1e-6)continue;c["endMs"]=finish;c["sources"].push_back(o.id);for(double t=std::max(tail,o.time);t<finish;t+=4)if(t>tail)stage2_util::push_knot(c["path"],t,s.target(o,t));stage2_util::push_knot(c["path"],finish,s.target(o,finish));p["contacts"][pi]=std::move(c);}
+            else{if(finish<=tail)continue;auto c=peer;auto a=route_edits::path_at(peer,tail),b=s.target(o,tail);if(std::hypot(a[0]-b[0],a[1]-b[1])>1e-6)continue;c["endMs"]=finish;c["sources"].push_back(o.id);for(double t=std::max(tail,o.time);t<finish;t+=4)if(t>tail)route_edits::push_knot(c["path"],t,s.target(o,t));route_edits::push_knot(c["path"],finish,s.target(o,finish));p["contacts"][pi]=std::move(c);}
             ++ownership_proposals;if(admit(std::move(p),short_tail?"actual-source-owner-short-tail":"actual-source-owner-calendar",true,true,true,true,true))break;
           }
         }
@@ -339,8 +406,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             double release=(last_gray+o.time)/2;
             if(release<=carrier.at("startMs").get<double>()+dwell||peer->at("startMs").get<double>()-release<transfer_ms)continue;
             auto candidate=best;
-            auto prefix=stage2_util::clip_contact(carrier,carrier.at("startMs"),release);
-            auto suffix=stage2_util::clip_contact(carrier,entry,end);
+            auto prefix=route_edits::clip_contact(carrier,carrier.at("startMs"),release);
+            auto suffix=route_edits::clip_contact(carrier,entry,end);
             auto id=carrier.at("id").get<std::string>()+"/gray-exchange/"+o.id;
             if(std::any_of(contacts.begin(),contacts.end(),[&](const json &c){return c.at("id")==id;}))continue;
             suffix["id"]=id;suffix["finger"]=proper;suffix["pressSource"]=nullptr;
@@ -369,19 +436,19 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             if(!std::isfinite(resume))continue;
           }
           auto candidate=best;
-          auto prefix=stage2_util::clip_contact(carrier,carrier.at("startMs"),cut),middle=stage2_util::clip_contact(carrier,entry,finish);
+          auto prefix=route_edits::clip_contact(carrier,carrier.at("startMs"),cut),middle=route_edits::clip_contact(carrier,entry,finish);
           auto unique=[&](std::string id){while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="/next";return id;};
           middle["id"]=unique(carrier.at("id").get<std::string>()+"/proper-gray-duty/"+o.id);middle["finger"]=proper;middle["pressSource"]=nullptr;
           prefix.erase("judgmentHits");prefix.erase("sourceWindowExclusive");prefix.erase("upstreamShapeWitness");middle.erase("judgmentHits");middle.erase("sourceWindowExclusive");middle.erase("upstreamShapeWitness");
           candidate["contacts"][index]=prefix;candidate["contacts"].push_back(middle);
-          if(finish<end){auto suffix=stage2_util::clip_contact(carrier,resume,end);suffix["id"]=unique(carrier.at("id").get<std::string>()+"/native-gray-return/"+o.id);suffix["pressSource"]=nullptr;suffix.erase("judgmentHits");suffix.erase("sourceWindowExclusive");suffix.erase("upstreamShapeWitness");candidate["contacts"].push_back(suffix);}
+          if(finish<end){auto suffix=route_edits::clip_contact(carrier,resume,end);suffix["id"]=unique(carrier.at("id").get<std::string>()+"/native-gray-return/"+o.id);suffix["pressSource"]=nullptr;suffix.erase("judgmentHits");suffix.erase("sourceWindowExclusive");suffix.erase("upstreamShapeWitness");candidate["contacts"].push_back(suffix);}
           ++single_gray_proposals;if(admit(std::move(candidate),"single-carrier-native-gray-handoff",true,true,true)){
             audit.back()["source"]=o.id;audit.back()["carrier"]=carrier.at("id");audit.back()["cutMs"]=cut;audit.back()["properDownMs"]=entry;audit.back()["properUpMs"]=finish;audit.back()["grayReturnMs"]=resume;break;
           }
         }
       }
       if(progress)continue;
-      if(!deferred_gray_only){
+      {
       // Two separated columns can each contain coincident opposite colors.
       // A fixed one-column-per-hand route then consumes the other color's
       // ticks. Visit both real Source windows with both existing indices,
@@ -409,7 +476,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             return judgment::Point{x[0]+side*(y[0]-x[0]),x[1]+side*(y[1]-x[1])};};
           for(const std::string finger:{"L.index","R.index"}){
             auto it=std::find_if(candidate["contacts"].begin(),candidate["contacts"].end(),[&](const json &c){return c.at("finger")==finger&&c.at("startMs").get<double>()<anchor.time-ramp&&c.at("endMs").get<double>()>=finish;});
-            if(it==candidate["contacts"].end()){ready=false;break;}*it=stage2_util::overlay_fn(*it,anchor.time,finish,route,ramp);it->erase("sourceWindowExclusive");
+            if(it==candidate["contacts"].end()){ready=false;break;}*it=route_edits::overlay_fn(*it,anchor.time,finish,route,ramp);it->erase("sourceWindowExclusive");
             for(const auto *unit:units){auto &ids=(*it)["sources"];ids.erase(std::remove(ids.begin(),ids.end(),json(unit->id)),ids.end());if(arc_hand_allowed(*unit,finger))ids.push_back(unit->id);}
           }
           if(!ready)continue;++weave_proposals;++proposal_limit;
@@ -463,7 +530,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             double start=c.at("startMs"),end=c.at("endMs");std::set<double> clocks;
             for(const auto &k:c.at("path"))clocks.insert(k.at("timeMs").get<double>());
             for(double t:{lo-phase,lo,hi,hi+phase})if(t>start&&t<end)clocks.insert(t);
-            json path=json::array();for(double t:clocks){auto q=stage2_util::path_at(original,t);
+            json path=json::array();for(double t:clocks){auto q=route_edits::path_at(original,t);
               double weight=t<lo?std::clamp((t-lo+phase)/phase,0.,1.):t>hi?std::clamp((hi+phase-t)/phase,0.,1.):1.;
               double sign=hand==(required_arc_hand(0)=="R"?1:0)?1.:-1.;
               q[0]+=sign*fraction*rx*direction[0]*weight;
@@ -497,7 +564,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
               for(auto window:s.windows(tick)){double lo=std::max(window[0],start+8+1e-6),hi=std::min(window[1],c.at("endMs").get<double>()-1e-6);
                 if(lo>hi)continue;repair_checkpoint();
                 for(double t=lo;t<=hi+1e-7;t=std::min(hi,t+1.)){
-                  if(s.accepts(duty,stage2_util::path_at(c,t),t)){own_duty=true;audit.push_back({{"method","retain-reachable-correct-control-duty"},{"contact",c.at("id")},{"source",duty.id},{"judgment",tick.id},{"geometricWitnessMs",t}});break;}
+                  if(s.accepts(duty,route_edits::path_at(c,t),t)){own_duty=true;audit.push_back({{"method","retain-reachable-correct-control-duty"},{"contact",c.at("id")},{"source",duty.id},{"judgment",tick.id},{"geometricWitnessMs",t}});break;}
                   if(t>=hi)break;
                 }
                 if(own_duty)break;
@@ -525,15 +592,15 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         if(v.at("evidence")=="actual-dye-acquisition"&&(visible_time<o.time-phase||visible_time>o.end+phase)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
           double release=1e30;
           for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.value("contact",json(nullptr))==c.at("id")&&e.at("timeMs").get<double>()>visible_time&&e.at("timeMs").get<double>()<=visible_time+32*phase)release=std::min(release,e.at("timeMs").get<double>());
-          if(release!=1e30){auto point=stage2_util::path_at(c,visible_time),target=s.target(o,visible_time);
+          if(release!=1e30){auto point=route_edits::path_at(c,visible_time),target=s.target(o,visible_time);
             for(int axis:{1,0})for(double sign:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
               if(progress||visible_proposals>=12)break;double need=0,radius=axis?ry:rx;std::set<double> clocks{visible_time-phase,visible_time,release};
               for(double t=visible_time-phase;t<release;t+=4)clocks.insert(t);
               for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>=visible_time-phase&&k.at("timeMs").get<double>()<=release)clocks.insert(k.at("timeMs").get<double>());
-              for(double t:clocks){auto p=stage2_util::path_at(c,t);
+              for(double t:clocks){auto p=route_edits::path_at(c,t);
                 for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=o.arc.color||!s.accepts(unit,p,t))continue;auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(p[axis]-aim[axis]));}}
               if(need<=0)continue;auto candidate=best;double offset=sign*need;
-              candidate["contacts"][index]=stage2_util::overlay_fn(c,visible_time-phase,release,[&](double t){auto p=stage2_util::path_at(c,t);p[axis]+=offset;return p;},2*phase);
+              candidate["contacts"][index]=route_edits::overlay_fn(c,visible_time-phase,release,[&](double t){auto p=route_edits::path_at(c,t);p[axis]+=offset;return p;},2*phase);
               candidate["contacts"][index].erase("sourceWindowExclusive");++visible_proposals;++proposal_limit;
               if(admit(std::move(candidate),"revisited-source-control-clearance",true,true))break;
             }
@@ -547,7 +614,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&(terminal_proposals<4||head_terminal_proposals<4);++other){
           const auto &carrier=best.at("contacts")[other];auto f=carrier.at("finger").get<std::string>();double actual=v.at("timeMs"),end=carrier.at("endMs");
           if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||end>actual+1e-6||end<actual-phase)continue;
-          auto point=stage2_util::path_at(carrier,end);if(!s.accepts(o,point,actual))continue;
+          auto point=route_edits::path_at(carrier,end);if(!s.accepts(o,point,actual))continue;
           // A late incidental judgment does not require holding the proper
           // hand that late. It can take the real head first, keep the same
           // margin, then retain the physical transfer to its next down.
@@ -573,11 +640,11 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(unit.auxiliary||unit.end-unit.time>8*phase||unit.end<event_time-8*phase||unit.time>event_time+8*phase)continue;
           if(unit.arc.color==0){blue_short=true;++short_units;}else if(unit.arc.color==1){red_short=true;++short_units;}}
         if(short_units>=3&&blue_short&&red_short&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
-          double actual=v.at("timeMs");auto q=stage2_util::path_at(c,actual),target=s.target(o,actual);
+          double actual=v.at("timeMs");auto q=route_edits::path_at(c,actual),target=s.target(o,actual);
           for(int axis:{1,0})for(double fraction:{.5,.25,.75}){
             if(progress||corridor_proposals>=6)break;
             double offset=(q[axis]<target[axis]?-1.:1.)*fraction*(axis?ry:rx);
-            auto p=best;p["contacts"][index]=stage2_util::overlay_fn(c,actual-phase,std::min(o.end+phase,c.at("endMs").get<double>()),[&](double t){auto point=stage2_util::path_at(c,t);point[axis]+=offset;return point;},2*phase);
+            auto p=best;p["contacts"][index]=route_edits::overlay_fn(c,actual-phase,std::min(o.end+phase,c.at("endMs").get<double>()),[&](double t){auto point=route_edits::path_at(c,t);point[axis]+=offset;return point;},2*phase);
             p["contacts"][index].erase("sourceWindowExclusive");++corridor_proposals;
             // A newly recovered tick also needs its complete margin. Join
             // adjacent same-hand Arc controllers across a short free transfer
@@ -624,7 +691,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
             if(a>=b||c>=d)break;xlo=a;xhi=b;ylo=c;yhi=d;finish=std::max(finish,unit.end);++units;shared.push_back(&unit);
           }
           if(units<2||xhi<=xlo||yhi<=ylo)continue;
-          auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,earliest,std::min(finish,carrier.at("endMs").get<double>()),[&](double){return judgment::Point{(xlo+xhi)/2,(ylo+yhi)/2};},2*phase);
+          auto p=best;p["contacts"][other]=route_edits::overlay_fn(carrier,earliest,std::min(finish,carrier.at("endMs").get<double>()),[&](double){return judgment::Point{(xlo+xhi)/2,(ylo+yhi)/2};},2*phase);
           p["contacts"][other].erase("sourceWindowExclusive");
           // Rebind the obligations whose common geometry was actually
           // constructed. Declarations only break simultaneous valid-hit ties;
@@ -659,7 +726,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
               std::vector<std::pair<double,double>> allowed{{ax,bx}};
               for(const auto *unit:shared){if(unit->time>carrier.at("startMs").get<double>()||unit->end<shared.front()->time)continue;
                 double clock=std::max(shared.front()->time,unit->time);bool covered=false;
-                for(const auto &peer:best.at("contacts"))if(arc_hand_allowed(*unit,peer.at("finger"))&&peer.at("startMs").get<double>()<=clock&&peer.at("endMs").get<double>()>clock&&s.accepts(*unit,stage2_util::path_at(peer,clock),clock)){covered=true;break;}
+                for(const auto &peer:best.at("contacts"))if(arc_hand_allowed(*unit,peer.at("finger"))&&peer.at("startMs").get<double>()<=clock&&peer.at("endMs").get<double>()>clock&&s.accepts(*unit,route_edits::path_at(peer,clock),clock)){covered=true;break;}
                 if(covered)continue;auto target=s.target(*unit,clock);std::vector<std::pair<double,double>> next;
                 for(auto interval:allowed){if(interval.first<target[0]-rx*1.01)next.emplace_back(interval.first,std::min(interval.second,target[0]-rx*1.01));if(interval.second>target[0]+rx*1.01)next.emplace_back(std::max(interval.first,target[0]+rx*1.01),interval.second);}
                 allowed=std::move(next);
@@ -667,9 +734,9 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
               if(!allowed.empty()){
                 auto interval=*std::max_element(allowed.begin(),allowed.end(),[](auto a,auto b){return a.second-a.first<b.second-b.first;});
                 judgment::Point target{(interval.first+interval.second)/2,(ay+by)/2};
-                entry=stage2_util::overlay_fn(entry,shared.front()->time-phase,carrier.at("startMs").get<double>(),[&](double){return target;},2*phase);
+                entry=route_edits::overlay_fn(entry,shared.front()->time-phase,carrier.at("startMs").get<double>(),[&](double){return target;},2*phase);
               }
-              coupled["contacts"][index]=stage2_util::overlay_fn(entry,begin,end,[&](double){return judgment::Point{(ax+bx)/2,(ay+by)/2};},2*phase);
+              coupled["contacts"][index]=route_edits::overlay_fn(entry,begin,end,[&](double){return judgment::Point{(ax+bx)/2,(ay+by)/2};},2*phase);
               coupled["contacts"][index].erase("sourceWindowExclusive");++age_proposals;
               int resets=reenter_gray_pair(s,coupled,shared.front()->time,finish,phase);
               if(resets>0&&admit(std::move(coupled),"paired-common-box-gray-reentry",true,true))break;
@@ -700,8 +767,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           const double direction=c.at("finger").get<std::string>()[0]=='L'?-1.:1.;
           for(double sign:{direction,-direction}){
             auto p=best;
-            p["contacts"][index]=stage2_util::overlay_fn(c,o.time,std::min(o.end,c.at("endMs").get<double>()),[&](double t){
-              auto q=stage2_util::path_at(c,t);auto target=s.target(o,t);
+            p["contacts"][index]=route_edits::overlay_fn(c,o.time,std::min(o.end,c.at("endMs").get<double>()),[&](double t){
+              auto q=route_edits::path_at(c,t);auto target=s.target(o,t);
               if(s.accepts(o,q,t))q[0]=target[0]+sign*(rx+.01*rx);
               return q;
             },5*phase);
@@ -710,8 +777,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(progress)break;
           for(double sign:{-1.,1.}){
             auto p=best;
-            p["contacts"][index]=stage2_util::overlay_fn(c,o.time,std::min(o.end,c.at("endMs").get<double>()),[&](double t){
-              auto q=stage2_util::path_at(c,t);auto target=s.target(o,t);
+            p["contacts"][index]=route_edits::overlay_fn(c,o.time,std::min(o.end,c.at("endMs").get<double>()),[&](double t){
+              auto q=route_edits::path_at(c,t);auto target=s.target(o,t);
               if(s.accepts(o,q,t))q[1]=target[1]+sign*(ry+.01*ry);
               return q;
             },5*phase);
@@ -732,15 +799,15 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(!own.auxiliary&&arc_hand_allowed(own,c.at("finger"))&&s.present(own,actual)){own_color=int(own.arc.color);break;}}
         if(boundary.hasExtras&&own_color>=0){
           auto p=best;
-          p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+          p["contacts"][index]=route_edits::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
           if(admit(std::move(p),"incidental-owner-exclusive-window"))break;
         }
         if(boundary.hasExtras&&own_color>=0)for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){
           const auto &carrier=best.at("contacts")[other];if(!arc_hand_allowed(o,carrier.at("finger")))continue;
           if(carrier.at("startMs").get<double>()>actual||carrier.at("endMs").get<double>()<actual)continue;
           auto p=best;
-          p["contacts"][other]=stage2_util::overlay_exclusive(s,carrier,actual-phase,std::min(carrier.at("endMs").get<double>(),o.end+phase),int(o.arc.color),.22,.28,2*phase);
-          p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+          p["contacts"][other]=route_edits::overlay_exclusive(s,carrier,actual-phase,std::min(carrier.at("endMs").get<double>(),o.end+phase),int(o.arc.color),.22,.28,2*phase);
+          p["contacts"][index]=route_edits::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
           if(admit(std::move(p),"paired-required-hand-exclusive-windows"))break;
         }
         if(progress)break;
@@ -772,8 +839,8 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
           if(std::find(next["sources"].begin(),next["sources"].end(),json(o.id))==next["sources"].end())next["sources"].push_back(o.id);
           if(admit(p,"required-hand-continuation-window"))break;
           if(own_color>=0){
-            p["contacts"][other]=stage2_util::overlay_exclusive(s,p.at("contacts")[other],actual-phase,std::min(finish,o.end+phase),int(o.arc.color),.22,.28,2*phase);
-            p["contacts"][index]=stage2_util::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
+            p["contacts"][other]=route_edits::overlay_exclusive(s,p.at("contacts")[other],actual-phase,std::min(finish,o.end+phase),int(o.arc.color),.22,.28,2*phase);
+            p["contacts"][index]=route_edits::overlay_exclusive(s,c,actual-phase,std::min(c.at("endMs").get<double>(),o.end+phase),own_color,.22,.28,2*phase);
             if(admit(std::move(p),"paired-required-hand-continuation"))break;
           }
         }
@@ -793,54 +860,20 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         // required hand. Visit its actual Source window before an incidental
         // opposite-hand hit can consume it; no game clocks are reinterpreted.
         for(std::size_t other=0;other<best.at("contacts").size()&&!progress;++other){const auto &carrier=best.at("contacts").at(other);if(!arc_hand_allowed(o,carrier.at("finger")))continue;
-          for(double offset:{0.,-phase,phase}){double t=v.at("timeMs").get<double>()+offset;if(t<carrier.at("startMs").get<double>()+8+2*phase||t>carrier.at("endMs").get<double>()-2*phase)continue;auto p=best;p["contacts"][other]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});if(admit(std::move(p),"required-hand-source-window-visit"))break;}
+          for(double offset:{0.,-phase,phase}){double t=v.at("timeMs").get<double>()+offset;if(t<carrier.at("startMs").get<double>()+8+2*phase||t>carrier.at("endMs").get<double>()-2*phase)continue;auto p=best;p["contacts"][other]=route_edits::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});if(admit(std::move(p),"required-hand-source-window-visit"))break;}
         }
         if(progress)break;
       }
       }
-      // Preserve the existing visit/entry closure before considering paired
-      // gray reentry. Native draft repair must leave that closure available
-      // to joint planning; explicit whole-plan repair supplies the fallback.
-      if(!progress&&deferred_gray_only&&input.contains("repairOptions")&&entry_proposals<4)for(const auto &v:bad){
-        if(progress||entry_proposals>=4||v.at("source").is_null())continue;
-        auto oi=objects.find(v.at("source").get<std::string>());if(oi==objects.end()||oi->second->kind!="arc")continue;const auto &o=*oi->second;
-        auto ci=std::find_if(best.at("contacts").begin(),best.at("contacts").end(),[&](const json &c){return c.at("id")==v.at("contact");});if(ci==best.at("contacts").end())continue;
-        std::size_t index=ci-best.at("contacts").begin();const auto c=*ci;
-        // After a real proximity reset, clearing one hand can give the next
-        // opposite-color head to its peer. Keep both routes outside competing
-        // short-unit boxes, then return the proper owner before the incidental
-        // one. Each original down, full input ledger and future dye state is
-        // still admitted together, never by separate local event counts.
-        double entry_time=v.at("timeMs");bool recent_gray=false;
-        for(const auto &e:best.at("report").at("timelineAudit").at("dye"))if(e.at("kind")=="proximity-release"&&e.at("color")==int(o.arc.color)&&e.at("timeMs").get<double>()>=entry_time-4*phase&&e.at("timeMs").get<double>()<=entry_time+1e-7)recent_gray=true;
-        if(recent_gray&&o.end-o.time<=16*phase&&(o.arc.color==0||o.arc.color==1)&&(c.at("finger")=="L.index"||c.at("finger")=="R.index")){
-          auto point=stage2_util::path_at(c,entry_time),target=s.target(o,entry_time);
-          for(std::size_t other=0;other<best.at("contacts").size()&&!progress&&entry_proposals<4;++other){const auto peer=best.at("contacts")[other];auto f=peer.at("finger").get<std::string>();
-            if((f!="L.index"&&f!="R.index")||!arc_hand_allowed(o,f)||peer.at("startMs").get<double>()>entry_time-3*phase||peer.at("endMs").get<double>()<=entry_time||c.at("startMs").get<double>()>entry_time-3*phase)continue;
-            for(int axis:{1,0})for(double direction:{point[axis]<target[axis]?-1.:1.,point[axis]<target[axis]?1.:-1.}){
-              if(progress||entry_proposals>=4)break;auto p=best;bool ready=true;
-              for(int hand=0;hand<2;++hand){const auto original=hand?peer:c;double hi=entry_time+(hand?phase:2*phase),sign=hand?-direction:direction,radius=axis?ry:rx,need=0;std::set<double> clocks{entry_time-phase,hi};
-                for(double t=entry_time-phase;t<hi;t+=4)clocks.insert(t);
-                for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.time>=entry_time-phase&&unit.time<=hi)clocks.insert(unit.time);if(unit.end>=entry_time-phase&&unit.end<=hi)clocks.insert(unit.end);}
-                for(double t:clocks){auto q=stage2_util::path_at(original,t);
-                  for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.auxiliary||unit.arc.color!=(hand?1-int(o.arc.color):int(o.arc.color))||unit.time>t||unit.end<t||!s.accepts(unit,q,t))continue;
-                    auto aim=s.target(unit,t);need=std::max(need,radius*1.01-sign*(q[axis]-aim[axis]));}}
-                if(need<=0){ready=false;break;}double offset=sign*need;
-                p["contacts"][hand?other:index]=stage2_util::overlay_fn(original,entry_time-phase,hi,[&](double t){auto q=stage2_util::path_at(original,t);q[axis]+=offset;return q;},2*phase);
-                p["contacts"][hand?other:index].erase("sourceWindowExclusive");
-              }
-              if(!ready)continue;++entry_proposals;++proposal_limit;
-              if(admit(std::move(p),"paired-gray-source-window-reentry",true,true))break;
-            }
-          }
-          if(progress)break;
-        }
-      }
+      if(!progress)place_paired_gray_reentry(s,best,bad,phase,entry_proposals,4,[&](json candidate){
+        ++proposal_limit;
+        return admit(std::move(candidate),"paired-gray-source-window-reentry",true,true);
+      });
       // Exchanging whole calendars while a color fork still lacks hits
       // changes the input to its joint acquisition search. Complete that
       // search before assigning the remaining real episodes to hands.
       const auto &residual=best.at("report");
-      if(!progress&&!deferred_gray_only&&residual.at("coverage")==1&&residual.at("timelineAudit").at("ambiguities").empty()&&
+      if(!progress&&residual.at("coverage")==1&&residual.at("timelineAudit").at("ambiguities").empty()&&
          std::all_of(residual.at("issues").begin(),residual.at("issues").end(),[](const json &e){return e.at("rule")=="E007";})){
         std::set<std::string> tested_calendars;
         for(const auto &v:bad){
@@ -934,7 +967,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             double begin=std::max({o.time,actual-phase,carrier.at("startMs").get<double>()+(carrier.at("pressSource").is_null()?0:8.)});
             double end=std::min(o.end,actual+4*phase);
             if(begin>actual||end<actual+phase)continue;
-            auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},2*phase);
+            auto p=best;p["contacts"][i]=route_edits::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},2*phase);
             if(admit(std::move(p),"gray-margin-declared-owner-arrival"))break;
           }
         }
@@ -948,7 +981,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             double t=h.at("timeMs");if(t<=actual)lo=std::max(lo,t+phase);else hi=std::min(hi,t-phase);}
           double begin=std::max(o.time,actual-phase),end=std::min(o.end,actual+phase),ramp=std::min(begin-lo,hi-end);
           if(end<=begin||ramp<phase)continue;
-          auto p=best;p["contacts"][i]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},ramp);
+          auto p=best;p["contacts"][i]=route_edits::overlay_fn(carrier,begin,end,[&](double t){return s.target(o,t);},ramp);
           std::set<std::size_t> seen{std::size_t(&o-s.objects.data())};std::vector<std::size_t> chain(seen.begin(),seen.end());
           for(std::size_t qi=0;qi<chain.size();++qi){const auto &unit=s.objects[chain[qi]];
             for(const auto *neighbors:{&unit.predecessors,&unit.successors})for(auto oi:*neighbors){const auto &peer=s.objects[oi];if(peer.kind=="arc"&&!peer.auxiliary&&peer.arc.color==o.arc.color&&std::find(stolen->at("sources").begin(),stolen->at("sources").end(),json(peer.id))!=stolen->at("sources").end()&&seen.insert(oi).second)chain.push_back(oi);}}
@@ -995,13 +1028,13 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
             if(foreign&&stolen->at("endMs").get<double>()>=actual+phase){
               double cut=foreign->end,down=(cut+actual)/2;auto head=s.target(s.objects[ordered.front()],down);bool clear=down>cut&&down<actual;
               for(auto oi:s.arc_objects){const auto &unit=s.objects[oi];if(unit.arc.color!=o.arc.color&&s.present(unit,down)&&s.accepts(unit,head,down))clear=false;}
-              auto suffix=stage2_util::clip_contact(*stolen,actual,stolen->at("endMs"));suffix["id"]=stolen->at("id").get<std::string>()+"-gray-gap-resume-"+o.id;suffix["pressSource"]=nullptr;
-              for(auto oi:s.discrete_order){const auto &unit=s.objects[oi];for(auto ti:unit.ticks)for(auto window:s.windows(s.ticks[ti]))for(auto t:{down,actual})if(t>=window[0]&&t<=window[1]&&s.accepts(unit,t==down?head:stage2_util::path_at(suffix,t),t))clear=false;}
+              auto suffix=route_edits::clip_contact(*stolen,actual,stolen->at("endMs"));suffix["id"]=stolen->at("id").get<std::string>()+"-gray-gap-resume-"+o.id;suffix["pressSource"]=nullptr;
+              for(auto oi:s.discrete_order){const auto &unit=s.objects[oi];for(auto ti:unit.ticks)for(auto window:s.windows(s.ticks[ti]))for(auto t:{down,actual})if(t>=window[0]&&t<=window[1]&&s.accepts(unit,t==down?head:route_edits::path_at(suffix,t),t))clear=false;}
               if(clear){
                 json helper={{"id",stolen->at("id").get<std::string>()+"-gray-owner-"+o.id},{"finger",proper},{"pressSource",nullptr},{"sources",json::array()},{"startMs",down},{"endMs",end},{"path",{{{"timeMs",down},{"point",head}},{{"timeMs",end},{"point",s.target(s.objects[ordered.back()],end)}}}}};
                 for(auto oi:ordered)helper["sources"].push_back(s.objects[oi].id);
                 if(auto calendar=eda::route_macro_contact(s,helper,ordered)){
-                  auto p=best;auto index=std::size_t(stolen-best.at("contacts").begin());p["contacts"][index]=stage2_util::clip_contact(*stolen,stolen->at("startMs"),cut);p["contacts"].push_back(std::move(*calendar));p["contacts"].push_back(std::move(suffix));
+                  auto p=best;auto index=std::size_t(stolen-best.at("contacts").begin());p["contacts"][index]=route_edits::clip_contact(*stolen,stolen->at("startMs"),cut);p["contacts"].push_back(std::move(*calendar));p["contacts"].push_back(std::move(suffix));
                   json seal={{"contact",stolen->at("id")},{"timeMs",cut}};
                   if(admit(std::move(p),"gray-margin-protected-gap-age-reset",true,&seal)){audit.back()["protectedTailMs"]=cut;audit.back()["helperDownMs"]=down;audit.back()["grayReentryMs"]=actual;}
                 }
@@ -1022,7 +1055,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
                 std::set<std::string> pending;for(const auto &h:best.at("report").at("judgmentHits"))if(h.at("timeMs").get<double>()>=start)pending.insert(h.at("source"));
                 std::vector<const judgment::Object*> peers;for(auto oi:s.arc_objects){const auto &peer=s.objects[oi];if(peer.arc.color!=o.arc.color&&s.present(peer,start)&&pending.count(peer.id))peers.push_back(&peer);}
                 auto original=*calendar;double until=std::min(finish,start+2*phase);
-                *calendar=stage2_util::overlay_fn(original,start,until,[&](double t){auto q=stage2_util::path_at(original,t);
+                *calendar=route_edits::overlay_fn(original,start,until,[&](double t){auto q=route_edits::path_at(original,t);
                   for(auto peer:peers)if(s.present(*peer,t)){auto center=s.target(*peer,t),own=s.target(s.objects[ordered.front()],std::min(start+phase,s.objects[ordered.front()].end));auto reference=s.target(*peer,std::min(start+phase,peer->end));
                     double direction=own[0]>=reference[0]?1.:-1.,edge=center[0]+direction*(1.9/8.5+.005);q[0]=direction>0?std::max(q[0],edge):std::min(q[0],edge);}
                   return q;},phase,false);
@@ -1038,8 +1071,8 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
                 auto placement_cost=[&](auto q){return safe(q)?std::hypot(q[0]-down[0],q[1]-down[1])+1e-6*((q[0]-down[0])*(heading[0]-origin[0])+(q[1]-down[1])*(heading[1]-origin[1])):1e9;};
                 auto selected=std::min_element(placements.begin(),placements.end(),[&](auto a,auto b){return placement_cost(a)<placement_cost(b);});
                 if(selected==placements.end()||!safe(*selected))continue;
-                auto original=*calendar;auto arrival=std::min(finish,std::max(start+phase,std::min(s.objects[ordered.front()].time,start+2*phase)));auto target=stage2_util::path_at(original,arrival),placement=*selected;
-                *calendar=stage2_util::overlay_fn(original,start,arrival,[&](double t){double f=(t-start)/(arrival-start);return judgment::Point{placement[0]+f*(target[0]-placement[0]),placement[1]+f*(target[1]-placement[1])};},phase,false);
+                auto original=*calendar;auto arrival=std::min(finish,std::max(start+phase,std::min(s.objects[ordered.front()].time,start+2*phase)));auto target=route_edits::path_at(original,arrival),placement=*selected;
+                *calendar=route_edits::overlay_fn(original,start,arrival,[&](double t){double f=(t-start)/(arrival-start);return judgment::Point{placement[0]+f*(target[0]-placement[0]),placement[1]+f*(target[1]-placement[1])};},phase,false);
               }
               auto p=best;p["contacts"].push_back(std::move(*calendar));
               if(admit(std::move(p),"gray-margin-source-chain-helper",true))break;
@@ -1055,9 +1088,9 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
           double begin=std::max(o.time,actual-phase),end=std::min(o.end,actual+phase);
           for(int axis=0;axis<2&&!progress&&proposals<12;++axis){
             double radius=axis?2.5/8.5:1.9/8.5;
-            auto q=stage2_util::path_at(carrier,actual),target=s.target(o,actual);
+            auto q=route_edits::path_at(carrier,actual),target=s.target(o,actual);
             double direction=q[axis]>=target[axis]?1.:-1.;
-            auto p=best;p["contacts"][index]=stage2_util::overlay_fn(carrier,begin,end,[&](double t){auto at=stage2_util::path_at(carrier,t),center=s.target(o,t);at[axis]=direction>0?std::max(at[axis],center[axis]+radius+.005):std::min(at[axis],center[axis]-radius-.005);return at;},2*phase);
+            auto p=best;p["contacts"][index]=route_edits::overlay_fn(carrier,begin,end,[&](double t){auto at=route_edits::path_at(carrier,t),center=s.target(o,t);at[axis]=direction>0?std::max(at[axis],center[axis]+radius+.005):std::min(at[axis],center[axis]-radius-.005);return at;},2*phase);
             if(admit(std::move(p),"gray-margin-incidental-owner-exclusion"))break;
           }
         }
@@ -1087,7 +1120,8 @@ double distance(Point a,Point b){return compat::hypot(a[0]-b[0],a[1]-b[1]);}
 }
 // Acquisition clearance is constructed from the correct hand's Source boxes,
 // not the color which happened to win an ambiguous native acquisition order.
-std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json &plan,json &audit,int &proposals){
+std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json &plan,json &audit,int &proposals,
+    std::optional<std::pair<double,double>> window){
   auto hit_ids=[](const json &r){std::set<std::string> ids;for(const auto &h:r.at("judgmentHits"))ids.insert(h.at("judgment"));return ids;};
   const auto &old=plan.at("report");auto boundary=freeze_extra_boundary(s,plan);
   const auto &settings=judgment::definition("execution").at("search").at("replayRepair").at("exclusiveAcquisition");
@@ -1107,6 +1141,20 @@ std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json
       review_repair_admission(s,before,candidate).at("admitted").get<bool>()&&
       preserves_extra_boundary(s,frozen,candidate,r,false);
   };
+  std::optional<json> paired;
+  const auto paired_limit=std::min(proposals+4,std::min(8,settings.value("maximumNominalProposals",40)));
+  place_paired_gray_reentry(s,plan,hand_detail::arc_hand_observations(s,plan,old),phase,proposals,paired_limit,[&](json candidate){
+    repair_checkpoint();
+    auto report=check(s,candidate);
+    const auto before=measure_route_motion(plan).at("peakSpeed"),after=measure_route_motion(candidate).at("peakSpeed");
+    if(after.is_null()||(!before.is_null()&&after.get<double>()>before.get<double>()+1e-7)||
+       !accept(candidate,report,hit_ids(report),plan,old,boundary))return false;
+    candidate["report"]=std::move(report);
+    audit.push_back({{"method","paired-gray-source-window-reentry"},{"status","replay-admissible"}});
+    paired=std::move(candidate);
+    return true;
+  },window);
+  if(paired)return paired;
   auto perturb=[](json value,const std::array<double,3> &d){
     for(auto &contact:value["contacts"])if(contact.at("finger")=="L.index"||contact.at("finger")=="R.index"){
       contact["startMs"]=contact.at("startMs").get<double>()+d[2];contact["endMs"]=contact.at("endMs").get<double>()+d[2];
@@ -1130,12 +1178,29 @@ std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json
     for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==c.at("id")&&h.at("source")!=o.id)return nullptr;
     return &o;
   };
+  const auto input_choices=[&](const Object &input,Point original){
+    std::vector<Point> choices{input.point};
+    for(double dx:{-1.,0.,1.})for(double dy:{-1.,0.,1.}){
+      auto point=input_interior(input,{input.point[0]+dx,input.point[1]+dy});
+      if(std::none_of(choices.begin(),choices.end(),[&](Point previous){return distance(previous,point)<=eps;}))choices.push_back(point);
+    }
+    std::stable_sort(choices.begin(),choices.end(),[&](Point x,Point y){
+      const double near_x=distance(x,input.point),near_y=distance(y,input.point);
+      if(std::abs(near_x-near_y)>eps)return near_x<near_y;
+      const double old_x=distance(x,original),old_y=distance(y,original);
+      if(std::abs(old_x-old_y)>eps)return old_x<old_y;
+      return std::pair{mirror?1-x[0]:x[0],x[1]}<std::pair{mirror?1-y[0]:y[0],y[1]};
+    });
+    return choices;
+  };
   std::map<std::pair<std::string,int>,const json*> acquired;
   const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  const auto intersects=[&](double first,double last){return !window||(last>=window->first&&first<=window->second);};
   for(const auto &event:old.at("timelineAudit").at("dye")){
     if(!event.contains("contact")||!event.contains("color"))continue;auto key=std::make_pair(event.at("contact").get<std::string>(),event.at("color").get<int>());
     if(event.at("kind")=="acquire"){acquired[key]=&event;continue;}
-    if(event.at("kind")!="cooldown-start"||!acquired.count(key))continue;const auto &acquisition=*acquired.at(key);
+    if(event.at("kind")!="cooldown-start"||!acquired.count(key)||
+       !intersects(event.at("timeMs"),event.at("timeMs").get<double>()+cooldown))continue;const auto &acquisition=*acquired.at(key);
     auto oi=objects.find(acquisition.at("source"));if(oi==objects.end())continue;const auto &arc=s.objects[oi->second];
     if(arc.kind!="arc"||arc.auxiliary||arc.end>=acquisition.at("timeMs").get<double>()-eps||
         std::any_of(arc.ticks.begin(),arc.ticks.end(),[&](auto ti){return !old_hits.count(s.ticks[ti].id);}))continue;
@@ -1152,7 +1217,7 @@ std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json
     auto candidate=plan;json placements=json::array();const double mx=rx*fraction,my=ry*fraction;
     const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
     for(std::size_t ci=0;ci<plan.at("contacts").size();++ci){repair_checkpoint();const auto &c=plan.at("contacts")[ci];const auto *input=pure_input(c);if(!input)continue;
-      double a=c.at("startMs"),b=c.at("endMs");std::vector<std::size_t> arcs;
+      double a=c.at("startMs"),b=c.at("endMs");if(window&&(a<window->first||b>window->second))continue;std::vector<std::size_t> arcs;
       for(const auto &w:past)if(a>=w.begin-eps&&a<=w.end+eps)arcs.push_back(w.object);if(arcs.empty())continue;
       std::vector<double> clocks{a-phase,b+phase,a,b};for(double t=a-phase;t<b+phase;t+=step)clocks.push_back(t);
       const auto &presence=s.presence_windows(a-phase,b+phase);for(auto oi:arcs)for(auto w:presence[oi]){clocks.push_back(w[0]);clocks.push_back(w[1]);}
@@ -1163,12 +1228,7 @@ std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json
         }
         return true;};
       Point original=c.at("path").front().at("point");if(free(original,false))continue;
-      std::vector<Point> choices{input->point};for(double dx:{-1.,0.,1.})for(double dy:{-1.,0.,1.}){
-        auto q=input_interior(*input,{input->point[0]+dx,input->point[1]+dy});if(std::none_of(choices.begin(),choices.end(),[&](Point p){return distance(p,q)<=eps;}))choices.push_back(q);
-      }
-      std::stable_sort(choices.begin(),choices.end(),[&](Point x,Point y){double ax=distance(x,input->point),ay=distance(y,input->point);if(std::abs(ax-ay)>eps)return ax<ay;
-        ax=distance(x,original);ay=distance(y,original);if(std::abs(ax-ay)>eps)return ax<ay;return std::make_pair(mirror?1-x[0]:x[0],x[1])<std::make_pair(mirror?1-y[0]:y[0],y[1]);});
-      for(auto q:choices)if(s.accepts(*input,q,a)&&free(q,true)){
+      for(auto q:input_choices(*input,original))if(s.accepts(*input,q,a)&&free(q,true)){
         for(auto &k:candidate["contacts"][ci]["path"])k["point"]=q;
         candidate["contacts"][ci]["method"]="source-window-unserved-input-exclusive";
         placements.push_back({{"contact",c.at("id")},{"inputSource",input->id},{"oldPoint",original},{"point",q}});break;
@@ -1189,10 +1249,33 @@ std::optional<json> propose_acquisition_eco(const judgment::Source &s,const json
       if(pass){candidate["report"]=std::move(r);return candidate;}
     }
   }
-  for(const auto &e:seeds){repair_checkpoint();if(!e.contains("contact"))continue;
+  for(const auto &e:seeds){repair_checkpoint();if(!e.contains("contact")||!intersects(e.at("timeMs"),e.at("timeMs")))continue;
     auto ci=std::find_if(plan.at("contacts").begin(),plan.at("contacts").end(),[&](const json &c){return c.at("id")==e.at("contact");});
     if(ci==plan.at("contacts").end())continue;
     const auto &original=*ci;std::size_t index=ci-plan.at("contacts").begin();
+    // A short real down can move inside its own input region while keeping
+    // its episode, finger and clocks. Use the actual wrong-color acquisition
+    // as an exclusion witness and let replay judge the remaining timeline.
+    if(const auto *input=pure_input(original);input&&e.value("evidence",std::string())=="actual-dye-acquisition"&&
+       !e.at("source").is_null()&&objects.count(e.at("source"))){
+      const auto &rival=s.objects[objects.at(e.at("source"))];
+      const double start=original.at("startMs"),end=original.at("endMs");
+      const double clock=e.at("timeMs");
+      const auto placement=original.at("path").front().at("point").get<Point>();
+      if(!window||(window->first<=start&&end<=window->second))
+        for(auto next:input_choices(*input,placement)){
+          if(next==placement||!s.accepts(*input,next,start)||s.accepts(rival,next,clock))continue;
+          if(++proposals>std::min(8,settings.value("maximumNominalProposals",40)))return {};
+          auto candidate=plan;
+          for(auto &k:candidate["contacts"][index]["path"])k["point"]=next;
+          auto observed=check(s,candidate);
+          const bool pass=accept(candidate,observed,hit_ids(observed),plan,old,boundary);
+          audit.push_back({{"method","source-window-real-down-placement"},{"contact",original.at("id")},
+            {"inputSource",input->id},{"competingSource",rival.id},{"actualClocksPreserved",true},
+            {"status",pass?"replay-admissible":"rejected"}});
+          if(pass){candidate["report"]=std::move(observed);return candidate;}
+        }
+    }
     std::set<std::size_t> duty_set;
     for(const auto &id:original.at("sources"))if(objects.count(id))duty_set.insert(objects.at(id));
     for(const auto &h:old.at("judgmentHits"))if(h.at("contact")==original.at("id"))duty_set.insert(objects.at(h.at("source")));

@@ -6,7 +6,6 @@
 #include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/local_roles.hpp"
 #include "arcaea/execution/joint_planner.hpp"
-#include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/roles.hpp"

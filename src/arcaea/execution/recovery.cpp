@@ -23,173 +23,11 @@ judgment::Point path_point(const json &c,double t){
   const auto &a=*std::prev(i);double f=(t-a.at("timeMs").get<double>())/(i->at("timeMs").get<double>()-a.at("timeMs").get<double>());
   auto x=a.at("point").get<judgment::Point>(),y=i->at("point").get<judgment::Point>();return {x[0]+f*(y[0]-x[0]),x[1]+f*(y[1]-x[1])};
 }
-struct Gap {std::string finger;double begin,end;};
-struct Proposal {const judgment::Tick *tick;std::string finger,id;double time,work;judgment::Point point;double start=0,end=0;bool following=false;std::vector<judgment::Interval> control_windows{};double free_begin=0,free_end=0;std::size_t potential=0;std::vector<std::size_t> chain{};};
-std::optional<json> recover(const judgment::Source &s,const json &input,json &audit,int &proposals,bool following){
-  const auto settings=judgment::definition("execution").at("search").at("replayRepair").value(following?"idleGapFollowing":"idleWindowRecovery",json::object());
-  if(!settings.value("enabled",false)||proposals>=settings.value("maximumNominalProposals",4))return {};
-  auto boundary=freeze_extra_boundary(s,input);if(!boundary.supported)return {};
-  const auto &old=input.at("report");auto old_hits=hits(old),old_risks=risks(old),old_hard=hard(old),old_ambiguities=ambiguities(old);
-  if(old_hits.size()==s.ticks.size())return {};
-  double phase=judgment::definition("techniques").at("margin").at("phaseMs"),dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
-  std::vector<Gap> gaps;std::string anchor="L.index";double first=std::numeric_limits<double>::infinity();
-  for(const auto &c:input.at("contacts"))if(c.at("startMs").get<double>()<first){repair_checkpoint();first=c.at("startMs");anchor=c.at("finger");}
-  for(const std::string finger:{"L.index","R.index"}){
-    std::vector<const json*> cs;for(const auto &c:input.at("contacts"))if(c.at("finger")==finger)cs.push_back(&c);
-    std::sort(cs.begin(),cs.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
-    double end=-std::numeric_limits<double>::infinity();
-    for(auto c:cs){gaps.push_back({finger,end,c->at("startMs")});end=std::max(end,c->at("endMs").get<double>());}
-    gaps.push_back({finger,end,std::numeric_limits<double>::infinity()});
-  }
-  auto make=[&](const Proposal &p,double us,double ds){
-    double start=(p.following?p.start:p.time-phase)+ds,end=(p.following?p.end:p.time+phase+dwell)+us;
-    json path=json::array();
-    auto point=[&](double t){
-      if(!p.following)return p.point;
-      auto oi=p.tick->object;
-      for(auto next:p.chain){if(s.objects[next].time<=t)oi=next;else break;}
-      return s.target(s.objects[oi],t);
-    };
-    path.push_back({{"timeMs",start},{"point",point(start)}});
-    if(p.following){double step=4.;
-      for(double t=start+step;t<end-eps;t+=step)path.push_back({{"timeMs",t},{"point",point(t)}});
-    }
-    path.push_back({{"timeMs",end},{"point",point(end)}});
-    json source_ids=json::array();source_ids.push_back(s.objects[p.tick->object].id);for(auto oi:p.chain)if(oi!=p.tick->object)source_ids.push_back(s.objects[oi].id);
-    json cs=input.at("contacts");cs.push_back({{"id",p.id},{"finger",p.finger},{"startMs",start},{"endMs",end},
-      {"pressSource",nullptr},{"sources",source_ids},{"judgmentHits",json::array()},{"method",p.following?"idle-gap-source-following":"window-local-stationary-control"},
-      {"path",std::move(path)}});
-    return json{{"format","execution-plan/2"},{"contacts",std::move(cs)}};
-  };
-  std::vector<Proposal> choices;int eligible=0;
-  for(const auto &tick:s.ticks){repair_checkpoint();
-    if(old_hits.count(tick.id))continue;const auto &o=s.objects[tick.object];if(o.kind!="arc"&&o.kind!="hold")continue;
-    std::vector<judgment::Interval> components;
-    if(following){
-      std::vector<judgment::Interval> all;for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))all.push_back(w);
-      std::sort(all.begin(),all.end());for(auto w:all){
-        if(components.empty()||w[0]>components.back()[1]+eps)components.push_back(w);
-        else components.back()[1]=std::max(components.back()[1],w[1]);
-      }
-    }
-    bool found=false;
-    for(const std::string finger:{"L.index","R.index"}){
-      std::optional<double> earliest;double extended_end=0,free_begin=0,free_end=0;
-      for(const auto &gap:gaps)if(gap.finger==finger)for(auto w:s.windows(tick)){repair_checkpoint();
-        // Independent endpoint shifts leave an ordinary dwell-sized gap at
-        // both neighboring episodes and preserve the complete Source window.
-        double lo=std::max(w[0]+phase,gap.begin+2*phase+dwell),hi=std::min(w[1]-phase,gap.end-2*phase-2*dwell);
-        if(lo<=hi&&(!earliest||lo<*earliest)){
-          double end=lo+phase+dwell;
-          if(following){
-            auto component=std::find_if(components.begin(),components.end(),[&](auto c){return c[0]<=lo&&c[1]>=lo;});
-            if(component==components.end())continue;
-            end=std::min({component->at(1)+phase,gap.end-phase-dwell,lo-phase+settings.value("maximumEpisodeMs",1200.)});
-            if(end<=lo+phase+dwell+eps)continue;
-          }
-          earliest=lo;extended_end=end;free_begin=gap.begin;free_end=gap.end;
-        }
-      }
-      if(!earliest)continue;
-      found=true;Proposal p{&tick,finger,"idle-window-"+tick.id+"-"+finger,*earliest,0,s.target(o,*earliest)};
-      p.start=*earliest-phase;p.end=extended_end;p.following=following;
-      p.control_windows=components;p.free_begin=free_begin;p.free_end=free_end;
-      if(following){
-        p.chain.push_back(tick.object);
-        if(o.kind=="arc"){
-          auto previous=tick.object;
-          while(true){
-            std::size_t next=s.objects.size();double earliest_next=1e100;
-            for(auto oi:s.arc_objects){const auto &n=s.objects[oi];const auto &prev=s.objects[previous];
-              if(n.kind!="arc"||n.arc.color!=o.arc.color||n.time<=prev.time||n.time>prev.end+4*phase||n.time>=p.start+settings.value("maximumEpisodeMs",12000.))continue;
-              bool missing=false;for(auto ti:n.ticks)if(!old_hits.count(s.ticks[ti].id))for(auto w:s.windows(s.ticks[ti]))if(w[0]<free_end-2*phase-dwell&&w[1]>p.start+phase)missing=true;
-              if(missing&&n.time<earliest_next){next=oi;earliest_next=n.time;}
-            }
-            if(next==s.objects.size())break;
-            double end=p.end;for(auto ti:s.objects[next].ticks)for(auto w:s.windows(s.ticks[ti]))end=std::max(end,w[1]+phase);
-            end=std::min({end,free_end-phase-dwell,p.start+settings.value("maximumEpisodeMs",12000.)});
-            if(end<=p.end)break;p.chain.push_back(next);p.end=end;previous=next;
-          }
-        }
-        for(auto oi:p.chain)for(auto ti:s.objects[oi].ticks)if(!old_hits.count(s.ticks[ti].id))for(auto w:s.windows(s.ticks[ti]))
-          if(w[0]<=p.end-phase&&w[1]>=p.start+phase){++p.potential;break;}
-      }
-      if(following)p.id="idle-follow-"+tick.id+"-"+finger;
-      while(std::any_of(input.at("contacts").begin(),input.at("contacts").end(),[&](const json &c){return c.at("id")==p.id;}))p.id+="-next";
-      p.work=following?0:demands(s,make(p,0,0)).at("cost").at("total").get<double>();choices.push_back(std::move(p));
-    }
-    if(found&&++eligible>=settings.value("maximumEligibleTargets",8)&&!following)break;
-  }
-  if(following){
-    // A run of early missing ticks must not consume every source proposal.
-    // Rank geometric gain before allocating/encoding full candidate plans;
-    // keep the best window per source/finger, then evaluate the fixed shortlist.
-    std::stable_sort(choices.begin(),choices.end(),[&](const Proposal &a,const Proposal &b){
-      if(a.potential!=b.potential)return a.potential>b.potential;
-      if(a.tick->time!=b.tick->time)return a.tick->time<b.tick->time;
-      return a.finger!=b.finger&&a.finger==anchor;
-    });
-    std::set<std::pair<std::size_t,std::string>> seen;std::vector<Proposal> selected;
-    for(auto &p:choices){
-      if(!seen.emplace(p.tick->object,p.finger).second)continue;
-      selected.push_back(std::move(p));
-      if(selected.size()>=std::size_t(std::max(1,settings.value("maximumEligibleTargets",8))))break;
-    }
-    choices=std::move(selected);
-    for(auto &p:choices)p.work=demands(s,make(p,0,0)).at("cost").at("total");
-  }
-  std::stable_sort(choices.begin(),choices.end(),[&](const Proposal &a,const Proposal &b){
-    if(following&&a.potential!=b.potential)return a.potential>b.potential;
-    if(a.work!=b.work)return a.work<b.work;
-    if(a.tick->time!=b.tick->time)return a.tick->time<b.tick->time;
-    if(a.finger!=b.finger)return a.finger==anchor;
-    return a.tick->id<b.tick->id;
-  });
-  auto valid=[&](const json &plan,const json &r,const std::set<std::string> &nominal,const Proposal &p){
-    auto now=hits(r);return preserves_extra_boundary(s,boundary,plan,r)&&now.count(p.tick->id)&&includes(now,old_hits)&&includes(now,nominal)&&includes(old_risks,risks(r))&&includes(old_hard,hard(r))&&
-      includes(old_ambiguities,ambiguities(r))&&r.at("issues").size()<old.at("issues").size()&&
-      r.at("timelineAudit").at("ambiguities").size()<=old.at("timelineAudit").at("ambiguities").size()&&r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>();
-  };
-  struct Candidate {Proposal proposal;json plan,witness;};std::vector<Candidate> candidates;
-  for(const auto &original:choices){
-    if(proposals>=settings.value("maximumNominalProposals",4))break;++proposals;
-    for(int inset=0;inset<(following?4:1);++inset){
-    auto p=original;p.start+=(inset&1)?phase:0.;p.end-=(inset&2)?phase:0.;
-    if(following&&p.end-p.start<=2*phase+dwell)continue;
-    auto candidate=make(p,0,0);candidate["report"]=check(s,candidate);const auto &r=candidate.at("report");auto nominal=hits(r);
-    json witness={{"judgment",p.tick->id},{"source",s.objects[p.tick->object].id},{"finger",p.finger},{"nominalCentreMs",p.time},{"point",p.point},
-      {"following",p.following},{"endpointInsetMs",{p.start-original.start,original.end-p.end}},{"episodeMs",{p.start,p.end}},
-      {"potentialMissingWindowIntersections",p.potential},
-      {"sourceWindowComponents",p.control_windows},{"actualFreeGapMs",{std::isfinite(p.free_begin)?json(p.free_begin):json(nullptr),std::isfinite(p.free_end)?json(p.free_end):json(nullptr)}},
-      {"sourceWindows",s.windows(*p.tick)},{"hitsBefore",old_hits.size()},{"hitsAfter",nominal.size()},{"errorsBefore",old.at("issues").size()},
-      {"errorsAfter",r.at("issues").size()},{"W",p.work},{"allContactsBaseIndices",!boundary.hasExtras},{"phaseVariants",json::array()}};
-    if(valid(candidate,r,nominal,p))candidates.push_back({p,std::move(candidate),std::move(witness)});
-    else {witness["status"]="nominal-rejected";audit.push_back(std::move(witness));}
-  }
-  }
-  std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate &a,const Candidate &b){
-    auto ea=a.plan.at("report").at("issues").size(),eb=b.plan.at("report").at("issues").size();return ea!=eb?ea<eb:a.proposal.work<b.proposal.work;
-  });
-  for(auto &candidate:candidates){
-    auto nominal=hits(candidate.plan.at("report"));bool robust=true;
-    for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);if(!robust)break;for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);
-      auto changed=make(candidate.proposal,us,ds);auto r=check(s,changed);bool passed=valid(changed,r,nominal,candidate.proposal);
-      candidate.witness["phaseVariants"].push_back({{"upShiftMs",us},{"downShiftMs",ds},{"hits",r.at("judgmentHits").size()},
-        {"errors",r.at("issues").size()},{"risks",r.at("warnings").size()},{"preservesLedgerAndMargins",passed},{"preservesOldHits",includes(hits(r),old_hits)},{"preservesNominalHits",includes(hits(r),nominal)},{"preservesRisks",includes(old_risks,risks(r))},{"preservesHardIssues",includes(old_hard,hard(r))},{"preservesAmbiguities",includes(old_ambiguities,ambiguities(r))}});
-      if(!passed){robust=false;break;}
-    }}
-    candidate.witness["status"]=robust?"replay-admissible":"phase-rejected";audit.push_back(std::move(candidate.witness));
-    if(robust){auto result=input;result["contacts"]=std::move(candidate.plan["contacts"]);result["report"]=std::move(candidate.plan["report"]);return result;}
-  }
-  return {};
 }
-}
-std::optional<json> recover_idle_index(const judgment::Source &s,const json &input,json &audit,int &proposals){return recover(s,input,audit,proposals,false);}
-std::optional<json> recover_idle_following(const judgment::Source &s,const json &input,json &audit,int &proposals){return recover(s,input,audit,proposals,true);}
-json recover_discrete_inputs(const judgment::Source &s,const json &input,bool repair_context){
+json recover_discrete_inputs(const judgment::Source &s,const json &input){
   auto original=input;original["report"]=check(s,original);original["measurements"]=demands(s,original);
   const auto search=judgment::definition("execution").at("search");
-  const auto settings=repair_context?search.at("replayRepair").at("missingDiscreteDownRecovery"):search.value("discreteInputRecovery",json::object());
+  const auto settings=search.value("discreteInputRecovery",json::object());
   const bool occupied=settings.value("occupiedControllers",json::object()).value("enabled",false);
   json audit=json::array();
   auto finish=[&](json result,const std::string &status,int applied){
@@ -266,11 +104,11 @@ json recover_discrete_inputs(const judgment::Source &s,const json &input,bool re
     // Nominal already checks this stationary point's spatial and temporal
     // probes. Reapplying a20ms temporal probe after a20ms grid shift would
     // claim40ms. Keep raw warnings; exclude only that duplicated comparison.
-    if(!repair_context&&down_shift!=0)now_risks.erase(proposal.tick->id);
+    if(down_shift!=0)now_risks.erase(proposal.tick->id);
     if(proposal.held){const auto &id=original.at("contacts").at(*proposal.held).at("id");double up=proposal.time-proposal.lead+up_shift;
       for(const auto &event:r.at("timelineAudit").at("dye"))if(event.at("kind")=="cooldown-start"&&event.value("contact",json(nullptr))==id&&std::abs(event.at("timeMs").get<double>()-up)<eps)return false;
     }
-    return (!repair_context||r.at("physicalContactPeak").get<int>()<=old.at("physicalContactPeak").get<int>())&&now.count(proposal.tick->id)&&includes(now,old_hits)&&includes(now,nominal)&&
+    return now.count(proposal.tick->id)&&includes(now,old_hits)&&includes(now,nominal)&&
       includes(old_risks,now_risks)&&includes(old_hard,hard(r))&&includes(old_ambiguities,ambiguities(r))&&
       r.at("issues").size()<old.at("issues").size()&&r.at("sourceIssues")==old.at("sourceIssues")&&
       r.at("timelineAudit").at("ambiguities").size()<=old.at("timelineAudit").at("ambiguities").size()&&
@@ -293,8 +131,7 @@ json recover_discrete_inputs(const judgment::Source &s,const json &input,bool re
   });
   for(auto &candidate:candidates){
     auto nominal=hits(candidate.plan.at("report"));bool robust=true;
-    const double down_probe=repair_context?std::min(phase,std::max(0.,pure-phase)):phase;
-    for(double ds:endpoint_shifts(down_probe)){OuterNominalReplay outer_probe(ds!=0);if(!robust)break;for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);
+    for(double ds:endpoint_shifts(phase)){OuterNominalReplay outer_probe(ds!=0);if(!robust)break;for(double us:endpoint_shifts(phase)){OuterNominalReplay outer_probe(us!=0);
       auto variant=make(candidate.down,ds,us);auto r=check(s,variant);bool pass=valid(variant,r,candidate.down,nominal,ds,us);
       candidate.witness["phaseVariants"].push_back({{"downShiftMs",ds},{"upShiftMs",us},{"hits",r.at("judgmentHits").size()},{"errors",r.at("issues").size()},
         {"reportedRisks",r.at("warnings")},{"duplicateTemporalProbeJudgment",ds!=0&&risks(r).count(candidate.down.tick->id)?json(candidate.down.tick->id):json(nullptr)},{"preservesLedgerAndBoundary",pass}});

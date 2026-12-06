@@ -1,6 +1,7 @@
 #pragma once
 #include "arcaea/execution/eda/region_macros.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
+#include <chrono>
 namespace arcaea::schedule::eda {
 struct LayoutSeed {
   json physical_layout;
@@ -20,9 +21,15 @@ public:
 };
 const GlobalPnRStrategy &global_pnr_strategy();
 std::vector<std::string> default_generation_fingers();
-json construct_layout(const judgment::Source &,const json &settings);
-json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,json *draft=nullptr,double *seconds=nullptr);
-LayoutSeed search_macro_graph(const DesignSpec &,const MacroGraph &,const DrcOracle &,PnrBudget &,const json &settings=json::object());
+struct PhraseSearchContext;
+json run_global_pnr(const DesignSpec &,const json &,int mode,json *draft=nullptr,
+    std::chrono::steady_clock::time_point *draft_ready=nullptr,
+    std::shared_ptr<const PhraseSearchContext> *shared_search=nullptr);
+json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,json *draft=nullptr,double *seconds=nullptr,
+    std::chrono::steady_clock::time_point *draft_ready=nullptr);
+const DesignSpec &window_search_design(const PhraseSearchContext &);
+std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared_ptr<const DesignSpec>);
+json replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,const json &settings);
 }
 
 namespace arcaea::schedule {

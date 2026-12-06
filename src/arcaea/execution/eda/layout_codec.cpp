@@ -30,7 +30,7 @@ Point path_at(const json &c,double t,bool indexed) {
 }
 }
 
-namespace arcaea::schedule::stage2_util {
+namespace arcaea::schedule::route_edits {
 using judgment::Point;
 constexpr double kEps=1e-7;
 Point path_at(const json &c, double t) {

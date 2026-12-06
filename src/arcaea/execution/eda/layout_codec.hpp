@@ -17,7 +17,7 @@ namespace arcaea::schedule {
 json demands(const judgment::Source &,const json &);
 }
 
-namespace arcaea::schedule::stage2_util {
+namespace arcaea::schedule::route_edits {
 judgment::Point path_at(const json &,double);
 }
 

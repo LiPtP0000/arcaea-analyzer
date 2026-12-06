@@ -531,8 +531,6 @@ json DrcOracle::assess(const json &plan) const {
   repair_checkpoint();++work_usage.replayChecks;
   if(work_progress&&work_usage.replayChecks%128==0)std::cerr<<json{{"stage","work-progress"},{"replayChecks",work_usage.replayChecks},{"probeChecks",work_usage.probeChecks}}.dump()<<'\n';
   json issues=json::array(),hits=json::array(),warnings=json::array();
-  const auto indexing=judgment::definition("execution").at("search").value("replayIndexes",json::object());
-  const bool index_contacts=indexing.value("contacts",false),index_paths=indexing.value("paths",false);
   auto emit=[&](std::string rule,std::string reason,double start,double end,json sources=json::array()) {
     issues.push_back({{"rule",rule},{"reason",reason},{"startMs",std::min(start,end)},{"endMs",std::max(start,end)},{"sources",sources}});
   };
@@ -553,7 +551,7 @@ json DrcOracle::assess(const json &plan) const {
     std::size_t same_time=0;for(std::size_t i=1;i<path.size();++i){if(path[i].at("timeMs")!=path[same_time].at("timeMs"))same_time=i;else if(distance(path[same_time].at("point").get<Point>(),path[i].at("point").get<Point>())>eps)bad=true;}
     if(bad){emit("E003","Invalid or displaced zero-time path",a,b,{c.at("id")});continue;}
     ordered.push_back(&c);
-    if(index_contacts)contact_by_id.emplace(c.at("id").get<std::string>(),&c);
+    contact_by_id.emplace(c.at("id").get<std::string>(),&c);
   }
   std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
   std::optional<SupportTrace> responsibility_support;
@@ -572,8 +570,8 @@ json DrcOracle::assess(const json &plan) const {
   for(std::size_t i=0;i<s.objects.size();++i)source_index[s.objects[i].id]=i;
   for(const auto &h:hits) {
     auto oi=source_index.at(h.at("source"));if(!discrete(s.objects[oi]))continue;
-    if(index_contacts){const auto c=contact_by_id.at(h.at("contact"));discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};}
-    else for(auto c:ordered)if(c->at("id")==h.at("contact"))discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};
+    const auto c=contact_by_id.at(h.at("contact"));
+    discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};
   }
   std::vector<std::pair<double,int>> edges;
   for(auto c:ordered){edges.push_back({c->at("startMs"),1});edges.push_back({std::max(c->at("startMs").get<double>()+.001,c->at("endMs").get<double>()),-1});}
@@ -586,7 +584,7 @@ json DrcOracle::assess(const json &plan) const {
     if(a) {
       double end=a->at("endMs"),start=c->at("startMs");
       if(start<end)emit("E005","Concurrent episodes reuse a physical finger",start,end,{a->at("id"),c->at("id")});
-      else if(start==end&&distance(path_at(*a,end,index_paths),path_at(*c,start,index_paths))>eps)emit("E003","Displaced transfer has no time",end,start,{a->at("id"),c->at("id")});
+      else if(start==end&&distance(path_at(*a,end,true),path_at(*c,start,true))>eps)emit("E003","Displaced transfer has no time",end,start,{a->at("id"),c->at("id")});
     }
     if(!a||c->at("endMs").get<double>()>a->at("endMs").get<double>())previous_contact[f]=c;
   }
@@ -602,7 +600,6 @@ json DrcOracle::assess(const json &plan) const {
   }
   // Margin risk is distinct from legality. Check presence as well as position.
   int fragile=0;
-  std::map<std::string,const Tick*> tick_by_id;for(const auto &t:s.ticks)tick_by_id[t.id]=&t;
   // Parse once; preserve path_at's lower-bound behavior at duplicate knots.
   struct ParsedPath {
     std::vector<double> times;std::vector<Point> points;
@@ -615,12 +612,15 @@ json DrcOracle::assess(const json &plan) const {
       return {points[j][0]+r*(points[i][0]-points[j][0]),points[j][1]+r*(points[i][1]-points[j][1])};
     }
   };
+  if(!outer_nominal_replay){
+  std::map<std::string,const Tick*> tick_by_id;
+  for(const auto &t:s.ticks)tick_by_id[t.id]=&t;
   std::map<const json*,ParsedPath> parsed_paths;
   for(auto c:ordered){auto &p=parsed_paths[c];for(const auto &k:c->at("path")){p.times.push_back(k.at("timeMs"));p.points.push_back(k.at("point").get<Point>());}}
-  if(!outer_nominal_replay)for(auto &h:hits) {
+  for(auto &h:hits) {
     auto ti=tick_by_id.at(h.at("judgment").get<std::string>());
-    const auto &o=s.objects[ti->object];const json *c=nullptr;
-    if(index_contacts)c=contact_by_id.at(h.at("contact"));else for(auto p:ordered)if(p->at("id")==h.at("contact"))c=p;
+    const auto &o=s.objects[ti->object];
+    const auto *c=contact_by_id.at(h.at("contact"));
     double t=h.at("timeMs");bool robust=true;
     // A later state-eligible supporter may discharge a margin defect only
     // after it passes the exact same six native probes. Retain a successful
@@ -655,6 +655,7 @@ json DrcOracle::assess(const json &plan) const {
       ++fragile;warnings.push_back({{"rule","T002"},{"source",o.id},{"judgment",ti->id},{"timeMs",t},{"reason","Low absolute judgment margin"}});
     }
   }
+  }
   std::size_t count=hits.size();bool unsupported=!s.issues.empty();
   json report={{"format","rule-report/2"},{"status",unsupported?"unsupported":issues.empty()?"valid":"unresolved"},
     {"issues",issues},{"warnings",warnings},{"sourceIssues",s.issues},{"judgmentHits",hits},
@@ -687,7 +688,7 @@ json arc_hand_observations(const judgment::Source &s,const json &plan,const json
     // Other simultaneously present units of the same color are not evidence.
     json source=e.value("source",json(nullptr));
     if(source.is_null())for(const auto &c:plan.at("contacts"))if(c.at("id")==e.at("contact")){
-      double t=e.at("timeMs");auto p=stage2_util::path_at(c,t);
+      double t=e.at("timeMs");auto p=route_edits::path_at(c,t);
       for(auto ai:s.arc_objects){const auto &o=s.objects[ai];if(o.arc.color==e.at("color").get<int>()&&s.present(o,t)&&s.accepts(o,p,t)){source=o.id;break;}}
     }
     observe(e.at("contact"),e.at("color"),e.at("timeMs"),source,"actual-dye-acquisition",nullptr);

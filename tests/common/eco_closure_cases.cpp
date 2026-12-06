@@ -24,6 +24,23 @@ void eco_closure_regressions(bool components_only){
  auto unknown=derive_eco_cone(design,plan,{{"unknown","R.thumb",0,100}});
  require(unknown.status==ConeStatus::NeedsWiderCone,"Unknown extra Finger gained write permission");
  require(derive_eco_cone(design,plan,{}).status==ConeStatus::Unsupported,"Empty authorization accepted");
+ // A repaired early down and the frozen later episode share one fresh replay.
+ auto missing=plan;
+ missing["contacts"].erase(missing["contacts"].begin());
+ missing["contacts"][0]["pressSource"]=s.objects[1].id;
+ auto recovered=missing;
+ auto down=plan.at("contacts")[0];down["pressSource"]=s.objects[0].id;
+ recovered["contacts"].push_back(down);
+ auto bounded=derive_eco_cone(design,missing,{{"left","L.index",-25,25}});
+ const EcoLegalityTarget early{-10,10};
+ auto applied=commit_eco_components(design,missing,recovered,bounded,nullptr,&early);
+ require(applied.committed==1&&applied.layout.at("report").at("coverage")==1,
+   "Atomic legality replay did not preserve the suffix and recover the real down");
+ require(applied.layout.at("contacts")[0]==missing.at("contacts")[0],"Legality changed a frozen suffix contact");
+ const EcoLegalityTarget wrong{990,1010};
+ auto rejected=commit_eco_components(design,missing,recovered,bounded,nullptr,&wrong);
+ require(rejected.committed==0&&rejected.layout.at("contacts")==missing.at("contacts"),
+   "An unrelated improvement was committed as a target defect reduction");
  if(components_only)return;
  plan["contacts"][1]["finger"]="L.index";
  require(derive_eco_cone(design,plan,write).components.size()==1,"Same-Finger state and transfer must not split");
@@ -49,6 +66,8 @@ void eco_closure_regressions(bool components_only){
  // Exhaust optional work after a real accepted edit. Return that freshly
  // committed component rather than losing it during stack unwinding.
  auto marginal=json{{"format","execution-plan/2"},{"contacts",json::array({contact("left","L.index",0,-.01),contact("right","R.index",1000,1.49)})}};
+ marginal["contacts"][0]["pressSource"]=s.objects[0].id;
+ marginal["contacts"][1]["pressSource"]=s.objects[1].id;
  bool retained_partial=false;
  for(std::size_t quota:{8,12,16,24,32}){
   schedule::WorkOperation operation({quota,quota,1000000,1000000});

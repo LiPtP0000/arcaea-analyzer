@@ -36,5 +36,6 @@ struct EcoCone {
   json describe() const;
 };
 EcoCone derive_eco_cone(const DesignSpec &,const json &physical_layout,
-                       const std::vector<EcoWindow> &authorized_write,double preparation_ms=250);
+                       const std::vector<EcoWindow> &authorized_write,double preparation_ms=250,
+                       bool atomic_window=false);
 }

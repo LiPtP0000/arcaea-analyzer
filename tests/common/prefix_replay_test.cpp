@@ -14,6 +14,7 @@
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/arc_clock_phases.hpp"
 #include "arcaea/execution/refine.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/signoff.hpp"
 #include <stdexcept>
 
@@ -166,6 +167,7 @@ void prefix_replay_regressions(){
       arc(500+50*n,550+50*n,n%2?outer:head,n==9?.5:n%2?head:outer,side,.1,"s");
     }
     arc(1000,1225,.42,0,0,1,"so");arc(1000,1225,.58,1,1,1,"so");
+    text+=mirrored?"(3000,4);":"(3000,1);";
     auto chart=execution::prepare(parse_aff(text),false);const auto &s=*chart.judgments;
     json contacts=json::array();
     for(int side:{0,1}){
@@ -180,17 +182,33 @@ void prefix_replay_regressions(){
       contacts.push_back({{"id",side?"long-right":"short-left"},{"finger",own},{"startMs",0.},{"endMs",end},{"pressSource",nullptr},{"sources",sources},{"path",path}});
       if(!side){auto q=s.target(*next,1021);contacts.push_back({{"id","incoming-left"},{"finger",own},{"startMs",1021.},{"endMs",1061.5},{"pressSource",nullptr},{"sources",json::array({next->id})},{"path",json::array({json{{"timeMs",1021.},{"point",q}},json{{"timeMs",1061.5},{"point",q}}})}});}
     }
+    const auto later_down=std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
+    require(later_down!=s.objects.end(),"The Motion ECO fixture has a real suffix input");
+    const json frozen_suffix={{"id","suffix-down"},{"finger",mirrored?"R.index":"L.index"},
+      {"startMs",3000.},{"endMs",3008.},{"pressSource",later_down->id},{"sources",{later_down->id}},
+      {"path",json::array({json{{"timeMs",3000.},{"point",later_down->point}},
+        json{{"timeMs",3008.},{"point",later_down->point}}})}};
+    contacts.push_back(frozen_suffix);
     json input={{"format","execution-plan/2"},{"contacts",contacts}};input["report"]=schedule::check(s,input);
     require(schedule::refinement_nominal_clean(input.at("report")),("The coupled tail fixture is red legal: "+input.at("report").at("issues").dump()).c_str());
-    require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The authored zigzag and premature incoming down have measurable yellow motion");
-    json audit=json::array();auto proposal=schedule::replan_window(s,schedule::replan_contacts(input),input,input.at("report"),{480,1080,250,false},schedule::ReplanReason::Motion,audit);
-    require(proposal.has_value()&&audit.back().value("pairedTerminalPlateau",false),"The bounded joint planner reaches the coupled terminal plateau and actual later reentries");
-    require(schedule::refinement_nominal_clean(proposal->report)&&schedule::review_route_motion(proposal->plan).at("yellowLineClear").get<bool>()&&proposal->plan.at("contacts").size()==contacts.size()+1,"A real split of the outgoing controller preserves all judgments and clears motion with two base fingers");
+    const auto initial_motion=schedule::review_route_motion(input);
+    require(!initial_motion.at("yellowLineClear").get<bool>(),"The authored zigzag and premature incoming down have measurable yellow motion");
     schedule::NominalAcceptanceScope nominal_acceptance;
     auto refined=schedule::refine_trajectory(s,input,{{"strength","deep"},{"maximumReplayChecks",512}});auto report=schedule::check(s,refined);
+    const auto &refinement=refined.at("trajectoryRefinement");
+    require(refinement.at("appliedTransactions").get<int>()>0,"The coupled tail needs an independently committed Motion ECO edit");
+    require(refinement.at("yellowLineClear").get<bool>()&&schedule::review_route_motion(refined).at("yellowLineClear").get<bool>(),"Motion ECO clears the actual route motion with the current yellow-line ruler");
+    auto score_ids=[](const json &r){std::set<std::string> ids;for(const auto &row:r.at("judgmentHits"))ids.insert(row.at("judgment"));return ids;};
+    const auto &before=input.at("report");
+    require(schedule::refinement_nominal_clean(report)&&score_ids(report)==score_ids(before),"The coupled edit preserves actual judgment coverage");
+    require(report.at("timelineAudit").at("physicalInputConsumptions")==before.at("timelineAudit").at("physicalInputConsumptions"),"Motion ECO preserves actual discrete input records");
+    const auto &after=refined.at("contacts");
+    require(std::find(after.begin(),after.end(),frozen_suffix)!=after.end(),
+      "Motion ECO preserves the exact downstream Down outside the writable action domains");
+    for(const auto &c:refined.at("contacts"))require(c.at("finger")=="L.index"||c.at("finger")=="R.index","Motion ECO uses only the base indices on this fixture");
     if(const char *directory=std::getenv("EDA_DEBUG_DIR")){
       const auto stem=std::string(directory)+"/coupled-tail-"+(mirrored?"mirror":"original");
-      std::ofstream(stem+".aff")<<text;std::ofstream(stem+"-input.json")<<input.dump();std::ofstream(stem+"-refined.json")<<refined.dump();std::ofstream(stem+"-joint.json")<<proposal->plan.dump();
+      std::ofstream(stem+".aff")<<text;std::ofstream(stem+"-input.json")<<input.dump();std::ofstream(stem+"-refined.json")<<refined.dump();
     }
     require(schedule::eda::signoff(s,refined).at("passed").get<bool>(),"The coupled tail passes independent original/mirror native replay and the unchanged motion ruler");
   }
@@ -457,9 +475,12 @@ void prefix_replay_regressions(){
       contacts.push_back(contact("down-"+o.id,o.point[0]<.5?"L.thumb":"R.thumb",o.time,o.time+8,o.point,o.point,o.id));
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs").template get<double>()<b.at("startMs").template get<double>();});
     auto actual=pointers(contacts);std::shared_ptr<const schedule::TimelineReplayState> state;
+    const schedule::TimelineContext timeline(s);
+    std::vector<schedule::TimelineContact> native;
+    for(const auto &c:contacts)native.push_back(schedule::timeline_contact_from_json(c));
     std::size_t reused=0;
     for(double horizon:{-1.,0.,19.123,99.75,100.,201.123,259.999,380.,499.9,500.,702.33,1000.,1490.}){
-      auto next=schedule::replay_timeline_incremental(s,actual,horizon,state);
+      auto next=schedule::replay_timeline_incremental(timeline,native,horizon,state);
       require(next.report==schedule::replay_timeline(s,actual,horizon),"Resumed native prefix must exactly equal fresh canonical replay");
       reused+=next.reusedSteps;state=next.checkpoint;
     }
@@ -509,6 +530,16 @@ void prefix_replay_regressions(){
   require(appended.reusedSteps>0&&appended.report==schedule::replay_timeline(s,pointers(contacts)),"A completed contact prefix can continue after a gap when later inputs are appended");
   auto unchanged=schedule::replay_timeline_incremental(s,pointers(prefix),std::nullopt,ended.checkpoint);
   require(unchanged.steps==0&&unchanged.report==schedule::replay_timeline(s,pointers(prefix)),"Reusing an ended timeline must not process its final clock twice");
+  const schedule::TimelineContext timeline(s);
+  std::vector<schedule::TimelineContact> native;
+  for(const auto &c:contacts)native.push_back(schedule::timeline_contact_from_json(c));
+  const auto at_up=schedule::replay_timeline_incremental(timeline,native,1000.);
+  native.front().end=1010.;
+  native.front().path.push_back({1010.,native.front().path.back().point});
+  const auto fallback=schedule::replay_timeline_incremental(timeline,native,1100.,at_up.checkpoint,seed.checkpoint);
+  const auto fresh=schedule::replay_timeline_incremental(timeline,native,1100.);
+  require(fallback.reusedFallback&&fallback.reusedSteps>0&&fallback.report==fresh.report,
+    "Changing an up at the later checkpoint must replay from the earlier compatible checkpoint");
 
   // More than four separated certified segments must receive atomic feedback.
   std::string text="AudioOffset:0\n-\ntiming(0,150,4);";

@@ -6,7 +6,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/schedule.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,9 +17,9 @@
 namespace arcaea::schedule {
 namespace {
 using judgment::Point;
-using stage2_util::kEps;
-using stage2_util::path_at;
-using stage2_util::push_knot;
+using route_edits::kEps;
+using route_edits::path_at;
+using route_edits::push_knot;
 
 struct MotionBox {
   double time;
@@ -221,7 +221,7 @@ json fit_terminal_release_motion(const judgment::Source &s,const json &input,con
     const auto &id = region.at("contacts")[0];
     auto contact=std::find_if(proposal["contacts"].begin(),proposal["contacts"].end(),
         [&](const json &c){return c.at("id")==id;});
-    if (contact==proposal["contacts"].end() || !stage2_util::is_index(contact->at("finger"))) continue;
+    if (contact==proposal["contacts"].end() || !route_edits::is_index(contact->at("finger"))) continue;
     const auto &finger = contact->at("finger");
     if (auto path=fit_yellow_contact(s,*contact,region,report,objects,phase,radius,speed)) {
       (*contact)["path"]=std::move(*path);

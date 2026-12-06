@@ -1,11 +1,6 @@
-from arcaea.execution.signoff_audit import normal_motion_audit, refinement_shape_audit, is_clean, ta_clear, ta_refinement_progress, motion_clear, repair_peak_admissible, partial_hand_repair_progress, nominal_repair_progress
-from arcaea.execution.corpus_reporting import runtime_diagnostics, failed, motion_snapshot, summarize, plan_telemetry, root_cause_bucket, chart_record, aggregate_records, write_records, legacy_operator_telemetry
 """Parallel AFF-only B validation. Historical contacts never enter generation."""
 import argparse
-import bisect
-import copy
 import faulthandler
-from collections import Counter
 from datetime import datetime, timezone
 import gzip
 import os
@@ -19,12 +14,16 @@ import signal
 from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
-from arcaea.execution.representative_survey import normal_motion_audit as _raw_motion_audit, point_at
-from arcaea.execution.event_identity import event_rows, rule_events
 from arcaea.app.pipeline import native as _native, configuration, rule_definitions
-
-
-
+from arcaea.execution.corpus_reporting import (
+    aggregate_records, chart_record, failed, plan_telemetry, root_cause_bucket,
+    runtime_diagnostics, summarize, write_records,
+)
+from arcaea.execution.signoff_audit import (
+    is_clean, motion_clear, nominal_repair_progress, normal_motion_audit,
+    partial_hand_repair_progress, refinement_shape_audit, repair_peak_admissible,
+    ta_clear, ta_refinement_progress,
+)
 
 THREAD_ENV = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
               'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'ARCAEA_NATIVE_THREADS')
@@ -41,7 +40,7 @@ def positive_int(value):
 
 
 def parse_jobs(value):
-    cpus = os.cpu_count() or 1
+    cpus = len(os.sched_getaffinity(0))
     if value == 'auto':
         try:
             info = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())
@@ -110,11 +109,12 @@ def error_row(cid, error, seconds=0, **extra):
                 error=error, **extra)
 
 
-def _run_task(connection, function, item, out, options):
+def _run_task(connection, function, item, out, options, cpus):
     # Every chart owns a session, including jobs=1. Native calls own additional
     # sessions recorded in process.json; the signal handler reaps those children.
     faulthandler.enable()
     os.setsid()
+    os.sched_setaffinity(0, cpus)
     work = out / 'processes' / item['id'].replace(':', '--')
     work.mkdir(parents=True, exist_ok=True)
     def terminate(signum, frame):
@@ -137,6 +137,9 @@ def _run_task(connection, function, item, out, options):
             row = function(item, out, **options)
         except Exception as error:
             row = error_row(item['id'], str(error), time.monotonic() - start)
+        row['cpuAffinity'] = sorted(os.sched_getaffinity(0))
+        row['workerPeakRssKiB'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        row['nativePeakRssKiB'] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         connection.send(row)
     finally:
         atomic_json(work / 'worker.json', dict(pid=os.getpid(), pgid=os.getpgrp(), active=False))
@@ -175,6 +178,13 @@ def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
     clamp_threads(threads_per_job)
     options['threads_per_job'] = threads_per_job
     context = multiprocessing.get_context('fork')
+    available_cpus = sorted(os.sched_getaffinity(0))
+    if jobs < 1 or threads_per_job < 1:
+        raise ValueError('jobs and threads-per-job must be positive')
+    if jobs * threads_per_job > len(available_cpus):
+        raise ValueError('jobs × threads-per-job exceeds the available CPU affinity')
+    slots = [available_cpus[start:start + threads_per_job]
+             for start in range(0, jobs * threads_per_job, threads_per_job)]
     active = {}; cursor = 0; cutoff = len(items)
     try:
         while active or cursor < min(len(items), cutoff):
@@ -189,11 +199,12 @@ def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
                 # The callable itself still executes only in the isolated worker.
                 if jobs == 1 and isinstance(function, Mock):
                     function._increment_mock_call(item, out, **options)
-                process = context.Process(target=_run_task, args=(sender, function, item, out, options))
+                cpus = slots.pop(0)
+                process = context.Process(target=_run_task, args=(sender, function, item, out, options, cpus))
                 process.start(); sender.close()
-                active[cursor] = (process, receiver, time.monotonic(), work)
+                active[cursor] = (process, receiver, time.monotonic(), work, cpus)
                 cursor += 1
-            for index, (process, receiver, started, work) in list(active.items()):
+            for index, (process, receiver, started, work, cpus) in list(active.items()):
                 elapsed = time.monotonic() - started
                 if chart_timeout_seconds and elapsed >= chart_timeout_seconds:
                     row = error_row(items[index]['id'], 'chart-hard-timeout', elapsed,
@@ -214,18 +225,20 @@ def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
                 if row.get('error') == 'chart-worker-exited':
                     row['workerExitCode'] = process.exitcode
                 receiver.close(); del active[index]
+                slots.append(cpus)
                 yield index, row
                 if fail_fast and failed(row):
                     cutoff = min(cutoff, index)
             for index in list(active):
                 if index > cutoff:
-                    process, receiver, _, work = active.pop(index)
+                    process, receiver, _, work, cpus = active.pop(index)
                     (work / 'cancelled').touch()
                     _stop_chart(process, work); receiver.close()
+                    slots.append(cpus)
             if active:
                 time.sleep(.005)
     finally:
-        for process, receiver, _, work in active.values():
+        for process, receiver, _, work, _ in active.values():
             _stop_chart(process, work); receiver.close()
 
 
@@ -278,163 +291,54 @@ def replay_input(plan, **options):
     return dict(payload, **options)
 
 
-def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_seconds=12,repair_rounds=2,refine_rounds=3,threads_per_job=1,work_scale=1,fixed_arc_hands=False):
-    """AFF, rules and explicit manifest tool declarations are the only inputs."""
+def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, work_scale=1):
+    """Generate from AFF once. The native flow owns ECO and independent Signoff."""
     clamp_threads(threads_per_job)
-    start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
-    work.mkdir(parents=True,exist_ok=True)
-    stage='judgment'
-    recorded_work=Counter()
-    def measured_native(*args, **kwargs):
-        result=native(*args, **kwargs)
-        for key in ('probeChecks','replayChecks','checkpoints'):
-            count=result.get('workBudget',{}).get(key)
-            if isinstance(count,int):recorded_work[key]+=count
-        return result
+    start = time.monotonic()
+    cpu_start = cpu_seconds()
+    slug = item['id'].replace(':', '--')
+    aff = Path(item['path'])
+    work = out / 'processes' / slug
+    stage = 'nativeSolve'
+    work.mkdir(parents=True, exist_ok=True)
     try:
-        source=measured_native('judgment',aff,timeout=timeout,work=work)
-        atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
-        native_started=time.monotonic();stage='nativeSolve'
-        settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True,phraseThreads=threads_per_job)
-        if fixed_arc_hands:
-            settings['fixedArcHandProposals'] = True
+        settings = dict(beamWidth=beam_width, workScale=work_scale)
         if 'supplement' in item:
-            settings['supplement']=item['supplement']
-        plan=measured_native('solve',aff,settings=settings,timeout=timeout,work=work)
-        native_seconds=time.monotonic()-native_started
-        atomic_gzip(out/'stages'/(slug+'.native-solve.json.gz'),plan)
-        if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
+            settings['supplement'] = item['supplement']
+        native_started = time.monotonic()
+        plan = native('solve', aff, settings=settings, timeout=timeout, work=work)
+        native_elapsed = time.monotonic() - native_started
+        if plan.get('generation', {}).get('method') != 'aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
-        lineage={k:v for k,v in plan.items() if k not in ('format','contacts','report','measurements','fingerPolicy','executionQualityMeasurements','inputProfile','timeOriginMs')}
-        stage='nativeCheck'
-        checked=measured_native('check',aff,plan=replay_input(plan),timeout=timeout,work=work)
-        stages=[motion_snapshot('after-native-solve',checked)]
-        repair_started=time.monotonic()
-        repair_audit=[]
-        def failures(value):
-            report=value['report'];return (len(report['issues'])+len(report['timelineAudit']['ambiguities']),-len(report['judgmentHits']))
-        requested_repair_seconds=repair_seconds
-        for step in range(repair_rounds):
-            if is_clean(checked):break
-            policy = plan.get('fingerPolicy', {})
-            applied = set(policy.get('appliedCertificates', []))
-            pending_certificates = any(c.get('id') not in applied
-                                       for c in policy.get('certificates', []))
-            needs_reserved_repair = (plan.get('packetCompletion', {}).get('budgetExhausted', False)
-                                     or pending_certificates
-                                     or plan.get('stageBudgetAudit', {}).get('stageTwoSeconds', math.inf) <= 0)
-            if (step == 0 and plan.get('multiFingerRepairBypass', {}).get('bypassed')
-                    and not needs_reserved_repair):
-                repair_audit.append(dict(round=1, applied=False, skipped='multi-finger-certified-bypass'))
-                break
-            if step >= repair_rounds:break
-            if step > 0:repair_seconds=requested_repair_seconds
-            try:
-                stage='externalRepair'
-                proposal=measured_native('repair',aff,plan=replay_input(checked,workScale=work_scale,
-                    repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
-                verified=measured_native('check',aff,plan=replay_input(proposal),timeout=timeout,work=work)
-            except ValueError as error:
-                repair_audit.append(dict(round=step+1,applied=False,error=str(error)));break
-            partial=failures(verified)==failures(checked) and partial_hand_repair_progress(checked,verified)
-            peak_admitted=repair_peak_admissible(checked,verified)
-            improves=nominal_repair_progress(checked,verified)
-            repair_audit.append(dict(round=step+1,before=failures(checked),after=failures(verified),applied=improves,
-                partialActualHandEventProgress=partial,
-                physicalPeakAdmitted=peak_admitted,nominalEventContractAdmitted=improves,
-                actualHandEventsBefore=checked.get('executionQualityMeasurements',{}).get('arcHandActualEvents',{}).get('count'),
-                actualHandEventsAfter=verified.get('executionQualityMeasurements',{}).get('arcHandActualEvents',{}).get('count'),
-                motionBefore=motion_snapshot('before-external-repair',checked),motionAfter=motion_snapshot('after-external-repair',verified),
-                methods=proposal.get('replayRepairs',[]),arcHandRepairs=proposal.get('arcHandRepairAudit',[]),
-                finalAdmission=proposal.get('repairFinalAdmission'),continuityCandidateAudit=proposal.get('continuityRepairAudit',[]),
-                stageBudgetAudit=proposal.get('stageBudgetAudit'),packetCompletion=proposal.get('packetCompletion'),
-                requestedSeconds=repair_seconds,workBudget=proposal.get("workBudget"),repairWorkExhausted=proposal.get("repairBudgetExhausted",False),
-                acceptedWindowReplans=[x for x in proposal.get('localWindowReplanAudit',[]) if x.get('accepted')]))
-            if not improves:break
-            checked=verified
-        repair_elapsed=time.monotonic()-repair_started
-        stages.append(motion_snapshot('before-local-refinement',checked))
-        stage_dir=out/'stages';stage_dir.mkdir(exist_ok=True)
-        atomic_gzip(stage_dir/(slug+'.before-refine.json.gz'),checked)
-        if is_clean(checked) and motion_clear(checked):
-            lineage['trajectoryRefinement']=dict(status='early-accept',completed=True,replayChecks=0,
-                reason='independent-native-replay-and-motion-clear')
-        elif not is_clean(checked):
-            lineage['trajectoryRefinement']=dict(status='requires-unambiguous-legal-input',completed=False,replayChecks=0)
-        else:
-            lineage['trajectoryRefinement']=dict(status='deferred-motion-review',completed=False,replayChecks=0)
-        lineage['generation']['freshRepairAudit']=repair_audit
-        refinement_started=time.monotonic()
-        refinement_audit=[];external_motion=0.
-        shape_reference=checked
-        ta_windows=[]
-        initial_route=checked.get('executionQualityMeasurements',{}).get('motionReview',{}).get('route',{})
-        for step in range(refine_rounds):
-            review=checked.get('executionQualityMeasurements',{}).get('motionReview',{})
-            nominal_clean=is_clean(checked)
-            if nominal_clean and motion_clear(checked):break
-            stage='externalRefinement';step_started=time.monotonic()
-            try:
-                prior_eco=lineage.get('trajectoryRefinement',{})
-                refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
-                polished=measured_native('refine',aff,plan=replay_input(checked,workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
-                candidate=measured_native('check',aff,plan=replay_input(polished),timeout=timeout,work=work)
-            except ValueError as error:
-                refinement_audit.append(dict(round=step+1,applied=False,error=str(error)))
-                lineage['trajectoryRefinement']=dict(status='operator-error',completed=False,error=str(error));break
-            finally:
-                if nominal_clean:external_motion+=time.monotonic()-step_started
-            lineage['trajectoryRefinement']=polished['trajectoryRefinement']
-            before=review['route'];after=candidate['executionQualityMeasurements']['motionReview']['route']
-            if any(v[k] is None for v in (before,after,initial_route) for k in ('peakSpeed','motionDemand')):
-                refinement_audit.append(dict(round=step+1,applied=False,reason='incomplete-motion-measurement'));break
-            before_yreg=review['yellowRegionCount']
-            after_yreg=candidate['executionQualityMeasurements']['motionReview']['yellowRegionCount']
-            # Native ECO owns physical transaction admission. Python retains
-            # independent replay/audit evidence without choosing a candidate.
-            improved = polished['contacts'] != checked['contacts']
-            atomic_gzip(stage_dir/(slug+f'.refine-{step+1}.json.gz'),dict(nativeProposal=polished,independentCheck=candidate))
-            candidate_ta_windows=ta_windows+polished['trajectoryRefinement'].get('taPolishWindows',[])
-            shape_audit=refinement_shape_audit(shape_reference,candidate,polished['trajectoryRefinement'].get('appliedEcoMoves',[]),candidate_ta_windows)
-            physical = improved
-            refinement_audit.append(dict(round=step+1,status=polished['trajectoryRefinement']['status'],before=before,after=after,shapeAudit=shape_audit,proof=polished['trajectoryRefinement'],applied=bool(improved and physical)))
-            if not improved or not physical:break
-            checked=candidate;ta_windows=candidate_ta_windows;lineage['trajectoryRefinement']=polished['trajectoryRefinement']
-            if (not polished['trajectoryRefinement'].get('searchCompleted',polished['trajectoryRefinement'].get('completed'))
-                    and after_yreg >= before_yreg):break
-        stages.append(motion_snapshot('after-local-refinement',checked))
-        refinement_elapsed=time.monotonic()-refinement_started
-        lineage['generation']['stageSeconds']=dict(nativeSolve=native_seconds,nativeInternalRepair=plan.get('nativeStageSeconds',{}).get('repair'),jointPlanning=plan.get('nativeStageSeconds',{}).get('jointPlanning'),externalRepair=repair_elapsed,externalRefinement=refinement_elapsed,externalMotionOptimization=external_motion,nativePostDraft=plan.get('nativeInitialDraft',{}).get('nativePostDraftSeconds'))
-        lineage['generation']['motionStages']=stages
-        lineage['generation']['freshRefinementAudit']=refinement_audit
-        checked.update(lineage)
-        stage='dualNominalSignoff'
-        signed=measured_native('signoff',aff,plan=replay_input(checked),timeout=timeout,work=work)
-        checked['signoff']=signed['signoff']
-        timing=plan.get('stageSeconds',{})
-        checked['stageSeconds']=dict(generation=timing.get('generation',native_seconds),
-            repair=timing.get('repair',0)+repair_elapsed+max(0.,refinement_elapsed-external_motion),
-            motionOptimization=timing['motionOptimization']+external_motion if 'motionOptimization' in timing else None,
-            signoff=signed['signoff'].get('timing',{}).get('nominalSeconds',0),
-            robustnessDiagnostics=timing.get('robustnessDiagnostics',0)+signed['signoff'].get('timing',{}).get('diagnosticSeconds',0))
-        checked['stageTimingBasis']='Native and orchestration wall time; Signoff is the final independent nominal replay. Draft checks, process overhead and I/O are included in chart wall time.'
-        checked['recordedWork']=dict(recorded_work)
-        atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
-        wall=time.monotonic()-start
-        row=summarize(item['id'],checked,wall)
-        row.update(plan_telemetry(checked),recordedWork=dict(recorded_work))
-        internal_budget=rule_definitions().get('execution.json',{}).get('search',{}).get('replayRepair',{}).get('maximumSeconds',repair_seconds)
-        row.update(runtime_diagnostics(checked,wall,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds,internal_budget))
+        timings = plan.get('stageSeconds', {})
+        required = ('generation', 'legalityRepair', 'motionOptimization', 'finalSignoff')
+        if not all(type(timings.get(key)) in (int, float) and
+                   math.isfinite(timings[key]) and timings[key] >= 0 for key in required):
+            raise ValueError('Engine did not report the four directly timed flow stages')
+        recorded_work = {key: value for key, value in plan.get('workBudget', {}).items()
+                         if key in ('probeChecks', 'replayChecks', 'checkpoints')}
+        plan['recordedWork'] = recorded_work
+        stage = 'savePlan'
+        atomic_gzip(out / 'plans' / (slug + '.json.gz'), plan)
+        wall = time.monotonic() - start
+        row = summarize(item['id'], plan, wall)
+        if isinstance(row['nativeInitialDraft'], dict):
+            draft = row['nativeInitialDraft']
+            row['nativeInitialDraft'] = {key: draft[key] for key in (
+                'stage', 'seconds', 'missedJudgments', 'actualWrongHandEvents', 'redLineClear',
+            ) if key in draft}
+        row.update(plan_telemetry(plan), recordedWork=recorded_work, nativeSolveWallSeconds=native_elapsed,
+                   flowStages=plan.get('flowStages', {}))
+        row.update(runtime_diagnostics(plan, wall, cpu_seconds() - cpu_start))
         return row
     except Exception as error:
-        diagnostics=runtime_diagnostics({},time.monotonic()-start,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds)
+        elapsed = time.monotonic() - start
+        diagnostics = runtime_diagnostics({}, elapsed, cpu_seconds() - cpu_start)
         if 'timed out' in str(error).lower() or 'timeout' in str(error).lower():
-            diagnostics.update(wallClockTruncated=True,wallClockTruncationReasons=[stage])
-        if stage=='nativeSolve':diagnostics['stageSeconds']={'nativeSolve':round(time.monotonic()-native_started,3)}
-        return dict(id=item['id'],via='fresh-aff-error',valid=False,freshReplayCovered=False,
-                    error=str(error),humanFeasibilityCertified=False,
-                    redLineClear=False,yellowLineClear=False,softwareAccepted=False,recordedWork=dict(recorded_work),
-                    **diagnostics)
+            diagnostics.update(wallClockTruncated=True, wallClockTruncationReasons=[stage])
+        diagnostics.pop('seconds')
+        return error_row(item['id'], str(error), elapsed, **diagnostics)
+
 
 
 def main():
@@ -445,18 +349,20 @@ def main():
     p.add_argument('--chart-id',action='append',default=[]);p.add_argument('--limit',type=int,default=0)
     p.add_argument('--beam-width',type=int,choices=range(1,65),default=12)
     p.add_argument('--work-scale',type=int,choices=range(1,17),default=1)
-    p.add_argument('--timeout',type=float,default=0);p.add_argument('--maximum-seconds',type=float,default=28)
-    p.add_argument('--repair-seconds',type=float,default=12);p.add_argument('--repair-rounds',type=int,choices=range(0,4),default=2)
-    p.add_argument('--refine-rounds',type=int,choices=range(0,9),default=3)
+    p.add_argument('--timeout',type=float,default=0)
     p.add_argument('--chart-timeout-seconds', type=float, default=0.0, help='Optional external watchdog; disabled by default')
     p.add_argument('--retry-errors', action='store_true', help='Retry checkpoint errors and interrupted charts')
     p.add_argument('--force',action='store_true',help='Regenerate this run from AFF again')
     p.add_argument('--fail-fast',action='store_true',help='Stop at the first runtime error or software acceptance failure')
     a=p.parse_args()
     if a.num_shards<1 or not 0<=a.shard<a.num_shards:p.error('Invalid shard')
-    if a.limit<0 or a.timeout<0 or not 0<a.maximum_seconds<=28 or not 0<a.repair_seconds<=24:p.error('Invalid limit or time budget')
+    if a.limit<0 or not math.isfinite(a.timeout) or a.timeout<0:p.error('Invalid limit or time budget')
+    affinity = sorted(os.sched_getaffinity(0))
+    if a.jobs * a.threads_per_job > len(affinity):p.error('jobs × threads-per-job exceeds the available CPU affinity')
     if not math.isfinite(a.chart_timeout_seconds) or a.chart_timeout_seconds < 0:p.error('Invalid chart timeout')
     items=json.loads(a.manifest.read_text())
+    if isinstance(items,dict):items=items['charts']
+    if len({item['id'] for item in items})!=len(items):p.error('Duplicate chart IDs in manifest')
     if a.chart_id:
         unknown=set(a.chart_id)-{x['id'] for x in items}
         if unknown:p.error('Unknown chart IDs: '+','.join(sorted(unknown)))
@@ -464,13 +370,12 @@ def main():
     items=sorted(items,key=lambda x:x['id'])[a.shard::a.num_shards]
     if a.limit:items=items[:a.limit]
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
-    for name in ('plans','judgment','processes'):(out/name).mkdir(exist_ok=True)
+    for name in ('plans','processes'):(out/name).mkdir(exist_ok=True)
     protocol=dict(format='fresh-aff-execution-validation/1',acceptanceProtocol='dual-nominal-native/1',robustnessRequired=False,inputs=items,rules=rule_definitions(),
-        timingProtocol='separate-motion-final-signoff/1',
-        configuration=configuration(),beamWidth=a.beam_width,maximumSeconds=a.maximum_seconds,budgetMode="operation-count",workScale=a.work_scale,
+        timingProtocol='direct-aff-to-draft-and-eco-signoff/1',
+        configuration=configuration(),beamWidth=a.beam_width,budgetMode="operation-count",workScale=a.work_scale,
         timeout=a.timeout,chartTimeoutSeconds=a.chart_timeout_seconds,jobs=a.jobs,threadsPerJob=a.threads_per_job,historicalContacts=False,frozenOutputFallback=False,
-        repairSeconds=a.repair_seconds,repairRounds=a.repair_rounds,
-        refineRounds=a.refine_rounds,
+        cpuAffinity=affinity[:a.jobs*a.threads_per_job],
         failFast=a.fail_fast,
         scope='Full native AFF generation and independent replay; motion screening and human validity separate.')
     path=out/'protocol.json'
@@ -501,7 +406,21 @@ def main():
             robustnessDiagnosticRuns=sum(x.get('robustnessDiagnostics',{}).get('requested') is True for x in rows),
             errors=sum('error' in x for x in rows),historicalContacts=False,frozenOutputFallback=False,
             humanFeasibilityCertified=False,jobs=a.jobs,threadsPerJob=a.threads_per_job,seconds=prior_seconds+time.monotonic()-start,rows=rows)
-        summary['legacyOperatorTelemetry']=legacy_operator_telemetry(rows)
+        summary['draftComplete']=sum(row.get('generationCompleted') is True for row in rows)
+        summary['flowStageCounts']={
+            stage: {key: sum(row.get('flowStages',{}).get(stage,{}).get(key) is True for row in rows)
+                    for key in ('redLineClear','yellowLineClear')}
+            for stage in ('draft','legality','motion')
+        }
+        summary['generationAtLeastFiveSeconds']=[
+            {'id': row['id'], 'seconds': row['stageSeconds']['generation']}
+            for row in rows if row.get('stageSeconds',{}).get('generation',-1) >= 5
+        ]
+        summary['generationMissing']=len(items)-sum(
+            'generation' in row.get('stageSeconds',{}) for row in rows)
+        summary['draftCompleteUnderFiveSeconds']=sum(
+            row.get('generationCompleted') is True and
+            row.get('stageSeconds',{}).get('generation', math.inf) < 5 for row in rows)
         summary.update(aggregate_records([chart_record(row) for row in rows]))
         write_records(out/'records.jsonl',rows)
         atomic_json(out/'summary.json',summary)
@@ -520,8 +439,7 @@ def main():
             indexed={i:previous[item['id']] for i,item in enumerate(items) if item['id'] in previous}
             remaining=[item for item in items if item['id'] not in previous]
             indices={item['id']:i for i,item in enumerate(items)}
-            options=dict(beam_width=a.beam_width,timeout=a.timeout,maximum_seconds=a.maximum_seconds,work_scale=a.work_scale,
-                         repair_seconds=a.repair_seconds,repair_rounds=a.repair_rounds,refine_rounds=a.refine_rounds)
+            options=dict(beam_width=a.beam_width,timeout=a.timeout,work_scale=a.work_scale)
             for _,row in run_charts(remaining,out,jobs=a.jobs,threads_per_job=a.threads_per_job,
                                     fail_fast=a.fail_fast,chart_timeout_seconds=a.chart_timeout_seconds,**options):
                 log.write(json.dumps(row)+'\n');log.flush();os.fsync(log.fileno())

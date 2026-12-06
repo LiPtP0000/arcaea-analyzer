@@ -12,7 +12,7 @@
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/motion.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include <algorithm>
 #include <iostream>
 #include <cstdlib>
@@ -430,7 +430,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
               double a=std::max(window[0],carrier.at("startMs").get<double>()+phase+4),b=std::min(window[1],carrier.at("endMs").get<double>()-phase-4);
               if(a>b)continue;
               for(double t:{a,(a+b)/2,b}){if(local_checks>=8)break;if(!arc_hand_candidate_allowed(s,o,carrier.at("finger"),t))continue;auto visit=old;
-                visit["contacts"][ci]=stage2_util::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});
+                visit["contacts"][ci]=route_edits::overlay_fn(carrier,t-phase,t+phase,[&](double time){return s.target(o,time);});
                 if(admissible(visit)){best=std::move(visit);visited=true;break;}
               }if(visited)break;
             }if(visited)break;
@@ -772,7 +772,7 @@ static json shared_hold_openings(const judgment::Source &s,const json &input,con
         std::vector<double> times{down,blend,arrive,tail};for(double t=down;t<finish;t+=phase/5)times.push_back(t);for(auto oi:chains[hand])for(double t:s.objects[oi].target_times)if(t>down&&t<finish)times.push_back(t);
         std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());json path=json::array(),sources=json::array();for(auto oi:chains[hand])sources.push_back(s.objects[oi].id);sources.push_back(s.objects[inner[hand]].id);
         for(double t:times){repair_checkpoint();auto q=point(t);if(!q)return {};path.push_back({{"timeMs",t},{"point",*q}});}
-        if(tails[hand]){const auto &future=*tails[hand];path.push_back({{"timeMs",restore},{"point",stage2_util::path_at(future,restore)}});for(const auto &k:future.at("path"))if(k.at("timeMs").get<double>()>restore)path.push_back(k);tail=future.at("endMs");for(const auto &id:future.at("sources"))if(std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);}
+        if(tails[hand]){const auto &future=*tails[hand];path.push_back({{"timeMs",restore},{"point",route_edits::path_at(future,restore)}});for(const auto &k:future.at("path"))if(k.at("timeMs").get<double>()>restore)path.push_back(k);tail=future.at("endMs");for(const auto &id:future.at("sources"))if(std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);}
         contacts.push_back({{"id",fresh_id("shared-hold-index-"+s.objects[inner[hand]].id)},{"finger",prefix+".index"},{"startMs",down},{"endMs",tail},{"pressSource",nullptr},{"sources",sources},{"path",path},{"method","source-shared-hold-opening"}});
         auto ground=[&](std::size_t oi,const std::string &digit,double a,double b){auto q=s.objects[oi].point;contacts.push_back({{"id",fresh_id("shared-hold-"+digit+"-"+s.objects[oi].id)},{"finger",prefix+"."+digit},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",{s.objects[oi].id}},{"path",json::array({json{{"timeMs",a},{"point",q}},json{{"timeMs",b},{"point",q}}})},{"method","source-shared-hold-opening"}});};
         ground(inner[hand],"thumb",begin+phase+down_shift,head-4*phase+transfer_shift);
@@ -870,7 +870,6 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
     best=shared_hold_openings(s,best,necessity);
     best=recover_hold_activations(s,best,necessity);
     best=complete_certified_holds(s,best,necessity);}
-  reserved_multifinger_stage_two(s,best,necessity);
   // Missing certified downs get the inexpensive matched batch before costly
   // whole-control offloads. A partially applied proof is still pending work.
   bool missing_certified_down=false;

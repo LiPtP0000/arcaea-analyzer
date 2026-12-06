@@ -365,16 +365,17 @@ class ScheduleRulesTest(unittest.TestCase):
                 fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
                 executionQualityMeasurements=dict(motionReview=dict(status='yellow-clear',yellowLineClear=True,invalidRouteConditions=0,
                     shortWideTransitions=0,microWideTransitions=0,route=dict(untimedDisplacements=0)),touchAreaStability=dict(minimumStability=1,belowThresholdCount=0)))
+            timings=dict(generation=.1,legalityRepair=.2,motionOptimization=.3,finalSignoff=.4)
             def run(command,*args,**kwargs):
                 calls.append((command,kwargs))
-                return dict(fresh) if command!='judgment' else dict(objects=[])
+                return dict(fresh,stageSeconds=timings,trajectoryRefinement=dict(status='early-accept'))
             with patch('arcaea.execution.corpus_runner.native',side_effect=run):
                 row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out)
             self.assertTrue(row['freshReplayCovered'])
             self.assertTrue(row['softwareAccepted'])
             self.assertEqual(row['refinementStatus'],'early-accept')
-            self.assertEqual([x[0] for x in calls],['judgment','solve','check','signoff'])
-            self.assertNotIn('plan',calls[1][1])
+            self.assertEqual([x[0] for x in calls],['solve'])
+            self.assertNotIn('plan',calls[0][1])
             self.assertEqual(json.loads(gzip.decompress((out/'plans'/'sample--future.json.gz').read_bytes()))['generation']['method'],'aff-only-native-search/1')
 
     def test_unsolved_fresh_chart_stays_unsolved_without_history_fallback(self):
@@ -388,39 +389,15 @@ class ScheduleRulesTest(unittest.TestCase):
                 search=dict(generationCompleted=True),report=dict(status='unresolved',coverage=.5,
                     issues=[dict(rule='E001')],judgmentHits=[],timelineAudit=dict(ambiguities=[])),
                 fingerPolicy=dict(accepted=False,fingerScopeSupported=True))
+            timings=dict(generation=.1,legalityRepair=.2,motionOptimization=.3,finalSignoff=.4)
             def run(command,*args,**kwargs):
                 calls.append(command)
-                return dict(objects=[]) if command=='judgment' else dict(partial)
+                return dict(partial,stageSeconds=timings)
             with patch('arcaea.execution.corpus_runner.native',side_effect=run):
-                row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out,refine_rounds=0)
+                row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out)
             self.assertFalse(row['freshReplayCovered'])
             self.assertEqual(row['coverage'],.5)
-            self.assertEqual(calls,['judgment','solve','check','repair','check','signoff'])
-
-    def test_corpus_rejects_hard_error_reduction_with_peak_explosion(self):
-        from arcaea.execution.corpus_runner import process_chart
-        with tempfile.TemporaryDirectory() as folder:
-            out=Path(folder)
-            for name in ('plans','judgment'):(out/name).mkdir()
-            before=dict(signoff=protocol_report(False),trajectoryRefinement=dict(status='unresolved-EDA-defects',completed=False),format='execution-plan/2',contacts=[],generation=dict(method='aff-only-native-search/1'),search=dict(generationCompleted=True),
-                report=dict(status='unresolved',coverage=.5,issues=[dict(rule='E001')]*2,judgmentHits=[],timelineAudit=dict(ambiguities=[])),
-                fingerPolicy=dict(accepted=False,fingerScopeSupported=True),
-                executionQualityMeasurements=dict(motionReview=dict(peakSpeedThreshold=11,invalidRouteConditions=0,route=dict(peakSpeed=161,untimedDisplacements=0))))
-            after=copy.deepcopy(before);after['report']['issues'].pop();after['report']['coverage']=.6
-            after['executionQualityMeasurements']['motionReview']['route']['peakSpeed']=507
-            repairing=False
-            def run(command,*args,**kwargs):
-                nonlocal repairing
-                if command=='judgment':return dict(objects=[])
-                if command=='repair':repairing=True
-                return copy.deepcopy(after if repairing else before)
-            with patch('arcaea.execution.corpus_runner.native',side_effect=run):
-                row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out,refine_rounds=0)
-            self.assertEqual(row['coverage'],.5)
-            self.assertEqual(row['rules']['E001'],2)
-            saved=json.loads(gzip.decompress((out/'plans'/'sample--future.json.gz').read_bytes()))
-            self.assertFalse(saved['generation']['freshRepairAudit'][0]['applied'])
-            self.assertFalse(saved['generation']['freshRepairAudit'][0]['physicalPeakAdmitted'])
+            self.assertEqual(calls,['solve'])
 
     def test_partial_hand_events_compose_without_accepting_residual_e007(self):
         from arcaea.execution.corpus_runner import partial_hand_repair_progress,is_clean

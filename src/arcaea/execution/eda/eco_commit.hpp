@@ -10,21 +10,27 @@ struct Reference {
 };
 json gate_same_hand_geometry(const json &);
 Reference reference(const Source &,const json &,json,const Necessity &);
-bool admission(const Source &,const json &,const json &,const Reference &,const Necessity &,json *reason=nullptr,bool strict_eco=false);
+bool admission(const Source &,const json &,const json &,const Reference &,const Necessity &,json *reason=nullptr,bool strict_eco=false,bool allow_recover_inputs=false);
 }
 
 #include "arcaea/execution/eda/eco_closure.hpp"
 namespace arcaea::schedule::eda {
 struct EcoCommitResult {json layout,components=json::array();std::size_t committed=0;};
+struct EcoLegalityTarget {
+  double begin,end;
+  std::string kind={},source={};
+  std::map<std::string,std::string> preserved_down_contacts={};
+};
 // Only the commit authority can populate this single-baseline ledger. It is
 // scoped to one immutable DesignSpec, never seeded by a producer report.
 class EcoCommitCache {
  const DesignSpec *design_;
  json baseline_key_,report_;
- friend EcoCommitResult commit_eco_components(const DesignSpec &,const json &,const json &,const EcoCone &,EcoCommitCache *);
+ friend EcoCommitResult commit_eco_components(const DesignSpec &,const json &,const json &,const EcoCone &,EcoCommitCache *,const EcoLegalityTarget *);
 public:
  explicit EcoCommitCache(const DesignSpec &design):design_(&design){}
 };
 EcoCommitResult commit_eco_components(const DesignSpec &,const json &baseline,
-                                    const json &proposal,const EcoCone &,EcoCommitCache *cache=nullptr);
+                                    const json &proposal,const EcoCone &,EcoCommitCache *cache=nullptr,
+                                    const EcoLegalityTarget *target=nullptr);
 }

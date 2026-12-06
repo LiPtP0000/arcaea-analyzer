@@ -31,7 +31,7 @@ Historical reports below and in existing `runs/` retain their original
 acceptance policy and failure evidence. A higher pass rate under the new
 protocol cannot all be credited to solver improvements. The fixed acceptance
 set has 88 AFFs; failures, timeouts and incomplete samples remain in its
-denominator. Performance records generation, repair and Signoff separately.
+denominator. Performance records generation, Legality ECO, Motion ECO and Signoff separately.
 
 
 ### Physical ownership, unused auxiliaries and continuous entry poses
@@ -43,17 +43,16 @@ inputs. Declared `sources` and `pressSource` remain planning diagnostics and can
 supply authorization evidence. This agrees with the label-stripped independent
 Signoff; native timing, geometry, E007 and finger grants are unchanged.
 
-Global generation/repair and unconstrained refinement may remove an unsupported
+Legality ECO may remove an unsupported
 auxiliary episode only when actual judgment consumption, Hold activation and color
 acquisition are all empty. Each removal receives fresh physical replay and must
 preserve all old judgments/real inputs and avoid new rule, dye or motion defects.
 Explicit partial-write refinement does not perform this global cleanup.
 
-Final scope sanitization also preserves every actual judgment, real input
-(including zero-score inputs), and Hold activation. A scope correction or
-removal that would lose one is refused under `scopeSanitizer.refusedRegressions`.
-The original physical layout then remains explicitly unsupported and cannot
-pass Signoff; deleting a required down is never treated as a scope repair.
+Legality ECO preserves every actual judgment, real input (including zero-score
+inputs), and Hold activation during scope correction. If independent replay
+still finds an unsupported episode, Signoff rejects the layout and reports
+the episode's actual scope.
 
 A stationary continuous Hold has a searchable entry pose within its native box
 and an activation clock within native support. ECO jointly offers these choices
@@ -173,41 +172,37 @@ then restores the original width. Lookahead keeps such a packet together.
 Only search grouping changes: every contact and native judgment retains its
 real clock, and no packet creates a finger permission or scoring window.
 
-Outer Macro search admits only exits whose observed native prefix has no
-rule, acquisition or actual finger-scope errors and no expired missing duties.
-An unexpired native window remains a pending boundary obligation. If no exit
-qualifies, the unresolved Macro and its actual contacts are retained as failed
-evidence; the suffix is not searched and whole-chart repair is not run over
-unvisited Notes. Reports expose `nativeBoundaryBlocked` and `stoppedAtMacro`.
-Final Signoff still independently rejects incomplete full-chart trajectories.
+### Continuous Global PnR and Legality ECO
 
-The outer beam assigns exit slots by activity, dye ownership, actual Source
-bindings, protection, cooldown class, Hold state, pending duties and coarse
-hand position. Each retained alternative keeps its own precise contact paths,
-clocks and native checkpoint. The default budget remains two buckets and two
-realizations per bucket. Within a bucket, the best-ranked exit is kept first
-and another exit of comparable quality can cover a different pose or release
-time. The receiving Macro still starts from each alternative's actual state.
+Global Placement & Routing advances a single frontier through the owned Notes
+in clock order. At each Macro boundary, every retained alternative carries its
+actual contact history and incremental replay checkpoint. A defective prefix
+keeps its physical history and outstanding obligations. Reports identify
+budget exhaustion or an empty frontier and indicate whether every Macro was
+visited.
 
-Closed Macro interiors can also use a previous Macro as a template. An
-identity template only shifts contact times. A mirror template also reflects
+A closed Macro can contribute a template after its interior has been routed.
+An identity template shifts contact clocks. A mirror template also reflects
 horizontal coordinates and swaps hands. Both require a bijection of owned
-Notes and matching native clocks, windows and Arc connectivity. The worker
-validates the transformed interior before replaying it on the receiving
-Macro's actual entry. Local search handles rejected copies. The report records
-the association, derivation and entry replay separately and lists templates
-used by the chosen full trajectory. Final Signoff replays that trajectory
-independently.
+Notes, clocks, native windows and Arc connectivity. The transformed contacts
+replay at the receiving Macro's actual entry, including dwell, acquisition,
+outstanding obligations and the incoming transfer. A rejected template leaves
+the normal search to route the target Macro.
 
-The diagnostic entry-ranking profile (`phraseEntryRanking`) summarizes the
-first 300 ms of the receiving Macro by default. It uses AFF input duties, Arc
-responsibility and necessity evidence. Actual carry, cooldown, protection and
-finger pose affect the order of equally valid exits. Native defect and motion
-results take precedence. With `phraseBoundaryLookback`, a timed failure near
-the seam can retry one saved legal exit that was skipped by the beam. A retry
-uses the exact previous checkpoint and the remaining native work allowance.
-It cannot loop, and a chart can try at most three seams. Both profiles are
-opt-in while real-AFF comparisons show no gain in complete acceptance.
+DRC defects provide clock windows and affected Sources for Legality ECO.
+The local search reuses the PnR kernel. It may expand a window and widen its
+beam up to the configured work limits. Contact changes are atomic. Each commit
+replays the whole chart with the retained suffix present, preserves the
+previous judgment, real input and Hold activation ledgers, admits no new red
+defect, and requires progress on the target. Motion ECO starts once this
+legality gate clears.
+
+The corpus runner calls the native `solve` flow once per AFF. The native command
+measures `generation` from before parsing through the initial full-chart route,
+then records `legalityRepair`, `motionOptimization` and `finalSignoff` on the same steady
+clock. The summary keeps unfinished and failed charts in the original
+denominator. Each worker and its native subprocess inherit the worker's fixed
+CPU assignment and thread limits.
 
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
@@ -223,30 +218,6 @@ A continuous base-index extension also keeps a separate real up/down option
 when all prior duties, the immutable prefix and existing handoff checks allow
 an air transfer. Accepting the continuous proposal does not remove this choice;
 fresh replay compares actual acquisition, cooling and scope before admission.
-
-An actual entry whose owning Macro still has acquisition errors may trigger
-one local Notes-beam retry. Native wrong-hand or ambiguous contacts identify
-the current or next owned Arc whose route caused the event. The retry moves
-the same two additional checkpoint slots to those Note groups and observes
-through the preceding portion of the next onset, so body crossings are visible.
-Both attempts share the original work allowance and exact entry state; failed
-feedback cannot advance the outer search. Reports retain before/after counts
-and causal Sources under `nativeAcquisitionFeedback`.
-
-The failed-Macro retry may propose a base-index up after retained duties and
-the frozen prefix, followed by an air transfer into a complete translated Arc.
-Existing Source proximity-release geometry locates possible reacquisition
-windows; it is a proposal condition, never a native release certificate.
-Four native-box placements supplement strict whole-window avoidance only near
-the causal Sources. Actual replay still decides dye, cooling and all duties.
-
-The retry retains used local-window counters and elapsed time, then permits
-one additional configured window batch (normally 64 candidates, at most 128
-over two attempts). Global probe/replay/checkpoint and chart time caps are not
-reset. Feedback enumerates across retained parent geometries before exhausting
-their clock variants. These candidates do not themselves certify a solved
-failure; current real-AFF results are recorded in the refactor summary.
-
 
 ## Explicit local single-hand dual Arc
 
@@ -398,7 +369,7 @@ Direct no-roll packets and conservative contiguous-color bounds are implemented 
 
 Source-derived same-color group endings are shared by replay and necessity. If an earlier end could have left unconsumed next-up protection, the uninterrupted-lock proof is rejected with its source and end event. Independent fresh-packet cores remain usable when an unrelated conditional control proof has no actual witness. Only applied proofs authorize actual extra episodes; entry and per-proof quotas prevent optional fingers from borrowing a smaller necessary chord.
 
-Necessary packet completion adds only missing source-proved fresh downs to a replayed automatic seed with supported finger scope, with all old hits retained. The default tablet profile tries thumbs first and a middle for a necessary fifth down. Explicit middle/ring trajectories keep their actual finger identities; changing the default never relabels saved contacts. Generation and proposal ties follow the rule profile, while necessity, full physical replay and the five-contact scope remain independent. Thumb-specific biomechanical reach limits are not calibrated or invented by this preference. A short stationary necessary press may incidentally satisfy a continuous score judgment; all such hits stay in the score ledger, and extending that finger into a controller needs its own proof. The command and internal solver pass report skipped packets and exhausted budgets.
+Necessary packet completion adds only missing source-proved fresh downs to a replayed automatic seed with supported finger scope, with all old hits retained. The default tablet profile tries thumbs first and a middle for a necessary fifth down. Explicit middle/ring trajectories keep their actual finger identities; changing the default never relabels saved contacts. Generation and proposal ties follow the rule profile, while necessity, full physical replay and the five-contact scope remain independent. Thumb-specific biomechanical reach limits are not calibrated or invented by this preference. A short stationary necessary press may incidentally satisfy a continuous score judgment; all such hits stay in the score ledger, and extending that finger into a controller needs its own proof. The standalone completion command reports skipped packets and exhausted budgets.
 
 Physical down consumption has a separate native ledger, `report.timelineAudit.physicalInputConsumptions`, with the actual Source, contact, time, target-judgment outcome and zero-score flag. A consumed input outside the target big-Pure window remains a J006 error and a missing target judgment; it is not a missing physical input. Planned `pressSource` never replaces actual consumption, and Hold priority can leave a planned sky input unconsumed. Extra-finger scope and frozen-extra boundaries include this ledger in addition to actual score hits and all dye events. Legacy frozen reports use explicitly identified hit/J006 evidence; an unavailable actor remains unknown.
 
@@ -418,23 +389,16 @@ An independently verified alternative can instead disprove the unavoidability of
 
 A colour-free held contact can lift without an Arc end-protection token. The complete up ledger must show no unprotected coloured cooldown start at that release; an actual protected-up is recorded separately. The same nine full-source phase checks apply. A ground hold may therefore have a stable lift/press/return alternative while an unprotected coloured Arc does not. This changes neither judgment windows nor the original selected contacts.
 
-Replay-directed repairs run inside search before measuring final work. A continuous stitch removes an unnecessary up/new-down without removing any source judgment. A suffix exchange keeps the existing color owner on its continuation and moves the competing continuous work to the other trajectory. Every proposal is independently replayed, preserves all previously hit judgments, and admits no new structural errors, fragile judgments, physical peak or acquisition ambiguity. Its actual paths and transitions feed the same cost and demands implementation.
-
-For incorrect reacquisition inside existing contacts, both prefixes and their original discrete downs remain intact. Only their later paths and future finger roles exchange. A failed proposal remains diagnostic; geometry or nominal source ownership never overrides actual dye replay.
-
-If a carried contact retains an old color across a genuine gap, the solver can preserve its original down and prefix, release, and enter the later control with a fresh touch. The gap must be empty under actual source availability, including special scroll. Nine independent changes to release and entry times must preserve every old and newly recovered hit. This does not authorize splitting an unfinished contiguous-color obligation.
-
-When overlapping colored hitboxes leave reacquisition order ambiguous, try in-box separation first. A separate two-index repair can release both contacts while the actual colors are gray, enter one robust exclusive region, then enter the other color. Preserve both opening downs and prefixes. All four release/entry times vary independently, requiring 81 complete timeline replays. Every old and nominally recovered judgment, margin, physical peak and issue must survive; each intended color must actually acquire within the short entry dwell. Search offsets are proposal parameters, not judgment laws. The bounded repair can reduce one ambiguity while leaving later ones explicit, so the repair loop stops successfully only when both game errors and dye ambiguities are absent. This reentry is not evidence that extra fingers are necessary.
+Legality ECO uses replay to locate missing judgments and incorrect dye
+acquisitions. Its local Placement & Routing window may include the upstream
+acquisition or release that caused an error. The transaction retains actual
+downs and preserves the full chart’s credited judgments and activations.
 
 Dye ambiguity accounting is per acquisition event. Deduplicate an owner/color pair only within one replay tick; the same pair becoming ambiguous after a later gray interval is a new episode. The audit keeps each event and its sources rather than suppressing later occurrences of an already seen pair.
 
 A held index with an actual unconsumed group-end protection token can instead release, perform a fresh down and return. Every accepted proposal must replay an actual protected-up and preserve old and new hits under nine independent up/down phase variants. The nominal plan must pass all spatial/phase margin checks. A deliberately shifted new stationary down is not shifted a second time in variant risk comparison; the original warnings and those judgment IDs remain in the audit. Other risks, structural failures, capacity and dye-order checks remain active.
 
-A stale color owner can also block another index after moving to unrelated work, such as a ground hold. A protected same-path refresh preserves the owner's opening down and prefix, lifts it, then resumes its original path. Proposals come from a failed Arc judgment's full Source window and actual chronological owner; declarations are only search hints. Each of nine independent release/return phase replays must contain the target color's actual protected-up, recover a target judgment on the intended other controller, retain all old and nominal new hits, and introduce no risk, issue, ambiguity episode or contact peak. The minimum perturbed gap is the ordinary short dwell. Without actual protection, or when a hold tick becomes fragile, this repair is rejected. Every new contact activation and path still contributes to the same public execution cost.
-
-The optional `search.replayRepair.idleGapFollowing` family extends a missing-score recovery through an actual idle-index interval. It follows one Source centre through a connected union of that object's full contact windows, sampled at the existing replay step. The 1200ms search bound is not a judgment law. Nine independent entry/release shifts must retain old and newly recovered inputs and scores, with no new precision, structural, dye, contact-peak or scope failure. It runs only when the existing repair families cannot improve that round, so it cannot take their proposal budget first. The stationary short-contact family remains separate. This experiment is disabled by default pending full-corpus evaluation.
-
-`execution entries` is a coupled contact-topology and index-role phase. On a complete, unambiguous two-index parent, it may separate an opening discrete press from much later continuous control. The original down and prefix remain; the new episode follows the exact original suffix. It examines at most two largest actual hit gaps and selects at most one split per plan lineage. Global index-role optimisation then uses the newly exposed idle boundaries. A split may add activation cost temporarily; the final result must improve the existing tail/work objective within the original input's fixed work allowance. All nine release/entry phases are replayed **after applying the final nominal role map**. Unprotected coloured lifts, new precision risk, lost scores, overlap, dye ambiguity and contact-peak growth reject the proposal. Historical search metadata does not certify necessity or extra-finger admission. The stage is disabled by default; an experimental profile may enable `search.entryOptimization` and its solve-finalizer integration.
+`execution entries` is a coupled contact-topology and index-role phase. On a complete, unambiguous two-index parent, it may separate an opening discrete press from much later continuous control. The original down and prefix remain; the new episode follows the exact original suffix. It examines at most two largest actual hit gaps and selects at most one split per plan lineage. Global index-role optimisation then uses the newly exposed idle boundaries. A split may add activation cost temporarily; the final result must improve the existing tail/work objective within the original input's fixed work allowance. All nine release/entry phases are replayed **after applying the final nominal role map**. Unprotected coloured lifts, new precision risk, lost scores, overlap, dye ambiguity and contact-peak growth reject the proposal. Historical search metadata does not certify necessity or extra-finger admission. The standalone stage is disabled by default and can be enabled with `search.entryOptimization`.
 
 The optional `search.pathLegalization` family keeps existing contact times and adds a local path detour to a missing Hold or constant-position Arc score. Its target comes from native Source geometry inside the complete contact window. Two fixed outer bridge points preserve the old prefix and suffix; nine independent plateau endpoints retain at least the ordinary short dwell in both bridges. Every old and final nominal new score must survive after the final role map, with no new precision, structural, dye or contact-peak failure and no new fingers. The initial work allowance remains fixed. Failed optimized-role variants may fall back to the same detour with original roles. This is ordinary motion, without a nominal-tail cutoff or precision waiver. Curved targets remain outside this initial family.
 
@@ -458,8 +422,6 @@ Scoped entry, path and polish phases can retain necessary extra fingers while ch
 
 The independent `execution recover-inputs` operator is default OFF (`search.discreteInputRecovery`). It replays the complete Source, then considers at most eight eligible missing discrete judgments and twelve nominal base-index contact insertions in actual free gaps. All old contacts remain unchanged; zero-score sky inputs remain obligations. The ordinary48ms episode is `2*phase20ms+dwell8ms`; nine independent opening/release shifts retain every old and nominal-new hit, risk, structural/dye limits and frozen-extra boundaries within the fixed work budget. Only one episode may be inserted in a lineage. This finite grid does not establish arbitrary timing robustness or composition with other accepted perturbations. Failed recovery is search-unresolved, never necessity evidence.
 
-Automatic portfolio orchestration first retains complete actual discrete input consumption, including zero-score judgments. A complete but unsupported finger plan remains explicitly diagnostic; a scoped partial alternative is retained without substituting for lost inputs. Only then do supported scope, hard/source/dye constraints, precision risk and fixed W/minimum-tail bands rank comparable complete candidates. Original and independently checked alternatives remain available; reference hands and difficulty labels never select contacts.
-
 The separate default-OFF `discreteInputRecovery.occupiedControllers` branch uses the same shared proposal budget when no index is free. It retains an existing controller prefix, then puts the missing down and a return to the old path on its same index. All other contacts remain fixed. Three registered release leads use only existing phase/dwell/minimum-transfer constants. The actual global timeline must log no unprotected colored cooldown at the new up in each of nine up/down variants. A color-free Hold can lift without a stored color token. This is one new episode with the prior timeline fixed; it does not assert combined perturbation robustness for previous structural edits. New mandatory contact work can increase W; it remains within the fixed budget and is reported separately from coverage and explanation quality.
 
 `roleOptimization.frozenCertifiedExtras.diagnosticOnly` is an additional default-OFF diagnostic switch, dependent on frozenCertifiedExtras. It allows base-index roles to be studied in a plan with existing unresolved extras while freezing every extra record and every actual consumed judgment. The entire freshly reconstructed fingerPolicy must remain exactly equal, including accepted=false, scope=false, all certificates and all unresolved extra episodes. Same-hand geometry and full common replay remain unchanged/nonincreasing under the original limits. This never authorizes, repurposes or proves an unproved extra finger; entries/path/recovery still require their normal certified boundary. Diagnostic hand improvements are separately reported and cannot promote B or feed accepted A/B integration.
@@ -482,4 +444,7 @@ Sustained ergonomic overlap is derived from linear connected same-color control 
 Before broad ergonomic carrier replacement, a bounded completion pass offers missing Hold objects that already have sustained-overlap evidence to the thumbs. Existing downs remain intact. A preceding contact may surrender only a completed-source tail, or the new down may move into the next actual free gap. Every changed calendar is independently replayed. The real down starts within the Hold's presence rather than before onset. Each accepted contact preserves all prior judgments, physical input consumption, hard constraints and precision risk, and passes full Source finger admission and same-hand geometry. Configured opening/closing diagnostics preserve the nominal recovered hits: nominal-only by default, with independent endpoint combinations when legacyEndpointDiagnostics is explicitly enabled. This pass cannot create an extra-finger entitlement from failed search; its proposals require evidence from the detector and remain within the shared work budget. `certifiedHoldCompletionAudit` records proposals, rejections and phase checks separately from final whole-chart acceptance.
 
 
-Untouched Hold activation recovery is separate from auxiliary-finger admission. A carried base index already inside the Hold box can offer a genuine up/down split after the Hold appears. The complete original paths and discrete consumption remain, and an unsafe color cooldown rejects the proposal. Prefix/suffix aliases normalize only the comparison identity of the same physical controller: fresh reports retain all actual E007 acquisitions/judgments and their multiplicity. No exemption or technique invocation is created. Existing certified extra contacts and their actual contributions stay frozen. This bounded activation pass runs before the selected-plan repair portfolio so an expired early judgment is not left to a tail-only coverage repair.
+An untouched Hold requires a new down inside its native box. A Legality ECO
+window may reroute an existing base-index episode to supply that down. The
+independent commit gate verifies the activation and preserves existing physical
+inputs, credited judgments and auxiliary permissions.

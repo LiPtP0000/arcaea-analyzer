@@ -5,6 +5,10 @@ json invoke_techniques(const judgment::Source &,const json &);
 }
 
 namespace arcaea::schedule::eda {
+struct PhraseSearchContext;
+bool layout_red_clear(const judgment::Source &,const json &);
+json legalize_layout_seed(const judgment::Source &,const json &,const json &settings=json::object(),
+                          const PhraseSearchContext *shared_window_search=nullptr);
 json refine_layout_seed(const judgment::Source &,const json &,const json &options);
 }
 
@@ -13,5 +17,5 @@ json refine_layout_seed(const judgment::Source &,const json &,const json &option
 namespace arcaea::schedule::eda {
 struct EcoResult {LayoutSeed seed;EcoCone cone;json attempts=json::array();bool improved=false,search_exhausted=false;std::size_t committed_components=0;};
 EcoResult repair_layout_seed(const DesignSpec &,const MacroGraph &,const LayoutSeed &,
-                            const std::vector<EcoWindow> &,PnrBudget &,bool allow_topology=true,bool acquisition_only=false);
+                            const std::vector<EcoWindow> &,PnrBudget &,bool allow_topology=true);
 }

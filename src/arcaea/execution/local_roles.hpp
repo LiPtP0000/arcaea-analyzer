@@ -1,5 +1,5 @@
 #pragma once
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include <algorithm>
 
@@ -31,7 +31,7 @@ inline bool local_roles_scoped(const judgment::Source &s,const json &before,cons
     auto active=[](const auto &cs,double t)->const json*{auto it=std::upper_bound(cs.begin(),cs.end(),t,[](double t,const json *c){return t<c->at("startMs").template get<double>();});if(it==cs.begin())return nullptr;auto c=*std::prev(it);return t<c->at("endMs").template get<double>()?c:nullptr;};
     for(std::size_t i=1;i<clocks.size();++i){double lo=clocks[i-1],hi=clocks[i],mid=(lo+hi)/2;if(covered(mid))continue;
       auto a=active(old,mid),b=active(next,mid);if(bool(a)!=bool(b))return false;if(!a)continue;
-      for(double t:{lo,hi}){auto x=stage2_util::path_at(*a,t),y=stage2_util::path_at(*b,t);if(std::abs(x[0]-y[0])>stage2_util::kEps||std::abs(x[1]-y[1])>stage2_util::kEps)return false;}
+      for(double t:{lo,hi}){auto x=route_edits::path_at(*a,t),y=route_edits::path_at(*b,t);if(std::abs(x[0]-y[0])>route_edits::kEps||std::abs(x[1]-y[1])>route_edits::kEps)return false;}
     }
   }
   return true;
@@ -40,7 +40,7 @@ inline bool local_roles_scoped(const judgment::Source &s,const json &before,cons
 // existing physical, input, dye, scope and perturbation admission contracts.
 inline std::vector<json> local_layer_candidates(const judgment::Source &s,const json &p,
                                                const Necessity &nec,double lo,double hi){
-  using namespace stage2_util;
+  using namespace route_edits;
   std::vector<json> exchanges,handoffs,ground;
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const bool mirrored=source_search_mirror(s);

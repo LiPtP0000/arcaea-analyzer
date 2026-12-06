@@ -519,13 +519,17 @@ void region_macro_regressions(){
     require(before["report"]["timelineAudit"]["ambiguities"].size()==2,"Fresh forks expose two independent actual acquisition ambiguities; score coverage can differ with actual native priority");
     ambiguity_without_hand_error|=schedule::actual_arc_hand_event_count(*fixture.judgments,before,before["report"])==0;
     auto repaired=schedule::repair_dye_tracks(*fixture.judgments,before,true);
-    if(repaired["report"]["status"]!="valid"||!repaired["report"]["timelineAudit"]["ambiguities"].empty())std::cerr<<json{{"exclusiveMirror",flip},{"issues",repaired["report"]["issues"]},{"ambiguities",repaired["report"]["timelineAudit"]["ambiguities"]},{"audit",repaired["continuityRepairAudit"]},{"repairs",repaired["replayRepairs"]}}.dump()<<'\n';
+    if(repaired["report"]["status"]!="valid"||!repaired["report"]["timelineAudit"]["ambiguities"].empty())std::cerr<<json{{"exclusiveMirror",flip},{"issues",repaired["report"]["issues"]},{"ambiguities",repaired["report"]["timelineAudit"]["ambiguities"]},{"audit",repaired["legalityEco"]}}.dump()<<'\n';
     require(repaired["report"]["status"]=="valid"&&repaired["report"]["coverage"]==1&&repaired["report"]["timelineAudit"]["ambiguities"].empty(),"Production Source-window construction clears both acquisition packets in both orientations");
     int corrected=0;
-    for(const auto &step:repaired["continuityRepairAudit"])if(step.value("method",std::string())=="SourceWindowExclusiveCurve"&&step.value("status",std::string())=="replay-admissible"){
-      ++corrected;require(step["phaseVariants"].size()==1&&step["relativeProbes"].empty(),"Red repair uses nominal replay rather than unrelated endpoint and global perturbation hard gates");
+    for(const auto &attempt:repaired.at("legalityEco").at("attempts"))if(attempt.at("accepted")){
+      ++corrected;
+      require(attempt.value("suffixVerifiedByFreshReplay",false),"An acquisition repair commits against the frozen suffix");
+      for(const auto &step:attempt.value("acquisitionPlacement",json::array()))
+        if(step.value("method",std::string())=="SourceWindowExclusiveCurve"&&step.value("status",std::string())=="replay-admissible")
+          require(step.at("phaseVariants").size()==1&&step.at("relativeProbes").empty(),"Red repair uses nominal replay rather than unrelated endpoint and global perturbation hard gates");
     }
-    require(corrected==2||(repaired.value("jointPlannerAudit",json::object()).value("acceptedActions",0)>=1&&corrected+repaired["jointPlannerAudit"]["constraintsBefore"].get<int>()-repaired["jointPlannerAudit"]["constraintsAfter"].get<int>()>=2),"Independent acquisition repairs compose through the joint planner or legacy Source-window loop");
+    require(corrected==2,"Independent acquisition repairs commit in two local windows");
     require(schedule::review_route_motion(repaired)["yellowLineClear"].get<bool>()&&schedule::measure_route_motion(repaired)["peakSpeed"].get<double>()<=schedule::measure_route_motion(before)["peakSpeed"].get<double>()+1e-7,"Source clearance retains executable motion and never raises the old peak");
     for(const auto &c:repaired["contacts"])if(c.contains("sourceWindowExclusive")){
       auto detail=c["sourceWindowExclusive"];const judgment::Object *own=nullptr;for(const auto &o:fixture.judgments->objects)if(o.id==detail["source"])own=&o;
@@ -535,7 +539,7 @@ void region_macro_regressions(){
         require(original!=before["contacts"].end()&&original->at("path").size()==c.at("path").size()&&original->at("startMs")==c.at("startMs")&&original->at("endMs")==c.at("endMs"),"Whole-contact clearance retains every original clock and knot");
         auto delta=detail.at("offset").get<Point>();for(std::size_t k=0;k<c.at("path").size();++k){const auto &a=original->at("path")[k],&b=c.at("path")[k];require(a.at("timeMs")==b.at("timeMs")&&std::abs(a.at("point")[0].get<double>()+delta[0]-b.at("point")[0].get<double>())<1e-12&&std::abs(a.at("point")[1].get<double>()+delta[1]-b.at("point")[1].get<double>())<1e-12,"All original normal shapes and real input placements undergo only the derived constant translation");}
       }else{
-        auto a=schedule::stage2_util::path_at(c,own->time),b=schedule::stage2_util::path_at(c,own->end),u=fixture.judgments->target(*own,own->time),v=fixture.judgments->target(*own,own->end);
+        auto a=schedule::route_edits::path_at(c,own->time),b=schedule::route_edits::path_at(c,own->end),u=fixture.judgments->target(*own,own->time),v=fixture.judgments->target(*own,own->end);
         require(std::abs((b[0]-a[0])-(v[0]-u[0]))<1e-12&&std::abs((b[1]-a[1])-(v[1]-u[1]))<1e-12,"Normal Source amplitude and shape survive clearance instead of stationary simplification");
       }
     }

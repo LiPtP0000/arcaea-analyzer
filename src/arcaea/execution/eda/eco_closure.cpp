@@ -32,14 +32,17 @@ json EcoCone::describe() const {
     {"exit",{{"timeMs",exit.time},{"complete",exit.complete},{"native",exit.native}}},
     {"authorizationGrewWithPreparation",false},{"requiresFullReplayCommit",true},{"defects",defects}};
 }
-EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vector<EcoWindow> &requested,double preparation){
+EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vector<EcoWindow> &requested,double preparation,bool atomic_window){
   EcoCone cone;const auto &s=design.source();const auto &contacts=plan.at("contacts");
   if(requested.empty()){cone.status=ConeStatus::Unsupported;cone.defects.push_back({{"reason","no-authorized-write-domain"}});return cone;}
   auto native=DrcOracle(s).assess(plan);
   for(const auto &issue:native.at("issues"))if(issue.at("rule")=="E002"||issue.at("rule")=="E003"||issue.at("rule")=="E005"){
     cone.status=ConeStatus::Unsupported;cone.defects.push_back(issue);return cone;
   }
-  auto facts=physical_dependencies(design,plan);cone.dependencies=facts.edges;
+  PhysicalDependencies facts;
+  // Legality PnR submits one local splice as a transaction. Its whole-chart
+  // commit replay observes all cross-window dependencies directly.
+  if(!atomic_window){facts=physical_dependencies(design,plan);cone.dependencies=std::move(facts.edges);}
   std::map<std::string,std::size_t> index;std::vector<const json*> ordered;std::vector<std::size_t> parent(contacts.size());
   for(std::size_t i=0;i<contacts.size();++i){const auto &c=contacts[i];index[c.at("id")]=i;ordered.push_back(&c);cone.read.push_back({c.at("id"),c.at("finger"),c.at("startMs"),c.at("endMs"),EditPermission::PhysicalEdit});}
   std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
@@ -66,6 +69,8 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
     cone.write.push_back(window);write_begin=std::min(write_begin,window.begin);write_end=std::max(write_end,window.end);
   }
   std::map<std::size_t,std::size_t> groups;
+  if(atomic_window)cone.components.push_back({0,{},{},cone.write,{}});
+  else{
   for(const auto &window:cone.write){
     std::optional<std::size_t> component;
     if(index.count(window.contact)){
@@ -80,6 +85,7 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
     for(const auto &hit:native.at("judgmentHits"))if(index.count(hit.at("contact"))&&root_of(index.at(hit.at("contact")))==root)component.ticks.push_back(tick_index.at(hit.at("judgment")));
     for(const auto &proof:design.finger_grants().certificates)component.grants.insert(proof.at("id"));
   }
+  }
   if(ordered.empty()){
     cone.entry={std::isfinite(write_begin)?write_begin:0,json{{"kind","native-initial-state"}},true};cone.exit=cone.entry;
   }else{
@@ -87,8 +93,13 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
     for(auto c:ordered){finish=std::max(finish,c->at("endMs").get<double>());
       for(const auto &k:c->at("path")){double t=k.at("timeMs");if(t<write_begin-std::max(0.,preparation))entry=std::max(entry,t);}}
     if(entry>=write_begin)cone.entry={first,json{{"kind","native-initial-state"},{"actualContactsBefore",0}},true};
-    else {auto snapshot=replay_timeline(s,ordered,entry,true).at("boundaryState");cone.entry={entry,snapshot,false};cone.entry.native_checkpoint=replay_timeline_incremental(s,ordered,entry).checkpoint;cone.entry.complete=bool(cone.entry.native_checkpoint);}
-    auto snapshot=replay_timeline(s,ordered,finish,true).at("boundaryState");cone.exit={finish,snapshot,false};cone.exit.native_checkpoint=replay_timeline_incremental(s,ordered,finish).checkpoint;cone.exit.complete=bool(cone.exit.native_checkpoint);
+    else {
+      auto replay=replay_timeline_incremental(s,ordered,entry);
+      cone.entry={entry,replay_state_view(replay.checkpoint),bool(replay.checkpoint),std::move(replay.checkpoint)};
+    }
+    const double exit=std::clamp(write_end,first,finish);
+    auto replay=replay_timeline_incremental(s,ordered,exit,cone.entry.native_checkpoint);
+    cone.exit={exit,replay_state_view(replay.checkpoint),bool(replay.checkpoint),std::move(replay.checkpoint)};
     if(!cone.entry.complete||!cone.exit.complete){cone.status=ConeStatus::NeedsWiderCone;cone.defects.push_back({{"reason","incomplete-native-state-frontier"}});}
   }
   return cone;

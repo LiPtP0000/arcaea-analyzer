@@ -7,7 +7,7 @@
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/repair_budget.hpp"
-#include "arcaea/execution/stage2_transactions.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -148,11 +148,11 @@ std::optional<json> stitch_macro_contacts(const Source &s,const json &a,const js
   // Warp each original geometric span once. Parallel duties already inside
   // either span keep their geometry; full replay decides if the new clock fits.
   for(const auto &k:a.at("path"))if(k.at("timeMs").get<double>()<begin)if(!add(k.at("timeMs"),k.at("point")))return {};
-  if(!add(begin,stage2_util::path_at(a,begin)))return {};
+  if(!add(begin,route_edits::path_at(a,begin)))return {};
   for(const auto &k:a.at("path")){double t=k.at("timeMs");if(t>begin&&t<tail)if(!add(begin+(t-begin)*(depart-begin)/(tail-begin),k.at("point")))return {};}
-  if(!add(depart,stage2_util::path_at(a,tail))||!add(arrive,stage2_util::path_at(b,head)))return {};
+  if(!add(depart,route_edits::path_at(a,tail))||!add(arrive,route_edits::path_at(b,head)))return {};
   for(const auto &k:b.at("path")){double t=k.at("timeMs");if(t>head&&t<end)if(!add(arrive+(t-head)*(end-arrive)/(end-head),k.at("point")))return {};}
-  if(!add(end,stage2_util::path_at(b,end)))return {};
+  if(!add(end,route_edits::path_at(b,end)))return {};
   for(const auto &k:b.at("path"))if(k.at("timeMs").get<double>()>end)if(!add(k.at("timeMs"),k.at("point")))return {};
   auto out=a;out["path"]=std::move(path);out["endMs"]=b.at("endMs");out["method"]="source-window-joined-control";
   for(const auto &id:b.at("sources"))if(std::find(out["sources"].begin(),out["sources"].end(),id)==out["sources"].end())out["sources"].push_back(id);
@@ -211,7 +211,7 @@ std::vector<MacroTranslation> macro_translations(const Source &s,const json &c,c
   std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
   Point low{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()},high{-low[0],-low[1]};
   struct Box {Point low,high;};std::vector<Box> forbidden;
-  for(double t:times){repair_checkpoint();auto base=frame(whole_contact?stage2_util::path_at(c,t):s.target(own,t));
+  for(double t:times){repair_checkpoint();auto base=frame(whole_contact?route_edits::path_at(c,t):s.target(own,t));
     for(double shift:{-phase(),0.,phase()}){double actual=t+shift;if(!s.present(own,actual))continue;
       auto q=frame(s.target(own,actual));
       for(int axis=0;axis<2;++axis){low[axis]=std::max(low[axis],q[axis]-radius[axis]+margin[axis]-base[axis]);
@@ -255,11 +255,11 @@ std::optional<json> translate_macro_contact(const Source &s,const json &original
     bool pressed=!original.at("pressSource").is_null();double dwell=start+(pressed?8:0);
     if(finish<=dwell)return {};
     auto shifted=[&](Point q){q[0]+=p.offset[0];q[1]+=p.offset[1];return q;};
-    Point down=pressed?original.at("path").front().at("point").get<Point>():stage2_util::path_at(original,start);
+    Point down=pressed?original.at("path").front().at("point").get<Point>():route_edits::path_at(original,start);
     json path=json::array({{{"timeMs",start},{"point",shifted(down)}}});
     if(pressed)path.push_back({{"timeMs",dwell},{"point",shifted(down)}});
     for(const auto &k:original.at("path")){double t=k.at("timeMs");if(t>dwell&&t<finish)path.push_back({{"timeMs",t},{"point",shifted(k.at("point"))}});}
-    path.push_back({{"timeMs",finish},{"point",shifted(stage2_util::path_at(original,finish))}});
+    path.push_back({{"timeMs",finish},{"point",shifted(route_edits::path_at(original,finish))}});
     // At nominal clocks retain every original knot exactly, including any
     // redundant fixed-down knots. Endpoint stress cases alone crop/pad time.
     if(entry_shift==0&&exit_shift==0){path=original.at("path");for(auto &k:path)k["point"]=shifted(k.at("point"));}
@@ -275,7 +275,7 @@ std::optional<json> translate_macro_contact(const Source &s,const json &original
       if(t==previous)return distance(path.back().at("point").get<Point>(),q)<=eps;
     }path.push_back({{"timeMs",t},{"point",q}});return true;};
   for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()<p.before)path.push_back(k);
-  if(!add(p.before,stage2_util::path_at(original,p.before)))return {};
+  if(!add(p.before,route_edits::path_at(original,p.before)))return {};
   std::vector<double> times{p.begin,p.end};
   for(double t=p.begin+phase()/5;t<p.end;t+=phase()/5)times.push_back(t);
   for(double t:own.target_times)if(t>p.begin&&t<p.end)times.push_back(t);
@@ -284,7 +284,7 @@ std::optional<json> translate_macro_contact(const Source &s,const json &original
     double actual=t==p.begin?begin:t==p.end?end:begin+(t-p.begin)*(end-begin)/(p.end-p.begin);
     if(!add(actual,q))return {};
   }
-  if(!add(p.after,stage2_util::path_at(original,p.after)))return {};
+  if(!add(p.after,route_edits::path_at(original,p.after)))return {};
   for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>p.after)path.push_back(k);
   auto out=original;out["path"]=std::move(path);out["method"]="source-window-exclusive-curve";
   out["sourceWindowExclusive"]={{"source",own.id},{"offset",p.offset},{"idlePrefixBeginMs",p.before},{"bodyBeginMs",begin},{"bodyEndMs",end},{"idleTailEndMs",p.after},{"normalShapePreserved",true}};

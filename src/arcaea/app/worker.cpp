@@ -14,7 +14,6 @@
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/repair_budget.hpp"
-#include "arcaea/execution/window_replan.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/invocations.hpp"
@@ -31,6 +30,7 @@ using namespace arcaea;
 int main(int argc,char **argv) {
   try {
     if(argc<3)throw std::invalid_argument("Usage: analyzer-engine COMMAND CHART.aff [PLAN.json]");
+    const auto native_started=std::chrono::steady_clock::now();
     auto parsed=parse_aff(read_text(argv[2],4*1024*1024));
     std::string command=argv[1];
     if(command=="phrase-macros"){
@@ -88,14 +88,12 @@ int main(int argc,char **argv) {
           plan["inputBudgetProvenance"]={{"method","fresh-external-input-work/1"},{"ignoredHistoricalClaim",claimed},{"inputWork",current.at("cost").at("total")},{"wholePoolBudgetStillRequired",true}};
         }
         auto necessity=schedule::finger_necessity(*chart.judgments);
-        if(command=="window-replan"){json audit=json::array();auto result=schedule::replan_unresolved_windows(*chart.judgments,plan,audit);if(result)plan=std::move(*result);plan["localWindowReplanAudit"]=audit;}
-        if(command=="repair"){
-          double seconds=plan.value("repairOptions",json::object()).value("maximumSeconds",1e9);
+        if(command=="repair"||command=="window-replan"){
+          const double default_seconds=command=="window-replan"?3.:30.;
+          double seconds=plan.value("repairOptions",json::object()).value("maximumSeconds",default_seconds);
           if(argc>=6&&std::string(argv[4])=="--timeout")seconds=std::max(.01,std::stod(argv[5]));
-          schedule::RepairBudget budget(seconds);plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);
-          if(plan.at("report").at("issues").empty()&&!plan.at("report").at("timelineAudit").at("ambiguities").empty())
-            plan=schedule::refine_trajectory(*chart.judgments,plan,{{"maximumReplayChecks",16},{"acquisitionOnly",true},{"freezeTopology",true}});
-          if(plan.at("report").at("status")!="valid"||!plan.at("report").at("timelineAudit").at("ambiguities").empty())plan=schedule::repair_dye_tracks(*chart.judgments,plan);
+          plan=schedule::eda::legalize_layout_seed(*chart.judgments,plan,{{"maximumLegalitySeconds",seconds}});
+          if(command=="window-replan")plan["localWindowReplanAudit"]=plan.at("legalityEco").at("attempts");
         }
         if(command=="roles")plan=schedule::optimize_index_roles(*chart.judgments,plan);
         if(command=="complete"){plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);plan=schedule::complete_necessary_packets(*chart.judgments,plan,necessity);}
@@ -121,7 +119,7 @@ int main(int argc,char **argv) {
         plan["measurements"]=schedule::demands(*chart.judgments,plan);
         plan["fingerPolicy"]=schedule::finger_policy(*chart.judgments,plan,necessity);
       }
-      else plan=schedule::solve(*chart.judgments,request);
+      else plan=schedule::eda::run_eda_flow(*chart.judgments,request,native_started);
       if(command=="solve")plan["generation"]={{"method","aff-only-native-search/1"},{"historicalContactsRead",false},{"frozenOutputFallback",false},{"executionRevision",judgment::definition("execution").at("revision")}};
       if(plan.contains("roleAlternativeClaims"))plan["report"]["roleAlternativeAudit"]=schedule::verify_role_alternatives(*chart.judgments,plan,plan.at("report"));
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
