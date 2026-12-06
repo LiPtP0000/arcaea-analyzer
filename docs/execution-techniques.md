@@ -56,6 +56,22 @@ finger authorization and motion remain native replay/commit conditions; no game
 window or additional-finger permission is widened.
 
 
+### ECO release-only edits of existing auxiliary contacts
+
+When an existing auxiliary episode has no full-contact physical write grant,
+ECO can expose `release-only` instead of allowing arbitrary movement. This
+permission only removes a suffix: the contact ID, actual down, finger, metadata
+and the complete surviving piecewise linear path remain exactly unchanged.
+It cannot add an episode, extend occupancy, move a point or change a Tool/source
+binding. An explicitly `remove-only` domain remains remove-only.
+
+The commit authority independently verifies that prefix identity and performs
+fresh full native replay, all prior judgment/input preservation, finger/Tool
+admission and the existing same-hand and motion checks. A producer's claim is
+insufficient. This lets a completed Arc lift before the next real down without
+turning an enlarged preparation window into extra-finger authorization.
+
+
 ## Explicit local single-hand dual Arc
 
 `single-hand-dual-arc` is an optional execution technique. It is invoked explicitly,

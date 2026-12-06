@@ -1,6 +1,7 @@
 #include "arcaea/execution/eda/layout_dependencies.hpp"
 #include "arcaea/execution/eda/eco_closure.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
+#include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include <algorithm>
@@ -11,7 +12,16 @@ namespace arcaea::schedule::eda {
 namespace {
 bool overlap(const json &a,const json &b){return a.at("startMs").get<double>()<b.at("endMs").get<double>()&&b.at("startMs").get<double>()<a.at("endMs").get<double>();}
 bool base_finger(const DesignSpec &design,const std::string &name){const auto &base=design.profile().at("baseFingers");return std::find(base.begin(),base.end(),name)!=base.end();}
-json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":"remove-only"}});return out;}
+json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"}});return out;}
+}
+bool unchanged_prefix_release(const json &before,const json &after){
+  auto a=before,b=after;for(const char *key:{"path","endMs"}){a.erase(key);b.erase(key);}
+  if(a!=b||after.at("path").empty())return false;
+  const double start=before.at("startMs"),end=after.at("endMs");
+  if(!(start<end&&end<before.at("endMs").get<double>())||after.at("path").front().at("timeMs")!=start||after.at("path").back().at("timeMs")!=end)return false;
+  std::vector<double> clocks{start,end};for(auto contact:{&before,&after})for(const auto &k:contact->at("path")){double t=k.at("timeMs");if(t>=start&&t<=end)clocks.push_back(t);}
+  for(double t:clocks)if(layout_detail::path_at(before,t)!=layout_detail::path_at(after,t))return false;
+  return true;
 }
 json EcoCone::describe() const {
   json groups=json::array();for(const auto &component:components)groups.push_back({{"id",component.id},{"contacts",component.contacts},{"ticks",component.ticks},{"write",windows_json(component.write)},{"grants",component.grants}});
@@ -51,7 +61,7 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
       }
       for(const auto &tool:design.tools())if(window.begin>=tool.at("startMs").get<double>()&&window.end<=tool.at("endMs").get<double>())
         for(const auto &binding:tool.at("bindings"))granted|=binding.at("finger")==window.finger;
-      if(!granted)window.permission=EditPermission::RemoveOnly;
+      if(!granted&&window.permission!=EditPermission::RemoveOnly)window.permission=EditPermission::ReleaseOnly;
     }
     cone.write.push_back(window);write_begin=std::min(write_begin,window.begin);write_end=std::max(write_end,window.end);
   }

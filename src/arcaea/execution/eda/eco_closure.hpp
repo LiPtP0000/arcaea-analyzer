@@ -5,7 +5,9 @@
 #include "arcaea/execution/timeline.hpp"
 namespace arcaea::schedule::eda {
 enum class ConeStatus { Closed,NeedsWiderCone,Unsupported };
-enum class EditPermission { PhysicalEdit,RemoveOnly };
+enum class EditPermission { PhysicalEdit,RemoveOnly,ReleaseOnly };
+// Remove a suffix only: no new down, point, finger, source or active time.
+bool unchanged_prefix_release(const json &before,const json &after);
 struct EcoWindow {
   std::string contact,finger;
   double begin=0,end=0;

@@ -105,6 +105,18 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
     local_roles=old.contacts!=p.at("contacts")&&local_roles_scoped(s,old.contacts,p.at("contacts"),necessity)&&
       checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p)&&same_hand_techniques_compliant(s,p);
   }
+  // Shortening already existing auxiliary episodes adds no occupancy or
+  // geometry. Their unchanged physical prefixes remain subject to the same
+  // independently rebuilt source grants, actual inputs and native rules.
+  if(!old.extra_ids.empty()&&!local_roles){
+    json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
+    bool release_only=extras.size()==old.extras.size(),changed=false;
+    for(auto it=old.extras.begin();it!=old.extras.end();++it){
+      if(!extras.contains(it.key())){release_only=false;break;}
+      if(extras.at(it.key())!=it.value()){changed=true;release_only&=unchanged_prefix_release(it.value(),extras.at(it.key()));}
+    }
+    local_roles=release_only&&changed&&checked_policy().value("accepted",false)&&checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p)&&same_hand_techniques_compliant(s,p);
+  }
   if(!old.extra_ids.empty()&&!local_roles){
     json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
     if(extras!=old.extras)return fail("changed-extra-contact-or-policy");
@@ -133,6 +145,7 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
 namespace arcaea::schedule::eda {
 namespace {
 bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindow> &windows){
+ if(std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::ReleaseOnly&&w.finger==old.at("finger")&&w.begin<=next.at("endMs").get<double>()&&w.end>=old.at("endMs").get<double>();})&&unchanged_prefix_release(old,next))return true;
  auto writable=[&](double t){return std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&t>=w.begin&&t<=w.end;});};
  std::vector<double> clocks;for(auto p:{&old,&next}){clocks.push_back(p->at("startMs"));clocks.push_back(p->at("endMs"));for(const auto &k:p->at("path"))clocks.push_back(k.at("timeMs"));}
  for(const auto &w:windows){clocks.push_back(w.begin);clocks.push_back(w.end);}

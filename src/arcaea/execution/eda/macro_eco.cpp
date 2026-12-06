@@ -28,6 +28,7 @@ auto quality(const judgment::Source &s,const json &p,const json &r,json *observe
 }
 bool within(const EcoWindow &w,const json &before,const json &after){
  if(w.permission==EditPermission::RemoveOnly)return false;
+ if(w.permission==EditPermission::ReleaseOnly&&!unchanged_prefix_release(before,after))return false;
  if(after.at("startMs").get<double>()<w.begin||after.at("endMs").get<double>()>w.end)return false;
  // This generator writes complete contacts only. Frozen exterior paths are
  // never silently cut off to make an undersized cone appear sufficient.
@@ -311,7 +312,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   // Release and airborne transfer are one physical timing problem. A real
   // unobserved tail can spend a bounded egress before up while its last duty
   // retains the original TA floor. No scoring down or other contact moves.
-  if(window.permission==EditPermission::PhysicalEdit){
+  if(window.permission!=EditPermission::RemoveOnly){
    const auto tail_end=budget.states+std::min<std::size_t>(3,std::max<std::size_t>(1,(proposal_end-budget.states)/3));
    double last=-INFINITY;std::optional<std::size_t> source;
    for(const auto &h:result.seed.drc_assessment.at("judgmentHits"))if(h.at("contact")==window.contact&&h.at("timeMs").get<double>()>last){last=h.at("timeMs");for(std::size_t oi=0;oi<s.objects.size();++oi)if(s.objects[oi].id==h.at("source"))source=oi;}
@@ -332,6 +333,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
      if(budget.states>=tail_end)break;
      judgment::Point point{from[0]+fraction*low*(target[0]-from[0]),from[1]+fraction*low*(target[1]-from[1])};auto replacement=original;auto &path=replacement["path"];while(!path.empty()&&path.back().at("timeMs").get<double>()>last)path.erase(path.size()-1);
      if(path.empty()||path.back().at("timeMs").get<double>()<last)path.push_back({{"timeMs",last},{"point",from}});path.push_back({{"timeMs",up},{"point",point}});replacement["endMs"]=up;
+     if(!within(window,original,replacement))continue;
      auto p=result.seed.physical_layout;p["contacts"][index]=std::move(replacement);try_candidate(std::move(p),"macro-release-with-airborne-egress");
      }
     }
