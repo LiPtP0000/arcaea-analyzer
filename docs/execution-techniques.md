@@ -106,6 +106,14 @@ and down witnesses surrounding a yellow region. Witness clocks/positions and
 exterior path knots stay fixed. All-source replay, scope checks and independent
 component commit must still pass; authored curve claims do not certify it.
 
+A separate native-box Dwell/Corridor proposal may move an interior witness
+within its unchanged native region. It retains real down positions, clocks,
+and exterior knots, and includes actual dye-acquisition anchors with the old
+exclusive side of competing unreleased colors. Bounded forward/backward motion
+projection constructs candidates only; full native replay, actual scope and
+the unchanged final motion meter still decide admission. TA margins do not
+supply an acceptance condition or change any native hit box.
+
 
 ## Explicit local single-hand dual Arc
 

@@ -279,6 +279,41 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     for(double time:witnesses)if(inside(time))clocks.insert(time);
     auto replacement=original;replacement["path"]=json::array();
     for(double time:clocks)replacement["path"].push_back({{"timeMs",time},{"point",layout_detail::path_at(original,time)}});
+    // A Dwell may use the real native box at a witness, rather than its drawn
+    // center. Keep actual downs and exterior geometry fixed; acquisition
+    // boxes retain the old exclusive side of competing unreleased colors.
+    std::map<double,pnr_detail::WindowNode> boxes;bool feasible=true;
+    auto require=[&](double time,const std::string &source,bool acquisition){
+     if(!inside(time))return;
+     auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==source;});if(object==s.objects.end())return;
+     clocks.insert(time);auto &box=boxes[time];feasible&=pnr_detail::source_box(s,*object,time,0,box,false);
+     if(acquisition&&object->kind=="arc")for(auto oi:s.arc_objects){const auto &other=s.objects[oi];
+      if(other.auxiliary||other.arc.color==object->arc.color||!s.present(other,time)||s.color_released(other,time))continue;
+      pnr_detail::preserve_exclusive_side(box,layout_detail::path_at(original,time),s.target(other,time));
+     }
+    };
+    for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact)require(hit.at("timeMs"),hit.at("source"),false);
+    for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("dye"))if(event.value("contact",std::string())==window.contact&&event.at("kind")=="acquire"&&event.contains("source"))require(event.at("timeMs"),event.at("source"),true);
+    std::set<double> fixed;for(const auto &input:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(input.at("contact")==window.contact)fixed.insert(input.at("timeMs").get<double>());
+    std::vector<double> times(clocks.begin(),clocks.end());std::vector<judgment::Point> points;
+    for(double time:times){auto old=layout_detail::path_at(original,time),target=old;auto &box=boxes[time];
+     if(!inside(time)||fixed.count(time)){box.low=box.high=old;}
+     else{
+      judgment::Point sum{};std::size_t count=0;
+      for(auto span:spans)if(time>span.first&&time<span.second)for(double witness:witnesses)if(witness>span.first&&witness<span.second){auto q=layout_detail::path_at(original,witness);for(int d=0;d<2;++d)sum[d]+=q[d];++count;}
+      if(count)for(int d=0;d<2;++d)target[d]=sum[d]/count;
+     }
+     for(int d=0;d<2;++d){if(box.low[d]>box.high[d])feasible=false;else target[d]=std::clamp(target[d],box.low[d],box.high[d]);}points.push_back(target);
+    }
+    if(feasible){
+     auto constrain=[&](std::size_t i,std::size_t j){auto q=points[i];const auto p=points[j];const double dt=std::abs(times[i]-times[j]),distance=compat::hypot(q[0]-p[0],q[1]-p[1]),allowed=route_peak_speed_trigger()*dt/1000*(1-1e-9);
+      if(distance>allowed&&distance>0)for(int d=0;d<2;++d)q[d]=p[d]+(q[d]-p[d])*allowed/distance;
+      const auto &box=boxes.at(times[i]);for(int d=0;d<2;++d)q[d]=std::clamp(q[d],box.low[d],box.high[d]);points[i]=q;
+     };
+     for(int pass=0;pass<16;++pass){for(std::size_t i=1;i<points.size();++i)constrain(i,i-1);for(std::size_t i=points.size()-1;i>0;--i)constrain(i-1,i);}
+     auto dwell=original;dwell["path"]=json::array();for(std::size_t i=0;i<times.size();++i)dwell["path"].push_back({{"timeMs",times[i]},{"point",points[i]}});
+     if(within(window,original,dwell)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(dwell);try_candidate(std::move(candidate),"macro-native-box-dwell-corridor");}
+    }
     if(within(window,original,replacement)&&replacement.at("path")!=original.at("path")){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-native-event-corridor");}
    }
   }
