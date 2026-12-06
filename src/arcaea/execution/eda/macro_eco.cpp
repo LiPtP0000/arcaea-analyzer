@@ -254,6 +254,28 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(o.kind!="arc"&&o.kind!="hold")continue;
    for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=window.begin&&w[0]<=window.end)for(const auto &k:original.at("path"))if(s.accepts(o,k.at("point"),k.at("timeMs")))duties.insert(oi);
   }
+  // The entry pose of a down-free Arc episode need not follow the generator's
+  // nominal head center before its first actual obligation. Keep the exact
+  // trajectory from that first witnessed clock onward; propose only the idle
+  // prefix, and let native replay decide whether earlier acquisition is legal.
+  if(nominal_acceptance_only&&(window.finger=="L.index"||window.finger=="R.index")){
+   bool down=false,hold=false;double first=INFINITY;
+   for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))down|=event.value("contact",std::string())==window.contact;
+   for(auto oi:duties)hold|=s.objects[oi].kind=="hold";
+   for(const auto &hit:result.seed.drc_assessment.at("judgmentHits"))if(hit.at("contact")==window.contact)first=std::min(first,hit.at("timeMs").get<double>());
+   for(const auto &event:result.seed.drc_assessment.at("timelineAudit").at("dye"))if(event.value("contact",std::string())==window.contact&&event.at("kind")=="acquire")first=std::min(first,event.at("timeMs").get<double>());
+   bool prefix_yellow=false;
+   if(!down&&!hold&&std::isfinite(first)&&first>original.at("startMs").get<double>()){
+    const auto entry_motion=review_route_motion(result.seed.physical_layout);
+    for(const auto &region:entry_motion.at("yellowRegions"))if(region.at("startMs").get<double>()<first&&region.at("endMs").get<double>()>original.at("startMs").get<double>())for(const auto &id:region.at("contacts"))prefix_yellow|=id==window.contact;
+    if(prefix_yellow){auto replacement=original;auto point=layout_detail::path_at(original,first);json path=json::array();
+     for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()<first)path.push_back({{"timeMs",k.at("timeMs")},{"point",point}});
+     path.push_back({{"timeMs",first},{"point",point}});for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>first)path.push_back(k);
+     replacement["path"]=std::move(path);
+     if(within(window,original,replacement)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-idle-entry-placement");}
+    }
+   }
+  }
   // Release and airborne transfer are one physical timing problem. A real
   // unobserved tail can spend a bounded egress before up while its last duty
   // retains the original TA floor. No scoring down or other contact moves.
