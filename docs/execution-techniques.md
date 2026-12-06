@@ -189,6 +189,16 @@ realizations per bucket. Within a bucket, the best-ranked exit is kept first
 and another exit of comparable quality can cover a different pose or release
 time. The receiving Macro still starts from each alternative's actual state.
 
+Closed Macro interiors can also use a previous Macro as a template. An
+identity template only shifts contact times. A mirror template also reflects
+horizontal coordinates and swaps hands. Both require a bijection of owned
+Notes and matching native clocks, windows and Arc connectivity. The worker
+validates the transformed interior before replaying it on the receiving
+Macro's actual entry. Local search handles rejected copies. The report records
+the association, derivation and entry replay separately and lists templates
+used by the chosen full trajectory. Final Signoff replays that trajectory
+independently.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

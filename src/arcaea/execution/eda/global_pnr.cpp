@@ -218,7 +218,8 @@ struct NotesContinuation final:PhraseContinuation {
   std::shared_ptr<const DesignSpec> owner;
   std::shared_ptr<const PhraseActionGraph> graph;
   std::size_t phrase=0;
-  std::optional<std::size_t> mirrored_from;
+  bool templated=false;
+  json adopted_templates=json::array();
   json motion=json::object();
   std::set<std::string> missed_duties;
   std::multiset<std::string> defects;
@@ -255,7 +256,7 @@ struct NoteDomain {
   std::vector<PhraseAlternative> rows;
   std::vector<State> prepared;
   bool skip_notes=false;
-  std::optional<std::size_t> mirrored_from;
+  bool templated=false;
 };
 thread_local NoteDomain *note_domain=nullptr;
 double entry_time(const Source &s,const Contact &c){
@@ -2820,7 +2821,11 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       const auto &peak=motion.at("route").at("peakSpeed");const double speed=peak.is_number()?peak.get<double>():std::numeric_limits<double>::infinity();
       auto continuation=std::make_shared<NotesContinuation>();continuation->state=state;
       continuation->owner=domain.owner;continuation->graph=domain.graph;continuation->phrase=phrase.id;
-      continuation->mirrored_from=domain.mirrored_from;
+      continuation->templated=domain.templated;
+      if(domain.entry)continuation->adopted_templates=domain.entry->adopted_templates;
+      if(domain.templated&&phrase.reuse)continuation->adopted_templates.push_back({
+        {"targetPhrase",phrase.id},{"fromPhrase",phrase.reuse->source},
+        {"transform",phrase_transform_name(phrase.reuse->transform)},{"notes",phrase.notes.size()}});
       continuation->motion=motion;
       continuation->missed_duties=std::move(missed_duties);continuation->defects=prefix_defect_keys(defects,cs);
       continuation->state.replay_checkpoint=std::move(boundary.checkpoint);
@@ -2836,7 +2841,11 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         }
       }
       auto view=native;view["requestedSeamMs"]=phrase.end;view["boundaryStripBeginMs"]=seam;
-      if(domain.mirrored_from)view["mirroredFromPhrase"]=*domain.mirrored_from;
+      if(domain.templated&&phrase.reuse){
+        view["templateFromPhrase"]=phrase.reuse->source;
+        view["templateTransform"]=phrase_transform_name(phrase.reuse->transform);
+      }
+      view["adoptedPhraseTemplates"]=continuation->adopted_templates;
       view["motion"]=motion;view["conditionalTransferRow"]=true;view["signoffIssued"]=false;
       view["actualFingerScopeSupported"]=scoped;
       view["closedMissingObligations"]=closed_missing;
@@ -3216,15 +3225,16 @@ json search(const Source &s,const json &settings,int mode,const Necessity &neces
 }
 
 namespace arcaea::schedule::eda {
-std::vector<PhraseAlternative> derive_mirror_phrase_notes(const DesignSpec &design,
+std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &design,
     std::shared_ptr<const PhraseActionGraph> graph,const PhraseJob &job,PnrBudget &budget,const json &settings){
   using namespace global_detail;
-  if(!job.mirror_partition||job.mirror_from.empty())return {};
-  NoteDomain domain;domain.owner=std::make_shared<const DesignSpec>(design);domain.graph=graph;domain.phrase=&job.phrase;domain.skip_notes=true;domain.mirrored_from=job.phrase.mirror_of;
+  if(!job.reuse_partition||job.reuse_from.empty()||!job.phrase.reuse)return {};
+  NoteDomain domain;domain.owner=std::make_shared<const DesignSpec>(design);domain.graph=graph;domain.phrase=&job.phrase;domain.skip_notes=true;domain.templated=true;
   const auto &s=design.source();WorkCache assembly(s);assembly.coupled_peers.resize(s.objects.size());
   std::map<std::string,std::size_t> objects;for(std::size_t i=0;i<s.objects.size();++i)objects[s.objects[i].id]=i;
-  for(const auto &original:job.mirror_from){
-    auto copied=mirror_phrase_candidate(*job.mirror_partition,job.phrase,original.layout.physical_layout);if(!copied)continue;
+  for(const auto &original:job.reuse_from){
+    if(!original.complete)continue;
+    auto copied=transform_phrase_candidate(*job.reuse_partition,job.phrase,original.layout.physical_layout);if(!copied)continue;
     auto records=copied->at("contacts");std::stable_sort(records.begin(),records.end(),[](const json &a,const json &b){return a.at("startMs").get<double>()<b.at("startMs").get<double>();});
     State state;
     for(const auto &record:records){
@@ -3252,7 +3262,9 @@ std::vector<PhraseAlternative> derive_mirror_phrase_notes(const DesignSpec &desi
   MotionFrame frame(s);auto local=settings;local["prefixCheckpoints"]=0;
   try{global_detail::search(s,local,0,design.finger_grants());}
   catch(const ScheduleProbeLimit &){return {};}
-  for(auto &row:domain.rows){row.layout.physical_layout["search"]["mirroredFromPhrase"]=*job.phrase.mirror_of;row.boundary["mirrorFromPhrase"]=*job.phrase.mirror_of;}
+  domain.rows.erase(std::remove_if(domain.rows.begin(),domain.rows.end(),[](const auto &row){
+    return !row.complete||!row.boundary.at("motion").at("yellowLineClear").template get<bool>();
+  }),domain.rows.end());
   return std::move(domain.rows);
 }
 std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
@@ -3280,7 +3292,6 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
     if(!row.layout.physical_layout.at("search").value("generationCompleted",false))continue;
     auto local=std::dynamic_pointer_cast<const NotesContinuation>(row.continuation);
     if(!local||local->graph!=graph||local->phrase!=job.phrase.id)continue;
-    if(local->mirrored_from)domain.mirrored_from=local->mirrored_from;
     auto generated=contacts(local->state,assembly.mirror);double first=INFINITY;bool isolated=true;
     for(const auto &c:generated){first=std::min(first,c.start);for(auto oi:c.objects)isolated&=owned.count(oi)>0;}
     if(!isolated||!std::isfinite(first))continue;
@@ -3303,6 +3314,7 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
     state.unsafe_lifts+=local->state.unsafe_lifts;rank(s,assembly,state);
     state.replay_checkpoint=rebind_replay_state(entry->state.replay_checkpoint,entry->owner->source(),s);state.actual_state_key.reset();
     for(const auto &event:local->motion.value("yellowEvents",json::array()))intrinsic_yellow.push_back(motion_witness(event));
+    domain.templated=local->templated;
     domain.prepared.push_back(std::move(state));
   }
   if(domain.prepared.empty())return {};

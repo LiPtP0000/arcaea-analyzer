@@ -153,24 +153,33 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   if(settings.value("phrasePrecompute",true)&&settings.value("phraseInnerKernel",std::string("notes"))=="notes"){
     std::set<std::size_t> pending;std::vector<bool> ready(partition.macros.size());
     for(const auto &phrase:partition.macros)if(phrase.incoming_carry.empty())pending.insert(phrase.id);
-    auto mirror_partition=std::make_shared<const PhrasePartition>(partition);json rounds=json::array();
-    std::size_t copied=0;
+    const bool templates_enabled=settings.value("phraseTemplateReuse",true)&&design.tools().empty();
+    auto template_partition=std::make_shared<const PhrasePartition>(partition);json rounds=json::array();
+    std::size_t copied=0,mirrored=0,coverage=0,associations=0;
+    for(const auto &phrase:partition.macros)if(phrase.reuse){++associations;coverage+=phrase.notes.size();}
     while(!pending.empty()){
       std::vector<PhraseJob> independent;std::vector<std::size_t> ids;
       for(auto id:pending){const auto &phrase=partition.macros[id];
-        if(phrase.mirror_of&&pending.count(*phrase.mirror_of))continue;
+        if(templates_enabled&&phrase.reuse&&pending.count(phrase.reuse->source))continue;
         PhraseJob job(phrase);
-        if(phrase.mirror_of&&ready[*phrase.mirror_of]){job.mirror_partition=mirror_partition;job.mirror_from=interiors[*phrase.mirror_of];}
+        if(templates_enabled&&phrase.reuse&&ready[phrase.reuse->source]){
+          job.reuse_partition=template_partition;
+          job.reuse_from=interiors[phrase.reuse->source];
+        }
         independent.push_back(std::move(job));ids.push_back(id);
       }
-      if(ids.empty())throw std::logic_error("AFF mirror associations contain a cycle");
+      if(ids.empty())throw std::logic_error("AFF phrase reuse associations contain a cycle");
       auto batch=search_phrase_jobs(design,graph,independent,budget,settings);rounds.push_back(batch.execution);
       for(std::size_t i=0;i<ids.size();++i){
-        copied+=std::any_of(batch.results[i].begin(),batch.results[i].end(),[](const auto &row){return row.complete&&row.boundary.contains("mirrorFromPhrase");});
+        const bool derived=std::any_of(batch.results[i].begin(),batch.results[i].end(),[](const auto &row){return row.complete&&row.boundary.contains("templateFromPhrase");});
+        copied+=derived;
+        if(derived&&partition.macros[ids[i]].reuse->transform==PhraseTransform::Mirror)++mirrored;
         interiors[ids[i]]=std::move(batch.results[i]);ready[ids[i]]=true;pending.erase(ids[i]);
       }
     }
-    precomputation={{"rounds",rounds},{"directMirrorInteriors",copied},{"dependencyOrder","AFF mirror source before target"},{"nestedPools",false}};
+    precomputation={{"rounds",rounds},{"directMirrorInteriors",mirrored},{"derivedTemplateInteriors",copied},
+      {"templateAssociations",associations},{"associatedTargetNotes",coverage},{"templateReuseEnabled",templates_enabled},
+      {"dependencyOrder","AFF template source before target"},{"nestedPools",false}};
   }
   std::size_t completed_domains=0;bool all_notes_visited=true,probe_budget_exhausted=false,boundary_blocked=false;
   for(const auto &phrase:partition.macros){
@@ -224,7 +233,11 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"floatPoseBucketsSuppressed",exact_buckets.size()-groups.size()},{"keptBuckets",bundles.size()},{"fullStatesMerged",0},
       {"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-bucket_started).count()}};
     if(!has_native_exit)stages.back()["stopReason"]="unresolved-native-macro-exit";
-    if(!next.empty()&&next.front().boundary.contains("mirroredFromPhrase"))stages.back()["mirroredFromPhrase"]=next.front().boundary.at("mirroredFromPhrase");
+    if(!next.empty()&&next.front().boundary.contains("templateFromPhrase")){
+      stages.back()["templateFromPhrase"]=next.front().boundary.at("templateFromPhrase");
+      stages.back()["templateTransform"]=next.front().boundary.at("templateTransform");
+      if(stages.back().at("templateTransform")=="mirror")stages.back()["mirroredFromPhrase"]=stages.back().at("templateFromPhrase");
+    }
     if(!next.empty()){
       stages.back()["innerSearch"]=next.front().layout.physical_layout.at("search");
       all_notes_visited&=stages.back()["innerSearch"].value("generationCompleted",false);
@@ -260,6 +273,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"beamWidth",settings.value("beamWidth",12)},{"phraseBeamWidth",width},{"phraseStages",stages},
       {"candidates",budget.states-initial_budget_states},{"candidateCounting","native probe-budget spends"},
       {"parallelInteriorPrecomputation",precomputation},
+      {"adoptedPhraseTemplates",row.boundary.value("adoptedPhraseTemplates",json::array())},
       {"generationCompleted",completed_domains==partition.macros.size()&&all_notes_visited&&!boundary_blocked},
       {"nativeBoundaryBlocked",boundary_blocked},{"stoppedAtMacro",boundary_blocked?json(stages.back().at("phrase")):json(nullptr)},
       {"segmentedCoarse",{{"method","musical-phrase-native-state-transfer"},{"segmentCount",partition.macros.size()}}},

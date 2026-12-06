@@ -3,6 +3,16 @@
 #include <optional>
 
 namespace arcaea::schedule::eda {
+enum class PhraseTransform { Identity, Mirror };
+inline const char *phrase_transform_name(PhraseTransform transform){
+  return transform==PhraseTransform::Mirror?"mirror":"identity";
+}
+struct PhraseAssociation {
+  std::size_t source=0;
+  PhraseTransform transform=PhraseTransform::Identity;
+  double shift=0;
+  std::map<std::size_t,std::size_t> notes;
+};
 // Musical Macro above the four RegionMacro action primitives. A Note has
 // exactly one owner; a crossing Arc/Hold is a state reference in later blocks.
 struct PhraseMacro {
@@ -13,6 +23,7 @@ struct PhraseMacro {
   std::optional<std::size_t> mirror_of;
   std::map<std::size_t,std::size_t> mirror_notes;
   double mirror_clock_shift=0;
+  std::optional<PhraseAssociation> reuse;
 };
 struct PhrasePartitionOptions {
   int target_bars=4,maximum_bars=16;
@@ -39,6 +50,8 @@ std::shared_ptr<const PhraseActionGraph> project_phrase_actions(
 // native admission remain the receiver's responsibility.
 std::optional<json> mirror_phrase_candidate(const PhrasePartition &,
     const PhraseMacro &target,const json &original_prefix);
+std::optional<json> transform_phrase_candidate(const PhrasePartition &,
+    const PhraseMacro &target,const json &original_prefix);
 struct PhraseContinuation { virtual ~PhraseContinuation()=default; };
 struct PhraseAlternative {
   LayoutSeed layout;
@@ -59,12 +72,12 @@ struct PhraseJob {
   PhraseMacro phrase;
   std::shared_ptr<const PhraseContinuation> entry;
   std::vector<PhraseAlternative> precomputed;
-  std::shared_ptr<const PhrasePartition> mirror_partition;
-  std::vector<PhraseAlternative> mirror_from;
+  std::shared_ptr<const PhrasePartition> reuse_partition;
+  std::vector<PhraseAlternative> reuse_from;
   PhraseJob(PhraseMacro p,std::shared_ptr<const PhraseContinuation> e={},std::vector<PhraseAlternative> cached={}):
     phrase(std::move(p)),entry(std::move(e)),precomputed(std::move(cached)){}
 };
-std::vector<PhraseAlternative> derive_mirror_phrase_notes(const DesignSpec &,
+std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &,
     std::shared_ptr<const PhraseActionGraph>,const PhraseJob &,PnrBudget &,
     const json &settings=json::object());
 std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &,

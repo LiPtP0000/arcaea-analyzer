@@ -118,20 +118,23 @@ std::shared_ptr<const PhraseActionGraph> project_phrase_actions(
   }
   return out;
 }
-std::optional<json> mirror_phrase_candidate(const PhrasePartition &partition,
-    const PhraseMacro &target,const json &original_prefix){
-  if(!target.mirror_of||*target.mirror_of>=partition.macros.size())return {};
-  const auto &original=partition.macros.at(*target.mirror_of);const auto &s=partition.design->source();
+namespace {
+std::optional<json> copy_phrase_candidate(const PhrasePartition &partition,
+    const PhraseMacro &target,const PhraseAssociation &association,const json &original_prefix){
+  if(association.source>=target.id||association.source>=partition.macros.size())return {};
+  const auto &original=partition.macros.at(association.source);const auto &s=partition.design->source();
   // A crossing controller or explicit Tool requires a richer reflected
   // boundary/permission contract. Keep its AFF association, solve it locally
   // until that conditional contract is available.
   if(!original.incoming_carry.empty()||!original.outgoing_carry.empty()||
      !target.incoming_carry.empty()||!target.outgoing_carry.empty()||!partition.design->tools().empty())return {};
-  if(target.mirror_notes.size()!=original.notes.size()||target.notes.size()!=original.notes.size())return {};
+  if(association.notes.size()!=original.notes.size()||target.notes.size()!=original.notes.size())return {};
   std::map<std::string,std::string> sources;std::set<std::string> owned;
-  for(auto [a,b]:target.mirror_notes){sources[s.objects.at(a).id]=s.objects.at(b).id;owned.insert(s.objects.at(a).id);}
+  for(auto [a,b]:association.notes){sources[s.objects.at(a).id]=s.objects.at(b).id;owned.insert(s.objects.at(a).id);}
+  const bool mirror=association.transform==PhraseTransform::Mirror;
   json result={{"format","execution-plan/2"},{"contacts",json::array()},
-    {"mirrorCandidate",{{"fromPhrase",original.id},{"toPhrase",target.id},{"affBijectionOnly",true},{"compositionCertified",false},{"signoffIssued",false}}}};
+    {"phraseTemplate",{{"fromPhrase",original.id},{"toPhrase",target.id},{"transform",phrase_transform_name(association.transform)},
+      {"affBijectionOnly",true},{"compositionCertified",false},{"signoffIssued",false}}}};
   std::set<std::string> included;
   for(const auto &contact:original_prefix.at("contacts")){
     bool local=false;for(const auto &id:contact.at("sources"))local|=owned.count(id.get<std::string>())>0;
@@ -143,13 +146,29 @@ std::optional<json> mirror_phrase_candidate(const PhrasePartition &partition,
     }
     auto finger=copy.at("finger").get<std::string>();
     if(finger.empty()||(finger.front()!='L'&&finger.front()!='R'))return {};
-    finger.front()=finger.front()=='L'?'R':'L';copy["finger"]=finger;
-    copy["id"]="phrase-mirror-"+std::to_string(target.id)+"/"+copy.at("id").get<std::string>();
-    copy["startMs"]=copy.at("startMs").get<double>()+target.mirror_clock_shift;
-    copy["endMs"]=copy.at("endMs").get<double>()+target.mirror_clock_shift;
-    for(auto &k:copy["path"]){k["timeMs"]=k.at("timeMs").get<double>()+target.mirror_clock_shift;k["point"][0]=1-k.at("point")[0].get<double>();}
-    copy.erase("regionMacro");copy["method"]="aff-complete-phrase-mirror-candidate";result["contacts"].push_back(std::move(copy));
+    if(mirror)finger.front()=finger.front()=='L'?'R':'L';
+    copy["finger"]=finger;
+    copy["id"]="phrase-template-"+std::to_string(target.id)+"/"+copy.at("id").get<std::string>();
+    copy["startMs"]=copy.at("startMs").get<double>()+association.shift;
+    copy["endMs"]=copy.at("endMs").get<double>()+association.shift;
+    for(auto &k:copy["path"]){
+      k["timeMs"]=k.at("timeMs").get<double>()+association.shift;
+      if(mirror)k["point"][0]=1-k.at("point")[0].get<double>();
+    }
+    copy.erase("regionMacro");copy["method"]="aff-closed-phrase-template";result["contacts"].push_back(std::move(copy));
   }
   if(included!=owned)return {};return result;
+}
+}
+std::optional<json> transform_phrase_candidate(const PhrasePartition &partition,
+    const PhraseMacro &target,const json &original_prefix){
+  if(!target.reuse)return {};
+  return copy_phrase_candidate(partition,target,*target.reuse,original_prefix);
+}
+std::optional<json> mirror_phrase_candidate(const PhrasePartition &partition,
+    const PhraseMacro &target,const json &original_prefix){
+  if(!target.mirror_of)return {};
+  return copy_phrase_candidate(partition,target,
+    {*target.mirror_of,PhraseTransform::Mirror,target.mirror_clock_shift,target.mirror_notes},original_prefix);
 }
 }

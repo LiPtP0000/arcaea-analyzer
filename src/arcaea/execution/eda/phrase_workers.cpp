@@ -6,6 +6,7 @@
 #include "arcaea/execution/robustness.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <thread>
 #include <cstdlib>
@@ -40,6 +41,7 @@ PhraseBatch search_phrase_jobs(const DesignSpec &prototype,
   caps.stageReplayChecks=std::min(caps.replayChecks,work_limits.stageReplayChecks);
   const auto probes=share(budget.maximum_states,budget.states);
   std::vector<WorkUsage> usage(jobs.size());std::vector<std::size_t> spent(jobs.size());
+  std::vector<json> template_work(jobs.size());
   std::vector<std::exception_ptr> errors(jobs.size());std::vector<std::exception_ptr> startup(count);
   std::atomic<std::size_t> next{0},running{0},maximum_running{0};
   auto work=[&](std::size_t worker){
@@ -58,9 +60,18 @@ PhraseBatch search_phrase_jobs(const DesignSpec &prototype,
         try{
           if(settings.value("phraseInnerKernel",std::string("notes"))=="notes")
           {
-            batch.results[index]=derive_mirror_phrase_notes(design,graph,jobs[index],local,settings);
-            bool copied=std::any_of(batch.results[index].begin(),batch.results[index].end(),[](const auto &row){return row.complete&&row.boundary.at("motion").at("yellowLineClear").template get<bool>();});
-            if(!copied)batch.results[index]=reuse_phrase_notes(design,graph,jobs[index],local,settings);
+            const auto &job=jobs[index];
+            const auto started=std::chrono::steady_clock::now();
+            const bool deriving=bool(job.reuse_partition);
+            const bool replaying=!job.precomputed.empty()&&job.precomputed.front().boundary.contains("templateFromPhrase");
+            batch.results[index]=derive_phrase_template(design,graph,job,local,settings);
+            if(batch.results[index].empty())batch.results[index]=reuse_phrase_notes(design,graph,job,local,settings);
+            if(deriving||replaying)template_work[index]={{"phrase",job.phrase.id},
+              {"transform",phrase_transform_name(job.phrase.reuse->transform)},
+              {"stage",deriving?"derive":"actual-entry-replay"},{"candidateRows",batch.results[index].size()},
+              {"fallback",batch.results[index].empty()},
+              {"outcome",batch.results[index].empty()?(deriving?"no-valid-isolated-template":"entry-incompatible"):"admitted"},
+              {"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()}};
             if(batch.results[index].empty())batch.results[index]=search_phrase_notes(design,graph,jobs[index].phrase,jobs[index].entry,local,settings);
           }
           else batch.results[index]=search_phrase(design,graph,jobs[index].phrase,jobs[index].entry,local,settings);
@@ -82,6 +93,8 @@ PhraseBatch search_phrase_jobs(const DesignSpec &prototype,
   batch.execution["optionalReplayShare"]=caps.replayChecks;
   batch.execution["optionalProbeShare"]=caps.probeChecks;
   batch.execution["expansionShare"]=probes;
+  batch.execution["phraseTemplateWork"]=json::array();
+  for(const auto &record:template_work)if(!record.is_null())batch.execution["phraseTemplateWork"].push_back(record);
   for(const auto &error:startup)if(error)std::rethrow_exception(error);
   for(const auto &error:errors)if(error)std::rethrow_exception(error);
   return batch;

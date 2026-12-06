@@ -95,6 +95,74 @@ bool mirror_clocks(const judgment::Source &source,const std::vector<std::size_t>
   if(high-low>1.+1e-7)return false;if(shift)*shift=source.objects[target.front()].time-source.objects[original.front()].time;return true;
 }
 auto rank(const PartitionState &s){return std::tuple{std::numeric_limits<std::size_t>::max()-s.reused_notes,s.cost,s.selected.size()};}
+
+bool native_equivalent(const judgment::Source &source,const PhraseMacro &a,
+    const PhraseMacro &b,const PhraseAssociation &relation){
+  auto equal=[](double x,double y){return std::abs(x-y)<=1e-7;};
+  auto shifted=[&](double x,double y){return equal(x+relation.shift,y);};
+  std::set<std::size_t> original_ticks,target_ticks;
+  auto mapped_edges=[&](const auto &from,const auto &to){
+    std::set<std::size_t> mapped;
+    for(auto index:from){
+      auto found=relation.notes.find(index);
+      if(found==relation.notes.end())return false;
+      mapped.insert(found->second);
+    }
+    return mapped==std::set<std::size_t>(to.begin(),to.end());
+  };
+  for(auto [i,j]:relation.notes){
+    const auto &x=source.objects[i],&y=source.objects[j];
+    if(!shifted(x.time,y.time)||!shifted(x.end,y.end)||
+       x.ticks.size()!=y.ticks.size()||x.target_times.size()!=y.target_times.size()||
+       !mapped_edges(x.predecessors,y.predecessors)||!mapped_edges(x.successors,y.successors))return false;
+    const double origin_x=source.primitive(x.group,x.time),origin_y=source.primitive(y.group,y.time);
+    for(std::size_t k=0;k<x.target_times.size();++k){
+      const auto t=x.target_times[k],u=y.target_times[k];
+      if(!shifted(t,u)||!equal(source.primitive(x.group,t)-origin_x,source.primitive(y.group,u)-origin_y))return false;
+    }
+    for(std::size_t k=0;k<x.ticks.size();++k){
+      const auto &p=source.ticks[x.ticks[k]],&q=source.ticks[y.ticks[k]];
+      if(!shifted(p.time,q.time)||!shifted(p.end,q.end)||
+         ((x.kind=="tap"||x.kind=="sky")&&!shifted(p.early,q.early))||
+         p.contact_windows.size()!=q.contact_windows.size())return false;
+      for(std::size_t w=0;w<p.contact_windows.size();++w)
+        if(!shifted(p.contact_windows[w][0],q.contact_windows[w][0])||
+           !shifted(p.contact_windows[w][1],q.contact_windows[w][1]))return false;
+      original_ticks.insert(x.ticks[k]);target_ticks.insert(y.ticks[k]);
+    }
+  }
+  return original_ticks==std::set<std::size_t>(a.ticks.begin(),a.ticks.end())&&
+    target_ticks==std::set<std::size_t>(b.ticks.begin(),b.ticks.end());
+}
+
+void associate_closed_phrases(PhrasePartition &partition){
+  const auto &source=partition.design->source();
+  struct Template {std::size_t phrase;PhraseTransform transform;std::vector<std::size_t> notes;};
+  std::map<std::string,std::vector<Template>> index;
+  for(auto &phrase:partition.macros){
+    if(phrase.notes.empty()||!phrase.incoming_carry.empty()||!phrase.outgoing_carry.empty())continue;
+    std::vector<std::size_t> order,reflected;
+    auto key=signature(source,phrase.notes,false,order);
+    auto mirror_key=signature(source,phrase.notes,true,reflected);
+    if(auto prior=index.find(key);prior!=index.end()){
+      for(auto transform:{PhraseTransform::Identity,PhraseTransform::Mirror}){
+        for(const auto &candidate:prior->second){
+          if(candidate.transform!=transform)continue;
+          PhraseAssociation relation{candidate.phrase,transform,
+            source.objects[order.front()].time-source.objects[candidate.notes.front()].time,{}};
+          for(std::size_t i=0;i<order.size();++i)relation.notes.emplace(candidate.notes[i],order[i]);
+          if(native_equivalent(source,partition.macros[candidate.phrase],phrase,relation)){
+            phrase.reuse=std::move(relation);
+            break;
+          }
+        }
+        if(phrase.reuse)break;
+      }
+    }
+    index[key].push_back({phrase.id,PhraseTransform::Identity,std::move(order)});
+    index[mirror_key].push_back({phrase.id,PhraseTransform::Mirror,std::move(reflected)});
+  }
+}
 }
 
 PhrasePartition partition_phrases(const DesignSpec &input,const PhrasePartitionOptions &options){
@@ -167,6 +235,7 @@ PhrasePartition partition_phrases(const DesignSpec &input,const PhrasePartitionO
   }
   for(auto &m:compact)if(m.mirror_of)m.mirror_of=remap.at(*m.mirror_of);
   out.macros=std::move(compact);
+  associate_closed_phrases(out);
   out.musical_grid={{"source","main-group AFF timing with declared beats"},{"nonpositiveTimingPoints",grid.nonpositive},{"nonpositivePolicy","pause planning bars; invert a terminal stop only beyond the last native duty; native game clocks unchanged"}};
   out.selection={{"targetBars",options.target_bars},{"allowedBarMultiple",2},{"nonuniform",true},{"partitionBeam",options.partition_beam},{"linkedMirrorNotes",best.reused_notes},{"foldedIdleDomains",folded},{"allNotesOwnedExactlyOnce",true},{"carryReferencesOwnNoNotes",true},{"boundaryFeasibilityCertified",false},{"signoffIssued",false}};
   return out;
@@ -175,7 +244,9 @@ PhrasePartition partition_phrases(const DesignSpec &input,const PhrasePartitionO
 json PhrasePartition::describe() const {
   json blocks=json::array();for(const auto &m:macros)blocks.push_back({{"id",m.id},{"startMs",m.begin},{"endMs",m.end},{"startBar",m.start_bar},{"bars",m.bars},
     {"ownedNotes",m.notes},{"ownedTicks",m.ticks},{"incomingCarry",m.incoming_carry},{"outgoingCarry",m.outgoing_carry},
-    {"mirrorOf",m.mirror_of?json(*m.mirror_of):json(nullptr)},{"mirrorNoteBijection",m.mirror_notes},{"mirrorClockShiftMs",m.mirror_clock_shift}});
+    {"mirrorOf",m.mirror_of?json(*m.mirror_of):json(nullptr)},{"mirrorNoteBijection",m.mirror_notes},{"mirrorClockShiftMs",m.mirror_clock_shift},
+    {"reuse",m.reuse?json{{"fromPhrase",m.reuse->source},{"transform",phrase_transform_name(m.reuse->transform)},
+      {"clockShiftMs",m.reuse->shift},{"noteBijection",m.reuse->notes}}:json(nullptr)}});
   return {{"format","eda-phrase-partition/1"},{"macros",blocks},{"musicalGrid",musical_grid},{"selection",selection},{"executionSearchUsed",false}};
 }
 }
