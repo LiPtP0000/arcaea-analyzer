@@ -255,6 +255,33 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(o.kind!="arc"&&o.kind!="hold")continue;
    for(auto ti:o.ticks)for(auto w:s.windows(s.ticks[ti]))if(w[1]>=window.begin&&w[0]<=window.end)for(const auto &k:original.at("path"))if(s.accepts(o,k.at("point"),k.at("timeMs")))duties.insert(oi);
   }
+  // Native event anchors define a legal Corridor candidate. Remove phase-
+  // induced zigzags only between actual judgment/down witnesses around an
+  // existing yellow region; exterior knots and all witness poses stay fixed.
+  // Full replay and the independent component commit still own admission.
+  if(nominal_acceptance_only&&window.permission==EditPermission::PhysicalEdit){
+   std::set<double> witnesses{original.at("startMs"),original.at("endMs")};
+   for(const auto &h:result.seed.drc_assessment.at("judgmentHits"))if(h.at("contact")==window.contact)witnesses.insert(h.at("timeMs").get<double>());
+   for(const auto &h:result.seed.drc_assessment.at("timelineAudit").at("physicalInputConsumptions"))if(h.at("contact")==window.contact)witnesses.insert(h.at("timeMs").get<double>());
+   std::vector<std::pair<double,double>> spans;
+   const auto motion=review_route_motion(result.seed.physical_layout);
+   for(const auto &region:motion.at("yellowRegions")){
+    bool own=false;for(const auto &id:region.at("contacts"))own|=id==window.contact;if(!own)continue;
+    auto begin=witnesses.upper_bound(region.at("startMs").get<double>());if(begin!=witnesses.begin())--begin;
+    auto end=witnesses.lower_bound(region.at("endMs").get<double>());if(end==witnesses.end())end=std::prev(witnesses.end());
+    if(*begin<*end)spans.push_back({*begin,*end});
+   }
+   if(!spans.empty()){
+    std::set<double> clocks;
+    auto inside=[&](double t){return std::any_of(spans.begin(),spans.end(),[&](auto span){return t>span.first&&t<span.second;});};
+    for(const auto &k:original.at("path"))if(!inside(k.at("timeMs")))clocks.insert(k.at("timeMs").get<double>());
+    for(auto span:spans){clocks.insert(span.first);clocks.insert(span.second);}
+    for(double time:witnesses)if(inside(time))clocks.insert(time);
+    auto replacement=original;replacement["path"]=json::array();
+    for(double time:clocks)replacement["path"].push_back({{"timeMs",time},{"point",layout_detail::path_at(original,time)}});
+    if(within(window,original,replacement)&&replacement.at("path")!=original.at("path")){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-native-event-corridor");}
+   }
+  }
   // The entry pose of a down-free Arc episode need not follow the generator's
   // nominal head center before its first actual obligation. Keep the exact
   // trajectory from that first witnessed clock onward; propose only the idle

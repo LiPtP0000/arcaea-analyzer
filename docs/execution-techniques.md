@@ -101,6 +101,11 @@ remain mandatory. A speculative auxiliary carry may surrender only its tail,
 retaining its existing real opening down; fresh replay must retain every hit
 and input after that release. Motion yellow lines still require final Signoff.
 
+Local motion ECO may interpolate a Corridor between actual native judgment
+and down witnesses surrounding a yellow region. Witness clocks/positions and
+exterior path knots stay fixed. All-source replay, scope checks and independent
+component commit must still pass; authored curve claims do not certify it.
+
 
 ## Explicit local single-hand dual Arc
 
