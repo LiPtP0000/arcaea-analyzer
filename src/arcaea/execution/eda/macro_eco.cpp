@@ -276,6 +276,25 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     }
    }
   }
+  // A stationary core can enter just beyond a motion limit even though its
+  // native box has room. Move the whole constant block toward its preceding
+  // pose; these are real layout alternatives, not robustness probes.
+  if(nominal_acceptance_only&&(window.finger=="L.index"||window.finger=="R.index")){
+   const auto motion=review_route_motion(result.seed.physical_layout);const auto &path=original.at("path");
+   for(std::size_t i=1;i<path.size()&&budget.states<proposal_end;){
+    std::size_t end=i+1;while(end<path.size()&&path[end].at("point")==path[i].at("point"))++end;
+    const double time=path[i].at("timeMs");bool affected=false;
+    if(end-i>=2&&path[end-1].at("timeMs").get<double>()>time)for(const auto &r:motion.at("yellowRegions"))if(r.at("startMs").get<double>()<=time&&r.at("endMs").get<double>()>=time)for(const auto &id:r.at("contacts"))affected|=id==window.contact;
+    if(affected){const auto point=path[i].at("point").get<judgment::Point>(),previous=path[i-1].at("point").get<judgment::Point>();
+     for(double fraction:{.025,.05,.1}){
+      if(budget.states>=proposal_end)break;auto replacement=original;judgment::Point moved{point[0]+fraction*(previous[0]-point[0]),point[1]+fraction*(previous[1]-point[1])};
+      for(std::size_t j=i;j<end;++j)replacement["path"][j]["point"]=moved;
+      if(within(window,original,replacement)){auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);try_candidate(std::move(candidate),"macro-stationary-core-placement");}
+     }
+    }
+    i=end;
+   }
+  }
   // Release and airborne transfer are one physical timing problem. A real
   // unobserved tail can spend a bounded egress before up while its last duty
   // retains the original TA floor. No scoring down or other contact moves.
