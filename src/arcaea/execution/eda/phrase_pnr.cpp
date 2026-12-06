@@ -30,6 +30,7 @@ struct BoundaryFeatures {
   std::string bucket,exact_pose_bucket,legacy_bucket;
   std::map<std::string,judgment::Point> positions;
   std::map<std::string,double> releases;
+  std::map<std::string,std::set<std::string>> carry_sources;
 };
 BoundaryFeatures boundary_features(const PhraseAlternative &row,const std::map<std::string,double> &source_ends,
     const PhraseMacro &phrase,double next_onset){
@@ -98,6 +99,7 @@ BoundaryFeatures boundary_features(const PhraseAlternative &row,const std::map<s
   for(const auto &contact:active_contacts){
     const auto id=contact.at("contact").get<std::string>(),finger=contact.at("finger").get<std::string>();
     const int color=contact.at("color");auto source=acquisitions.find({id,color});
+    out.carry_sources[finger].insert(carry_sources[id].begin(),carry_sources[id].end());
     json binding={{"finger",finger},{"color",color},{"actualAcquisitionSource",source==acquisitions.end()?json(nullptr):source->second},
       {"actualDownSources",actual_downs[id]},{"plannedLiveSources",carry_sources[id]}};
     if(layout_detail::finger(finger)>=2)binding["actualAuthoritySources"]=actual_credits[id];
@@ -138,6 +140,100 @@ double boundary_separation(const BoundaryFeatures &a,const BoundaryFeatures &b){
   }
   return score;
 }
+
+struct EntryDuty {
+  std::string source,hand;
+  judgment::Point point;
+  double time;
+  int color;
+  bool down,hold_activation,carry;
+};
+struct EntrySignature {
+  double first=std::numeric_limits<double>::infinity();
+  int minimum_fingers=2;
+  std::vector<EntryDuty> duties;
+};
+std::vector<EntrySignature> entry_signatures(const DesignSpec &design,const PhrasePartition &partition,double window){
+  const auto &source=design.source();
+  std::vector<EntrySignature> result(partition.macros.size());
+  std::vector<const ArcResponsibilityFact*> arcs(source.objects.size());
+  for(const auto &fact:design.responsibility_facts())arcs.at(fact.object)=&fact;
+  std::vector<bool> needs_down(source.objects.size());
+  for(const auto &duty:design.input_duties())needs_down.at(duty.object)=duty.discrete_down||duty.hold_activation;
+  for(const auto &phrase:partition.macros){
+    auto &entry=result.at(phrase.id);
+    const double limit=phrase.begin+window;
+    auto add=[&](std::size_t index,bool carry){
+      const auto &o=source.objects.at(index);
+      const double time=carry?phrase.begin:o.time;
+      if(!carry)entry.first=std::min(entry.first,time);
+      if(time>limit)return;
+      const auto *arc=arcs.at(index);
+      const bool colored=arc&&(arc->color==0||arc->color==1);
+      if(!colored&&!needs_down[index]&&!carry)return;
+      entry.duties.push_back({o.id,colored?arc->required_hand:std::string(),
+        screen_motion_point(source.target(o,time),time),time,colored?arc->color:-1,
+        needs_down[index]&&!carry,o.kind=="hold"&&!carry,carry});
+    };
+    for(auto index:phrase.incoming_carry)add(index,true);
+    for(auto index:phrase.notes)add(index,false);
+    for(const auto &proof:design.finger_grants().certificates)
+      if(proof.at("startMs").get<double>()<=limit&&proof.at("endMs").get<double>()>=phrase.begin)
+        entry.minimum_fingers=std::max(entry.minimum_fingers,proof.at("minimumDistinctFingers").get<int>());
+  }
+  return result;
+}
+
+double entry_cost(const EntrySignature &entry,const PhraseAlternative &row,const BoundaryFeatures &features){
+  const double cut=row.boundary.value("requestedSeamMs",row.boundary.value("timeMs",0.));
+  const auto motion=row.boundary.find("motion");
+  const double radius=motion==row.boundary.end()?1.9/8.5:motion->value("distanceRadius",1.9/8.5);
+  const double phase=motion==row.boundary.end()?20.:motion->value("phaseMs",20.);
+  const json empty=json::array();
+  const auto &active=row.boundary.contains("activeContacts")?row.boundary.at("activeContacts"):empty;
+  const auto &cooldowns=row.boundary.contains("cooldowns")?row.boundary.at("cooldowns"):empty;
+  const auto &protection=row.boundary.contains("protectionTokens")?row.boundary.at("protectionTokens"):empty;
+  static const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+  double cost=0.;
+  for(const auto &duty:entry.duties){
+    if(duty.color>=0)for(const auto &clock:cooldowns)
+      if(clock.at("color")==duty.color)cost+=std::clamp((clock.at("expiresAtMs").get<double>()-duty.time)/std::max(1.,phase),0.,2.);
+    double best=4.;
+    for(const auto &finger:layout_detail::owners){
+      if(!duty.hand.empty()&&finger.front()!=duty.hand.front())continue;
+      const bool auxiliary=layout_detail::finger(finger)>=2;
+      const auto claimed=features.carry_sources.find(finger);
+      const bool carries=claimed!=features.carry_sources.end()&&claimed->second.count(duty.source);
+      if(auxiliary&&(!duty.carry||!carries))continue;
+      const auto pos=features.positions.find(finger);
+      if(pos==features.positions.end()){best=std::min(best,duty.carry?2.:0.);continue;}
+      const double up=features.releases.at(finger);
+      double ready=std::max(cut,up);
+      double release_risk=0.;
+      for(const auto &contact:active)if(contact.at("finger")==finger){
+        const int color=contact.at("color");
+        if(!duty.down&&(carries||(duty.color>=0&&color==duty.color)))ready=cut;
+        if(duty.down&&color>=0&&std::none_of(protection.begin(),protection.end(),[&](const auto &token){return token.at("color")==color;})&&
+            std::any_of(entry.duties.begin(),entry.duties.end(),[&](const auto &later){
+              return later.color==color&&later.time>=duty.time&&later.time<up+cooldown;
+            }))release_risk=.5;
+      }
+      const double distance=layout_detail::distance(pos->second,duty.point)/std::max(.01,radius);
+      const double movement=distance*phase/std::max(phase,duty.time-ready);
+      const double overlap=std::clamp((ready-duty.time)/std::max(1.,phase),0.,2.);
+      best=std::min(best,std::min(2.,movement)+overlap+release_risk+(duty.carry&&!carries?1.:0.));
+    }
+    cost+=best;
+  }
+  // Prefer keeping known useful controllers available near a proven
+  // multifinger entry. This comparison never grants auxiliary fingers.
+  if(entry.minimum_fingers>2){
+    const auto carried=std::count_if(features.carry_sources.begin(),features.carry_sources.end(),
+      [](const auto &binding){return !binding.second.empty();});
+    cost+=.25*std::max(0,entry.minimum_fingers-2-int(carried));
+  }
+  return cost;
+}
 }
 LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &partition,
     std::shared_ptr<const PhraseActionGraph> graph,PnrBudget &budget,const json &settings){
@@ -145,6 +241,13 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   const auto initial_budget_states=budget.states;
   const auto width=std::clamp(settings.value("phraseBeamWidth",2),1,16);
   const auto realizations=std::clamp(settings.value("phraseBoundaryRealizations",2),1,4);
+  const double entry_window=std::clamp(settings.value("phraseEntryWindowMs",300.),0.,1000.);
+  const bool rank_entry=entry_window>0&&settings.value("phraseEntryRanking",false);
+  const bool try_previous_exit=entry_window>0&&settings.value("phraseBoundaryLookback",false);
+  const auto entries=entry_signatures(design,partition,rank_entry?entry_window:0.);
+  constexpr std::size_t max_retries=3,max_retry_probes=8388608;
+  std::shared_ptr<const PhraseContinuation> saved_exit;
+  std::size_t retries=0,recovered_boundaries=0;
   std::map<std::string,double> source_ends;
   for(const auto &object:design.source().objects)source_ends.emplace(object.id,object.end);
   std::vector<PhraseAlternative> beam;json stages=json::array();
@@ -191,36 +294,98 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     std::vector<PhraseAlternative> next;
     for(auto &rows:batch.results)for(auto &row:rows)next.push_back(std::move(row));
     auto native_ready=[](const PhraseAlternative &row){return row.errors==0&&row.boundary.value("closedMissingObligations",std::size_t(0))==0;};
-    const bool has_native_exit=std::any_of(next.begin(),next.end(),native_ready);
+    bool has_native_exit=std::any_of(next.begin(),next.end(),native_ready);
+    json retry={{"attempted",false}};
+    if(!has_native_exit&&phrase.id>0){
+      retry["trigger"]="no-native-admitted-exit";
+      const bool near_entry=std::any_of(next.begin(),next.end(),[&](const auto &row){
+        const auto clock=row.boundary.value("firstTimedBlockingDefectMs",std::numeric_limits<double>::infinity());
+        return std::abs(clock-phrase.begin)<=entry_window;
+      });
+      if(!try_previous_exit)retry["skipReason"]="disabled";
+      else if(!saved_exit)retry["skipReason"]="no-untried-native-exit";
+      else if(!near_entry)retry["skipReason"]="no-timed-defect-near-entry";
+      else if(retries>=max_retries||optional_work_exhausted()||budget.states>=budget.maximum_states)retry["skipReason"]="budget";
+      else {
+        const auto start=std::chrono::steady_clock::now();
+        WorkSlice slice(.02);
+        const auto work_before=work_usage;
+        PnrBudget local{std::min(max_retry_probes,budget.maximum_states-budget.states),0};
+        ++retries;
+        auto attempt=search_phrase_jobs(design,graph,{{phrase,saved_exit,interiors[phrase.id]}},local,settings);
+        budget.states+=local.states;
+        auto &rows=attempt.results.front();
+        has_native_exit=std::any_of(rows.begin(),rows.end(),native_ready);
+        if(has_native_exit){next=std::move(rows);++recovered_boundaries;}
+        retry={{"trigger","no-native-admitted-exit"},{"attempted",true},{"fromPhrase",phrase.id-1},
+          {"recovered",has_native_exit},{"optionalExpansionBudget",local.maximum_states},{"expansions",local.states},
+          {"nativeReplays",work_usage.replayChecks-work_before.replayChecks},
+          {"nativeProbes",work_usage.probeChecks-work_before.probeChecks},
+          {"checkpoints",work_usage.checkpoints-work_before.checkpoints},
+          {"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()},
+          {"parallel",attempt.execution}};
+      }
+    }
+    saved_exit.reset();
     // An unexpired window may carry pending duties across a boundary. Actual
     // rule/scope errors and already expired duties must be resolved locally;
     // later Macros cannot certify a knowingly broken prefix.
     if(has_native_exit)next.erase(std::remove_if(next.begin(),next.end(),[&](const auto &row){return !native_ready(row);}),next.end());
     std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return rank(a)<rank(b);});
     auto bucket_started=std::chrono::steady_clock::now();
-    double next_onset=phrase.end;if(phrase.id+1<partition.macros.size()){
-      next_onset=std::numeric_limits<double>::infinity();for(auto oi:partition.macros[phrase.id+1].notes)next_onset=std::min(next_onset,design.source().objects[oi].time);
-    }
+    const EntrySignature *entry=phrase.id+1<entries.size()?&entries[phrase.id+1]:nullptr;
+    const double next_onset=entry?entry->first:phrase.end;
     std::vector<BoundaryFeatures> features;std::map<std::string,std::vector<std::size_t>> groups;
     std::vector<std::string> group_order;std::set<std::string> exact_buckets,legacy_buckets;
-    for(std::size_t i=0;i<next.size();++i){features.push_back(boundary_features(next[i],source_ends,phrase,next_onset));
-      auto &group=groups[features.back().bucket];if(group.empty())group_order.push_back(features.back().bucket);group.push_back(i);
+    std::vector<std::size_t> order;
+    for(std::size_t i=0;i<next.size();++i){
+      features.push_back(boundary_features(next[i],source_ends,phrase,next_onset));
+      order.push_back(i);
       exact_buckets.insert(features.back().exact_pose_bucket);legacy_buckets.insert(features.back().legacy_bucket);
     }
+    std::vector<double> entry_costs(next.size());
+    const auto quality=[](const auto &row){
+      auto r=rank(row);return std::tuple{std::get<0>(r),std::get<1>(r),std::get<2>(r),std::get<3>(r)};
+    };
+    if(rank_entry&&entry&&!entry->duties.empty()){
+      std::vector<decltype(quality(std::declval<const PhraseAlternative&>()))> qualities;
+      for(auto i:order){
+        qualities.push_back(quality(next[i]));
+        entry_costs[i]=entry_cost(*entry,next[i],features[i]);
+      }
+      std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
+        return std::tie(qualities[a],entry_costs[a])<std::tie(qualities[b],entry_costs[b]);
+      });
+    }
+    for(auto i:order){
+      auto &group=groups[features[i].bucket];
+      if(group.empty())group_order.push_back(features[i].bucket);
+      group.push_back(i);
+    }
     const auto available_exits=next.size();std::map<std::string,std::size_t> bundles;std::vector<PhraseAlternative> retained;
+    std::set<std::size_t> selected_exits;
     for(const auto &key:group_order){if(bundles.size()>=std::size_t(width))break;
       const auto &group=groups.at(key);std::vector<std::size_t> chosen{group.front()};
       while(chosen.size()<std::min(group.size(),std::size_t(realizations))){
         std::optional<std::size_t> selected;double best=-1;
-        const auto quality=[](const auto &row){auto r=rank(row);return std::tuple{std::get<0>(r),std::get<1>(r),std::get<2>(r),std::get<3>(r),std::get<4>(r)};};
-        for(auto i:group){if(std::find(chosen.begin(),chosen.end(),i)!=chosen.end()||quality(next[i])!=quality(next[group.front()]))continue;
+        for(auto i:group){if(std::find(chosen.begin(),chosen.end(),i)!=chosen.end()||
+            quality(next[i])!=quality(next[group.front()])||auxiliary_boundary(next[i])!=auxiliary_boundary(next[group.front()]))continue;
           double distance=std::numeric_limits<double>::infinity();for(auto j:chosen)distance=std::min(distance,boundary_separation(features[i],features[j]));
           if(distance>best){best=distance;selected=i;}
         }
         if(!selected){for(auto i:group)if(std::find(chosen.begin(),chosen.end(),i)==chosen.end()){selected=i;break;}}
         chosen.push_back(*selected);
       }
-      bundles[key]=chosen.size();for(auto i:chosen)retained.push_back(std::move(next[i]));
+      bundles[key]=chosen.size();for(auto i:chosen){selected_exits.insert(i);retained.push_back(std::move(next[i]));}
+    }
+    if(try_previous_exit&&has_native_exit&&entry){
+      auto unused=std::find_if(order.begin(),order.end(),[&](auto i){
+        return !selected_exits.count(i)&&!bundles.count(features[i].bucket)&&next[i].continuation;
+      });
+      if(unused==order.end())unused=std::find_if(order.begin(),order.end(),[&](auto i){
+        return !selected_exits.count(i)&&next[i].continuation;
+      });
+      if(unused!=order.end())saved_exit=next[*unused].continuation;
     }
     next=std::move(retained);
     stages.push_back({{"phrase",phrase.id},{"bars",phrase.bars},{"ownedNotes",phrase.notes.size()},
@@ -228,6 +393,13 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"retainedExits",next.size()},{"outerBoundaryTopologies",bundles.size()},{"innerRealizationsPerBoundary",realizations},{"parallel",batch.execution},
       {"bestLocalComplete",!next.empty()&&next.front().complete}});
     stages.back()["nativeBoundaryAdmitted"]=has_native_exit;
+    stages.back()["boundaryLookback"]=std::move(retry);
+    if(entry)stages.back()["nextEntrySignature"]={{"windowMs",entry_window},{"duties",entry->duties.size()},
+      {"requiredDowns",std::count_if(entry->duties.begin(),entry->duties.end(),[](const auto &duty){return duty.down;})},
+      {"holdActivations",std::count_if(entry->duties.begin(),entry->duties.end(),[](const auto &duty){return duty.hold_activation;})},
+      {"incomingCarry",std::count_if(entry->duties.begin(),entry->duties.end(),[](const auto &duty){return duty.carry;})},
+      {"minimumFingers",entry->minimum_fingers},{"rankingEnabled",rank_entry},{"savedAlternate",bool(saved_exit)},
+      {"firstRankChanged",!order.empty()&&order.front()!=0},{"selectedPenalty",order.empty()?0.:entry_costs[order.front()]}};
     stages.back()["boundaryCandidateRetention"]={{"method","native-classes/coarse-pose-diverse-realizations"},{"availableExits",available_exits},
       {"legacyExactPoseBuckets",legacy_buckets.size()},{"nativeClassesWithExactPoses",exact_buckets.size()},{"nativeCoarseBuckets",groups.size()},
       {"floatPoseBucketsSuppressed",exact_buckets.size()-groups.size()},{"keptBuckets",bundles.size()},{"fullStatesMerged",0},
@@ -273,6 +445,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"beamWidth",settings.value("beamWidth",12)},{"phraseBeamWidth",width},{"phraseStages",stages},
       {"candidates",budget.states-initial_budget_states},{"candidateCounting","native probe-budget spends"},
       {"parallelInteriorPrecomputation",precomputation},
+      {"boundaryLookback",{{"attempts",retries},{"recoveredBoundaries",recovered_boundaries},{"maxAttemptsPerChart",max_retries}}},
       {"adoptedPhraseTemplates",row.boundary.value("adoptedPhraseTemplates",json::array())},
       {"generationCompleted",completed_domains==partition.macros.size()&&all_notes_visited&&!boundary_blocked},
       {"nativeBoundaryBlocked",boundary_blocked},{"stoppedAtMacro",boundary_blocked?json(stages.back().at("phrase")):json(nullptr)},

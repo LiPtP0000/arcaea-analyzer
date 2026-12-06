@@ -199,6 +199,16 @@ the association, derivation and entry replay separately and lists templates
 used by the chosen full trajectory. Final Signoff replays that trajectory
 independently.
 
+The diagnostic entry-ranking profile (`phraseEntryRanking`) summarizes the
+first 300 ms of the receiving Macro by default. It uses AFF input duties, Arc
+responsibility and necessity evidence. Actual carry, cooldown, protection and
+finger pose affect the order of equally valid exits. Native defect and motion
+results take precedence. With `phraseBoundaryLookback`, a timed failure near
+the seam can retry one saved legal exit that was skipped by the beam. A retry
+uses the exact previous checkpoint and the remaining native work allowance.
+It cannot loop, and a chart can try at most three seams. Both profiles are
+opt-in while real-AFF comparisons show no gain in complete acceptance.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

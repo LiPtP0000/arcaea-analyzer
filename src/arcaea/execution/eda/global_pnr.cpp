@@ -2795,13 +2795,18 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       const auto observed=replay_state_view(replay.checkpoint);
       std::size_t missed=0,errors=0,closed_missing=0;json missing=json::array(),defects=json::array();std::set<std::string> missed_duties;
       const double checked_until=phrase.end+margin_ms();
+      double earliest_blocker=std::numeric_limits<double>::infinity();
+      auto closed_duty=[&](bool closed,double nominal){
+        if(closed){++closed_missing;earliest_blocker=std::min(earliest_blocker,nominal);}
+      };
       for(std::size_t ti=0;ti<s.ticks.size();++ti)if(s.ticks[ti].time<phrase.end&&(domain.entry||s.ticks[ti].time>=phrase.begin)&&!hits.count(s.ticks[ti].id)){
         ++missed;missed_duties.insert("tick:"+s.ticks[ti].id);if(missing.size()<12)missing.push_back({{"tick",s.ticks[ti].id},{"source",s.objects[s.ticks[ti].object].id},{"nominal",s.ticks[ti].time}});
-        const auto windows=s.windows(s.ticks[ti]);closed_missing+=std::none_of(windows.begin(),windows.end(),[&](auto w){return w[1]>=checked_until;});
+        const auto windows=s.windows(s.ticks[ti]);
+        closed_duty(std::none_of(windows.begin(),windows.end(),[&](auto w){return w[1]>=checked_until;}),s.ticks[ti].time);
       }
       for(const auto &o:s.objects)if(o.time<phrase.end&&(domain.entry||o.time>=phrase.begin)){
-        if(discrete(o)&&!inputs.count(o.id)){++missed;missed_duties.insert("down:"+o.id);closed_missing+=o.time+judgment_parameter("lateWindowMs")<checked_until;}
-        else if(o.kind=="hold"&&(!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>())){++missed;missed_duties.insert("hold:"+o.id);closed_missing+=o.end<checked_until;}
+        if(discrete(o)&&!inputs.count(o.id)){++missed;missed_duties.insert("down:"+o.id);closed_duty(o.time+judgment_parameter("lateWindowMs")<checked_until,o.time);}
+        else if(o.kind=="hold"&&(!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>())){++missed;missed_duties.insert("hold:"+o.id);closed_duty(o.end<checked_until,o.time);}
       }
       std::set<std::string> local_sources;for(auto oi:phrase.notes)local_sources.insert(s.objects[oi].id);
       for(auto oi:phrase.incoming_carry)local_sources.insert(s.objects[oi].id);
@@ -2814,6 +2819,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       errors+=hand_events.size()+replay.report.at("ambiguities").size();
       for(const auto &event:hand_events)defects.push_back(event);
       for(const auto &event:replay.report.at("ambiguities"))defects.push_back(event);
+      for(const auto &event:defects)
+        earliest_blocker=std::min(earliest_blocker,event.value("timeMs",event.value("startMs",earliest_blocker)));
       auto actual_scope=assess_finger_scope(s,scope_prefix_plan(plan,phrase.end+margin_ms()),necessity,report,hand_events);
       const bool scoped=actual_scope.value("fingerScopeSupported",false)&&actual_scope.value("sameHandGeometryCompliant",false);
       if(!scoped){++errors;defects.push_back({{"rule","macro-actual-finger-scope"},{"fingerScopeSupported",actual_scope.value("fingerScopeSupported",false)},{"sameHandGeometryCompliant",actual_scope.value("sameHandGeometryCompliant",false)}});}
@@ -2849,6 +2856,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       view["motion"]=motion;view["conditionalTransferRow"]=true;view["signoffIssued"]=false;
       view["actualFingerScopeSupported"]=scoped;
       view["closedMissingObligations"]=closed_missing;
+      if(std::isfinite(earliest_blocker))view["firstTimedBlockingDefectMs"]=earliest_blocker;
       view["unfinishedObligations"]=continuation->missed_duties;
       if(settings.value("diagnosticTimings",false))view["diagnosticMissing"]=missing;
       plan["search"]={{"method","phrase-conditioned-note-beam/1"},{"phrase",phrase.id},{"candidates",searched},{"ownedNotesVisited",visited_objects},{"ownedNotesExpected",order.size()},{"generationCompleted",visited_objects==order.size()}};
