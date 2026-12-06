@@ -189,6 +189,9 @@ resumes on high-risk packets. ECO uses the full policy. The search report
 records packet counts and the underlying risk flags. Candidate checks query
 the overlapping authored Arc spans and the Sources with explicit tool
 bindings from the same context.
+Tool witnesses index actual hit and dye-acquisition events by their bound
+Source and clock. An invocation still requires both named controllers to be
+physically down together within its declared interval.
 
 A closed Macro can contribute a template after its interior has been routed.
 An identity template shifts contact clocks. A mirror template also reflects

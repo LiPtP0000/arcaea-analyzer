@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 namespace arcaea::schedule {
 namespace {
@@ -133,25 +134,43 @@ json validated_technique_invocations(const judgment::Source &s, const json &plan
 
 json witnessed_technique_invocations(const judgment::Source &s,const json &plan,const json &report){
   json result=json::array();
-  for(const auto &r:validated_technique_invocations(s,plan)){
+  const auto invocations=validated_technique_invocations(s,plan);
+  if(invocations.empty())return result;
+  struct Event {double time;std::string_view contact;};
+  std::map<std::string,std::vector<Event>,std::less<>> events;
+  for(const auto &r:invocations)for(const auto &b:r.at("bindings"))
+    for(const auto &source:invocation_sources(b))events.try_emplace(source.get<std::string>());
+  const auto index=[&](const json &row){
+    const auto source=row.find("source");
+    if(source==row.end()||!source->is_string())return;
+    auto found=events.find(source->get_ref<const std::string &>());
+    if(found==events.end()||!row.at("contact").is_string())return;
+    found->second.push_back({row.at("timeMs"),row.at("contact").get_ref<const std::string &>()});
+  };
+  for(const auto &row:report.at("judgmentHits"))index(row);
+  for(const auto &row:report.at("timelineAudit").at("dye"))if(row.at("kind")=="acquire")index(row);
+  for(auto &entry:events)std::sort(entry.second.begin(),entry.second.end(),
+    [](const Event &a,const Event &b){return a.time<b.time;});
+  for(const auto &r:invocations){
+    const double begin=r.at("startMs"),end=r.at("endMs");
     std::vector<std::vector<const json*>> controllers(2);
     for(std::size_t i=0;i<2;++i){const auto &b=r.at("bindings")[i];
-      for(const auto &c:plan.at("contacts"))if(c.at("finger")==b.at("finger")){
-        bool actual=false;
-        const auto sources=invocation_sources(b);
-        auto witness=[&](const json &e){const double t=e.at("timeMs");
-          return e.at("contact")==c.at("id")&&std::find(sources.begin(),sources.end(),e.value("source",json(nullptr)))!=sources.end()&&
-            t>=r.at("startMs").get<double>()&&t<=r.at("endMs").get<double>();};
-        for(const auto &h:report.at("judgmentHits"))actual|=witness(h);
-        for(const auto &e:report.at("timelineAudit").at("dye"))if(e.at("kind")=="acquire")actual|=witness(e);
-        if(actual)controllers[i].push_back(&c);
+      std::set<std::string_view> witnessed;
+      for(const auto &source:invocation_sources(b)){
+        const auto &rows=events.at(source.get_ref<const std::string &>());
+        auto first=std::lower_bound(rows.begin(),rows.end(),begin,
+          [](const Event &event,double time){return event.time<time;});
+        for(;first!=rows.end()&&first->time<=end;++first)witnessed.insert(first->contact);
       }
+      if(witnessed.empty())continue;
+      for(const auto &c:plan.at("contacts"))if(c.at("finger")==b.at("finger")&&c.at("id").is_string()&&
+          witnessed.count(c.at("id").get_ref<const std::string &>()))controllers[i].push_back(&c);
     }
     bool simultaneous=false;
     for(auto x:controllers[0])for(auto y:controllers[1])
       simultaneous|=x->at("id")!=y->at("id")&&
-        std::max({r.at("startMs").get<double>(),x->at("startMs").get<double>(),y->at("startMs").get<double>()})<
-        std::min({r.at("endMs").get<double>(),x->at("endMs").get<double>(),y->at("endMs").get<double>()});
+        std::max({begin,x->at("startMs").get<double>(),y->at("startMs").get<double>()})<
+        std::min({end,x->at("endMs").get<double>(),y->at("endMs").get<double>()});
     if(simultaneous)result.push_back(r);
   }
   return result;
