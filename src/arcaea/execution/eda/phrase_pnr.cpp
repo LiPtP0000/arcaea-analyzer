@@ -56,7 +56,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     }
     precomputation={{"rounds",rounds},{"directMirrorInteriors",copied},{"dependencyOrder","AFF mirror source before target"},{"nestedPools",false}};
   }
-  std::size_t completed_domains=0;bool all_notes_visited=true,probe_budget_exhausted=false;
+  std::size_t completed_domains=0;bool all_notes_visited=true,probe_budget_exhausted=false,boundary_blocked=false;
   for(const auto &phrase:partition.macros){
     if(completed_domains>=settings.value("diagnosticPhraseLimit",partition.macros.size()))break;
     std::vector<PhraseJob> jobs;
@@ -65,6 +65,12 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     auto batch=search_phrase_jobs(design,graph,jobs,budget,settings);
     std::vector<PhraseAlternative> next;
     for(auto &rows:batch.results)for(auto &row:rows)next.push_back(std::move(row));
+    auto native_ready=[](const PhraseAlternative &row){return row.errors==0&&row.boundary.value("closedMissingObligations",std::size_t(0))==0;};
+    const bool has_native_exit=std::any_of(next.begin(),next.end(),native_ready);
+    // An unexpired window may carry pending duties across a boundary. Actual
+    // rule/scope errors and already expired duties must be resolved locally;
+    // later Macros cannot certify a knowingly broken prefix.
+    if(has_native_exit)next.erase(std::remove_if(next.begin(),next.end(),[&](const auto &row){return !native_ready(row);}),next.end());
     std::stable_sort(next.begin(),next.end(),[](const auto &a,const auto &b){return rank(a)<rank(b);});
     std::map<std::string,std::size_t> bundles;std::vector<PhraseAlternative> retained;
     for(auto &row:next){
@@ -85,6 +91,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"incomingCarry",phrase.incoming_carry.size()},{"candidateEntries",jobs.size()},
       {"retainedExits",next.size()},{"outerBoundaryTopologies",bundles.size()},{"innerRealizationsPerBoundary",realizations},{"parallel",batch.execution},
       {"bestLocalComplete",!next.empty()&&next.front().complete}});
+    stages.back()["nativeBoundaryAdmitted"]=has_native_exit;
+    if(!has_native_exit)stages.back()["stopReason"]="unresolved-native-macro-exit";
     if(!next.empty()&&next.front().boundary.contains("mirroredFromPhrase"))stages.back()["mirroredFromPhrase"]=next.front().boundary.at("mirroredFromPhrase");
     if(!next.empty()){
       stages.back()["innerSearch"]=next.front().layout.physical_layout.at("search");
@@ -94,7 +102,9 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       if(settings.value("diagnosticTimings",false))stages.back()["missingExamples"]=next.front().boundary.value("diagnosticMissing",json::array());
     }
     if(settings.value("diagnosticTimings",false))std::cerr<<json{{"stage","phrase-boundary"},{"result",stages.back()}}.dump()<<'\n';
+    boundary_blocked=!has_native_exit;
     if(next.empty())break;beam=std::move(next);++completed_domains;
+    if(boundary_blocked)break;
   }
   LayoutSeed best;bool have_best=false;
   using Quality=std::tuple<std::size_t,std::size_t,std::size_t,std::size_t,double>;
@@ -119,7 +129,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       {"beamWidth",settings.value("beamWidth",12)},{"phraseBeamWidth",width},{"phraseStages",stages},
       {"candidates",budget.states-initial_budget_states},{"candidateCounting","native probe-budget spends"},
       {"parallelInteriorPrecomputation",precomputation},
-      {"generationCompleted",completed_domains==partition.macros.size()&&all_notes_visited},
+      {"generationCompleted",completed_domains==partition.macros.size()&&all_notes_visited&&!boundary_blocked},
+      {"nativeBoundaryBlocked",boundary_blocked},{"stoppedAtMacro",boundary_blocked?json(stages.back().at("phrase")):json(nullptr)},
       {"segmentedCoarse",{{"method","musical-phrase-native-state-transfer"},{"segmentCount",partition.macros.size()}}},
       {"generationBudget",{{"workBudgetReached",optional_work_exhausted()||probe_budget_exhausted},{"deterministicStops",completed_domains<partition.macros.size()||!all_notes_visited?1:0}}},
       {"selectedMacros",row.layout.selected_macro_choices},{"phrasePartition",partition.describe()},
@@ -131,6 +142,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     best.physical_layout["search"]={{"method","musical-phrase-conditioned-beam/1"},{"searchUnit","PhraseMacro"},
       {"beamWidth",settings.value("beamWidth",12)},{"candidates",budget.states-initial_budget_states},
       {"generationCompleted",partition.macros.empty()},{"phraseStages",stages},
+      {"nativeBoundaryBlocked",boundary_blocked},{"stoppedAtMacro",boundary_blocked?json(stages.back().at("phrase")):json(nullptr)},
       {"generationBudget",{{"workBudgetReached",optional_work_exhausted()},{"deterministicStops",partition.macros.empty()?0:1}}},
       {"segmentedCoarse",{{"method","musical-phrase-native-state-transfer"},{"segmentCount",partition.macros.size()}}}};
     best.violations=best.drc_assessment.at("issues");

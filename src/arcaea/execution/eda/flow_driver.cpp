@@ -374,6 +374,12 @@ static json solve_impl(const Source &s,const json &settings) {
   base["search"]["firstStrategy"]=strategy;
   native_draft["search"]["firstStrategy"]=strategy;
   if(settings.value("nativeDraftOnly",false)){base["nativeInitialDraft"]=native_draft;base["affIdentification"]=aff_identification;return base;}
+  if(phrase_search&&base.at("search").value("nativeBoundaryBlocked",false)){
+    base["nativeInitialDraft"]=native_draft;base["affIdentification"]=aff_identification;
+    base["selection"]="unresolved-native-macro-exit";
+    base["unresolvedSelection"]={{"method","owning-macro-native-exit"},{"stoppedAtMacro",base.at("search").at("stoppedAtMacro")},{"bAccepted",false}};
+    return base;
+  }
   if(!native_draft.is_null())native_draft["nativePostDraftSeconds"]=std::max(0.,std::chrono::duration<double>(std::chrono::steady_clock::now()-primary_started).count()-native_draft.at("seconds").get<double>());
   if(required){
     base["selection"]="certified-extra-source-search";

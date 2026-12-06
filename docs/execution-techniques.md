@@ -172,6 +172,14 @@ then restores the original width. Lookahead keeps such a packet together.
 Only search grouping changes: every contact and native judgment retains its
 real clock, and no packet creates a finger permission or scoring window.
 
+Outer Macro search admits only exits whose observed native prefix has no
+rule, acquisition or actual finger-scope errors and no expired missing duties.
+An unexpired native window remains a pending boundary obligation. If no exit
+qualifies, the unresolved Macro and its actual contacts are retained as failed
+evidence; the suffix is not searched and whole-chart repair is not run over
+unvisited Notes. Reports expose `nativeBoundaryBlocked` and `stoppedAtMacro`.
+Final Signoff still independently rejects incomplete full-chart trajectories.
+
 The Notes kernel may propose an uninterrupted ergonomic thumb carrier's
 same-color successor chain under the Oracle's existing closure rule. The
 candidate must extend the very same contact from an existing certified root;

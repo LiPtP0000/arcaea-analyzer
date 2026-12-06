@@ -2698,13 +2698,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       std::set<std::string> hits,inputs;for(const auto &hit:replay.report.at("judgmentHits"))hits.insert(hit.at("judgment"));
       for(const auto &input:replay.report.at("physicalInputConsumptions"))inputs.insert(input.at("source"));
       const auto observed=replay_state_view(replay.checkpoint);
-      std::size_t missed=0,errors=0;json missing=json::array(),defects=json::array();std::set<std::string> missed_duties;
+      std::size_t missed=0,errors=0,closed_missing=0;json missing=json::array(),defects=json::array();std::set<std::string> missed_duties;
+      const double checked_until=phrase.end+margin_ms();
       for(std::size_t ti=0;ti<s.ticks.size();++ti)if(s.ticks[ti].time<phrase.end&&(domain.entry||s.ticks[ti].time>=phrase.begin)&&!hits.count(s.ticks[ti].id)){
         ++missed;missed_duties.insert("tick:"+s.ticks[ti].id);if(missing.size()<12)missing.push_back({{"tick",s.ticks[ti].id},{"source",s.objects[s.ticks[ti].object].id},{"nominal",s.ticks[ti].time}});
+        const auto windows=s.windows(s.ticks[ti]);closed_missing+=std::none_of(windows.begin(),windows.end(),[&](auto w){return w[1]>=checked_until;});
       }
       for(const auto &o:s.objects)if(o.time<phrase.end&&(domain.entry||o.time>=phrase.begin)){
-        if(discrete(o)&&!inputs.count(o.id)){++missed;missed_duties.insert("down:"+o.id);}
-        else if(o.kind=="hold"&&(!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>())){++missed;missed_duties.insert("hold:"+o.id);}
+        if(discrete(o)&&!inputs.count(o.id)){++missed;missed_duties.insert("down:"+o.id);closed_missing+=o.time+judgment_parameter("lateWindowMs")<checked_until;}
+        else if(o.kind=="hold"&&(!observed.contains("holdStarted")||!observed.at("holdStarted").at(&o-s.objects.data()).get<bool>())){++missed;missed_duties.insert("hold:"+o.id);closed_missing+=o.end<checked_until;}
       }
       std::set<std::string> local_sources;for(auto oi:phrase.notes)local_sources.insert(s.objects[oi].id);
       for(auto oi:phrase.incoming_carry)local_sources.insert(s.objects[oi].id);
@@ -2743,6 +2745,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(domain.mirrored_from)view["mirroredFromPhrase"]=*domain.mirrored_from;
       view["motion"]=motion;view["conditionalTransferRow"]=true;view["signoffIssued"]=false;
       view["actualFingerScopeSupported"]=scoped;
+      view["closedMissingObligations"]=closed_missing;
       if(settings.value("diagnosticTimings",false))view["diagnosticMissing"]=missing;
       plan["search"]={{"method","phrase-conditioned-note-beam/1"},{"phrase",phrase.id},{"candidates",searched},{"ownedNotesVisited",visited_objects},{"ownedNotesExpected",order.size()},{"generationCompleted",visited_objects==order.size()}};
       plan["search"]["upstreamPlanning"]={{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},
