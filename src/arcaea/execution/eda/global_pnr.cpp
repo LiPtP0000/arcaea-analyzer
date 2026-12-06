@@ -1387,6 +1387,15 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     ScheduleProbeBudget probes;
     try {
     const auto &o=s.objects[oi];
+    std::vector<std::size_t> input_arcs;
+    if(discrete(o)||o.kind=="hold")for(auto ai:s.arc_objects){
+      schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary)continue;
+      // These are the exact clocks used by the placement/accidental-touch
+      // loops below. Filter once per input, before its finger/point variants;
+      // every omitted Arc failed the original presence/onset tests anyway.
+      const bool near_head=discrete(o)&&arc.time>=o.time-margin_ms()&&arc.time<=o.time+margin_ms();
+      if(near_head||s.present(arc,o.time)||(discrete(o)&&s.present(arc,o.time+8)))input_arcs.push_back(ai);
+    }
     for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];
       for(auto point:press_points(o)){
         MappedPlacement corridor(point);
@@ -1395,7 +1404,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       }
       if(o.kind=="arc"||o.kind=="hold")points.insert(points.end(),mapped[oi].begin(),mapped[oi].end());
       if(discrete(o)&&(f<2||(mode==1&&necessity.eligible_extra_sources.count(oi)))){
-      for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(s,arc,owners[f],std::max(o.time,arc.time)))continue;
+      for(auto ai:input_arcs){schedule_checkpoint();const auto &arc=s.objects[ai];if(arc.auxiliary||arc.time>o.time+margin_ms()||!schedule_hand_allowed(s,arc,owners[f],std::max(o.time,arc.time)))continue;
         bool ongoing=arc.time<o.time-margin_ms();if(ongoing&&!s.present(arc,o.time))continue;
         for(auto q:input_entry_points(o,o.point,s.target(arc,ongoing?o.time:arc.time)))if(std::none_of(points.begin(),points.end(),[&](Point p){return distance(p,q)<=eps;}))points.push_back(q);
       }
@@ -1403,7 +1412,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(discrete(o)||o.kind=="hold"){
         std::map<Point,std::size_t> touch_cache;
         auto touches=[&](Point q){auto found=touch_cache.find(q);if(found!=touch_cache.end())return found->second;
-          std::size_t n=0;for(auto ai:s.arc_objects){schedule_checkpoint();const auto &arc=s.objects[ai];
+          std::size_t n=0;for(auto ai:input_arcs){schedule_checkpoint();const auto &arc=s.objects[ai];
           if(arc.auxiliary)continue;
           bool bad=false;for(double t:{o.time,discrete(o)?o.time+8:o.time})if(!schedule_hand_allowed(s,arc,owners[f],t)&&s.present(arc,t)&&s.accepts(arc,q,t))bad=true;
           n+=bad;
