@@ -754,11 +754,17 @@ std::vector<Point> seeds(const Source &s,std::size_t oi) {
   if(o.kind=="arc")for(double ratio:{.25,.5,.75})out.push_back(s.target(o,o.time+(o.end-o.time)*ratio));
   return out;
 }
-std::vector<Point> press_points(const Object &o){
+std::vector<Point> press_points(const Object &o,bool native_hold_edges=false){
   std::vector<Point> points{o.point};
+  const double ground_top=(1+4.5*.4)/8.5;
+  if(nominal_acceptance_only&&native_hold_edges&&o.kind=="hold"){
+    // Existing MF grants need actual ground-box placements, not only the
+    // drawn center. The strict-boundary guard matches the native box view.
+    for(double x:{o.point[0]-.25+2e-12,o.point[0],o.point[0]+.25-2e-12})points.push_back({x,ground_top});
+    return points;
+  }
   const auto &rule=judgment::definition("execution").at("search").at("discretePlacement");
   if(!discrete(o)||!rule.at("enabled").get<bool>())return points;
-  const double ground_top=(1+4.5*.4)/8.5;
   const double inset=ry*margin_fraction()*rule.at("interiorMarginMultiplier").get<double>();
   Point p=o.point;
   // Aim at an interior part of the actual input box, rather than charging
@@ -1419,6 +1425,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   // Build input-box alternatives once per Source/finger, outside the beam.
   // The same projection/grid is used by the independently replayed entry
   // refinement; fixed Arc hands constrain which upcoming head is relevant.
+  const bool local_hold_profile=settings.value("_nativeHoldProfile",0)==1;
   std::vector<std::array<std::vector<MappedPlacement>,finger_count>> placements(s.objects.size());
   std::size_t placement_limit_stops=0,maximum_placement_probes=0;
   bool placement_deadline=false;
@@ -1436,7 +1443,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(near_head||s.present(arc,o.time)||(discrete(o)&&s.present(arc,o.time+8)))input_arcs.push_back(ai);
     }
     for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];
-      for(auto point:press_points(o)){
+      for(auto point:press_points(o,note_domain&&mode==1&&local_hold_profile&&necessity.eligible_extra_sources.count(oi))){
         MappedPlacement corridor(point);
         for(const auto &macro:macro_graph.macros)if((macro.kind==MacroKind::Corridor||macro.kind==MacroKind::Down)&&macro.sources==std::vector<std::size_t>{oi}){corridor.macro=macro.id;break;}
         points.push_back(corridor);
@@ -1971,7 +1978,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         }
         required=last.front()[0];last_end=last.back()[1];
         if(o.kind=="hold"){
-          const double earliest=o.time+margin_ms(),latest=std::min(o.end,first.front()[1])-margin_ms();
+          const double shoulder=nominal_acceptance_only&&local_hold_profile?0.:margin_ms();
+          const double earliest=o.time+shoulder,latest=std::min(o.end,first.front()[1])-shoulder;
           // Search the real activation clock inside its two-sided native
           // phase shoulder when that domain exists. Very short unsatisfied
           // duties remain unresolved seeds rather than changing game rules.
@@ -2961,9 +2969,34 @@ std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &design,
   for(const auto &proof:design.finger_grants().certificates)
     extras|=proof.at("minimumDistinctFingers").get<int>()>2;
   auto local=settings;local["nativeDraftOnly"]=true;local["prefixCheckpoints"]=settings.value("phrasePrefixCheckpoints",1);
-  try{global_detail::search(design.source(),local,settings.value("_phraseGenerationMode",extras?1:0),design.finger_grants());}
-  catch(const ScheduleProbeLimit &){return {};}
-  return std::move(domain.rows);
+  const auto mode=settings.value("_phraseGenerationMode",extras?1:0);
+  auto run=[&](int profile){
+    local["_nativeHoldProfile"]=profile;domain.rows.clear();
+    try{global_detail::search(design.source(),local,mode,design.finger_grants());}catch(const ScheduleProbeLimit &){}
+    auto rows=std::move(domain.rows);for(auto &row:rows)row.layout.physical_layout["search"]["holdPlacementProfile"]=profile?"native-box-window":"center-calendar";
+    return rows;
+  };
+  // The richer profile remains explicit until real-AFF quality and time
+  // justify enabling it. It never changes the independent acceptance rules.
+  const int requested=std::clamp(settings.value("phraseHoldProfile",0),0,2);
+  auto baseline=run(requested==1?1:0);
+  if(requested!=2||baseline.empty()||mode!=1||optional_work_exhausted()||
+     !std::any_of(phrase.notes.begin(),phrase.notes.end(),[&](auto oi){return design.source().objects[oi].kind=="hold";}))return baseline;
+  auto observed=std::dynamic_pointer_cast<const NotesContinuation>(baseline.front().continuation);
+  bool novel=false;
+  if(observed){
+    for(const auto &key:observed->missed_duties)novel|=!domain.entry||!domain.entry->missed_duties.count(key);
+    for(const auto &key:observed->defects)novel|=!domain.entry||!domain.entry->defects.count(key);
+  }
+  if(!novel)return baseline;
+  // Compare complete independent beams at the owning Macro's actual entry.
+  // Never let new point/time samples evict center histories mid-search, and
+  // never retry an unchanged inherited whole-chart defect in later Macros.
+  auto native=run(1);
+  const bool use_native=!native.empty()&&std::tie(native.front().missed,native.front().errors)<std::tie(baseline.front().missed,baseline.front().errors);
+  auto &chosen=use_native?native:baseline;
+  for(auto &row:chosen)row.layout.physical_layout["search"]["holdProfileComparison"]={{"profiles",2},{"centerMissed",baseline.front().missed},{"centerErrors",baseline.front().errors},{"nativeMissed",native.empty()?json(nullptr):json(native.front().missed)},{"nativeErrors",native.empty()?json(nullptr):json(native.front().errors)},{"selected",use_native?"native-box-window":"center-calendar"},{"wholeChartRetry",false},{"signoffIssued",false}};
+  return std::move(chosen);
 }
 std::vector<std::string> default_generation_fingers(){
   std::vector<std::string> out;
