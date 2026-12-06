@@ -205,6 +205,20 @@ Both attempts share the original work allowance and exact entry state; failed
 feedback cannot advance the outer search. Reports retain before/after counts
 and causal Sources under `nativeAcquisitionFeedback`.
 
+The failed-Macro retry may propose a base-index up after retained duties and
+the frozen prefix, followed by an air transfer into a complete translated Arc.
+Existing Source proximity-release geometry locates possible reacquisition
+windows; it is a proposal condition, never a native release certificate.
+Four native-box placements supplement strict whole-window avoidance only near
+the causal Sources. Actual replay still decides dye, cooling and all duties.
+
+The retry retains used local-window counters and elapsed time, then permits
+one additional configured window batch (normally 64 candidates, at most 128
+over two attempts). Global probe/replay/checkpoint and chart time caps are not
+reset. Feedback enumerates across retained parent geometries before exhausting
+their clock variants. These candidates do not themselves certify a solved
+failure; current real-AFF results are recorded in the refactor summary.
+
 
 ## Explicit local single-hand dual Arc
 

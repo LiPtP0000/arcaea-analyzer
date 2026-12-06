@@ -1264,7 +1264,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   std::vector<std::vector<Point>> conflict_offsets(s.objects.size());
   std::vector<std::size_t> window_roots(s.objects.size()),window_members(s.objects.size(),1);std::iota(window_roots.begin(),window_roots.end(),0);
   auto &window_budgets=planning_windows;
-  double &joint_seconds=planning_chart_seconds;std::size_t joint_proposals=0,joint_added=0,joint_timeouts=0;
+  double &joint_seconds=planning_chart_seconds;std::size_t joint_proposals=0,joint_added=0,joint_timeouts=0,release_gap_added=0;
   const double chart_joint_max=std::max(0.,planning.value("maximumChartJointSeconds",.250));
   // Actual available acquisition windows, rather than a chart/time recipe.
   // Constant translation retains every authored bend; no moving snake is
@@ -1411,7 +1411,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     }catch(const PlanningBudgetExpired &){++joint_timeouts;for(auto &v:conflict_offsets)v.clear();for(auto &v:work_cache.coupled_peers)v.clear();std::iota(window_roots.begin(),window_roots.end(),0);std::fill(window_members.begin(),window_members.end(),1);}
     for(std::size_t i=0;i<window_roots.size();++i)if(!work_cache.coupled_peers[i].empty()||window_members[window_roots[i]]>1){
       auto &budget=window_budgets[window_roots[i]];budget.members.insert(i);
-      budget.limit=planning.value("maximumWindowStates",64u)*settings.value("workScale",1u);
+      const auto allowance=planning.value("maximumWindowStates",64u)*settings.value("workScale",1u);
+      // Native feedback changes the proposals, but retains the first pass's
+      // counters and elapsed time. Permit one additional bounded window batch
+      // inside the unchanged shared chart work/time limits; an exhausted
+      // first pass must not silently suppress every feedback proposal.
+      budget.limit=(note_domain&&settings.contains("_nativeAcquisitionSources")?budget.states:0)+allowance;
       budget.maximum=planning.value("maximumWindowSeconds",.020);
     }
   }
@@ -1550,6 +1555,8 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   const int requested_prefix=std::clamp(settings.value("prefixCheckpoints",mode==1?
     std::min(int(mf_segments.size()),maximum_prefix):prefix_rules.at("checkpoints").get<int>()),0,maximum_prefix);
   std::set<std::size_t> acquisition_checkpoints,shared_checkpoints,transfer_checkpoints;
+  const auto feedback_sources=settings.contains("_nativeAcquisitionSources")?
+    settings.at("_nativeAcquisitionSources").get<std::set<std::size_t>>():std::set<std::size_t>{};
   if(note_domain&&requested_prefix>0)for(std::size_t begin=0;begin<order.size();){
     std::size_t end=begin+1;while(end<order.size()&&s.objects[order[end]].time==s.objects[order[begin]].time)++end;
     bool shared=false;
@@ -1576,11 +1583,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   for(auto step:transfer_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
   for(auto step:shared_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
   if(note_domain&&settings.contains("_nativeAcquisitionSources")){
-    const auto requested=settings.at("_nativeAcquisitionSources").get<std::set<std::size_t>>();
     acquisition_checkpoints.clear();
     for(std::size_t begin=0;begin<order.size()&&acquisition_checkpoints.size()<2;){
       std::size_t end=begin+1;while(end<order.size()&&s.objects[order[end]].time==s.objects[order[begin]].time)++end;
-      if(std::any_of(order.begin()+begin,order.begin()+end,[&](auto oi){return requested.count(oi)>0;}))acquisition_checkpoints.insert(end-1);
+      if(std::any_of(order.begin()+begin,order.begin()+end,[&](auto oi){return feedback_sources.count(oi)>0;}))acquisition_checkpoints.insert(end-1);
       begin=end;
     }
   }
@@ -1609,7 +1615,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     rows.push_back({{"finger",owners[f]},{"activeStates",count},{"minimumCost",std::isfinite(minimum_cost)?json(minimum_cost):json(nullptr)}});
   }return rows;};
   bool in_multi_region=false,retain_pools=false;
-  std::set<std::pair<std::size_t,int>> continuation_diagnostics;
+  std::set<std::pair<std::size_t,int>> continuation_diagnostics,release_diagnostics;
   std::size_t conservative_kept=0,exchange_kept=0,shared_kept=0,clock_variants_skipped=0,next_dye_history=1;
   if(note_domain&&note_domain->entry)next_dye_history=note_domain->entry->state.dye_history+1;
   auto prefer=[&](const State &a,const State &b){
@@ -2038,8 +2044,29 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         future_duties.push_back(order[j]);
       }
     }
-    if(joint&&o.kind=="arc"&&!conflict_offsets[oi].empty()){
+    const bool feedback_coupled=feedback_sources.count(oi)||std::any_of(work_cache.coupled_peers[oi].begin(),work_cache.coupled_peers[oi].end(),[&](auto pi){return feedback_sources.count(pi)&&std::abs(s.objects[pi].time-o.time)<=judgment_parameter("earlyLostMs")+judgment_parameter("lateWindowMs");});
+    auto joint_offsets=conflict_offsets[oi];
+    if(note_domain&&nominal_acceptance_only&&feedback_coupled&&o.kind=="arc"){
+      // Existing whole-window avoidance can be empty even though ownership
+      // makes an earlier crossing harmless. Keep four bounded native-box
+      // placements for the actual release/reacquisition cohort to decide.
+      for(Point offset:{Point{-.75*rx,0},Point{.75*rx,0},Point{0,-.75*ry},Point{0,.75*ry}}){
+        if(work_cache.mirror)offset[0]=-offset[0];
+        if(std::find(joint_offsets.begin(),joint_offsets.end(),offset)==joint_offsets.end())joint_offsets.push_back(offset);
+      }
+    }
+    if(joint&&o.kind=="arc"&&!joint_offsets.empty()){
       auto windows=s.windows(s.ticks[o.ticks.front()]);
+      bool release_gap=false;
+      if(note_domain&&nominal_acceptance_only&&feedback_coupled&&!windows.empty()){
+        const double end=windows.front()[1];
+        for(int sample=0;sample<=64&&!release_gap;++sample){schedule_checkpoint();
+          const double clock=o.time+(end-o.time)*sample/64.;
+          release_gap=s.color_released(o,clock);
+        }
+      }
+      if(note_domain&&settings.value("diagnosticPhraseStates",false)&&feedback_coupled)
+        std::cerr<<json{{"stage","phrase-native-release-window"},{"phrase",note_domain->phrase->id},{"source",oi},{"release",release_gap},{"windows",windows},{"offsets",joint_offsets}}.dump()<<'\n';
       std::vector<double> arrivals{o.time-margin_ms(),o.time};
       if(!windows.empty()&&windows.front()[0]+margin_ms()<=o.time)arrivals.push_back(windows.front()[0]+margin_ms());
       bool simultaneous=std::any_of(work_cache.coupled_peers[oi].begin(),work_cache.coupled_peers[oi].end(),[&](auto pi){return s.objects[pi].arc.color!=o.arc.color&&std::abs(s.objects[pi].time-o.time)<=2*margin_ms();});
@@ -2057,11 +2084,23 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         try{PlanningCandidateBudget candidate_budget(budget,joint_seconds,chart_joint_max);++budget.source_states[oi];++joint_proposals;
           for(int f:work_cache.fingers){planning_checkpoint();if(f>=2||!schedule_hand_allowed(s,o,owners[f],std::max(start,o.time)))continue;
             if(prefer_fixed_arc_hands&&!arc_hand_allowed(o,owners[f]))continue;
-            if(state.active[f]&&state.active[f]->end>start)continue;
+            auto candidate=state;bool provisional_gap=false;
+            if(release_gap&&candidate.active[f]&&std::any_of(candidate.active[f]->objects.begin(),candidate.active[f]->objects.end(),[&](auto pi){return s.objects[pi].kind=="arc"&&s.objects[pi].arc.color==o.arc.color;})){
+              auto retired=*candidate.active[f];
+              const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+              retired.end=std::min(retired.end,std::max(earliest_release(s,retired)+quantum,retired.frozen_through));
+              if(valid(s,retired)&&stable(s,retired))candidate.active[f]=retired;
+              // This is a provisional candidate, not a release certificate.
+              // The shared native cohort must establish every old duty and
+              // the actual release/reacquisition before the Macro may exit.
+              provisional_gap=true;
+            }
+            if(candidate.active[f]&&candidate.active[f]->end>start)continue;
             Contact c;c.owner=f;c.start=start;c.end=o.end;c.objects={oi};c.ticks=o.ticks;c.point=o.point;c.offset=offset;
+            if(note_domain&&settings.value("diagnosticPhraseStates",false)&&feedback_coupled&&release_diagnostics.insert({oi,f}).second)
+              std::cerr<<json{{"stage","phrase-native-release-admission"},{"phrase",note_domain->phrase->id},{"source",oi},{"finger",owners[f]},{"provisional",provisional_gap},{"oldUp",candidate.active[f]?json(candidate.active[f]->end):json(nullptr)},{"start",start},{"shape",valid(s,c)},{"connected",reserves_connected_control(s,c)}}.dump()<<'\n';
             if(c.end<=c.start||!valid(s,c)||!stable(s,c)||!reserves_connected_control(s,c))continue;
-            if(state.active[f]&&start-state.active[f]->end<eps&&distance(at(s,*state.active[f],state.active[f]->end),at(s,c,start))>eps)continue;
-            auto candidate=state;
+            if(candidate.active[f]&&start-candidate.active[f]->end<eps&&distance(at(s,*candidate.active[f],candidate.active[f]->end),at(s,c,start))>eps)continue;
             // Jointly move only an otherwise independent peer controller in
             // the same acquisition window. Its entire authored shape stays
             // rigid; discrete inputs and unrelated normal duties stay fixed.
@@ -2071,20 +2110,20 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||(!down_safe(s,candidate,peer)||!holds_activated(s,candidate,peer)||!scoped_contact(candidate,peer)))continue;
             }
             if(candidate.active[f]){
-              if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end,note_domain?&candidate:nullptr))continue;
+              if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end,note_domain?&candidate:nullptr)&&!provisional_gap)continue;
               append(s,work_cache,candidate,*candidate.active[f]);
               candidate.active[f].reset();
             }
             if((!down_safe(s,candidate,c)||!holds_activated(s,candidate,c)||!scoped_contact(candidate,c))||c.press||!(capacity(s,candidate,c,f)&&(mode!=1||same_hand_span_ok(s,candidate,c,f))))continue;
             candidate.active[f]=c;candidate.last_press[f]=start;rank(s,work_cache,candidate);
-            planning_checkpoint();next.push_back(std::move(candidate));++joint_added;++searched;
+            planning_checkpoint();next.push_back(std::move(candidate));++joint_added;++searched;release_gap_added+=provisional_gap;
           }
         }catch(const PlanningBudgetExpired &){++joint_timeouts;}
       };
-      for(const auto &state:beam)for(auto offset:conflict_offsets[oi])for(double start:arrivals){
-        if(state.pool==BeamPool::Conservative)continue;
+      auto offer_variants=[&](const State &state,Point offset,double start){
+        if(state.pool==BeamPool::Conservative)return;
         auto &budget=window_budgets[window_roots[oi]];
-        if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))break;
+        if(solve_expired(hand_safety_fallback?1.:2.)||budget.states>=budget.limit||budget.source_states[oi]>=std::max<std::size_t>(1,budget.limit/std::max<std::size_t>(1,window_members[window_roots[oi]])))return;
         offer(state,offset,start,std::nullopt);
         for(int g:work_cache.fingers)if(g<2&&state.active[g]){const auto &peer=*state.active[g];
           if(peer.press||peer.objects.size()!=1||std::abs(peer.start-o.time)>2*margin_ms())continue;
@@ -2097,7 +2136,12 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             offer(state,offset,start,std::make_pair(g,shift));
           }
         }
-      }
+      };
+      // Share the bounded feedback batch across retained entry geometries.
+      // Enumerating every phase of the first parent can otherwise consume
+      // the entire window before a complementary peer reentry is expanded.
+      if(feedback_coupled){for(auto offset:joint_offsets)for(double start:arrivals)for(const auto &state:beam)offer_variants(state,offset,start);}
+      else for(const auto &state:beam)for(auto offset:joint_offsets)for(double start:arrivals)offer_variants(state,offset,start);
     }
     std::vector<State> ownership;
     if(hand_safety_fallback)ownership=beam;
@@ -2800,7 +2844,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       plan["search"]={{"method","phrase-conditioned-note-beam/1"},{"phrase",phrase.id},{"candidates",searched},{"ownedNotesVisited",visited_objects},{"ownedNotesExpected",order.size()},{"generationCompleted",visited_objects==order.size()}};
       plan["search"]["upstreamPlanning"]={{"stateAwareRetention",state_aware},{"futureReservation",reserve_future},
         {"reservationEvaluations",reservation_evaluations},{"causalStatesInterned",work_cache.next_causal_id-1},
-        {"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},
+        {"jointAddedStates",joint_added},{"jointSeconds",joint_seconds},{"nativeReleaseGapCandidates",release_gap_added},
         {"holdGapProposals",hold_gap_proposals},{"nativeHoldGapsAdmitted",native_hold_gaps_admitted},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
