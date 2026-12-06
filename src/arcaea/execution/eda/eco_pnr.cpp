@@ -53,10 +53,10 @@ std::vector<EcoTarget> legality_defects(const judgment::Source &source,const jso
     if(!acquisition&&!cooling&&event->at("kind")!="group-cooldown-clear"&&
        event->at("kind")!="proximity-release"&&event->at("kind")!="protected-up")continue;
     const std::string root=event->value("contact",std::string());
-    const bool active_cooldown=kind=="E006"&&cooling&&first<clock+cooldown;
+    const bool dye_blocker=kind=="E006"&&(acquisition||(cooling&&first<clock+cooldown));
     const bool observed_wrong_owner=kind=="E007"&&acquisition&&
       std::find(contacts.begin(),contacts.end(),root)!=contacts.end();
-    if(root.empty()||(!active_cooldown&&!observed_wrong_owner))break;
+    if(root.empty()||(!dye_blocker&&!observed_wrong_owner))break;
     contacts.push_back(root);
     const auto [found,inserted]=causal_targets.emplace(Cause{color,clock,root},defects.size());
     if(inserted)defects.push_back({clock,last,kind,source,std::move(contacts),{}});
@@ -289,19 +289,21 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
  const auto &contacts=layout.at("contacts");
  const auto &report=layout.at("report"),&audit=report.at("timelineAudit");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+ const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
  const double up=target.begin-quantum;
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &episode=contacts[i];
   const auto &id=episode.at("id");
   const double down=episode.at("startMs"),end=episode.at("endMs");
-  if(!base_finger(episode)||up<first||end>last||end<=target.begin||up<=down||
+  if(!base_finger(episode)||up<first||end<=target.begin||up<=down||
      std::find(target.contacts.begin(),target.contacts.end(),id.get<std::string>())==target.contacts.end())continue;
   auto candidate=layout;
   candidate["contacts"][i]=route_edits::clip_contact(episode,down,up);
   if(last_observed_duty(report,episode)<up){
-   candidate["contacts"][i]["method"]="release-finished-dye-tail";
-   if(accept(std::move(candidate)))return;
-   continue;
+   if(end<=last){
+    candidate["contacts"][i]["method"]="release-finished-dye-tail";
+    if(accept(candidate))return;
+   }
   }
   // A real gap can avoid an incidental acquisition between two duties.
   // Keep both authored path pieces and reenter after their native boxes
@@ -326,9 +328,26 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
    }
    if(competing.empty())continue;
   }
-  double deadline=ambiguous?std::min(end-quantum,target.begin+150.):end-quantum;
+  double deadline=std::min(end-quantum,last);
+  if(ambiguous)deadline=std::min(deadline,target.begin+150.);
   for(const auto *events:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions")})for(const auto &event:*events)
    if(event.at("contact")==id&&event.at("timeMs").get<double>()>=up)deadline=std::min(deadline,event.at("timeMs").get<double>());
+  if(!ambiguous&&up-phase>=first&&target.begin<deadline){
+   // Keep a crossing contact's down, up and exterior trajectory frozen.
+   // Try a local route outside the blocking color while the contact is idle.
+   const double avoid_until=std::min({target.end,deadline-phase,last-phase});
+   if(avoid_until>target.begin){
+    const auto color=int(competing.front()->arc.color);
+    auto proposal=layout;
+    auto path=route_edits::overlay_exclusive(source,episode,up,avoid_until,color);
+    if(path!=episode){
+     path["method"]="causal-dye-local-avoidance";
+     proposal["contacts"][i]=std::move(path);
+     if(accept(std::move(proposal)))return;
+    }
+   }
+  }
+  if(end>last)continue;
   std::optional<double> earliest,latest;
   for(double reentry=target.begin+quantum;reentry<=deadline;reentry+=quantum){
    const auto point=route_edits::path_at(episode,reentry);
@@ -909,7 +928,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       first=saved_first;
       last=saved_last;
      }
-     if(!changed&&(defect.kind=="E007"||defect.kind=="dye-ambiguity"||defect.kind=="dye-cascade"))
+     if(!changed&&(defect.kind=="E006"||defect.kind=="E007"||defect.kind=="dye-ambiguity"||defect.kind=="dye-cascade"))
       avoid_dye_on_idle_span(design.source(),result,defect,first,last,[&](json proposal){
        repair_checkpoint();
        try_transaction(std::move(proposal));
@@ -955,11 +974,15 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       scope.dye_progress=dye;
       if(dye){
        const double limit=std::min(last+1000.,first+maximum_span);
-       if(auto join=next_idle_join(design.source(),result,last,limit))
-        if(close_pnr_window_right(design.source(),last,*join,limit)==*join){
-         scope.suffix_join=join;
-         scope.suffix_limit=limit;
-        }
+       double next=limit;
+       const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+       for(const auto &note:s.objects)
+        if(!note.auxiliary&&!note.ticks.empty()&&last<=note.time&&note.time<limit)
+         next=std::min(next,std::max(note.time+step,note.end));
+       if(next>last){
+        scope.suffix_join=close_pnr_window_right(s,last,next,limit);
+        scope.suffix_limit=limit;
+       }
       }
       json window_evidence;
       auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,&scope,&window_evidence);

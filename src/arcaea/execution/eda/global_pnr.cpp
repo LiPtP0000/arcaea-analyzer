@@ -441,6 +441,48 @@ double close_pnr_window_right(const judgment::Source &source,double begin,double
 }
 
 namespace {
+bool compatible_suffix_state(const DesignSpec &design,const json &old_state,const json &new_state,
+                             const json &baseline,const json &candidate,double clock){
+  if(!old_state.value("observed",false)||!new_state.value("observed",false)||
+     old_state.at("cooldowns")!=new_state.at("cooldowns")||
+     old_state.at("protectionTokens")!=new_state.at("protectionTokens"))return false;
+  const auto &s=design.source();
+  for(auto oi:s.hold_objects){
+    const auto &hold=s.objects[oi];
+    if(hold.time<clock&&hold.end>=clock&&old_state.at("holdStarted").at(oi)!=new_state.at("holdStarted").at(oi))return false;
+  }
+  // An active contact is shared with the frozen suffix. Match its identity
+  // as well as its position, color and planned up clock, preserving priority.
+  auto active=[](const json &state){
+    std::map<std::string,json> by_finger;
+    for(const auto &row:state.at("activeContacts"))by_finger.emplace(row.at("finger"),row);
+    return by_finger;
+  };
+  const auto active_fingers=active(old_state);
+  if(active_fingers!=active(new_state))return false;
+  auto suffix_downs=std::map<std::string,const json *>{};
+  for(const auto &contact:baseline.at("contacts")){
+    const std::string finger=contact.at("finger");
+    if(active_fingers.count(finger)||contact.at("startMs").get<double>()<clock)continue;
+    auto [it,inserted]=suffix_downs.emplace(finger,&contact);
+    if(!inserted&&contact.at("startMs")<it->second->at("startMs"))it->second=&contact;
+  }
+  auto recent_ups=std::map<std::string,const json *>{};
+  for(const auto &contact:candidate.at("contacts")){
+    const std::string finger=contact.at("finger");
+    if(!suffix_downs.count(finger)||contact.at("endMs").get<double>()>clock)continue;
+    auto [it,inserted]=recent_ups.emplace(finger,&contact);
+    if(!inserted&&contact.at("endMs")>it->second->at("endMs"))it->second=&contact;
+  }
+  for(const auto &[finger,prior]:recent_ups){
+    const auto &next=*suffix_downs.at(finger);
+    const double from=prior->at("endMs"),to=next.at("startMs");
+    if(assess_air_transfer(design,{finger,layout_detail::path_at(*prior,from),
+                                  layout_detail::path_at(next,to),from,to}).yellow)return false;
+  }
+  return true;
+}
+
 struct GroundCarryEvidence {std::size_t packets=0,carries=0,thumb_carries=0;};
 GroundCarryEvidence replayed_ground_carriers(const judgment::Source &source,
     const json &contacts,const json &report,double begin,double end){
@@ -605,7 +647,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   auto includes_all=[](const auto &superset,const auto &subset){
     return std::includes(superset.begin(),superset.end(),subset.begin(),subset.end());
   };
-  std::optional<json> restitch_seed;
+  std::vector<std::pair<std::size_t,json>> restitch_seeds;
   auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
     auto &contacts=candidate["contacts"];
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
@@ -619,12 +661,14 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       carries.thumb_carries+=actual.thumb_carries;
     }
     auto offer_suffix=[&]{
-      if(restitched||!scope||!scope->suffix_join||restitch_seed)return;
+      if(restitched||!scope||!scope->suffix_join)return;
+      if(!includes_all(identities(audit.at("physicalInputConsumptions"),"source"),old_inputs)||
+         !includes_all(audit.value("holdStartedSources",std::set<std::string>{}),old_holds))return;
       const auto new_hits=identities(report.at("judgmentHits"),"judgment");
       for(const auto &old:before.at("judgmentHits"))if(!new_hits.count(old.at("judgment"))&&
           (old.at("timeMs")<end||old.at("timeMs")>scope->suffix_limit))return;
       candidate["report"]=report;
-      restitch_seed=std::move(candidate);
+      restitch_seeds.emplace_back(constraint_errors(report),std::move(candidate));
     };
     if(!includes_all(identities(report.at("judgmentHits"),"judgment"),old_hits)){
       ++rejected["lost-judgments"];offer_suffix();return;
@@ -692,8 +736,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     }
     evaluate(std::move(candidate),end,new_auxiliary,false);
   }
-  if(candidates.empty()&&restitch_seed&&!repair_work_exhausted()&&budget.states<budget.maximum_states){
-    double join=*scope->suffix_join;
+  if(candidates.empty()&&!restitch_seeds.empty()&&!repair_work_exhausted()&&budget.states<budget.maximum_states){
     const auto sync_state=[&](const json &layout,double clock){
       std::vector<TimelineContact> prefix;
       for(const auto &c:layout.at("contacts"))if(c.at("startMs")<clock)
@@ -702,32 +745,31 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       auto state=replay_timeline_checkpoint(preparation.timeline,prefix,clock);
       return replay_state_view(state.checkpoint);
     };
-    const auto idle=[](const json &state){
-      return state.value("observed",false)&&state.at("activeContacts").empty()&&state.at("cooldowns").empty();
-    };
-    auto baseline_sync=sync_state(plan,join);
-    while(!idle(baseline_sync)&&baseline_sync.value("observed",false)&&!repair_work_exhausted()){
-      double next=join;
-      for(const auto &c:baseline_sync.at("activeContacts"))next=std::max(next,c.at("upMs").get<double>());
-      for(const auto &dye:baseline_sync.at("cooldowns"))next=std::max(next,dye.at("expiresAtMs").get<double>());
-      next=close_pnr_window_right(s,end,next+preparation.timeline.quantum,scope->suffix_limit);
-      if(next<=join||next>scope->suffix_limit)break;
-      join=next;
-      baseline_sync=sync_state(plan,join);
-    }
-    if(idle(baseline_sync)&&!repair_work_exhausted()){
-      auto suffix_settings=settings;
-      suffix_settings["maximumPnrWindowStates"]=budget.maximum_states-budget.states;
-      json suffix_evidence;
-      auto suffixes=replan_pnr_window(context,*restitch_seed,end,join,suffix_settings,nullptr,&suffix_evidence);
-      for(auto &joined:suffixes){
-        const auto new_sync=sync_state(joined,join);
-        if(!idle(new_sync)||new_sync.at("protectionTokens")!=baseline_sync.at("protectionTokens"))continue;
-        std::set<std::string> extras;
-        for(const auto &c:joined.at("contacts"))if(finger(c.at("finger"))>=2&&!occupied_ids.count(c.at("id")))extras.insert(c.at("id"));
-        evaluate(std::move(joined),join,extras,true);
+    std::stable_sort(restitch_seeds.begin(),restitch_seeds.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+    const std::set<double> joins{*scope->suffix_join,scope->suffix_limit};
+    for(const double join:joins){
+      if(repair_work_exhausted()||!candidates.empty())break;
+      const auto baseline_sync=sync_state(plan,join);
+      for(std::size_t i=0;i<restitch_seeds.size()&&!repair_work_exhausted()&&budget.states<budget.maximum_states;++i){
+        auto suffix_settings=settings;
+        const auto attempts_left=restitch_seeds.size()-i;
+        const auto remaining=budget.maximum_states-budget.states;
+        suffix_settings["maximumPnrWindowStates"]=std::max(std::size_t(1),remaining/attempts_left);
+        json suffix_evidence;
+        auto suffixes=replan_pnr_window(context,restitch_seeds[i].second,end,join,suffix_settings,nullptr,&suffix_evidence);
+        budget.states+=suffix_evidence.value("probes",std::size_t(0));
+        for(auto &joined:suffixes){
+          const auto new_sync=sync_state(joined,join);
+          if(!compatible_suffix_state(*design,baseline_sync,new_sync,plan,joined,join)){
+            ++rejected["non-isomorphic-suffix-state"];
+            continue;
+          }
+          std::set<std::string> extras;
+          for(const auto &c:joined.at("contacts"))if(finger(c.at("finger"))>=2&&!occupied_ids.count(c.at("id")))extras.insert(c.at("id"));
+          evaluate(std::move(joined),join,extras,true);
+        }
+        if(evidence)(*evidence)["suffixContinuation"].push_back({{"joinMs",join},{"search",std::move(suffix_evidence)}});
       }
-      if(evidence)(*evidence)["suffixContinuation"]={{"joinMs",join},{"search",std::move(suffix_evidence)}};
     }
   }
   if(evidence){

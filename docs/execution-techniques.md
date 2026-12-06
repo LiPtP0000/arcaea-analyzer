@@ -235,9 +235,13 @@ for fresh replay. The search audit records visited Sources, beam exits and
 which replay checks rejected those exits. The commit gate can try another
 exit from the same search when the first exit fails the target-specific check.
 E006 and E007 defects with the same observed acquisition or cooldown start
-share a window that reaches back to that event. A failed splice can extend
-to the next idle join within the local window budget. An incidental
-acquisition can use a release and re-entry between observed duties. A
+share a window that reaches back to that event. E006 also follows an active
+owner whose acquisition earned no wrong-hand judgment. A failed splice can
+extend from several beam exits within their shared window budget. The join
+checks the active contacts, cooldown expiries, protection origins, live Hold
+activations and the free fingers' transfers to their next downs. An incidental
+acquisition can use a release and re-entry between observed duties or avoid
+the blocking color within a long contact's local write window. A
 cooldown caused by a lift can use one continuous episode when the next
 episode has no required down. Both edits retain the existing trajectory
 outside the gap. Dye repairs also pass a fresh replay of the reflected
