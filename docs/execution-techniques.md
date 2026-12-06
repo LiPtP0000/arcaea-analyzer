@@ -134,6 +134,14 @@ ranking applies only to that freshly replayed cohort. Mutable defects do not
 become impossibility certificates, and every Macro exit still receives its
 own actual boundary replay.
 
+Expired active slots inherited from a Macro boundary retain their original
+native up. Once that up lies in the immutable replayed prefix, retiring the
+slot is bookkeeping and cannot reserve every future Source in its color
+chain. An already constructed overlapping peer may take a successor chain;
+the old episode need not reserve descendants after that handoff. These are
+proposal conditions, with actual dye/cooldown, all old duties and existing
+finger scope checked again at the Macro exit.
+
 
 ## Explicit local single-hand dual Arc
 

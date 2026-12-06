@@ -553,13 +553,26 @@ double earliest_release(const Source &s,const Contact &c) {
   for(auto ti:c.ticks){auto t=hit(s,c,ti);if(!t)return std::numeric_limits<double>::infinity();end=std::max(end,*t);}
   return end;
 }
-bool safe_color_lift(const Source &s,const Contact &c,double time) {
+bool safe_color_lift(const Source &s,const Contact &c,double time,const State *retained=nullptr) {
+  // A boundary may retain an expired active slot for bookkeeping. Its up
+  // already belongs to the immutable native prefix; appending that episode
+  // cannot create another lift or reserve its future connected Sources.
+  if(retained&&c.frozen_route&&c.frozen_route->at("endMs").get<double>()<=c.frozen_at&&
+     time==c.frozen_route->at("endMs").get<double>())return true;
   std::set<std::size_t> component;std::vector<std::size_t> pending;
   for(auto oi:c.objects)if(s.objects[oi].kind=="arc")pending.push_back(oi);
   for(std::size_t i=0;i<pending.size();++i){
     schedule_checkpoint();
     auto oi=pending[i];if(!component.insert(oi).second)continue;
     const auto &o=s.objects[oi];
+    // An overlapping, already constructed peer can take this Source chain.
+    // Do not make the old owner reserve unplanned descendants beyond that
+    // handoff. This is proposal admission only; the common native replay
+    // still decides actual dye, cooldown, coverage and finger legality.
+    bool delegated=false;
+    if(retained)for(const auto &peer:retained->active)if(peer&&peer->owner!=c.owner&&peer->start<=time&&peer->end>time&&
+      std::find(peer->objects.begin(),peer->objects.end(),oi)!=peer->objects.end()&&valid(s,*peer))delegated=true;
+    if(delegated){component.erase(oi);continue;}
     for(auto next:o.successors)if(s.objects[next].arc.color==o.arc.color)pending.push_back(next);
   }
   std::map<double,bool> released_colors;
@@ -1937,7 +1950,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
               if(!valid(s,peer)||!stable(s,peer)||!reserves_connected_control(s,peer)||!(capacity(s,candidate,peer,g)&&(mode!=1||same_hand_span_ok(s,candidate,peer,g)))||(!down_safe(s,candidate,peer)||!holds_activated(s,candidate,peer)||!scoped_contact(candidate,peer)))continue;
             }
             if(candidate.active[f]){
-              if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
+              if(!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end,note_domain?&candidate:nullptr))continue;
               append(s,work_cache,candidate,*candidate.active[f]);
               candidate.active[f].reset();
             }
@@ -2317,7 +2330,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
             // A nominal unit tail does not finish its connected color family.
             // Previously only cuts strictly inside an episode checked this,
             // allowing a later down to silently close a still-needed owner.
-            if(!fallback&&!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end))continue;
+            if(!fallback&&!safe_color_lift(s,*candidate.active[f],candidate.active[f]->end,note_domain?&candidate:nullptr))continue;
             append(s,work_cache,candidate,*candidate.active[f]);
             candidate.active[f].reset();
           }
