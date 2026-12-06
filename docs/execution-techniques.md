@@ -128,6 +128,12 @@ both the added route and original route are fitted together. These edited
 planning credits are candidate inputs only; full native replay and independent
 component commit reconstruct the actual consumers and retain all old duties.
 
+After a complete common-horizon Native replay of a Notes-beam cohort, its
+observed prefix defects rank ahead of motion and posture estimates. This
+ranking applies only to that freshly replayed cohort. Mutable defects do not
+become impossibility certificates, and every Macro exit still receives its
+own actual boundary replay.
+
 
 ## Explicit local single-hand dual Arc
 

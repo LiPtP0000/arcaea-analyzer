@@ -1543,6 +1543,10 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
     // The parent cohort's hand events remain a proposal-risk heuristic, not
     // a fresh legality claim about this child's mutable contacts.
     if(a.prefix_hand_events!=b.prefix_hand_events)return a.prefix_hand_events<b.prefix_hand_events;
+    // A completed common-horizon replay is stronger ranking evidence than
+    // the same cohort's motion/posture estimates. Mutable prefix defects
+    // remain searchable; this does not declare an infeasibility certificate.
+    if(prefix_ranking&&a.prefix_errors!=b.prefix_errors)return a.prefix_errors<b.prefix_errors;
     if(in_multi_region){
       // Continuous travel outranks digit economy inside certified windows.
       auto motion=[](const State &v){return proposal_scalar_key(v.speed_excess);};
