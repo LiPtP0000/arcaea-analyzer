@@ -112,7 +112,18 @@ json complete_missing_continuous(const judgment::Source &s,const json &input,std
 }
 json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::size_t maximum){
   NominalAcceptanceScope nominal;DrcOracle oracle(s);const auto grants=derive_finger_grants(s);auto best=input;
-  best.erase("signoff");best.erase("softwareAccepted");best["report"]=oracle.assess(physical_layout(best));
+  auto assess_actual=[&](json &plan){
+    // A label-free replay owns the observed down targets. Export those
+    // presentation labels before the unchanged J007 declaration audit;
+    // otherwise every correctly consumed down looks falsely unresolved.
+    auto observed=oracle.assess(physical_layout(plan));std::map<std::string,std::size_t> indices;
+    for(std::size_t i=0;i<plan.at("contacts").size();++i){auto &c=plan["contacts"][i];indices[c.at("id")]=i;c["pressSource"]=nullptr;}
+    for(const auto &event:observed.at("timelineAudit").at("physicalInputConsumptions"))if(event.contains("contact")){
+      auto found=indices.find(event.at("contact"));if(found!=indices.end())plan["contacts"][found->second]["pressSource"]=event.at("source");
+    }
+    return oracle.assess(plan);
+  };
+  best.erase("signoff");best.erase("softwareAccepted");best["report"]=assess_actual(best);
   auto policy=[&](const json &p,const json &r){return assess_finger_scope(s,p,grants,r,arc_hand_violations(s,p,r));};
   auto ids=[](const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;};
   auto contains=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
@@ -124,7 +135,7 @@ json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::si
   for(const auto &id:unused){
     if(checked++>=maximum)break;auto candidate=best;auto &contacts=candidate["contacts"];
     contacts.erase(std::remove_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}),contacts.end());
-    auto report=oracle.assess(physical_layout(candidate));const auto &old=best.at("report");
+    auto report=assess_actual(candidate);const auto &old=best.at("report");
     const bool ledger=contains(ids(report),ids(old))&&contains(stable_rule_events(old),stable_rule_events(report))&&
       contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(report.at("timelineAudit").at("ambiguities")))&&
       stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"))==stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"));
