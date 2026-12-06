@@ -3321,11 +3321,11 @@ namespace arcaea::schedule::eda {
 std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &design,
     std::shared_ptr<const PhraseActionGraph> graph,const PhraseJob &job,PnrBudget &budget,const json &settings){
   using namespace global_detail;
-  if(!job.reuse_partition||job.reuse_from.empty()||!job.phrase.reuse)return {};
+  if(!job.reuse_partition||!job.reuse_from||job.reuse_from->empty()||!job.phrase.reuse)return {};
   NoteDomain domain;domain.owner=std::make_shared<const DesignSpec>(design);domain.graph=graph;domain.phrase=&job.phrase;domain.skip_notes=true;domain.templated=true;
   const auto &s=design.source();WorkCache assembly(s);assembly.coupled_peers.resize(s.objects.size());
   std::map<std::string,std::size_t> objects;for(std::size_t i=0;i<s.objects.size();++i)objects[s.objects[i].id]=i;
-  for(const auto &original:job.reuse_from){
+  for(const auto &original:*job.reuse_from){
     if(!original.complete)continue;
     auto copied=transform_phrase_candidate(*job.reuse_partition,job.phrase,original.layout.physical_layout);if(!copied)continue;
     auto records=copied->at("contacts");std::stable_sort(records.begin(),records.end(),[](const json &a,const json &b){return a.at("startMs").get<double>()<b.at("startMs").get<double>();});
@@ -3363,7 +3363,7 @@ std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &design,
 std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
     std::shared_ptr<const PhraseActionGraph> graph,const PhraseJob &job,PnrBudget &budget,const json &settings){
   using namespace global_detail;
-  if(job.precomputed.empty()||!job.phrase.incoming_carry.empty())return {};
+  if(!job.precomputed||job.precomputed->empty()||!job.phrase.incoming_carry.empty())return {};
   auto entry=std::dynamic_pointer_cast<const NotesContinuation>(job.entry);
   if(job.entry&&(!entry||entry->graph!=graph||entry->phrase+1!=job.phrase.id))return {};
   if(!entry){
@@ -3372,7 +3372,7 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
     // Identical empty entry: retain the already evaluated physical choices,
     // including honest yellow diagnostics. Repeating the same search cannot
     // improve an unchanged interior and is not a Signoff requirement.
-    for(auto row:job.precomputed)if(row.complete)rows.push_back(std::move(row));
+    for(const auto &row:*job.precomputed)if(row.complete)rows.push_back(row);
     return rows;
   }
   NoteDomain domain;domain.owner=std::make_shared<const DesignSpec>(design);domain.graph=graph;
@@ -3381,7 +3381,7 @@ std::vector<PhraseAlternative> reuse_phrase_notes(const DesignSpec &design,
   const std::set<std::size_t> owned(job.phrase.notes.begin(),job.phrase.notes.end());
   json intrinsic_yellow=json::array();
   auto motion_witness=[](json event){event.erase("contacts");return event;};
-  for(const auto &row:job.precomputed){
+  for(const auto &row:*job.precomputed){
     if(!row.layout.physical_layout.at("search").value("generationCompleted",false))continue;
     auto local=std::dynamic_pointer_cast<const NotesContinuation>(row.continuation);
     if(!local||local->graph!=graph||local->phrase!=job.phrase.id)continue;

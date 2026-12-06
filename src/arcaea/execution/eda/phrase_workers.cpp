@@ -23,7 +23,7 @@ PhraseBatch search_phrase_jobs(const DesignSpec &prototype,
   }
   const int requested=std::clamp(settings.value("phraseThreads",std::min(2,environment_limit)),1,8);
   const auto count=std::min<std::size_t>(jobs.size(),std::min(requested,environment_limit));
-  batch.execution={{"threads",count},{"nestedPools",false},{"workerLocalSourceCaches",true},
+  batch.execution={{"threads",count},{"nestedPools",false},{"workerLocalSourceCaches",true},{"sharedImmutableInteriors",true},
     {"deterministicJobOrder",true},{"jobs",jobs.size()},{"signoffIssued",false}};
   if(jobs.empty())return batch;
   if(!graph||graph->graph.design->source().input()!=prototype.source().input())
@@ -63,7 +63,7 @@ PhraseBatch search_phrase_jobs(const DesignSpec &prototype,
             const auto &job=jobs[index];
             const auto started=std::chrono::steady_clock::now();
             const bool deriving=bool(job.reuse_partition);
-            const bool replaying=!job.precomputed.empty()&&job.precomputed.front().boundary.contains("templateFromPhrase");
+            const bool replaying=job.precomputed&&!job.precomputed->empty()&&job.precomputed->front().boundary.contains("templateFromPhrase");
             batch.results[index]=derive_phrase_template(design,graph,job,local,settings);
             if(batch.results[index].empty())batch.results[index]=reuse_phrase_notes(design,graph,job,local,settings);
             if(deriving||replaying)template_work[index]={{"phrase",job.phrase.id},

@@ -15,16 +15,23 @@ namespace arcaea::schedule::eda {
 namespace {
 std::size_t auxiliary_boundary(const PhraseAlternative &row){
   std::size_t result=0;
-  for(const auto &c:row.boundary.value("activeContacts",json::array()))
-    result+=layout_detail::finger(c.at("finger"))>=2;
+  if(auto active=row.boundary.find("activeContacts");active!=row.boundary.end())
+    for(const auto &c:*active)result+=layout_detail::finger(c.at("finger"))>=2;
   return result;
 }
 auto rank(const PhraseAlternative &row){
-  const auto motion=row.boundary.value("motion",json::object());
-  const auto peak=motion.value("route",json::object()).value("peakSpeed",json(nullptr));
+  static const json absent=json::object();
+  auto observed=row.boundary.find("motion");
+  const auto &motion=observed==row.boundary.end()?absent:*observed;
+  auto route=motion.find("route");
+  double peak=std::numeric_limits<double>::infinity();
+  if(route!=motion.end()){
+    auto speed=route->find("peakSpeed");
+    if(speed!=route->end()&&speed->is_number())peak=speed->get<double>();
+  }
   return std::tuple{row.missed+row.errors,row.missed,
     !motion.value("yellowLineClear",false),motion.value("yellowRegionCount",std::size_t(0)),
-    auxiliary_boundary(row),peak.is_number()?peak.get<double>():std::numeric_limits<double>::infinity()};
+    auxiliary_boundary(row),peak};
 }
 struct BoundaryFeatures {
   std::string bucket,exact_pose_bucket,legacy_bucket;
@@ -251,7 +258,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   std::map<std::string,double> source_ends;
   for(const auto &object:design.source().objects)source_ends.emplace(object.id,object.end);
   std::vector<PhraseAlternative> beam;json stages=json::array();
-  std::vector<std::vector<PhraseAlternative>> interiors(partition.macros.size());
+  std::vector<std::shared_ptr<const PhraseJob::Interiors>> interiors(partition.macros.size());
   json precomputation=json::object();
   if(settings.value("phrasePrecompute",true)&&settings.value("phraseInnerKernel",std::string("notes"))=="notes"){
     std::set<std::size_t> pending;std::vector<bool> ready(partition.macros.size());
@@ -277,7 +284,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
         const bool derived=std::any_of(batch.results[i].begin(),batch.results[i].end(),[](const auto &row){return row.complete&&row.boundary.contains("templateFromPhrase");});
         copied+=derived;
         if(derived&&partition.macros[ids[i]].reuse->transform==PhraseTransform::Mirror)++mirrored;
-        interiors[ids[i]]=std::move(batch.results[i]);ready[ids[i]]=true;pending.erase(ids[i]);
+        interiors[ids[i]]=std::make_shared<const PhraseJob::Interiors>(std::move(batch.results[i]));
+        ready[ids[i]]=true;pending.erase(ids[i]);
       }
     }
     precomputation={{"rounds",rounds},{"directMirrorInteriors",mirrored},{"derivedTemplateInteriors",copied},

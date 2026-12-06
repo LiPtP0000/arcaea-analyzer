@@ -71,10 +71,11 @@ std::vector<PhraseAlternative> search_phrase_notes(const DesignSpec &,
 struct PhraseJob {
   PhraseMacro phrase;
   std::shared_ptr<const PhraseContinuation> entry;
-  std::vector<PhraseAlternative> precomputed;
+  using Interiors=std::vector<PhraseAlternative>;
+  std::shared_ptr<const Interiors> precomputed;
   std::shared_ptr<const PhrasePartition> reuse_partition;
-  std::vector<PhraseAlternative> reuse_from;
-  PhraseJob(PhraseMacro p,std::shared_ptr<const PhraseContinuation> e={},std::vector<PhraseAlternative> cached={}):
+  std::shared_ptr<const Interiors> reuse_from;
+  PhraseJob(PhraseMacro p,std::shared_ptr<const PhraseContinuation> e={},std::shared_ptr<const Interiors> cached={}):
     phrase(std::move(p)),entry(std::move(e)),precomputed(std::move(cached)){}
 };
 std::vector<PhraseAlternative> derive_phrase_template(const DesignSpec &,
