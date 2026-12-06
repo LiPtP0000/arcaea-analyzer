@@ -284,8 +284,15 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
     start=time.monotonic();cpu_start=cpu_seconds();slug=item['id'].replace(':','--');aff=Path(item['path']);work=out/'processes'/slug
     work.mkdir(parents=True,exist_ok=True)
     stage='judgment'
+    recorded_work=Counter()
+    def measured_native(*args, **kwargs):
+        result=native(*args, **kwargs)
+        for key in ('probeChecks','replayChecks','checkpoints'):
+            count=result.get('workBudget',{}).get(key)
+            if isinstance(count,int):recorded_work[key]+=count
+        return result
     try:
-        source=native('judgment',aff,timeout=timeout,work=work)
+        source=measured_native('judgment',aff,timeout=timeout,work=work)
         atomic_gzip(out/'judgment'/(slug+'.json.gz'),source)
         native_started=time.monotonic();stage='nativeSolve'
         settings=dict(beamWidth=beam_width,maximumSeconds=maximum_seconds,workScale=work_scale,deferTrajectoryRefinement=True,phraseThreads=threads_per_job)
@@ -293,14 +300,14 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             settings['fixedArcHandProposals'] = True
         if 'supplement' in item:
             settings['supplement']=item['supplement']
-        plan=native('solve',aff,settings=settings,timeout=timeout,work=work)
+        plan=measured_native('solve',aff,settings=settings,timeout=timeout,work=work)
         native_seconds=time.monotonic()-native_started
         atomic_gzip(out/'stages'/(slug+'.native-solve.json.gz'),plan)
         if plan.get('generation',{}).get('method')!='aff-only-native-search/1':
             raise ValueError('Engine did not identify fresh AFF-only generation')
         lineage={k:v for k,v in plan.items() if k not in ('format','contacts','report','measurements','fingerPolicy','executionQualityMeasurements','inputProfile','timeOriginMs')}
         stage='nativeCheck'
-        checked=native('check',aff,plan=replay_input(plan),timeout=timeout,work=work)
+        checked=measured_native('check',aff,plan=replay_input(plan),timeout=timeout,work=work)
         stages=[motion_snapshot('after-native-solve',checked)]
         repair_started=time.monotonic()
         repair_audit=[]
@@ -324,9 +331,9 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             if step > 0:repair_seconds=requested_repair_seconds
             try:
                 stage='externalRepair'
-                proposal=native('repair',aff,plan=replay_input(checked,workScale=work_scale,
+                proposal=measured_native('repair',aff,plan=replay_input(checked,workScale=work_scale,
                     repairOptions=dict(maximumSeconds=repair_seconds)),timeout=timeout,work=work)
-                verified=native('check',aff,plan=replay_input(proposal),timeout=timeout,work=work)
+                verified=measured_native('check',aff,plan=replay_input(proposal),timeout=timeout,work=work)
             except ValueError as error:
                 repair_audit.append(dict(round=step+1,applied=False,error=str(error)));break
             partial=failures(verified)==failures(checked) and partial_hand_repair_progress(checked,verified)
@@ -358,30 +365,31 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             lineage['trajectoryRefinement']=dict(status='deferred-motion-review',completed=False,replayChecks=0)
         lineage['generation']['freshRepairAudit']=repair_audit
         refinement_started=time.monotonic()
-        refinement_audit=[];initial=checked['measurements'] if 'measurements' in checked else None
+        refinement_audit=[];external_motion=0.
         shape_reference=checked
         ta_windows=[]
         initial_route=checked.get('executionQualityMeasurements',{}).get('motionReview',{}).get('route',{})
         for step in range(refine_rounds):
             review=checked.get('executionQualityMeasurements',{}).get('motionReview',{})
-            if is_clean(checked) and motion_clear(checked):break
+            nominal_clean=is_clean(checked)
+            if nominal_clean and motion_clear(checked):break
+            stage='externalRefinement';step_started=time.monotonic()
             try:
                 prior_eco=lineage.get('trajectoryRefinement',{})
                 refine_options=dict(strength='deep',ecoRoundsUsed=prior_eco.get('ecoRoundsTriggered',0),appliedEcoMoves=prior_eco.get('appliedEcoMoves',[]))
-                polished=native('refine',aff,plan=replay_input(checked,workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
-                candidate=native('check',aff,plan=replay_input(polished),timeout=timeout,work=work)
+                polished=measured_native('refine',aff,plan=replay_input(checked,workScale=work_scale,refinementOptions=refine_options),timeout=timeout,work=work)
+                candidate=measured_native('check',aff,plan=replay_input(polished),timeout=timeout,work=work)
             except ValueError as error:
                 refinement_audit.append(dict(round=step+1,applied=False,error=str(error)))
                 lineage['trajectoryRefinement']=dict(status='operator-error',completed=False,error=str(error));break
+            finally:
+                if nominal_clean:external_motion+=time.monotonic()-step_started
             lineage['trajectoryRefinement']=polished['trajectoryRefinement']
             before=review['route'];after=candidate['executionQualityMeasurements']['motionReview']['route']
             if any(v[k] is None for v in (before,after,initial_route) for k in ('peakSpeed','motionDemand')):
                 refinement_audit.append(dict(round=step+1,applied=False,reason='incomplete-motion-measurement'));break
             before_yreg=review['yellowRegionCount']
             after_yreg=candidate['executionQualityMeasurements']['motionReview']['yellowRegionCount']
-            eco_moves=polished['trajectoryRefinement'].get('appliedEcoMoves',[])
-            ta_improved=(after_yreg == before_yreg == 0 and
-                ta_refinement_progress(checked,candidate,polished['trajectoryRefinement']))
             # Native ECO owns physical transaction admission. Python retains
             # independent replay/audit evidence without choosing a candidate.
             improved = polished['contacts'] != checked['contacts']
@@ -395,22 +403,26 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
             if (not polished['trajectoryRefinement'].get('searchCompleted',polished['trajectoryRefinement'].get('completed'))
                     and after_yreg >= before_yreg):break
         stages.append(motion_snapshot('after-local-refinement',checked))
-        lineage['generation']['stageSeconds']=dict(nativeSolve=native_seconds,nativeInternalRepair=plan.get('nativeStageSeconds',{}).get('repair'),jointPlanning=plan.get('nativeStageSeconds',{}).get('jointPlanning'),externalRepair=repair_elapsed,externalRefinement=time.monotonic()-refinement_started,nativePostDraft=plan.get('nativeInitialDraft',{}).get('nativePostDraftSeconds'))
+        refinement_elapsed=time.monotonic()-refinement_started
+        lineage['generation']['stageSeconds']=dict(nativeSolve=native_seconds,nativeInternalRepair=plan.get('nativeStageSeconds',{}).get('repair'),jointPlanning=plan.get('nativeStageSeconds',{}).get('jointPlanning'),externalRepair=repair_elapsed,externalRefinement=refinement_elapsed,externalMotionOptimization=external_motion,nativePostDraft=plan.get('nativeInitialDraft',{}).get('nativePostDraftSeconds'))
         lineage['generation']['motionStages']=stages
         lineage['generation']['freshRefinementAudit']=refinement_audit
         checked.update(lineage)
         stage='dualNominalSignoff'
-        signed=native('signoff',aff,plan=replay_input(checked),timeout=timeout,work=work)
+        signed=measured_native('signoff',aff,plan=replay_input(checked),timeout=timeout,work=work)
         checked['signoff']=signed['signoff']
         timing=plan.get('stageSeconds',{})
         checked['stageSeconds']=dict(generation=timing.get('generation',native_seconds),
-            repair=timing.get('repair',0)+repair_elapsed+lineage['generation']['stageSeconds']['externalRefinement'],
-            signoff=timing.get('signoff',0)+signed['signoff'].get('timing',{}).get('nominalSeconds',0),
+            repair=timing.get('repair',0)+repair_elapsed+max(0.,refinement_elapsed-external_motion),
+            motionOptimization=timing['motionOptimization']+external_motion if 'motionOptimization' in timing else None,
+            signoff=signed['signoff'].get('timing',{}).get('nominalSeconds',0),
             robustnessDiagnostics=timing.get('robustnessDiagnostics',0)+signed['signoff'].get('timing',{}).get('diagnosticSeconds',0))
+        checked['stageTimingBasis']='Native and orchestration wall time; Signoff is the final independent nominal replay. Draft checks, process overhead and I/O are included in chart wall time.'
+        checked['recordedWork']=dict(recorded_work)
         atomic_gzip(out/'plans'/(slug+'.json.gz'),checked)
         wall=time.monotonic()-start
         row=summarize(item['id'],checked,wall)
-        row.update(plan_telemetry(checked))
+        row.update(plan_telemetry(checked),recordedWork=dict(recorded_work))
         internal_budget=rule_definitions().get('execution.json',{}).get('search',{}).get('replayRepair',{}).get('maximumSeconds',repair_seconds)
         row.update(runtime_diagnostics(checked,wall,cpu_seconds()-cpu_start,maximum_seconds,repair_seconds,internal_budget))
         return row
@@ -421,7 +433,7 @@ def process_chart(item,out,*,beam_width=12,timeout=0,maximum_seconds=28,repair_s
         if stage=='nativeSolve':diagnostics['stageSeconds']={'nativeSolve':round(time.monotonic()-native_started,3)}
         return dict(id=item['id'],via='fresh-aff-error',valid=False,freshReplayCovered=False,
                     error=str(error),humanFeasibilityCertified=False,
-                    redLineClear=False,yellowLineClear=False,softwareAccepted=False,
+                    redLineClear=False,yellowLineClear=False,softwareAccepted=False,recordedWork=dict(recorded_work),
                     **diagnostics)
 
 
@@ -454,6 +466,7 @@ def main():
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
     for name in ('plans','judgment','processes'):(out/name).mkdir(exist_ok=True)
     protocol=dict(format='fresh-aff-execution-validation/1',acceptanceProtocol='dual-nominal-native/1',robustnessRequired=False,inputs=items,rules=rule_definitions(),
+        timingProtocol='separate-motion-final-signoff/1',
         configuration=configuration(),beamWidth=a.beam_width,maximumSeconds=a.maximum_seconds,budgetMode="operation-count",workScale=a.work_scale,
         timeout=a.timeout,chartTimeoutSeconds=a.chart_timeout_seconds,jobs=a.jobs,threadsPerJob=a.threads_per_job,historicalContacts=False,frozenOutputFallback=False,
         repairSeconds=a.repair_seconds,repairRounds=a.repair_rounds,

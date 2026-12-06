@@ -33,6 +33,9 @@ def runtime_diagnostics(plan, wall, cpu, maximum_seconds=28, repair_seconds=12, 
     if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
            for entry in plan.get('generation', {}).get('freshRepairAudit', [])) and 'externalRepair' not in reasons:
         reasons.append('externalRepair')
+    if any('timed out' in str(entry.get('error','')).lower() or 'timeout' in str(entry.get('error','')).lower()
+           for entry in plan.get('generation', {}).get('freshRefinementAudit', [])):
+        reasons.append('externalRefinement')
     if plan.get('trajectoryRefinement', {}).get('status') == 'watchdog-interrupted':
         reasons.append('trajectoryRefinement.watchdog-interrupted')
     ratio = round(wall / cpu, 3) if cpu > .001 else None
@@ -141,6 +144,7 @@ def chart_record(row):
     rules = rules if isinstance(rules, dict) else {}
     result = dict(id=row['id'], seconds=row.get('seconds'), cpuSeconds=row.get('cpuSeconds'),
         stageSeconds=row.get('stageSeconds') or {},
+        recordedWork=row.get('recordedWork') or {},
         redLineClear=row.get('redLineClear', row.get('valid', False)),
         yellowLineClear=row.get('yellowLineClear', False),
         softwareAccepted=row.get('softwareAccepted', False), issues=rules,
@@ -163,10 +167,13 @@ def chart_record(row):
 
 
 def aggregate_records(records):
-    measured = [r for r in records if isinstance(r.get('seconds'), (int, float))
-                and math.isfinite(r['seconds']) and r['seconds'] >= 0]
+    def number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    measured = [r for r in records if number(r.get('seconds'))]
+    eligible = [r for r in measured if not (r.get('error') or r.get('chartHardTimeout') or r.get('wallClockTruncationReasons')
+                                          or r.get('refinementStatus') == 'watchdog-interrupted')]
     values = sorted(float(r['seconds']) for r in measured)
-    def percentile(fraction):
+    def percentile(values, fraction):
         if not values:
             return None
         position = (len(values) - 1) * fraction
@@ -175,22 +182,44 @@ def aggregate_records(records):
     slow = sorted(measured,
                   key=lambda r: (-r['seconds'], r['id']))[:20]
     keys = ('id', 'seconds', 'stageSeconds', 'redLineClear', 'yellowLineClear', 'softwareAccepted', 'rootCauseBucket')
-    latency = dict(p50=percentile(.5), p90=percentile(.9), p99=percentile(.99),
+    latency = dict(p50=percentile(values,.5), p90=percentile(values,.9), p95=percentile(values,.95), p99=percentile(values,.99),
                    max=max(values) if values else None,
                    mean=sum(values)/len(values) if values else None,
-                   totalChartSeconds=sum(values), top20Slowest=[{k:r[k] for k in keys} for r in slow])
-    timeouts = dict(refineWatchdog=0, externalRepair=0, nativeSolve=0, chartHardTimeout=0)
+                   totalChartSeconds=sum(values),
+                   top20Slowest=[{k:r.get(k) for k in keys} for r in slow])
+    uncensored_times=sorted(r['seconds'] for r in eligible)
+    uncensored_latency=dict(observations=len(uncensored_times),errorOrCensoredExcluded=len(measured)-len(eligible),
+                             p50=percentile(uncensored_times,.5),p95=percentile(uncensored_times,.95))
+    accepted_times=sorted(r['seconds'] for r in eligible if r.get('softwareAccepted'))
+    accepted_latency=dict(observations=len(accepted_times),p50=percentile(accepted_times,.5),p95=percentile(accepted_times,.95))
+    stages={}
+    for key in ('generation','repair','motionOptimization','signoff'):
+        sample=sorted(r['stageSeconds'][key] for r in eligible if number((r.get('stageSeconds') or {}).get(key)))
+        stages[key]=dict(observations=len(sample),p50=percentile(sample,.5),p95=percentile(sample,.95),
+                         totalSeconds=sum(sample) if sample else None)
+    work={}
+    for key in ('probeChecks','replayChecks','checkpoints'):
+        sample=[r['recordedWork'][key] for r in records if number(r.get('recordedWork',{}).get(key))]
+        work[key]=dict(observations=len(sample),total=sum(sample) if sample else None)
+    timeouts=dict(refineWatchdog=0,externalRepair=0,nativeSolve=0,chartHardTimeout=0)
+    watchdogs=dict(any=0,externalRefinement=0,dualNominalSignoff=0)
     buckets = {}
     for row in sorted(records, key=lambda r:r['id']):
         reasons = row.get('wallClockTruncationReasons') or []
-        timeouts['refineWatchdog'] += int(row.get('refinementStatus') == 'watchdog-interrupted' or 'trajectoryRefinement.watchdog-interrupted' in reasons)
-        for key in ('externalRepair', 'nativeSolve', 'chartHardTimeout'):
+        refine_watchdog=row.get('refinementStatus') == 'watchdog-interrupted' or 'trajectoryRefinement.watchdog-interrupted' in reasons
+        timeouts['refineWatchdog'] += int(refine_watchdog)
+        watchdogs['any'] += int(bool(reasons) or row.get('chartHardTimeout',False) or refine_watchdog)
+        for key in ('externalRefinement','dualNominalSignoff'):
+            watchdogs[key]+=int(key in reasons)
+        for key in ('externalRepair','nativeSolve','chartHardTimeout'):
             timeouts[key] += int(bool(row.get(key)) if key == 'chartHardTimeout' else key in reasons)
         bucket = buckets.setdefault(root_cause_bucket(row), dict(count=0, representativeChartIds=[]))
         bucket['count'] += 1
         if len(bucket['representativeChartIds']) < 5:
             bucket['representativeChartIds'].append(row['id'])
-    return dict(latencyStats=latency, timeoutCounts=timeouts, rootCauseBuckets=dict(sorted(buckets.items())))
+    return dict(latencyStats=latency,uncensoredLatencyStats=uncensored_latency,acceptedLatencyStats=accepted_latency,
+                stageLatencyStats=stages,recordedWork=work,timeoutCounts=timeouts,watchdogCounts=watchdogs,
+                rootCauseBuckets=dict(sorted(buckets.items())))
 
 
 def write_records(path, rows):

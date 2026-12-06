@@ -127,7 +127,7 @@ int main(int argc,char **argv) {
       plan["executionQualityMeasurements"]=schedule::execution_quality_measurements(*chart.judgments,plan,plan.at("report"));
       if(command=="signoff"){plan["signoff"]=schedule::eda::signoff(*chart.judgments,request,request);plan["softwareAccepted"]=plan.at("signoff").at("passed");}
       plan["inputProfile"]=judgment::definition("execution").at("profile");
-      if(command!="solve")plan["workBudget"]={{"mode","operation-count"},{"wallClockStops",false},{"replayChecks",schedule::work_usage.replayChecks},{"checkpoints",schedule::work_usage.checkpoints},{"optionalWorkExhausted",schedule::optional_work_exhausted()}};
+      if(command!="solve")plan["workBudget"]={{"mode","operation-count"},{"wallClockStops",false},{"replayChecks",schedule::work_usage.replayChecks},{"checkpoints",schedule::work_usage.checkpoints},{"probeChecks",schedule::work_usage.probeChecks},{"optionalWorkExhausted",schedule::optional_work_exhausted()}};
       if(command=="boundary-state"){
         if(!plan.contains("boundaryTimeMs"))throw std::invalid_argument("Boundary observation requires boundaryTimeMs in normalized plan milliseconds");
         plan["boundaryObservation"]=schedule::observe_execution_boundary(*chart.judgments,plan,plan.at("boundaryTimeMs"));

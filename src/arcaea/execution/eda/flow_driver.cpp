@@ -56,7 +56,7 @@ namespace arcaea::schedule::eda {
 using judgment::Source;using layout_detail::work_progress;
 namespace {
 bool required_multifinger(const json &proof){return proof.at("basis")=="necessary"&&proof.at("minimumDistinctFingers").get<int>()>2;}
-struct RepairMeasurement {double seconds=0;unsigned depth=0;};
+struct RepairMeasurement {double seconds=0,motion_seconds=0;unsigned depth=0;};
 thread_local RepairMeasurement *active_repair_measurement=nullptr;
 struct RepairReplaySlice {
   WorkLimits previous=work_limits;
@@ -71,6 +71,12 @@ struct RepairTiming {
   std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();bool outer=false;
   RepairTiming(){if(meter)outer=meter->depth++==0;}
   ~RepairTiming(){if(meter){--meter->depth;if(outer)meter->seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();}}
+};
+struct MotionTiming {
+  RepairMeasurement *meter;
+  std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
+  explicit MotionTiming(bool enabled=true):meter(enabled?active_repair_measurement:nullptr){}
+  ~MotionTiming(){if(meter)meter->motion_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();}
 };
 class DiagnosticTimings {
   using Clock=std::chrono::steady_clock;
@@ -323,6 +329,7 @@ static json solve_impl(const Source &s,const json &settings) {
          repaired_pair(plan.value("selectedStage2Transactions",json::object()).value("audit",json::array()))){
         json motion_audit;
         try{
+          MotionTiming measured_motion;
           RepairBudget motion_budget(1.);
           plan=fit_terminal_release_motion(s,plan,necessity,motion_audit);
         }catch(const RepairDeadlineReached &){
@@ -339,6 +346,7 @@ static json solve_impl(const Source &s,const json &settings) {
     if(settings.value("deferTrajectoryRefinement",false)){
       plan["trajectoryRefinement"]={{"status",ready?"deferred-motion-review":"requires-unambiguous-legal-input"},{"completed",false},{"replayChecks",0}};return plan;
     }
+    MotionTiming measured_motion(ready);
     if(solve_expired(2))return refine_trajectory(s,plan,{{"maximumReplayChecks",0}});
     bool phases=judgment::definition("execution").at("search").value("phaseOptimization",json::object()).value("applyDuringSolve",false);
     if(phases){plan=optimize_execution_phases(s,plan);plan["fingerPolicy"]=finger_policy(s,plan,necessity);timings.mark("coupled-phase-portfolio");}
@@ -558,8 +566,9 @@ json construct_layout(const judgment::Source &s,const json &settings){
  auto result=solve_impl(s,settings);
  if(!settings.value("nativeDraftOnly",false)){RepairTiming repair;result=remove_unused_auxiliary(s,result);}
  const double total=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
- result["stageSeconds"]={{"generation",std::max(0.,total-measured.seconds)},{"repair",measured.seconds}};
- result["stageTimingBasis"]="wall time; generation includes AFF setup/PnR/assembly; repair includes completion, transactions and refinement; nested repair scopes counted once";
+ result["stageSeconds"]={{"generation",std::max(0.,total-measured.seconds)},
+   {"repair",std::max(0.,measured.seconds-measured.motion_seconds)},{"motionOptimization",measured.motion_seconds}};
+ result["stageTimingBasis"]="Wall time: generation includes setup/PnR/assembly; repair includes native-defect work; motion optimization measures the legal-layout optimizers separately.";
  return result;
 }
 json run_eda_flow(const Source &s,const json &settings) {
