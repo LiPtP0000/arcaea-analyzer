@@ -1555,10 +1555,24 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   const int maximum_prefix=prefix_rules.at("maximumCheckpoints").get<int>();
   const int requested_prefix=std::clamp(settings.value("prefixCheckpoints",mode==1?
     std::min(int(mf_segments.size()),maximum_prefix):prefix_rules.at("checkpoints").get<int>()),0,maximum_prefix);
+  const double packet_quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
+  std::vector<std::size_t> packet_end(order.size());
+  std::vector<bool> mixed_packet(order.size());
+  if(note_domain)for(std::size_t begin=0;begin<order.size();){
+    std::size_t end=begin,arcs=0,holds=0;
+    while(end<order.size()&&s.objects[order[end]].time<=s.objects[order[begin]].time+packet_quantum){
+      arcs+=s.objects[order[end]].kind=="arc";holds+=s.objects[order[end]].kind=="hold";++end;
+    }
+    for(auto k=begin;k<end;++k){packet_end[k]=end;mixed_packet[k]=arcs>=2&&holds>0;}
+    begin=end;
+  }
   std::set<std::size_t> acquisition_checkpoints,shared_checkpoints,transfer_checkpoints;
+  const bool risk_directed=note_domain&&requested_prefix>0&&settings.value("phraseRiskCheckpoints",false)&&
+    !settings.contains("_nativeAcquisitionSources");
+  json risk_checkpoint_plan;
   const auto feedback_sources=settings.contains("_nativeAcquisitionSources")?
     settings.at("_nativeAcquisitionSources").get<std::set<std::size_t>>():std::set<std::size_t>{};
-  if(note_domain&&requested_prefix>0)for(std::size_t begin=0;begin<order.size();){
+  if(note_domain&&requested_prefix>0&&!risk_directed)for(std::size_t begin=0;begin<order.size();){
     std::size_t end=begin+1;while(end<order.size()&&s.objects[order[end]].time==s.objects[order[begin]].time)++end;
     bool shared=false;
     for(auto i=begin;i<end&&!shared;++i)for(auto j=i+1;j<end;++j){
@@ -1583,6 +1597,85 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   // before ordinary shared heads that still have a continuous owner.
   for(auto step:transfer_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
   for(auto step:shared_checkpoints){if(acquisition_checkpoints.size()>=2)break;acquisition_checkpoints.insert(step);}
+  if(risk_directed&&!order.empty()){
+    const auto started=std::chrono::steady_clock::now();
+    const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+    const double first=s.objects[order.front()].time,last=s.objects[order.back()].time;
+    std::vector<std::size_t> arcs,active;
+    for(auto oi:s.arc_objects){
+      const auto &arc=s.objects[oi];
+      if(!arc.auxiliary&&(arc.arc.color==0||arc.arc.color==1)&&arc.end>=first-cooldown&&arc.time<=last)arcs.push_back(oi);
+    }
+    std::stable_sort(arcs.begin(),arcs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
+    std::vector<double> grant_edges;
+    for(const auto &proof:necessity.certificates)if(required_multifinger(proof)){
+      grant_edges.push_back(proof.at("startMs"));
+      grant_edges.push_back(proof.at("endMs"));
+    }
+    std::sort(grant_edges.begin(),grant_edges.end());
+    enum Risk:unsigned { ColorOverlap=1, CooldownTransfer=2, HoldCompetition=4, DualArcHold=8, GrantEdge=16 };
+    std::vector<std::pair<std::size_t,unsigned>> marked;
+    std::array<double,2> last_end{-INFINITY,-INFINITY};
+    std::size_t cursor=0;
+    for(std::size_t begin=0;begin<order.size();){
+      const auto end=packet_end[begin];
+      unsigned risks=0;
+      for(auto step=begin;step<end;++step){
+        const auto id=order[step];
+        const auto &o=s.objects[id];
+        while(cursor<arcs.size()&&s.objects[arcs[cursor]].time<=o.time)active.push_back(arcs[cursor++]);
+        active.erase(std::remove_if(active.begin(),active.end(),[&](auto oi){
+          const auto &a=s.objects[oi];
+          if(a.end>=o.time)return false;
+          const auto color=std::size_t(a.arc.color);
+          last_end[color]=std::max(last_end[color],a.end);
+          return true;
+        }),active.end());
+        auto grant=std::lower_bound(grant_edges.begin(),grant_edges.end(),o.time-packet_quantum);
+        if((grant!=grant_edges.end()&&*grant<=o.time+packet_quantum)||necessity.necessary_extra_sources.count(id))risks|=GrantEdge;
+        if(o.kind!="hold"&&(o.kind!="arc"||(o.arc.color!=0&&o.arc.color!=1)))continue;
+        const auto region=s.region(o,o.time);
+        std::array<bool,2> occupied{};
+        for(auto oi:active)if(oi!=id){
+          const auto &a=s.objects[oi];
+          const auto view=s.region(a,o.time);
+          if(!view.active)continue;
+          occupied[std::size_t(a.arc.color)]=true;
+          if(o.kind=="arc"&&a.arc.color!=o.arc.color&&region.active&&
+             std::abs(region.center[0]-view.center[0])<=region.radius_x+view.radius_x&&
+             std::abs(region.center[1]-view.center[1])<=region.radius_y+view.radius_y)risks|=ColorOverlap;
+        }
+        if(o.kind=="hold"){
+          if(occupied[0]||occupied[1])risks|=HoldCompetition;
+          if(occupied[0]&&occupied[1])risks|=DualArcHold;
+        }else{
+          const auto color=std::size_t(o.arc.color);
+          if(!occupied[color]&&occupied[1-color]&&o.time-last_end[color]<=cooldown)risks|=CooldownTransfer;
+        }
+      }
+      if(risks)marked.emplace_back(end-1,risks);
+      begin=end;
+    }
+    auto severity=[](unsigned risks){
+      return 8*bool(risks&ColorOverlap)+6*bool(risks&DualArcHold)+3*bool(risks&HoldCompetition)+
+        2*bool(risks&CooldownTransfer)+bool(risks&GrantEdge);
+    };
+    std::stable_sort(marked.begin(),marked.end(),[&](const auto &a,const auto &b){return severity(a.second)>severity(b.second);});
+    json chosen=json::array();
+    for(const auto &[step,flags]:marked){
+      if(acquisition_checkpoints.size()>=2)break;
+      acquisition_checkpoints.insert(step);
+      json reasons=json::array();
+      if(flags&ColorOverlap)reasons.push_back("opposite-color-acquisition-overlap");
+      if(flags&CooldownTransfer)reasons.push_back("color-reentry-within-cooldown-scale");
+      if(flags&HoldCompetition)reasons.push_back("hold-down-during-arc-control");
+      if(flags&DualArcHold)reasons.push_back("hold-down-during-dual-arc-control");
+      if(flags&GrantEdge)reasons.push_back("necessary-multifinger-boundary");
+      chosen.push_back({{"step",step},{"source",s.objects[order[step]].id},{"reasons",std::move(reasons)}});
+    }
+    risk_checkpoint_plan={{"markedPackets",marked.size()},{"chosen",std::move(chosen)},
+      {"seconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()}};
+  }
   if(note_domain&&settings.contains("_nativeAcquisitionSources")){
     acquisition_checkpoints.clear();
     for(std::size_t begin=0;begin<order.size()&&acquisition_checkpoints.size()<2;){
@@ -2004,15 +2097,6 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
   };
   std::size_t visited_objects=0,probe_limit_stops=0,maximum_source_probes=0,hand_swap_states=0;
   std::size_t hold_gap_proposals=0,native_hold_gaps_admitted=0;
-  const double packet_quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
-  std::vector<std::size_t> packet_end(order.size());std::vector<bool> mixed_packet(order.size());
-  if(note_domain)for(std::size_t begin=0;begin<order.size();){
-    std::size_t end=begin,arcs=0,holds=0;
-    while(end<order.size()&&s.objects[order[end]].time<=s.objects[order[begin]].time+packet_quantum){
-      arcs+=s.objects[order[end]].kind=="arc";holds+=s.objects[order[end]].kind=="hold";++end;
-    }
-    for(auto k=begin;k<end;++k){packet_end[k]=end;mixed_packet[k]=arcs>=2&&holds>0;}begin=end;
-  }
   std::size_t maximum_packet_width=base_width;
   bool generation_deadline=placement_deadline;
   for(std::size_t step=0;step<order.size();++step) {
@@ -2671,7 +2755,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
       if(mode==1)std::stable_sort(next.begin(),next.end(),prefer);
       // All simultaneous heads have been offered. Replay their acquisition
       // before pruning the choices needed by the next real input group.
-      const double acquisition_shoulder=settings.contains("_nativeAcquisitionSources")?
+      const double acquisition_shoulder=(risk_directed||settings.contains("_nativeAcquisitionSources"))?
         judgment::definition("judgment").at("dye").at("replayStepMs").get<double>():judgment_parameter("earlyLostMs")+margin_ms();
       const double raw_horizon=acquisition_due?(step+1<order.size()?s.objects[order[step+1]].time-acquisition_shoulder:note_domain->phrase->end):
         mode==1&&!note_domain?mf_segments[mf_segment][1]:o.time-judgment_parameter("earlyLostMs")-margin_ms();
@@ -2867,6 +2951,7 @@ static json search_with_proposals(const Source &s,const json &settings,int mode,
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
       plan["search"]["nativePrefixReplay"]={{"scope","owning-musical-macro"},{"checkpoints",checkpoints},{"calls",prefix_calls},{"beamWidth",width},{"maximumPacketWidth",maximum_packet_width},{"objectStride",prefix_stride},{"acquisitionCheckpoints",acquisition_checkpoints.size()},{"acquisitionSteps",acquisition_checkpoints},{"transferSteps",transfer_checkpoints},{"maximumAdditionalAcquisitionCheckpoints",2}};
+      if(risk_directed)plan["search"]["nativePrefixReplay"]["riskCheckpointPlan"]=risk_checkpoint_plan;
       LayoutSeed seed{std::move(plan),json::array(),report,json::array(),view};
       bool complete=visited_objects==order.size()&&missed==0&&errors==0;
       checked.push_back({{missed,errors,!motion.at("yellowLineClear").get<bool>(),speed},{std::move(seed),continuation,view,missed,errors,complete}});
