@@ -387,7 +387,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     for(auto &choice:choices){if(budget.states>=proposal_end)break;auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(choice.second);try_candidate(std::move(candidate),"macro-down-clock-and-placement");}
    }
   }
-  // A discrete Down followed by one Arc tail is a coupled clock problem.
+  // A discrete Down followed by one continuous tail is a coupled clock problem.
   // Re-time both native duties, keeping the tail pose, and release an earlier
   // discrete-only episode in the same explicit write cone when necessary.
   if(nominal_acceptance_only&&window.permission==EditPermission::PhysicalEdit){
@@ -400,7 +400,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    if(downs.size()==1&&tail_hits.size()==1){
     const auto *down_tick=static_cast<const judgment::Tick*>(nullptr),*arc_tick=static_cast<const judgment::Tick*>(nullptr);
     for(const auto &tick:s.ticks){if(tick.id==downs.front()->at("judgment"))down_tick=&tick;if(tick.id==tail_hits.front()->at("judgment"))arc_tick=&tick;}
-    if(down_tick&&arc_tick&&s.objects[arc_tick->object].kind=="arc"){
+    if(down_tick&&arc_tick&&(s.objects[arc_tick->object].kind=="arc"||s.objects[arc_tick->object].kind=="hold")){
      const auto &o=s.objects[down_tick->object];double witnessed=tail_hits.front()->at("timeMs");
      // Native acquisition can occur partway through a steep generator leg.
      // Freeze from its next geometric knot, rather than retaining the still
@@ -446,7 +446,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
       }
      }
      std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
-     for(auto &choice:choices){if(budget.states>=proposal_end)break;try_candidate(std::move(choice.second),"macro-down-and-arc-tail-clock");}
+     for(auto &choice:choices){if(budget.states>=proposal_end)break;try_candidate(std::move(choice.second),"macro-down-and-continuous-tail-clock");}
     }
    }
   }
