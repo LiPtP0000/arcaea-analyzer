@@ -438,16 +438,33 @@ static json assess_finger_scope_native(const judgment::Source &s,const json &pla
   int local_lower_bound=0;json outside_profile=json::array();
   for(const auto &proof:necessity.certificates){int lower=proof.at("minimumDistinctFingers");if(proof.value("basis","")=="necessary")local_lower_bound=std::max(local_lower_bound,lower);
     if(lower>maximum)outside_profile.push_back(proof.at("id"));}
+  // Certificate diagnostics use the same physical witnesses as admission.
+  // Index them once instead of scanning every contact twice per certificate.
+  std::map<std::string,std::set<std::size_t>> source_contacts;
+  std::map<std::string,std::vector<std::pair<double,double>>> finger_spans;
+  const auto &contact_rows=plan.at("contacts");
+  for(std::size_t i=0;i<contact_rows.size();++i){const auto &c=contact_rows[i];const std::string id=c.at("id");
+    for(const auto &source:actual[id])source_contacts[source].insert(i);
+    if(auto roots=carrier_acquisitions.find(id);roots!=carrier_acquisitions.end())for(const auto &[source,time]:roots->second){(void)time;source_contacts[source].insert(i);}
+    double a=c.at("startMs"),b=c.at("endMs");if(b>a)finger_spans[c.at("finger")].push_back({a,b});
+  }
+  for(auto &[finger,spans]:finger_spans){(void)finger;std::sort(spans.begin(),spans.end());std::vector<std::pair<double,double>> merged;
+    for(auto span:spans){if(!merged.empty()&&span.first<=merged.back().second)merged.back().second=std::max(merged.back().second,span.second);else merged.push_back(span);}spans=std::move(merged);
+  }
+  auto active_fingers_at=[&](double t){int count=0;for(const auto &[finger,spans]:finger_spans){(void)finger;
+    auto it=std::upper_bound(spans.begin(),spans.end(),t,[](double clock,const auto &span){return clock<span.first;});
+    if(it!=spans.begin()&&std::prev(it)->second>t)++count;}return count;
+  };
   json segments=json::array();
   for(const auto &proof:necessity.certificates){
     double lo=proof.at("startMs"),hi=proof.at("endMs");std::set<std::string> fingers;int peak=0;
-    for(const auto &c:plan.at("contacts")){double t=std::max(lo,c.at("startMs").get<double>());if(t>hi||c.at("endMs").get<double>()<=lo)continue;
+    std::set<std::size_t> candidates;for(const auto &source:proof.at("sources")){auto found=source_contacts.find(source);if(found!=source_contacts.end())candidates.insert(found->second.begin(),found->second.end());}
+    for(auto index:candidates){const auto &c=contact_rows[index];double t=std::max(lo,c.at("startMs").get<double>());if(t>hi||c.at("endMs").get<double>()<=lo)continue;
       bool relevant=false;for(const auto &id:actual[c.at("id")])if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;
       if(!relevant){auto roots=carrier_acquisitions.find(c.at("id"));if(roots!=carrier_acquisitions.end())
         for(const auto &[id,time]:roots->second){(void)time;if(std::find(proof.at("sources").begin(),proof.at("sources").end(),json(id))!=proof.at("sources").end())relevant=true;}}
-      if(!relevant)continue;fingers.insert(c.at("finger"));std::set<std::string> simultaneous;
-      for(const auto &d:plan.at("contacts"))if(d.at("startMs").get<double>()<=t&&d.at("endMs").get<double>()>t)simultaneous.insert(d.at("finger"));
-      peak=std::max(peak,int(simultaneous.size()));
+      if(!relevant)continue;fingers.insert(c.at("finger"));
+      peak=std::max(peak,active_fingers_at(t));
     }
     json segment={{"certificateId",proof.at("id")},{"basis",proof.at("basis")},{"kind",proof.at("kind")},{"startMs",lo},{"endMs",hi},
       {"requiredFingers",proof.at("minimumDistinctFingers")},{"usedInPlan",applied.count(proof.at("id"))>0},{"peakFingersObserved",peak},{"fingersUsed",fingers}};

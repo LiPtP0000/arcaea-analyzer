@@ -36,6 +36,7 @@ bool within(const EcoWindow &w,const json &before,const json &after){
 }
 EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,const LayoutSeed &input,const std::vector<EcoWindow> &write,PnrBudget &budget,bool allow_topology,bool acquisition_only){
  const auto &s=design.source();DrcOracle oracle(s);EcoResult result;result.seed=input;
+ EcoCommitCache commit_cache(design);
  result.seed.drc_assessment=oracle.assess(input.physical_layout);
  result.seed.violations=result.seed.drc_assessment.at("issues");
  result.cone=derive_eco_cone(design,input.physical_layout,write);
@@ -84,13 +85,13 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
     result.attempts.push_back({{"operation",operation},{"admitted",false},{"reason","physical-proposal-no-progress"},{"nativeReplayRequiredForAdmission",true}});return;
    }
   }
-  auto report=oracle.assess(candidate);auto old=result.seed.drc_assessment;
+  auto report=[&]{TraceWork trace(trace_work,"producer-native-replay");return oracle.assess(candidate);}();auto old=result.seed.drc_assessment;
   if(operation=="native-acquisition-fit")acquisition_replay=report;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
   auto input_duties=[](const json &r){auto rows=r.at("timelineAudit").at("physicalInputConsumptions");for(auto &row:rows){row.erase("contact");row.erase("finger");row.erase("timeMs");}return stable_event_rows(rows);};
   preserve&=input_duties(old)==input_duties(report);
-  auto policy=assess_finger_scope(s,candidate,design.finger_grants(),report,arc_hand_violations(s,candidate,report));
+  auto policy=[&]{TraceWork trace(trace_work,"producer-native-scope");return assess_finger_scope(s,candidate,design.finger_grants(),report,arc_hand_violations(s,candidate,report));}();
   std::optional<decltype(reference_quality)> candidate_quality;
   if(preserve&&policy.value("fingerScopeSupported",false))candidate_quality=quality(s,candidate,report);
   bool admitted=candidate_quality&&*candidate_quality<reference_quality;
@@ -104,7 +105,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    bool topology=false;std::set<std::string> old_ids;for(const auto &c:result.seed.physical_layout.at("contacts"))old_ids.insert(c.at("id"));
    for(const auto &c:candidate.at("contacts"))if(!old_ids.count(c.at("id"))){bool granted=false;for(const auto &w:authorized.write)if(w.contact.empty()&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>()){EcoWindow explicit_write{c.at("id"),c.at("finger"),c.at("startMs"),c.at("endMs")};authorized.components.front().write.push_back(explicit_write);granted=true;break;}if(!granted){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="needs-wider-topology-write-domain";return;}topology=true;}
    if(topology){EcoComponent whole;for(const auto &c:authorized.components){whole.contacts.insert(whole.contacts.end(),c.contacts.begin(),c.contacts.end());whole.write.insert(whole.write.end(),c.write.begin(),c.write.end());}authorized.components={whole};}
-   auto committed=commit_eco_components(design,result.seed.physical_layout,candidate,authorized);admitted=committed.committed>0;result.attempts.back()["components"]=committed.components;result.attempts.back()["admitted"]=admitted;if(!admitted)return;candidate=std::move(committed.layout);report=candidate.at("report"); // Fresh ledger owned by the commit authority.
+   auto committed=[&]{TraceWork trace(trace_work,"independent-commit");return commit_eco_components(design,result.seed.physical_layout,candidate,authorized,&commit_cache);}();admitted=committed.committed>0;result.attempts.back()["components"]=committed.components;result.attempts.back()["admitted"]=admitted;if(!admitted)return;candidate=std::move(committed.layout);report=candidate.at("report"); // Fresh ledger owned by the commit authority.
    json committed_motion;auto committed_quality=quality(s,candidate,report,&committed_motion);
    if(!(committed_quality<reference_quality)){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="no-progress-in-authorized-components";return;}
    reference_quality=committed_quality;

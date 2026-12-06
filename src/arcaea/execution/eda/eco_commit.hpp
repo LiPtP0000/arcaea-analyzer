@@ -16,6 +16,15 @@ bool admission(const Source &,const json &,const json &,const Reference &,const 
 #include "arcaea/execution/eda/eco_closure.hpp"
 namespace arcaea::schedule::eda {
 struct EcoCommitResult {json layout,components=json::array();std::size_t committed=0;};
+// Only the commit authority can populate this single-baseline ledger. It is
+// scoped to one immutable DesignSpec, never seeded by a producer report.
+class EcoCommitCache {
+ const DesignSpec *design_;
+ json baseline_key_,report_;
+ friend EcoCommitResult commit_eco_components(const DesignSpec &,const json &,const json &,const EcoCone &,EcoCommitCache *);
+public:
+ explicit EcoCommitCache(const DesignSpec &design):design_(&design){}
+};
 EcoCommitResult commit_eco_components(const DesignSpec &,const json &baseline,
-                                    const json &proposal,const EcoCone &);
+                                    const json &proposal,const EcoCone &,EcoCommitCache *cache=nullptr);
 }

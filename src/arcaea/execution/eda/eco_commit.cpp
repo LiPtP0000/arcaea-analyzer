@@ -143,17 +143,27 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
  return true;
 }
 }
-EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone){
+EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone,EcoCommitCache *cache){
  EcoCommitResult out;out.layout=baseline;DrcOracle oracle(design.source());
+ if(cache&&cache->design_!=&design)throw std::invalid_argument("ECO ledger cache belongs to another immutable design");
  if(cone.status!=ConeStatus::Closed){out.components.push_back({{"accepted",false},{"reason","cone-not-closed"}});return out;}
  // This ledger belongs to the commit authority, not the producer. A failed
  // component leaves it unchanged; an accepted component replaces it with
  // that component's fresh replay. Do not replay the same physical baseline
  // again for every later component or at function exit.
- auto current_report=oracle.assess(baseline);
+ auto native_key=[](const json &p){json key={{"format",p.at("format")},{"contacts",p.at("contacts")}};for(const char *field:{"techniqueInvocations","supplement"})if(p.contains(field))key[field]=p.at(field);return key;};
+ const auto baseline_key=native_key(baseline);
+ auto current_report=cache&&cache->baseline_key_==baseline_key?cache->report_:oracle.assess(baseline);
+ if(cache){cache->baseline_key_=baseline_key;cache->report_=current_report;}
  std::map<std::string,const json*> old,candidate;for(const auto &c:baseline.at("contacts"))old[c.at("id")]=&c;for(const auto &c:proposal.at("contacts"))candidate[c.at("id")]=&c;
  for(const auto &component:cone.components){
   std::map<std::string,std::vector<EcoWindow>> authorized;for(const auto &w:component.write)authorized[w.contact].push_back(w);
+  bool proposed_change=false;
+  for(const auto &[id,windows]:authorized){(void)windows;auto a=old.find(id),b=candidate.find(id);
+   if(a==old.end()||b==candidate.end())proposed_change|=(a!=old.end()||b!=candidate.end());
+   else proposed_change|=*a->second!=*b->second;
+  }
+  if(!proposed_change){out.components.push_back({{"component",component.id},{"accepted",false},{"reason","unchanged"}});continue;}
   auto next=out.layout;bool allowed=true,changed=false;std::set<std::string> handled;
   for(auto it=next["contacts"].begin();it!=next["contacts"].end();){auto id=it->at("id").get<std::string>();if(!authorized.count(id)){++it;continue;}handled.insert(id);
    if(!candidate.count(id)){bool all=std::any_of(authorized[id].begin(),authorized[id].end(),[&](const auto &w){return w.begin<=it->at("startMs").template get<double>()&&w.end>=it->at("endMs").template get<double>();});if(!all){allowed=false;break;}it=next["contacts"].erase(it);changed=true;continue;}
@@ -184,6 +194,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   }
   out.components.push_back(evidence);
  }
+ if(cache){cache->baseline_key_=native_key(out.layout);cache->report_=current_report;}
  out.layout["report"]=std::move(current_report);return out;
 }
 }
