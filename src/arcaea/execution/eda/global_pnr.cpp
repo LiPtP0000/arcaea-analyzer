@@ -379,7 +379,7 @@ Point unshifted_at(const Source &s,const Contact &c,double t,bool entry=true) {
   return c.point;
 }
 Point at(const Source &s,const Contact &c,double t,bool entry=true){
-  if(c.frozen_route&&t<=c.frozen_through)return path_at(*c.frozen_route,t);
+  if(c.frozen_route&&t<=c.frozen_through)return path_at(*c.frozen_route,t,true);
   auto p=unshifted_at(s,c,t,entry);return {p[0]+c.offset[0],p[1]+c.offset[1]};
 }
 std::size_t incidental_wrong_hand_touches(const Source &s,const Contact &c){
