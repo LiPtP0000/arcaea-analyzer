@@ -847,25 +847,140 @@ void ambiguity_placements(const judgment::Source &source,const json &plan,const 
      if(entry!=path.end()&&entry->at("timeMs")<clock)begin=entry->at("timeMs");
     }
     const auto start=route_edits::path_at(*actor,begin);
-    for(int axis:{0,1})for(double edge:{competing.low[axis]-speed*step,competing.high[axis]+speed*step}){
-     if(edge<valid.low[axis]||edge>valid.high[axis])continue;
-     auto pose=anchor;pose[axis]=edge;
+    const auto &old_path=actor->at("path");
+    auto try_pose=[&](judgment::Point pose){
      if(!source.accepts(*own,pose,clock)||source.accepts(*other,pose,clock)||
-        layout_detail::distance(start,pose)>speed*(clock-begin))continue;
+        layout_detail::distance(start,pose)>speed*(clock-begin))return false;
      for(const double join:{(clock+end)/2,end}){
       if(join<=clock)continue;
       const auto exit=route_edits::path_at(*actor,join);
       if(layout_detail::distance(pose,exit)>speed*(join-clock))continue;
+      const auto next_knot=std::upper_bound(old_path.begin(),old_path.end(),join,
+        [](double t,const auto &point){return t<point.at("timeMs");});
+      const double exterior=next_knot==old_path.end()?join:next_knot->at("timeMs").template get<double>();
+      if(exterior>write_limit)continue;
       auto proposal=plan;auto &next=proposal["contacts"][std::size_t(actor-contacts.begin())];
       json path=json::array();
-      for(const auto &k:actor->at("path"))if(k.at("timeMs")<begin)path.push_back(k);
+      for(const auto &k:old_path)if(k.at("timeMs")<begin)path.push_back(k);
       route_edits::push_knot(path,begin,start);
       route_edits::push_knot(path,clock,pose);
       route_edits::push_knot(path,join,exit);
-      for(const auto &k:actor->at("path"))if(k.at("timeMs")>join)path.push_back(k);
+      for(const auto &k:old_path)if(k.at("timeMs")>join)path.push_back(k);
       next["path"]=std::move(path);
-      if(offer(std::move(proposal)))return;
+      if(accept(std::move(proposal),std::max(last,exterior)))return true;
      }
+     return false;
+    };
+    const double pad=std::max(speed*step,0.02);
+    for(int axis:{0,1})for(double edge:{competing.low[axis]-pad,competing.high[axis]+pad}){
+     if(edge<valid.low[axis]||edge>valid.high[axis])continue;
+     auto pose=anchor;pose[axis]=edge;
+     if(try_pose(pose))return;
+    }
+    for(double ex:{competing.low[0]-pad,competing.high[0]+pad,valid.low[0]+0.01,valid.high[0]-0.01})
+     for(double ey:{competing.low[1]-pad,competing.high[1]+pad,valid.low[1]+0.01,valid.high[1]-0.01}){
+      if(ex<valid.low[0]||ex>valid.high[0]||ey<valid.low[1]||ey>valid.high[1])continue;
+      if(try_pose({ex,ey}))return;
+     }
+    // If actor has no hit/down right at clock, try dodging both boxes or a short 4ms gap split.
+    if(begin<clock-2*step&&end>clock+2*step){
+     for(int axis:{0,1})for(double edge:{std::min(valid.low[axis],competing.low[axis])-pad,std::max(valid.high[axis],competing.high[axis])+pad}){
+      auto pose=anchor;pose[axis]=edge;
+      if(source.accepts(*own,pose,clock)||source.accepts(*other,pose,clock)||layout_detail::distance(start,pose)>speed*(clock-begin))continue;
+      const auto exit=route_edits::path_at(*actor,end);
+      if(layout_detail::distance(pose,exit)>speed*(end-clock))continue;
+      const auto next_knot=std::upper_bound(old_path.begin(),old_path.end(),end,[](double t,const auto &pt){return t<pt.at("timeMs");});
+      const double exterior=next_knot==old_path.end()?end:next_knot->at("timeMs").template get<double>();
+      if(exterior>write_limit)continue;
+      auto proposal=plan;auto &next=proposal["contacts"][std::size_t(actor-contacts.begin())];
+      json path=json::array();
+      for(const auto &k:old_path)if(k.at("timeMs")<begin)path.push_back(k);
+      route_edits::push_knot(path,begin,start);route_edits::push_knot(path,clock,pose);route_edits::push_knot(path,end,exit);
+      for(const auto &k:old_path)if(k.at("timeMs")>end)path.push_back(k);
+      next["path"]=std::move(path);
+      if(accept(std::move(proposal),std::max(last,exterior)))return;
+     }
+     const double gap_a=clock-2*step,gap_b=clock+2*step;
+     const auto suffix_id=actor->at("id").template get<std::string>()+"/amb-gap";
+     if(gap_a>actor->at("startMs").template get<double>()&&gap_b<actor->at("endMs").template get<double>()&&
+        std::none_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==suffix_id;})){
+      auto proposal=plan;
+      proposal["contacts"][std::size_t(actor-contacts.begin())]=route_edits::clip_contact(*actor,actor->at("startMs"),gap_a);
+      auto suffix=route_edits::clip_contact(*actor,gap_b,actor->at("endMs"));
+      suffix["id"]=suffix_id;suffix["pressSource"]=nullptr;suffix["method"]="dye-ambiguity-color-gap-split";
+      proposal["contacts"].push_back(std::move(suffix));
+      if(accept(std::move(proposal),std::max(last,actor->at("endMs").template get<double>())))return;
+     }
+    }
+   }
+  }
+ }
+ // Handle simultaneous-touch-priority by detouring the wrong-hand (or either)
+ // contact cleanly outside the competing Arc box at the ambiguity clock.
+ const auto touch_amb=std::find_if(ambiguities.begin(),ambiguities.end(),[&](const auto &row){
+  return row.at("kind")=="simultaneous-touch-priority"&&row.at("timeMs")==clock&&row.contains("source")&&row.at("source").is_string();
+ });
+ if(touch_amb!=ambiguities.end()){
+  const auto target_id=touch_amb->at("source").template get<std::string>();
+  const auto target_it=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==target_id;});
+  if(target_it!=source.objects.end()&&target_it->kind=="arc"){
+   pnr_detail::WindowNode competing;
+   if(pnr_detail::source_box(source,*target_it,clock,0.,competing,false)){
+    const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+    const double speed=route_peak_speed_trigger()/1000.;
+    const double pad=std::max(speed*step,0.03);
+    std::vector<std::size_t> actors;
+    for(const auto &cid:touch_amb->value("contacts",std::vector<std::string>{})){
+     const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==cid;});
+     if(it!=contacts.end()&&base_finger(*it))actors.push_back(std::size_t(it-contacts.begin()));
+    }
+    std::stable_sort(actors.begin(),actors.end(),[&](std::size_t a,std::size_t b){
+     const bool allow_a=arc_hand_allowed_at(*target_it,contacts[a].at("finger"),false);
+     const bool allow_b=arc_hand_allowed_at(*target_it,contacts[b].at("finger"),false);
+     return allow_a<allow_b;
+    });
+    for(const std::size_t idx:actors){
+     const auto &actor=contacts[idx];
+     const auto &old_path=actor.at("path");
+     const auto anchor=route_edits::path_at(actor,clock);
+     double begin=std::max(first,actor.at("startMs").template get<double>());
+     double end=std::min(last,actor.at("endMs").template get<double>());
+     for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions")})
+      for(const auto &ev:*rows)if(ev.contains("contact")&&ev.at("contact")==actor.at("id")){
+       const double t=ev.at("timeMs");
+       if(t<clock-step)begin=std::max(begin,t);
+       if(t>clock+step)end=std::min(end,t);
+      }
+     if(begin>=clock-step||end<=clock+step)continue;
+     const auto prev_knot=std::lower_bound(old_path.begin(),old_path.end(),begin,
+       [](const auto &point,double t){return point.at("timeMs")<t;});
+     const double start_anchor=prev_knot==old_path.begin()?begin:std::max(first,std::prev(prev_knot)->at("timeMs").template get<double>());
+     const auto start=route_edits::path_at(actor,begin);
+     for(int axis:{0,1})for(double edge:{competing.low[axis]-pad,competing.high[axis]+pad}){
+      auto pose=anchor;pose[axis]=edge;
+      if(source.accepts(*target_it,pose,clock)||layout_detail::distance(start,pose)>speed*(clock-begin))continue;
+      for(const double join:{(clock+end)/2,end}){
+       if(join<=clock)continue;
+       const auto exit=route_edits::path_at(actor,join);
+       if(layout_detail::distance(pose,exit)>speed*(join-clock))continue;
+       const auto next_knot=std::upper_bound(old_path.begin(),old_path.end(),join,
+         [](double t,const auto &point){return t<point.at("timeMs");});
+       const double exterior=next_knot==old_path.end()?join:next_knot->at("timeMs").template get<double>();
+       if(exterior>write_limit)continue;
+       auto proposal=plan;
+       auto &next=proposal["contacts"][idx];
+       json path=json::array();
+       for(const auto &k:old_path)if(k.at("timeMs")<begin)path.push_back(k);
+       route_edits::push_knot(path,begin,start);
+       route_edits::push_knot(path,clock,pose);
+       route_edits::push_knot(path,join,exit);
+       for(const auto &k:old_path)if(k.at("timeMs")>join)path.push_back(k);
+       next["path"]=std::move(path);
+       next["method"]="dye-ambiguity-touch-detour";
+       if(accept(std::move(proposal),std::max(last,exterior)))return;
+      }
+     }
+     (void)start_anchor;
     }
    }
   }

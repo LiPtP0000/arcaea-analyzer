@@ -421,6 +421,244 @@ bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,con
 }
 
 template<class Accept>
+bool propose_in_contact_jump_smooth(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
+ const auto &contacts=seed.at("contacts"),&report=seed.at("report"),&audit=report.at("timelineAudit");
+ const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+ for(const auto &event:motion.at("yellowEvents")){
+  const auto &ids=event.at("contacts");
+  if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")||ids.size()!=1)continue;
+  const auto original=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.front();});
+  if(original==contacts.end()||!base_finger(*original))continue;
+  const std::size_t idx=std::size_t(original-contacts.begin());
+  const double begin=original->at("startMs"),end=original->at("endMs");
+  const auto name=original->at("finger").template get<std::string>();
+  const auto &path=original->at("path");
+  if(path.size()<2)continue;
+  if(end-begin<=25.){
+   const auto p0=path.front().at("point").template get<judgment::Point>();
+   const auto p1=path.back().at("point").template get<judgment::Point>();
+   const judgment::Point mid{(p0[0]+p1[0])/2.,(p0[1]+p1[1])/2.};
+   for(const auto &pt:{p0,p1,mid}){
+    auto candidate=seed;
+    for(auto &k:candidate["contacts"][idx]["path"])k["point"]=pt;
+    if(accept(std::move(candidate),std::vector<EcoWindow>{{ids.front(),name,begin,end}}))return true;
+   }
+  }
+  const double cut=event.at("startMs"),arrive=event.at("endMs");
+  double prev_t=begin,next_t=end;
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+   for(const auto &row:*rows)if(row.at("contact")==ids.front()){
+    const double t=row.at("timeMs");
+    if(t<=cut)prev_t=std::max(prev_t,t);
+    else if(t>=arrive)next_t=std::min(next_t,t);
+   }
+  if(prev_t+step<next_t){
+   const auto p_prev=route_edits::path_at(*original,prev_t);
+   const auto p_next=route_edits::path_at(*original,next_t);
+   auto candidate=seed;
+   json next_path=json::array();
+   for(const auto &k:path)if(k.at("timeMs")<prev_t)next_path.push_back(k);
+   route_edits::push_knot(next_path,prev_t,p_prev);
+   route_edits::push_knot(next_path,next_t,p_next);
+   for(const auto &k:path)if(k.at("timeMs")>next_t)next_path.push_back(k);
+   candidate["contacts"][idx]["path"]=std::move(next_path);
+   if(accept(std::move(candidate),std::vector<EcoWindow>{{ids.front(),name,prev_t,next_t}}))return true;
+  }
+ }
+ return false;
+}
+
+template<class Accept>
+bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
+ const auto &source=design.source();
+ const auto &contacts=seed.at("contacts"),&report=seed.at("report"),&audit=report.at("timelineAudit");
+ const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+ const double phase=motion.at("phaseMs");
+ auto finger_free=[&](const std::string &finger,double a,double b,const std::string &ignore){
+  for(const auto &c:contacts){
+   if(c.at("finger")!=finger||c.at("id")==ignore)continue;
+   if(c.at("startMs").get<double>()<b+step&&c.at("endMs").get<double>()>a-step)return false;
+  }
+  return true;
+ };
+ auto last_duty=[&](const json &c){
+  double last=c.at("startMs");
+  const auto &id=c.at("id");
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+   for(const auto &row:*rows)if(row.at("contact")==id)last=std::max(last,row.at("timeMs").get<double>());
+  return last;
+ };
+ auto first_duty=[&](const json &c){
+  double first=c.at("endMs");
+  const auto &id=c.at("id");
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+   for(const auto &row:*rows)if(row.at("contact")==id)first=std::min(first,row.at("timeMs").get<double>());
+  return first;
+ };
+ for(const auto &event:motion.at("yellowEvents")){
+  if(!event.at("freeTransferLowerBound"))continue;
+  const auto kind=event.at("kind").template get<std::string>();
+  if(kind!="peak-speed"&&kind!="window-displacement")continue;
+  const auto &ids=event.at("contacts");
+  if(ids.empty()||ids.size()>2)continue;
+  std::vector<std::size_t> pair;
+  for(const auto &id:ids){
+   const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+   if(it!=contacts.end()&&base_finger(*it))pair.push_back(std::size_t(it-contacts.begin()));
+  }
+  if(pair.size()==1){
+   const auto &c=contacts.at(pair[0]);
+   const auto finger=c.at("finger").template get<std::string>();
+   const double end=c.at("endMs");
+   std::size_t best_next=contacts.size();
+   double best_start=std::numeric_limits<double>::infinity();
+   for(std::size_t i=0;i<contacts.size();++i){
+    if(i==pair[0]||contacts[i].at("finger")!=finger)continue;
+    const double s_ms=contacts[i].at("startMs");
+    if(s_ms>=end-1e-6&&s_ms<best_start){best_start=s_ms;best_next=i;}
+   }
+   if(best_next<contacts.size())pair.push_back(best_next);
+  }
+  if(pair.size()!=2)continue;
+  if(contacts.at(pair[0]).at("startMs")>contacts.at(pair[1]).at("startMs"))std::swap(pair[0],pair[1]);
+  const auto &before=contacts.at(pair[0]),&after=contacts.at(pair[1]);
+  const auto finger=before.at("finger").template get<std::string>();
+  if(finger!=after.at("finger"))continue;
+  const std::string other=finger=="L.index"?"R.index":"L.index";
+  // 1. Try swapping either contact to the opposite base finger if free
+  //    (or if an adjacent contact on the opposite finger ends within 25ms).
+  for(std::size_t idx:{pair[0],pair[1]}){
+   const auto &c=contacts.at(idx);
+   const double a=c.at("startMs"),b=c.at("endMs");
+   if(finger_free(other,a,b,c.at("id"))){
+    auto candidate=seed;
+    candidate["contacts"][idx]["finger"]=other;
+    std::vector<EcoWindow> write{{c.at("id"),finger,a,b},{c.at("id"),other,a,b}};
+    if(accept(std::move(candidate),std::move(write)))return true;
+   }else{
+    double block_end=-1e9;std::size_t blocker=contacts.size();int blockers=0;
+    for(std::size_t j=0;j<contacts.size();++j){
+     if(contacts[j].at("finger")!=other||contacts[j].at("id")==c.at("id"))continue;
+     if(contacts[j].at("startMs").get<double>()<b+step&&contacts[j].at("endMs").get<double>()>a-step){
+      ++blockers;blocker=j;block_end=std::max(block_end,contacts[j].at("endMs").get<double>());
+     }
+    }
+    if(blockers==1&&block_end<=a+25.){
+     if(last_duty(contacts[blocker])+step<=a-step){
+      auto candidate=seed;
+      const double trim=a-step;
+      candidate["contacts"][blocker]=release_contact_prefix(contacts[blocker],trim);
+      candidate["contacts"][idx]["finger"]=other;
+      std::vector<EcoWindow> write{{contacts[blocker].at("id"),other,trim,block_end},{c.at("id"),finger,a,b},{c.at("id"),other,a,b}};
+      if(accept(std::move(candidate),std::move(write)))return true;
+     }
+     const double shift=block_end+step-a;
+     if(c.at("pressSource").is_null()&&shift>0.&&shift<=25.&&finger_free(other,a+shift,b+shift,c.at("id"))){
+      auto candidate=seed;
+      auto &nc=candidate["contacts"][idx];
+      nc["finger"]=other;nc["startMs"]=a+shift;nc["endMs"]=b+shift;
+      for(auto &k:nc.at("path"))k["timeMs"]=k.at("timeMs").get<double>()+shift;
+      std::vector<EcoWindow> write{{c.at("id"),finger,a,b},{c.at("id"),other,a,b+shift}};
+      if(accept(std::move(candidate),std::move(write)))return true;
+     }
+    }
+   }
+  }
+  // 2. Try trimming idle tail of before and/or idle head of after.
+  const double b_start=before.at("startMs"),b_end=before.at("endMs");
+  const double a_start=after.at("startMs"),a_end=after.at("endMs");
+  const double b_trim=std::min(b_end,std::max(b_start+step,last_duty(before)+step));
+  const double a_trim=std::max(a_start,std::min(a_end-step,first_duty(after)-step));
+  if(b_trim<b_end-1.||a_trim>a_start+1.){
+   auto candidate=seed;
+   std::vector<EcoWindow> write;
+   if(b_trim<b_end-1.){
+    candidate["contacts"][pair[0]]=release_contact_prefix(before,b_trim);
+    write.push_back({before.at("id"),finger,b_trim,b_end});
+   }
+   if(a_trim>a_start+1.){
+    candidate["contacts"][pair[1]]=route_edits::clip_contact(after,a_trim,a_end);
+    write.push_back({after.at("id"),finger,a_start,a_trim});
+   }
+   if(!write.empty()&&accept(std::move(candidate),std::move(write)))return true;
+  }
+  // 2b. Try shifting a short continuous contact (press==null, <=120ms) earlier/later
+  //     inside its actual judgment windows to widen the airborne transfer gap.
+  auto shift_short_continuous=[&](std::size_t idx,double dir){
+   const auto &c=contacts.at(idx);
+   const double cs=c.at("startMs"),ce=c.at("endMs");
+   if(!c.at("pressSource").is_null()||ce-cs>120.)return false;
+   for(double delta:{30.,60.,100.,140.}){
+    const double off=dir*delta;
+    if(!finger_free(finger,cs+off,ce+off,c.at("id")))continue;
+    auto candidate=seed;
+    auto &nc=candidate["contacts"][idx];
+    nc["startMs"]=cs+off;nc["endMs"]=ce+off;
+    for(auto &k:nc.at("path"))k["timeMs"]=k.at("timeMs").get<double>()+off;
+    std::vector<EcoWindow> write{{c.at("id"),finger,std::min(cs,cs+off),std::max(ce,ce+off)}};
+    if(accept(std::move(candidate),std::move(write)))return true;
+   }
+   return false;
+  };
+  if(shift_short_continuous(pair[1],1.)||shift_short_continuous(pair[0],-1.))return true;
+  // 3. Try shifting discrete tap/sky contacts (before earlier, after later) + box projection.
+  auto find_discrete=[&](const json &c)->const judgment::Object*{
+   if(c.at("pressSource").is_null())return nullptr;
+   const auto &path=c.at("path");
+   if(path.empty()||std::any_of(path.begin(),path.end(),[&](const auto &p){return p.at("point")!=path.front().at("point");}))return nullptr;
+   const auto id=c.at("pressSource").template get<std::string>();
+   const auto o=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &obj){return obj.id==id;});
+   if(o==source.objects.end()||(o->kind!="tap"&&o->kind!="sky")||o->ticks.size()!=1)return nullptr;
+   return &*o;
+  };
+  const auto *ob=find_discrete(before);
+  const auto *oa=find_discrete(after);
+  if(ob||oa){
+   double shift_b=0.,shift_a=0.;
+   if(ob){
+    const auto w=source.windows(source.ticks.at(ob->ticks.front()));
+    if(!w.empty())shift_b=-std::min(phase,std::max(0.,b_start-w.front()[0]-step));
+   }
+   if(oa){
+    const auto w=source.windows(source.ticks.at(oa->ticks.front()));
+    if(!w.empty())shift_a=std::min(phase,std::max(0.,w.back()[1]-a_start-step));
+   }
+   auto p_b=before.at("path").back().at("point").template get<judgment::Point>();
+   auto p_a=after.at("path").front().at("point").template get<judgment::Point>();
+   auto proj=[&](const judgment::Object *o,judgment::Point cur,judgment::Point toward,double t){
+    if(!o)return cur;
+    pnr_detail::WindowNode box;
+    if(!pnr_detail::source_box(source,*o,t,0.,box,false))return cur;
+    const double inset=0.01;
+    for(int axis=0;axis<2;++axis)
+     toward[axis]=std::clamp(toward[axis],box.low[axis]+inset,box.high[axis]-inset);
+    return toward;
+   };
+   const auto nb=proj(ob,p_b,p_a,b_start+shift_b);
+   const auto na=proj(oa,p_a,p_b,a_start+shift_a);
+   if(shift_b<-1e-3||shift_a>1e-3||nb!=p_b||na!=p_a){
+    auto candidate=seed;
+    std::vector<EcoWindow> write;
+    if(ob){
+     auto &c=candidate["contacts"][pair[0]];
+     c["startMs"]=b_start+shift_b;c["endMs"]=b_end+shift_b;
+     for(auto &k:c.at("path")){k["timeMs"]=k.at("timeMs").get<double>()+shift_b;k["point"]=nb;}
+     write.push_back({c.at("id"),finger,std::min(b_start,b_start+shift_b),std::max(b_end,b_end+shift_b)});
+    }
+    if(oa){
+     auto &c=candidate["contacts"][pair[1]];
+     c["startMs"]=a_start+shift_a;c["endMs"]=a_end+shift_a;
+     for(auto &k:c.at("path")){k["timeMs"]=k.at("timeMs").get<double>()+shift_a;k["point"]=na;}
+     write.push_back({c.at("id"),finger,std::min(a_start,a_start+shift_a),std::max(a_end,a_end+shift_a)});
+    }
+    if(!write.empty()&&accept(std::move(candidate),std::move(write)))return true;
+   }
+  }
+ }
+ return false;
+}
+
+template<class Accept>
 bool propose_base_contact_split(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
  const auto &contacts=seed.at("contacts"),&report=seed.at("report"),&audit=report.at("timelineAudit");
  const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
@@ -559,7 +797,9 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     if(!budget.spend())return true;
     repair_checkpoint();
     const auto measured=review_route_motion(candidate);
-    if(measured.at("yellowRegionCount")>=motion.at("yellowRegionCount"))return false;
+    if(measured.at("yellowRegionCount")>motion.at("yellowRegionCount")||
+       (measured.at("yellowRegionCount")==motion.at("yellowRegionCount")&&
+        measured.at("yellowEvents").size()>=motion.at("yellowEvents").size()))return false;
     auto cone=derive_eco_cone(design,result,write,0.,true);
     auto applied=commit_eco_components(design,result,candidate,cone,&ledger);
     cones.push_back(cone.describe());
@@ -590,6 +830,16 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_discrete_air_transfer(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-discrete-air-transfer");
+         }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_in_contact_jump_smooth(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-motion-jump-smooth");
+         }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_free_transfer_hand_swap_or_trim(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-free-transfer-swap-or-trim");
          }))
     motion=review_route_motion(result);
   }
@@ -657,6 +907,16 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_base_contact_split(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-motion-gap-split");
+         }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_in_contact_jump_smooth(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-motion-jump-smooth");
+         }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_free_transfer_hand_swap_or_trim(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-free-transfer-swap-or-trim");
          }))
     motion=review_route_motion(result);
   }
