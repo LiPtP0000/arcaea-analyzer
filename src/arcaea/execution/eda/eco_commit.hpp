@@ -1,5 +1,6 @@
 #pragma once
 #include "arcaea/execution/eda/pnr_constraints.hpp"
+#include <list>
 namespace arcaea::schedule::eda::eco_detail {
 using namespace pnr_detail;
 struct Reference {
@@ -31,16 +32,17 @@ struct EcoLegalityTarget {
   std::optional<double> dye_release={};
 };
 struct Reflection;
-// Only the commit authority can populate this single-baseline ledger. It is
-// scoped to one immutable DesignSpec, never seeded by a producer report.
+// Only this cache's native oracle can populate the ledger.
 class EcoCommitCache {
  const DesignSpec *design_;
- json baseline_key_,report_;
+ struct Entry {json key,report;};
+ std::list<Entry> reports_;
  std::shared_ptr<const Reflection> reflection_;
  std::shared_ptr<const DesignSpec> mirror_design_;
  friend EcoCommitResult commit_eco_components(const DesignSpec &,const json &,const json &,const EcoCone &,EcoCommitCache *,const EcoLegalityTarget *);
 public:
  explicit EcoCommitCache(const DesignSpec &design):design_(&design){}
+ json assess(const DesignSpec &,const json &);
 };
 EcoCommitResult commit_eco_components(const DesignSpec &,const json &baseline,
                                     const json &proposal,const EcoCone &,EcoCommitCache *cache=nullptr,

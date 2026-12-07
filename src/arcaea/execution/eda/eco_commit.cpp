@@ -377,18 +377,32 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
  return true;
 }
 }
+json EcoCommitCache::assess(const DesignSpec &design,const json &plan){
+ if(design_!=&design)throw std::invalid_argument("ECO ledger cache belongs to another immutable design");
+ json key={{"format",plan.at("format")},{"nominalReplay",outer_nominal_replay},{"contacts",json::array()}};
+ for(const auto &contact:plan.at("contacts"))
+  key["contacts"].push_back(timeline_contact_to_json(timeline_contact_from_json(contact)));
+ // Invocation evidence affects full DRC and declarations are part of its
+ // input audit. Contact order is retained for equal-clock replay.
+ for(const char *field:{"techniqueInvocations","supplement"})
+  if(plan.contains(field))key[field]=plan.at(field);
+ const auto hit=std::find_if(reports_.begin(),reports_.end(),[&](const auto &entry){return entry.key==key;});
+ if(hit!=reports_.end()){
+  reports_.splice(reports_.begin(),reports_,hit);
+  return reports_.front().report;
+ }
+ auto report=DrcOracle(design.source()).assess(plan);
+ reports_.push_front({std::move(key),report});
+ if(reports_.size()>8)reports_.pop_back();
+ return report;
+}
+
 EcoCommitResult commit_eco_components(const DesignSpec &design,const json &baseline,const json &proposal,const EcoCone &cone,EcoCommitCache *cache,const EcoLegalityTarget *target){
  EcoCommitResult out;out.layout=baseline;DrcOracle oracle(design.source());
  if(cache&&cache->design_!=&design)throw std::invalid_argument("ECO ledger cache belongs to another immutable design");
  if(cone.status!=ConeStatus::Closed){out.components.push_back({{"accepted",false},{"reason","cone-not-closed"}});return out;}
- // This ledger belongs to the commit authority, not the producer. A failed
- // component leaves it unchanged; an accepted component replaces it with
- // that component's fresh replay. Do not replay the same physical baseline
- // again for every later component or at function exit.
- auto native_key=[](const json &p){json key={{"format",p.at("format")},{"contacts",p.at("contacts")}};for(const char *field:{"techniqueInvocations","supplement"})if(p.contains(field))key[field]=p.at(field);return key;};
- const auto baseline_key=native_key(baseline);
- auto current_report=cache&&cache->baseline_key_==baseline_key?cache->report_:oracle.assess(baseline);
- if(cache){cache->baseline_key_=baseline_key;cache->report_=current_report;}
+ auto assess=[&](const json &layout){return cache?cache->assess(design,layout):oracle.assess(layout);};
+ auto current_report=assess(baseline);
  std::map<std::string,const json*> old,candidate;for(const auto &c:baseline.at("contacts"))old[c.at("id")]=&c;for(const auto &c:proposal.at("contacts"))candidate[c.at("id")]=&c;
  for(const auto &component:cone.components){
   if(!target&&std::any_of(component.write.begin(),component.write.end(),[](const auto &w){return w.permission==EditPermission::PathOnly;})){
@@ -409,7 +423,15 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   }
   for(const auto &[id,windows]:authorized)if(!handled.count(id)&&candidate.count(id)){const auto &c=*candidate.at(id);bool valid=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==c.at("finger")&&w.begin<=c.at("startMs").get<double>()&&w.end>=c.at("endMs").get<double>();});if(valid){next["contacts"].push_back(c);changed=true;}else allowed=false;}
   json evidence={{"component",component.id},{"accepted",false},{"reason",allowed?"unchanged":"unauthorized-write"}};
-  if(allowed&&changed){repair_checkpoint();const auto &before=current_report;auto after=oracle.assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
+  if(allowed&&changed){repair_checkpoint();const auto &before=current_report;
+   // Use the producer's input ordering only when the component has actually
+   // authorized the entire proposal. Partial commits retain their own order.
+   if(proposal.contains("windowPnR")&&next.at("contacts").size()==candidate.size()&&
+      std::all_of(next.at("contacts").begin(),next.at("contacts").end(),[&](const auto &c){
+       auto row=candidate.find(c.at("id"));
+       return row!=candidate.end()&&*row->second==c;
+      }))next["contacts"]=proposal.at("contacts");
+   auto after=assess(next);auto ref=eco_detail::reference(design.source(),out.layout,before,design.finger_grants());json reason;
    // An explicitly granted full-contact auxiliary write must use scoped
    // admission, rather than the legacy frozen-extra comparison. The strict
    // branch additionally requires a red-clean replay and accepted native
@@ -582,7 +604,6 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
   }
   out.components.push_back(evidence);
  }
- if(cache){cache->baseline_key_=native_key(out.layout);cache->report_=current_report;}
  out.layout["report"]=std::move(current_report);return out;
 }
 }

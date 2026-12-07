@@ -23,6 +23,7 @@ public:
 const GlobalPnRStrategy &global_pnr_strategy();
 std::vector<std::string> default_generation_fingers();
 struct PhraseSearchContext;
+class EcoCommitCache;
 json run_global_pnr(const DesignSpec &,const json &,int mode,json *draft=nullptr,
     std::chrono::steady_clock::time_point *draft_ready=nullptr,
     std::shared_ptr<const PhraseSearchContext> *shared_search=nullptr);
@@ -34,6 +35,7 @@ struct PnrWindowScope {
   std::set<std::string> editable_contact_ids;
   std::set<std::string> auxiliary_fingers;
   bool dye_progress=false;
+  std::string target_kind;
   std::optional<double> suffix_join;
   double suffix_limit=0;
   // A suffix search continues from a staged exit but must preserve the
@@ -43,7 +45,7 @@ struct PnrWindowScope {
 };
 double close_pnr_window_right(const judgment::Source &,double begin,double end,double limit);
 std::vector<json> replan_pnr_window(const PhraseSearchContext &,const json &plan,double begin,double end,
-    const json &settings,const PnrWindowScope *scope=nullptr,json *evidence=nullptr);
+    const json &settings,const PnrWindowScope *scope=nullptr,json *evidence=nullptr,EcoCommitCache *cache=nullptr);
 }
 
 namespace arcaea::schedule {

@@ -82,6 +82,8 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
    if(defects.empty())break;
    std::stable_sort(defects.begin(),defects.end(),[&](const auto &a,const auto &b){return target_key(a)<target_key(b);});
    bool changed=false;
+   std::set<std::tuple<double,double,std::set<std::string>,std::set<std::string>,std::string>> attempted_windows;
+   std::map<TargetKey,std::map<std::string,std::size_t>> missing_sources;
    // Finish the directed candidates before any one cause spends the common
    // replay allowance enumerating full PnR exits. Rebuild after each commit
    // and resume the round after its target, so early failures cannot starve
@@ -138,6 +140,18 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      }
      if(expansion==2)include_crossing_defect_contacts(result.at("contacts"),defect,policy,grants,
        target.unauthorized_episodes,maximum_span,first,last);
+     if(window_search_pass)if(const auto found=missing_sources.find(target_key(defect));found!=missing_sources.end()){
+      std::vector<std::pair<std::size_t,std::string>> ranked;
+      for(const auto &[source,count]:found->second)ranked.emplace_back(count,source);
+      std::sort(ranked.rbegin(),ranked.rend());
+      for(const auto &entry:ranked){
+       const auto &source=entry.second;
+       const auto note=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==source;});
+       if(note==s.objects.end())continue;
+       const double left=std::min(first,note->time),right=std::max(last,note->end+layout_detail::margin_ms());
+       if(right-left<=maximum_span){first=left;last=right;}
+      }
+     }
      if(!window_search_pass)++attempted;
      auto local_settings=settings;
      const auto &search=judgment::definition("execution").at("search");
@@ -409,16 +423,21 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        event["windowSearch"].push_back({{"outcome","frozen-defect-contact"},{"startMs",first},{"endMs",last}});
        return false;
       }
-      ++windows;
-      if(!shared_window_search){
-       window_search=prepare_pnr_window_search(owned_design);
-       shared_window_search=window_search.get();
-      }
       const double requested_exit=last;
       last=close_pnr_window_right(design.source(),first,last,std::max(last,first+maximum_span));
       event["endMs"]=last;
       auto scope=pnr_window_scope(result,policy,grants,first,last,target.unauthorized_episodes);
       scope.dye_progress=dye;
+      scope.target_kind=defect.kind;
+      if(!attempted_windows.emplace(first,last,scope.editable_contact_ids,scope.auxiliary_fingers,defect.kind).second){
+       event["windowSearch"].push_back({{"outcome","already-failed-window"},{"startMs",first},{"endMs",last}});
+       return false;
+      }
+      ++windows;
+      if(!shared_window_search){
+       window_search=prepare_pnr_window_search(owned_design);
+       shared_window_search=window_search.get();
+      }
       if(dye){
        const double limit=std::min(last+1000.,first+maximum_span);
        double next=limit;
@@ -432,7 +451,10 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        }
       }
       json window_evidence;
-      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,&scope,&window_evidence);
+      auto proposals=replan_pnr_window(*shared_window_search,result,first,last,local_settings,&scope,&window_evidence,&ledger);
+      if(window_evidence.contains("lostJudgmentSources"))
+       for(auto it=window_evidence.at("lostJudgmentSources").begin();it!=window_evidence.at("lostJudgmentSources").end();++it)
+        missing_sources[target_key(defect)][it.key()]+=it->get<std::size_t>();
       window_evidence["startMs"]=first;
       window_evidence["requestedEndMs"]=requested_exit;
       window_evidence["endMs"]=last;

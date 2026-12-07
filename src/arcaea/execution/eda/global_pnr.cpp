@@ -514,7 +514,7 @@ GroundCarryEvidence replayed_ground_carriers(const judgment::Source &source,
 }
 
 std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const json &plan,double begin,double end,
-    const json &settings,const PnrWindowScope *scope,json *evidence){
+    const json &settings,const PnrWindowScope *scope,json *evidence,EcoCommitCache *cache){
   using namespace global_detail;
   auto stop=[&](const char *reason)->std::vector<json>{
     if(evidence)(*evidence)["outcome"]=reason;
@@ -599,10 +599,9 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   rank(s,assembly,entry->state);
   std::vector<TimelineContact> actual;
   for(const auto *record:prefix)actual.push_back(timeline_contact_from_json(*record));
-  ++work_usage.replayChecks;
   auto prefix_replay=replay_timeline_checkpoint(preparation.timeline,actual,
     begin-std::max(judgment_parameter("bigPureMs"),judgment_parameter("earlyLostMs"))-margin_ms());
-  entry->state.replay_checkpoint=std::move(prefix_replay.checkpoint);
+  entry->state.replay_checkpoint=prefix_replay.checkpoint;
   // Reconstructed press labels are proposal state only. Include every real
   // consumption and Hold activation observed before the repair boundary.
   if(const auto &checkpoint=entry->state.replay_checkpoint){
@@ -635,7 +634,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   DrcOracle oracle(s);
   const auto &reference=scope&&scope->admission_layout?*scope->admission_layout:plan;
   const double reference_begin=scope?scope->admission_begin.value_or(begin):begin;
-  const auto before=reference.contains("report")?reference.at("report"):oracle.assess(reference);
+  auto assess=[&](const json &layout){return cache?cache->assess(*design,layout):oracle.assess(layout);};
+  const auto before=reference.contains("report")?reference.at("report"):assess(reference);
   const auto before_policy=assess_finger_scope(s,reference,design->finger_grants(),before,
     arc_hand_violations(s,reference,before));
   const auto before_motion=review_route_motion(reference);
@@ -668,11 +668,66 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     json layout;
   };
   std::vector<RestitchSeed> restitch_seeds;
+  std::map<std::string,std::size_t> lost_sources;
+  struct LocalExit {
+    std::size_t defects;
+    json layout;
+    std::set<std::string> auxiliary;
+  };
+  std::vector<LocalExit> local_exits;
+  auto replay_local=[&](const json &layout,double horizon){
+    std::vector<TimelineContact> contacts;
+    for(const auto &c:layout.at("contacts"))
+      contacts.push_back(timeline_contact_from_json(c));
+    // Match the native oracle's down ordering, including equal-clock packets.
+    std::sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.start<b.start;});
+    return replay_timeline_checkpoint(preparation.timeline,contacts,horizon,prefix_replay.checkpoint);
+  };
+  const double horizon=end+margin_ms();
+  const auto baseline_local=replay_local(reference,horizon);
+  const auto baseline_facts=replay_prefix_facts(preparation.timeline,baseline_local,reference_begin,horizon);
+  const auto baseline_defects=baseline_facts.errors-baseline_facts.fixed_errors;
+  auto prescreen=[&](json candidate,std::set<std::string> auxiliary){
+    auto replay=replay_local(candidate,horizon);
+    if(baseline_local.checkpoint&&replay.checkpoint){
+      const auto old=replay_ledger(*baseline_local.checkpoint),next=replay_ledger(*replay.checkpoint);
+      bool lost=false;
+      for(const auto &hit:old.hits){
+        const auto &tick=s.ticks[hit.tick];
+        if(hit.time>=reference_begin&&hit.time<=end&&tick.end<horizon&&!next.completed[hit.tick]){
+          ++lost_sources[s.objects[tick.object].id];
+          if(evidence&&!evidence->contains("firstLostJudgment"))
+            (*evidence)["firstLostJudgment"]={{"judgment",tick.id},{"source",s.objects[tick.object].id},
+              {"timeMs",hit.time},{"contact",old.contacts[hit.contact].id}};
+          lost=true;
+        }
+      }
+      if(lost){++rejected["lost-judgments"];return;}
+      const auto missing=[&](const auto &rows,const auto &seen){
+        return std::any_of(rows.begin(),rows.end(),[&](const auto &row){
+          const auto &object=s.objects[row.source];
+          const double close=object.kind=="hold"?object.end:s.ticks[object.ticks.front()].end;
+          return row.time>=reference_begin&&row.time<=end&&close<horizon&&!seen(row.source);
+        });
+      };
+      if(missing(old.downs,[&](std::size_t source){return next.consumed[source];})||
+         missing(old.hold_activations,[&](std::size_t source){return replay_hold_started(replay.checkpoint,source);})){
+        ++rejected["lost-down-or-hold-activation"];return;
+      }
+    }
+    const auto facts=replay_prefix_facts(preparation.timeline,replay,reference_begin,horizon);
+    const auto defects=facts.errors-facts.fixed_errors;
+    // Scope and wrong-hand changes require full DRC. A dye continuation
+    // can also improve only after its first window joins the suffix.
+    const bool needs_full=scope&&(scope->dye_progress||scope->target_kind=="finger-authorization"||
+      scope->target_kind=="missing-down"||scope->target_kind=="missing-hold-activation");
+    if(defects>=baseline_defects&&!needs_full){++rejected["no-local-defect-progress"];return;}
+    local_exits.push_back({defects,std::move(candidate),std::move(auxiliary)});
+  };
   auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
     auto &contacts=candidate["contacts"];
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
-    ++work_usage.replayChecks;
-    auto report=oracle.assess(candidate);
+    auto report=assess(candidate);
     const auto &audit=report.at("timelineAudit");
     if(evidence){
       const auto actual=replayed_ground_carriers(s,contacts,report,begin,write_end);
@@ -710,6 +765,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       restitch_seeds.push_back({constraint_errors(report),last_missing_witness,std::move(candidate)});
     };
     if(!includes_all(new_hits,old_hits)){
+      for(const auto &hit:before.at("judgmentHits"))
+        if(!new_hits.count(hit.at("judgment")))++lost_sources[hit.at("source").get<std::string>()];
       if(evidence&&!evidence->contains("firstLostJudgment")){
         const auto &hits=before.at("judgmentHits");
         const auto lost=std::find_if(hits.begin(),hits.end(),[&](const auto &hit){
@@ -780,7 +837,15 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     if(!new_contacts&&frozen.size()==plan.at("contacts").size()){
       ++rejected["no-editable-contact"];continue;
     }
-    evaluate(std::move(candidate),end,new_auxiliary,false);
+    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
+    prescreen(std::move(candidate),std::move(new_auxiliary));
+  }
+  std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
+  std::size_t full_checks=0;
+  for(auto &exit:local_exits){
+    if(full_checks==3||repair_work_exhausted())break;
+    ++full_checks;
+    evaluate(std::move(exit.layout),end,exit.auxiliary,false);
   }
   if(candidates.empty()&&!restitch_seeds.empty()&&!repair_work_exhausted()&&budget.states<budget.maximum_states){
     std::stable_sort(restitch_seeds.begin(),restitch_seeds.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
@@ -808,7 +873,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
             suffix_scope.editable_contact_ids.insert(contact.at("id"));
         }
         json suffix_evidence;
-        auto suffixes=replan_pnr_window(context,seed.layout,end,join,suffix_settings,&suffix_scope,&suffix_evidence);
+        suffix_scope.target_kind=scope->target_kind;
+        auto suffixes=replan_pnr_window(context,seed.layout,end,join,suffix_settings,&suffix_scope,&suffix_evidence,cache);
         budget.states+=suffix_evidence.value("probes",std::size_t(0));
         for(auto &joined:suffixes){
           const auto new_sync=sync_state(joined,join);
@@ -833,6 +899,9 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
         return row.second.at("windowPnR").value(field,false);
       });
     (*evidence)["rejectedExits"]=rejected;
+    (*evidence)["lostJudgmentSources"]=lost_sources;
+    (*evidence)["locallyAdmissibleExits"]=local_exits.size();
+    (*evidence)["fullCandidateChecks"]=full_checks;
     (*evidence)["nativeFourDownPackets"]=carries.packets;
     (*evidence)["nativeGroundDownArcCarries"]=carries.carries;
     (*evidence)["nativeThumbGroundDownArcCarries"]=carries.thumb_carries;
