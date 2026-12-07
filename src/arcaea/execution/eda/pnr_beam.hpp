@@ -53,6 +53,7 @@ struct State {
   double future_risk=0,acquisition_risk=0;
   std::size_t replay_identity_class=0;
   std::shared_ptr<const TimelineReplayState> replay_checkpoint,entry_checkpoint;
+  std::vector<std::size_t> pending_exchange_arcs;
   json adopted_templates=json::array();
   std::size_t dye_history=0;
   bool used_dwell=false;

@@ -60,7 +60,8 @@ void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment
                                   const json &layout,double first,double last,double maximum_span,const SpanSink &accept);
 
 void prevent_causal_tail_acquisition(const judgment::Source &source,const json &layout,
-                                      const EcoTarget &target,double first,double last,const ProposalSink &accept);
+                                      const EcoTarget &target,double first,double last,double limit,
+                                      const ProposalSink &accept,const EndSink &accept_pair);
 
 void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
                               double first,double last,const ProposalSink &accept);

@@ -10,6 +10,71 @@
 void drc_oracle_regressions(){
   using namespace arcaea;
   auto require=[](bool ok,const char *message){if(!ok)throw std::runtime_error(message);};
+  {
+    using namespace schedule;
+    using namespace schedule::eda;
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(0,1,0,0,s,1,1,0,none,true)[arctap(0)];"
+      "arc(0,600,.18,.25,s,1,1,0,none,false);arc(0,600,.85,.90,s,0,0,1,none,false);"));
+    auto design=std::make_shared<const DesignSpec>(elaborate(source));
+    const auto graph=project_phrase_actions(partition_phrases(*design),synthesize_macros(*design));
+    global_detail::PnrContext context(design,graph,false);
+    const auto &sky=source.objects[0];
+    require(context.point_lock_arcs[0]==std::vector<std::size_t>{1},
+      "Only the Arc head overlapping this Pure down can participate in the point lock");
+
+    const double y=5.5/8.5;
+    const TimelineContact red{"red","R.index",0,600,{{0,{.85,1/8.5}},{600,{.90,1/8.5}}},{},{}};
+    const TimelineContact locked{"locked","L.index",0,600,{{0,{.08,y}},{100,{.192,y}},{600,{.25,y}}},{},sky.id};
+    const TimelineContact down{"down","L.index",0,8,{{0,{-.14,y}},{8,{-.14,y}}},{},sky.id};
+    const TimelineContact blue{"blue","L.index",20,600,{{20,{.182,y}},{600,{.25,y}}},{},{}};
+    for(const auto &contacts:{std::vector<TimelineContact>{locked,red},std::vector<TimelineContact>{down,blue,red}}){
+      json physical=json::array();
+      for(const auto &contact:contacts)physical.push_back(timeline_contact_to_json(contact));
+      const auto report=DrcOracle(source).assess({{"format","execution-plan/2"},{"contacts",physical}});
+      require(report.at("issues").empty()&&report.at("coverage")==1.,"The single down can lock one head or enter separately");
+      require(report.at("timelineAudit").at("physicalInputConsumptions").size()==1,"The fork consumed more than one discrete input");
+    }
+  }
+  {
+    using namespace schedule::eda;
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(74,75,0,0,s,1,1,0,none,true)[arctap(74)];"
+      "arc(75,76,0,0,s,1,1,0,none,true)[arctap(75)];"
+      "arc(100,700,0,0,s,1,1,0,none,false);"
+      "arc(100,700,.32,.32,s,1,1,1,none,false);"
+      "arc(101,102,0,0,s,1,1,0,none,true)[arctap(101)];"));
+    auto design=std::make_shared<const DesignSpec>(elaborate(source));
+    const auto graph=project_phrase_actions(partition_phrases(*design),synthesize_macros(*design));
+    const global_detail::PnrContext context(design,graph,false);
+    require(context.point_lock_arcs[0].empty()&&context.point_lock_arcs[4].empty(),
+      "Point locks must use only the one-sided Pure window leading to the head");
+    require(context.point_lock_arcs[1]==std::vector<std::size_t>{2},
+      "Overlapping hit boxes do not lock a head outside the actual landing point");
+  }
+  {
+    using namespace schedule;
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,240,4);"
+      "hold(0,1000,2);arc(200,700,.1,.9,s,.5,.5,1,none,false);"));
+    const TimelineContext context(source);
+    const std::vector<TimelineContact> contacts{
+      {"activation","L.index",0,240,{{0,{.25,0}},{240,{.25,0}}},{},{}},
+      {"arc","R.index",200,700,{{200,{.1,.32}},{700,{.9,.32}}},{},{}},
+      {"ground-return","L.index",440,1000,{{440,{.25,0}},{1000,{.25,0}}},{},{}}
+    };
+    auto prefix=replay_timeline_checkpoint(context,contacts,350.);
+    require(replay_hold_started(prefix.checkpoint,0),"The Hold activation must survive the first release");
+    auto resumed=replay_timeline_checkpoint(context,contacts,1100.,prefix.checkpoint);
+    const auto ledger=replay_ledger(*resumed.checkpoint);
+    require(resumed.reusedSteps>0&&ledger.issues.empty()&&ledger.hold_activations.size()==1,
+      "A cross-boundary Hold handoff must reuse the activation and clear all judgments");
+    std::size_t on_arc=0;
+    for(const auto &hit:ledger.hits)if(source.ticks[hit.tick].object==0&&ledger.contacts[hit.contact].id=="arc")++on_arc;
+    require(on_arc==2,"The moving Arc should cover exactly the Hold ticks in its lane windows");
+    require(std::any_of(ledger.dye.begin(),ledger.dye.end(),[](const auto &event){
+      return std::string_view(event.kind)=="cooldown-start";
+    }),"An Arc up should still start native cooldown in a split Hold layout");
+  }
   // A low-margin stationary realization can be natively correct. Optional
   // margin diagnostics must not turn that realization into a hard failure.
   {

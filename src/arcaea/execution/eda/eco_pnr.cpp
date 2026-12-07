@@ -458,9 +458,17 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      auto release_target=defect;
      if(defect.dye_release)release_target.begin=*defect.dye_release;
      if(!changed&&(defect.kind=="E006"||defect.kind=="dye-cascade"))
-      prevent_causal_tail_acquisition(s,result,release_target,first,last,[&](json proposal){
+      prevent_causal_tail_acquisition(s,result,release_target,first,last,first+maximum_span,[&](json proposal){
        repair_checkpoint();
        try_transaction(std::move(proposal));
+       return changed;
+      },[&](json proposal,double end){
+       repair_checkpoint();
+       const double original_end=last;
+       last=end;
+       try_transaction(std::move(proposal));
+       if(changed){event["endMs"]=last;event["pairedTailHandoff"]=true;}
+       else last=original_end;
        return changed;
       });
      if(!changed&&(defect.kind=="E006"||defect.kind=="dye-cascade"))

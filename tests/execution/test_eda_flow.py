@@ -42,6 +42,35 @@ class EdaFlowTest(unittest.TestCase):
             outcomes.append(stage)
         self.assertEqual(outcomes[0],outcomes[1])
 
+    def test_initial_draft_routes_one_down_and_both_arc_heads_in_one_packet(self):
+        text = chart('arc(1000,1001,0,0,s,1,1,0,none,true)[arctap(1000)];'
+                     'arc(1000,1600,.18,.25,s,1,1,0,none,false);'
+                     'arc(1000,1600,.85,.90,s,0,0,1,none,false);')
+        draft = engine('solve', text, settings=dict(nativeDraftOnly=True, congestion=True))
+        stages = draft['nativeInitialDraft']['search']['phraseStages']
+        self.assertGreater(sum(s.get('pointLockPackets', 0) for s in stages), 0)
+        report = engine('check', text, plan={k: draft[k] for k in ('format', 'contacts')})['report']
+        self.assertEqual(report['coverage'], 1)
+        self.assertEqual(report['issues'], [])
+        self.assertEqual(len(report['timelineAudit']['physicalInputConsumptions']), 1)
+
+    def test_initial_draft_keeps_an_uncontested_hold_intact(self):
+        text = chart('hold(0,1000,2);arc(200,700,.1,.9,s,.385,.385,1,none,false);', bpm=240)
+        draft = engine('solve', text, settings=dict(nativeDraftOnly=True, congestion=True))
+        stages = draft['nativeInitialDraft']['search']['phraseStages']
+        self.assertEqual(sum(s.get('holdHandoffsAdmitted', 0) for s in stages), 0)
+        self.assertEqual(draft['flowStages']['draft']['activatedHolds'], 1)
+        self.assertEqual(draft['flowStages']['draft']['coverage'], 1)
+
+    def test_initial_draft_activates_two_holds_under_simultaneous_arcs(self):
+        text = chart('hold(200,1800,2);hold(200,1800,3);'
+                     'arc(200,1800,.25,.25,s,0,0,0,none,false);'
+                     'arc(200,1800,.75,.75,s,0,0,1,none,false);')
+        draft = engine('solve', text, settings=dict(nativeDraftOnly=True, congestion=True))
+        self.assertEqual(draft['flowStages']['draft']['activatedHolds'], 2)
+        self.assertEqual(draft['flowStages']['draft']['coverage'], 1)
+        self.assertEqual({c['finger'] for c in draft['contacts']}, {'L.index', 'R.index'})
+
     def test_dual_nominal_protocol_and_missing_mirror_rejected(self):
         text=chart('(1000,1);')
         source=engine('judgment',text)

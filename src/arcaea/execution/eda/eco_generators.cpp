@@ -15,7 +15,7 @@ json invoke_techniques(const judgment::Source &s,const json &input){
   auto candidate=input;const auto report=check(s,input);
   std::map<std::string,std::string> assignments;
   json changed=json::array();
-  for(const auto &r:rows)for(const auto &binding:r.at("bindings")){
+  for(const auto &r:rows)if(r.at("technique")=="single-hand-dual-arc")for(const auto &binding:r.at("bindings")){
     const auto sources=invocation_sources(binding);
     auto bound=[&](const json &id){return std::find(sources.begin(),sources.end(),id)!=sources.end();};
     std::set<std::string> controllers;

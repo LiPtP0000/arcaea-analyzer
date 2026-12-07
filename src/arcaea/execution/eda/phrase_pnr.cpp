@@ -93,6 +93,12 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     }
     const auto &best=next.front();
     const auto &inner=best.layout.physical_layout.at("search");
+    if(inner.contains("upstreamPlanning")){
+      const auto &planning=inner.at("upstreamPlanning");
+      for(const auto *key:{"pointLockPackets","holdHandoffsReplayed","holdHandoffsAdmitted",
+                          "reacquisitionsReplayed","reacquisitionsAdmitted"})
+        stage[key]=planning.value(key,0u);
+    }
     const bool visited=inner.value("generationCompleted",false);
     const auto &profile=inner.at("congestion");
     for(const auto *key:{"lowRiskPackets","fullSearchPackets","lowRiskSources","fullSearchSources"})

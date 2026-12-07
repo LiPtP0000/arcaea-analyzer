@@ -39,7 +39,7 @@ EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double tar
                                   proof.at("kind")=="ergonomic-sustained-overlap"))
       out[proof.at("id")]={"L.thumb","R.thumb"};
   }
-  for(const auto &tool:design.tools())if(intersects(tool)){
+  for(const auto &tool:design.tools())if(tool.at("technique")=="single-hand-dual-arc"&&intersects(tool)){
     auto &fingers=out["invocation/"+tool.at("id").get<std::string>()];
     for(const auto &binding:tool.at("bindings")){
       const std::string finger=binding.at("finger");
@@ -112,7 +112,8 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
         if(window.begin<proof.at("startMs").get<double>()||window.end>proof.at("endMs").get<double>())continue;
         for(const auto &id:proof.value("sources",json::array()))if(actual[window.contact].count(id)){granted=true;break;}
       }
-      for(const auto &tool:design.tools())if(window.begin>=tool.at("startMs").get<double>()&&window.end<=tool.at("endMs").get<double>())
+      for(const auto &tool:design.tools())if(tool.at("technique")=="single-hand-dual-arc"&&
+        window.begin>=tool.at("startMs").get<double>()&&window.end<=tool.at("endMs").get<double>())
         for(const auto &binding:tool.at("bindings"))granted|=binding.at("finger")==window.finger;
       if(!granted&&window.permission!=EditPermission::RemoveOnly)window.permission=EditPermission::ReleaseOnly;
     }

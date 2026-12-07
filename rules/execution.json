@@ -536,7 +536,7 @@
       "1": "red"
     },
     "scope": "Every consumed Arc judgment outside actual native dye release, including hits on auxiliary fingers. Native released Arc judgments may use any finger. Apply the condition independently at every actual event clock, never to a whole Source based on one released interval; independent of chart ID and difficulty.",
-    "admission": "Actual nativeColorReleased=true on an independently replayed Arc judgment removes its E007 hand restriction only. Missing release evidence is colored. Acquisition alone is causal evidence for ownership, cooldown and ambiguity. Native replay cannot acquire a released color. Outside release, explicit single-hand-dual-arc exceptions still need matching witnessed invocation evidence. Physical inputs, dye, cooldown, finger scope, geometry, touch-area and other rules remain mandatory.",
+    "admission": "Actual nativeColorReleased=true on an independently replayed Arc judgment removes its E007 hand restriction only. Missing release evidence is colored. Acquisition alone is causal evidence for ownership, cooldown and ambiguity. Native replay cannot acquire a released color. Outside release, explicit single-hand-dual-arc exceptions still need matching witnessed invocation evidence. Fixed Hold and Arc hands allow E007 on named scoring Arcs at actual judgment clocks inside the declared Hold interval. Physical inputs, dye, cooldown, finger scope, geometry, touch-area and other rules remain mandatory.",
     "unmappedColors": "No additional hand assignment",
     "optionalTechnique": {
       "name": "single-hand-dual-arc",
@@ -546,6 +546,12 @@
       "clock": "normalized ExecutionPlan milliseconds",
       "fingers": "One index and one same-hand thumb; exact Source/finger bindings",
       "necessityClaim": false
+    },
+    "fixedHoldArcHands": {
+      "name": "fixed-hold-arc-hands",
+      "onlyExemptRule": "E007",
+      "fingers": "One fixed index for the Hold and the opposite fixed index for the named Arcs",
+      "grantsAdditionalFingers": false
     },
     "nativeReleaseEvidence": {
       "producer": "timeline actual released-color set at the consumed Arc judgment clock",

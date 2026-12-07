@@ -34,6 +34,34 @@ class TechniqueInvocationTest(unittest.TestCase):
                 bare={k:solved[k] for k in ('format','contacts')}
                 self.assertTrue(any(e['rule']=='E007' for e in engine('check',text,plan=bare)['report']['issues']))
 
+    def test_fixed_hold_arc_hands_exempts_only_named_arc_judgments(self):
+        text=chart('hold(0,1000,4);arc(0,400,.10,.10,s,1,1,0,none,false);'
+                   'arc(500,900,.10,.10,s,1,1,1,none,false);'
+                   'arc(1400,1800,.60,.60,s,1,1,1,none,false);')
+        objects=engine('judgment',text)['objects']
+        hold=next(o['id'] for o in objects if o['kind']=='hold')
+        arcs=[o['id'] for o in objects if o['kind']=='arc']
+        supplement=dict(tools=[dict(tool='fixed-hold-arc-hands',segments=[
+            dict(id='fixed-indices',startMs=0,endMs=1000,bindings=[
+                dict(finger='R.index',source=hold),dict(finger='L.index',sources=arcs[:2])])])])
+        solved=engine('solve',text,settings=dict(supplement=supplement))
+        self.assertTrue(solved['softwareAccepted'])
+        self.assertEqual([s['passed'] for s in solved['signoff']['scenarios']],[True,True])
+        self.assertEqual(solved['fingerPolicy']['extraEpisodes'],[])
+        audit=solved['report']['arcHandExemptions']
+        self.assertEqual({e['source'] for e in audit['exemptedEvents']},{arcs[1]})
+
+        payload=dict(format='execution-plan/2',supplement=supplement,contacts=[
+            contact('hold','R.index',0,1000,[1.25,0]),
+            contact('arc','L.index',0,900,[.1,5.5/8.5]),
+            contact('later','L.index',1400,1800,[.6,5.5/8.5])])
+        checked=engine('check',text,plan=payload)
+        errors=[e for e in checked['report']['issues'] if e['rule']=='E007']
+        self.assertEqual([e['sources'][0] for e in errors],[arcs[2]])
+        payload['contacts'].pop(0)
+        self.assertTrue(any(e['rule']=='E001' and hold in e['sources']
+                            for e in engine('check',text,plan=payload)['report']['issues']))
+
     def test_supplement_rejects_unknown_tools_conflicts_and_partial_source_scope(self):
         text,plan=self.fixture()
         for change in ('unknown','partial','conflict'):

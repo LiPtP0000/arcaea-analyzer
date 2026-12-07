@@ -21,8 +21,8 @@ json supplement_invocations(const json &request){
   const auto tools=supplement.value("tools",json::array());
   if(!tools.is_array())throw std::invalid_argument("supplement.tools must be an array");
   for(const auto &tool:tools){
-    if(!tool.is_object()||tool.value("tool","")!="single-hand-dual-arc")
-      throw std::invalid_argument("Unknown supplement tool; supported: single-hand-dual-arc");
+    if(!tool.is_object()||(tool.value("tool","")!="single-hand-dual-arc"&&tool.value("tool","")!=fixed_hold_arc_tool))
+      throw std::invalid_argument("Unknown supplement tool; supported: single-hand-dual-arc, fixed-hold-arc-hands");
     const auto &segments=tool.at("segments");
     if(!segments.is_array()||segments.empty())throw std::invalid_argument("Each supplement tool requires explicit segments");
     for(auto segment:segments){
@@ -94,13 +94,38 @@ json validated_technique_invocations(const judgment::Source &s, const json &plan
   for(const auto &o:s.objects)objects[o.id]=&o;
   std::set<std::string> ids;
   for(const auto &r:rows){
-    if(!r.is_object()||r.value("technique","")!="single-hand-dual-arc")
-      throw std::invalid_argument("Only explicit single-hand-dual-arc invocations are supported");
+    if(!r.is_object())throw std::invalid_argument("Invocation must be an object");
+    const auto technique=r.value("technique","");
+    if(technique!="single-hand-dual-arc"&&technique!=fixed_hold_arc_tool)
+      throw std::invalid_argument("Unknown execution technique invocation");
     const auto id=r.at("id").get<std::string>();
     if(id.empty()||!ids.insert(id).second)throw std::invalid_argument("Invocation IDs must be unique and nonempty");
     const double a=r.at("startMs"),b=r.at("endMs");
     if(!std::isfinite(a)||!std::isfinite(b)||a>=b)throw std::invalid_argument("Invocation requires a finite positive interval in normalized plan milliseconds");
     const auto &bindings=r.at("bindings");
+    if(technique==fixed_hold_arc_tool){
+      if(!bindings.is_array()||bindings.size()!=2)
+        throw std::invalid_argument("Fixed Hold and Arc hands require a Hold binding followed by an Arc binding");
+      const auto hold_finger=bindings[0].at("finger").get<std::string>();
+      const auto arc_finger=bindings[1].at("finger").get<std::string>();
+      if((hold_finger!="L.index"&&hold_finger!="R.index")||
+         (arc_finger!="L.index"&&arc_finger!="R.index")||hold_finger==arc_finger)
+        throw std::invalid_argument("Fixed Hold and Arc hands require opposite index fingers");
+      const auto holds=invocation_sources(bindings[0]);
+      if(holds.size()!=1)throw std::invalid_argument("Fixed Hold and Arc hands require exactly one Hold");
+      auto hold=objects.find(holds[0].get<std::string>());
+      if(hold==objects.end()||hold->second->kind!="hold"||hold->second->time!=a||hold->second->end!=b)
+        throw std::invalid_argument("Fixed Hold and Arc segment must match the authored Hold interval");
+      std::set<std::string> seen;
+      for(const auto &key:invocation_sources(bindings[1])){
+        const auto source=key.get<std::string>();
+        const auto found=objects.find(source);
+        if(found==objects.end()||found->second->kind!="arc"||found->second->auxiliary||
+           found->second->ticks.empty()||found->second->time<a||found->second->end>b||!seen.insert(source).second)
+          throw std::invalid_argument("Fixed Hold and Arc segment requires distinct scoring Arcs inside the Hold interval");
+      }
+      continue;
+    }
     if(!bindings.is_array()||bindings.size()!=2)throw std::invalid_argument("Dual Arc invocation requires exactly two source/finger bindings");
     std::set<int> colors;std::set<std::string> digits;std::string hand;
     std::vector<std::vector<const judgment::Object*>> controls;
@@ -153,6 +178,16 @@ json witnessed_technique_invocations(const judgment::Source &s,const json &plan,
     [](const Event &a,const Event &b){return a.time<b.time;});
   for(const auto &r:invocations){
     const double begin=r.at("startMs"),end=r.at("endMs");
+    if(r.at("technique")==fixed_hold_arc_tool){
+      for(const auto &source:invocation_sources(r.at("bindings")[1])){
+        const auto &hits=events.at(source.get_ref<const std::string &>());
+        if(std::any_of(hits.begin(),hits.end(),[&](const auto &event){return event.time>=begin&&event.time<=end;})){
+          result.push_back(r);
+          break;
+        }
+      }
+      continue;
+    }
     std::vector<std::vector<const json*>> controllers(2);
     for(std::size_t i=0;i<2;++i){const auto &b=r.at("bindings")[i];
       std::set<std::string_view> witnessed;
@@ -178,10 +213,17 @@ json witnessed_technique_invocations(const judgment::Source &s,const json &plan,
 
 bool invoked_arc_hand(const json &rows,const json &source,const std::string &finger,double time){
   if(!source.is_string())return false;
-  for(const auto &r:rows)if(time>=r.at("startMs").get<double>()&&time<=r.at("endMs").get<double>())
-    for(const auto &binding:r.at("bindings")){const auto sources=invocation_sources(binding);
+  for(const auto &r:rows)if(time>=r.at("startMs").get<double>()&&time<=r.at("endMs").get<double>()){
+    if(r.at("technique")==fixed_hold_arc_tool){
+      const auto sources=invocation_sources(r.at("bindings")[1]);
+      if(std::find(sources.begin(),sources.end(),source)!=sources.end())return true;
+      continue;
+    }
+    for(const auto &binding:r.at("bindings")){
+      const auto sources=invocation_sources(binding);
       if(std::find(sources.begin(),sources.end(),source)!=sources.end()&&binding.at("finger")==finger)return true;
     }
+  }
   return false;
 }
 
@@ -196,7 +238,8 @@ json invocation_certificate(const json &r){
 }
 json invocation_certificates(const judgment::Source &s,const json &plan,const json &native_report){
   json result=json::array();
-  for(const auto &r:witnessed_technique_invocations(s,plan,native_report))result.push_back(invocation_certificate(r));
+  for(const auto &r:witnessed_technique_invocations(s,plan,native_report))
+    if(r.at("technique")=="single-hand-dual-arc")result.push_back(invocation_certificate(r));
   return result;
 }
 

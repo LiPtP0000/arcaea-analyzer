@@ -3,6 +3,7 @@
 #include <map>
 
 namespace arcaea::schedule {
+inline constexpr auto fixed_hold_arc_tool="fixed-hold-arc-hands";
 json invocation_sources(const json &binding);
 // Chart-local manual tool declarations. Unknown tools fail closed.
 json supplement_invocations(const json &request);

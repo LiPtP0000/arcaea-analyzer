@@ -271,7 +271,8 @@ void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment
 }
 
 void prevent_causal_tail_acquisition(const judgment::Source &source,const json &layout,
-                                      const EcoTarget &target,double first,double last,const ProposalSink &accept){
+                                      const EcoTarget &target,double first,double last,double limit,
+                                      const ProposalSink &accept,const EndSink &accept_pair){
  const auto &report=layout.at("report"),&dye=report.at("timelineAudit").at("dye"),&contacts=layout.at("contacts");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
  for(auto up=dye.begin();up!=dye.end();++up){
@@ -339,6 +340,60 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
         for(const auto &k:carrier.at("path"))path.push_back(k);
         route["path"]=std::move(path);
         if(accept(std::move(proposal)))return;
+       }
+      }
+     }
+    }
+   }
+  }
+  // If the wrong index earned a gray hit just before taking dye, trimming
+  // it alone loses a judgment. Fit the correct index through the old hit
+  // and into its existing next episode in the same replay transaction.
+  if(base_finger(*prior)&&acquire->contains("source")){
+   const auto arc=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){
+    return o.kind=="arc"&&o.id==acquire->at("source");
+   });
+   if(arc!=source.objects.end()&&!arc_hand_allowed(*arc,prior->at("finger"))){
+    const auto proper=required_arc_hand(int(arc->arc.color))+".index";
+    const auto tail=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+     return c.at("finger")==proper&&c.at("startMs")>acquired&&c.at("startMs")<=last&&c.at("endMs")<=limit&&
+       c.at("pressSource").is_null()&&
+       std::find(c.at("sources").begin(),c.at("sources").end(),json(arc->id))!=c.at("sources").end();
+    });
+    if(tail!=contacts.end()){
+     const double join=tail->at("startMs"),release=arc->time-quantum;
+     const auto previous=std::find_if(contacts.rbegin(),contacts.rend(),[&](const auto &c){
+      return c.at("finger")==proper&&c.at("startMs")<join;
+     });
+     if(previous!=contacts.rend()&&previous->at("endMs")<=acquired&&release>=first&&
+        release>prior->at("startMs").get<double>()+quantum){
+      const double anchor=std::max(first,last_observed_duty(report,*previous)+quantum);
+      const double old_up=previous->at("endMs");
+      const double speed=route_peak_speed_trigger()/1000.;
+      const auto end_pose=route_edits::path_at(*tail,join);
+      for(double land:{arc->time,acquired+quantum}){
+       if(land<=anchor||land>=join||!source.present(*arc,land))continue;
+       const auto observed=route_edits::path_at(*prior,std::min(land,target.begin));
+       for(const auto &pose:{observed,source.target(*arc,land)}){
+        if(!source.accepts(*arc,pose,land))continue;
+        for(double depart:{std::min(old_up,land-quantum),anchor,(anchor+std::min(old_up,land))/2.}){
+         if(depart<anchor||depart>=land)continue;
+         if(layout_detail::distance(route_edits::path_at(*previous,depart),pose)>speed*(land-depart)||
+            layout_detail::distance(pose,end_pose)>speed*(join-land))continue;
+         auto proposal=layout;
+         auto &changed=proposal["contacts"];
+         changed[std::size_t(prior-contacts.begin())]=release_contact_prefix(*prior,release);
+         auto &route=changed[std::size_t(previous.base()-contacts.begin()-1)];
+         route=release_contact_prefix(*previous,depart);
+         route_edits::push_knot(route["path"],land,pose);
+         for(const auto &knot:tail->at("path"))route["path"].push_back(knot);
+         route["endMs"]=tail->at("endMs");
+         for(const auto &id:tail->at("sources"))if(std::find(route["sources"].begin(),route["sources"].end(),id)==route["sources"].end())
+          route["sources"].push_back(id);
+         route["method"]="paired-color-tail-handoff";
+         changed.erase(std::size_t(tail-contacts.begin()));
+         if(accept_pair(std::move(proposal),std::max(last,tail->at("endMs").get<double>())))return;
+        }
        }
       }
      }
@@ -473,6 +528,25 @@ void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const
    if(earlier->at("kind")=="acquire"&&earlier->at("color")!=event->at("color")&&earlier->contains("source"))
     acquisitions.push_back(&*earlier);
    break;
+  }
+ }
+ // A wrong-hand judgment can occur long after the same contact took
+ // dye on the preceding Arc. Use the uninterrupted acquisition as the
+ // candidate clock, even if it scored no judgment of its own.
+ if(target.kind=="E007"){
+  const auto scored=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){
+   return o.id==target.source&&o.kind=="arc";
+  });
+  if(scored!=s.objects.end()){
+   const auto prior=std::find_if(dye.rbegin(),dye.rend(),[&](const auto &e){
+    return e.at("timeMs")<=target.begin&&e.at("color")==int(scored->arc.color)&&
+      (e.at("kind")=="acquire"||e.at("kind")=="proximity-release"||
+       e.at("kind")=="protected-up"||e.at("kind")=="cooldown-start");
+   });
+   if(prior!=dye.rend()&&prior->at("kind")=="acquire"&&prior->at("timeMs")>=first&&
+      std::find(target.contacts.begin(),target.contacts.end(),prior->at("contact"))!=target.contacts.end()&&
+      std::find(acquisitions.begin(),acquisitions.end(),&*prior)==acquisitions.end())
+    acquisitions.push_back(&*prior);
   }
  }
  for(const auto *candidate:acquisitions){

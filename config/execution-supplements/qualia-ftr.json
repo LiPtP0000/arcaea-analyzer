@@ -1,0 +1,27 @@
+{
+  "tools": [
+    {
+      "tool": "fixed-hold-arc-hands",
+      "segments": [
+        {
+          "id": "qualia-ftr-opening",
+          "startMs": 0,
+          "endMs": 9791,
+          "bindings": [
+            {"finger": "R.index", "source": "object-0"},
+            {"finger": "L.index", "sources": ["object-1", "object-2", "object-3", "object-4", "object-5", "object-6"]}
+          ]
+        },
+        {
+          "id": "qualia-ftr-ending",
+          "startMs": 136666,
+          "endMs": 142500,
+          "bindings": [
+            {"finger": "L.index", "source": "object-596"},
+            {"finger": "R.index", "sources": ["object-597", "object-598", "object-599", "object-600", "object-601", "object-602"]}
+          ]
+        }
+      ]
+    }
+  ]
+}

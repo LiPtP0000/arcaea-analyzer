@@ -1,5 +1,6 @@
 #include "arcaea/execution/eda/pnr_context.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/pnr_proposals.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include <algorithm>
@@ -126,16 +127,10 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     :design(std::move(input)),graph(std::move(actions)),timeline(design->source()),mirror(source_search_mirror(timeline.source)),
      dwell(timeline.source.objects.size()),primary_actions(timeline.source.objects.size(),std::numeric_limits<std::size_t>::max()),
      source_locks(timeline.source.objects.size(),-1),tool_fingers(timeline.source.objects.size(),-1),
-     input_arcs(timeline.source.objects.size()),
+     input_arcs(timeline.source.objects.size()),point_lock_arcs(timeline.source.objects.size()),
      controller_entry_distance(timeline.source.objects.size(),std::numeric_limits<double>::infinity()),
      intersecting_arcs(timeline.source.objects.size()),group_endings(timeline.source.objects.size()){
   const auto &s=timeline.source;
-  if(!design->tools().empty())for(auto oi:s.arc_objects){
-    const auto owner=solve_tool_finger(s.objects[oi]);
-    if(owner.empty())continue;
-    tool_fingers[oi]=finger(owner);
-    tool_arcs.push_back(oi);
-  }
   const auto &macro_graph=*graph->whole_note_actions;
   std::set<std::size_t> seen_sources;
   std::vector<const RegionMacro*> mapping_order;
@@ -224,7 +219,16 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     }
     std::sort(groups_by_end.begin(),groups_by_end.end(),[](auto a,auto b){return a->end<b->end;});
   }
+  std::set<std::string> dual_arc_sources;
+  for(const auto &row:design->tools())if(row.at("technique")=="single-hand-dual-arc")
+    for(const auto &binding:row.at("bindings"))for(const auto &id:invocation_sources(binding))
+      dual_arc_sources.insert(id.get<std::string>());
+  for(auto oi:s.arc_objects)if(dual_arc_sources.count(s.objects[oi].id)){
+    tool_fingers[oi]=finger(solve_tool_finger(s.objects[oi]));
+    tool_arcs.push_back(oi);
+  }
   const auto &necessity=design->finger_grants();
+  const double pure=design->techfile().judgment_rules().at("parameters").at("bigPureMs");
   source_keys.reserve(s.objects.size());
   for(std::size_t oi=0;oi<s.objects.size();++oi){
     const auto &o=s.objects[oi];
@@ -236,6 +240,13 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
       if(arc.auxiliary)continue;
       const bool present=s.present(arc,o.time);
       const bool near_head=discrete(o)&&arc.time>=o.time-margin_ms()&&arc.time<=o.time+margin_ms();
+      if(discrete(o)&&!arc.ticks.empty()&&o.time<=arc.time&&arc.time-o.time<=pure){
+        const auto placements=press_points(o);
+        if(std::any_of(placements.begin(),placements.end(),[&](Point p){
+             return s.accepts(o,p,o.time)&&s.accepts(arc,p,arc.time);
+           }))
+          point_lock_arcs[oi].push_back(ai);
+      }
       if(near_head||present||(discrete(o)&&s.present(arc,o.time+8)))input_arcs[oi].push_back(ai);
       if(discrete(o)&&present&&tool_fingers[ai]>=0)
         controller_entry_distance[oi]=std::min(controller_entry_distance[oi],distance(o.point,s.target(arc,o.time)));
@@ -257,9 +268,10 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
   tool_bindings.resize(s.objects.size());
   for(const auto &row:design->tools()){
     const auto index=tool_invocations.size();
-    tool_invocations.push_back({row.at("startMs"),row.at("endMs"),invocation_certificate(row)});
+    const bool hand_only=row.at("technique")==fixed_hold_arc_tool;
+    tool_invocations.push_back({row.at("startMs"),row.at("endMs"),hand_only?json(nullptr):invocation_certificate(row)});
     const auto &bindings=row.at("bindings");
-    for(std::size_t side=0;side<bindings.size();++side)
+    for(std::size_t side=hand_only?1:0;side<bindings.size();++side)
       for(const auto &id:invocation_sources(bindings[side]))
         tool_bindings[source_lookup.at(id)].push_back({index,side,bindings[side].at("finger")});
   }
@@ -293,14 +305,15 @@ std::vector<bool> PnrContext::witnessed_tools(const TimelinePrefixFacts &facts,c
 json PnrContext::witnessed_certificates(const std::vector<bool> &witnessed) const {
   json certificates=json::array();
   for(std::size_t i=0;i<witnessed.size();++i)
-    if(witnessed[i])certificates.push_back(tool_invocations[i].certificate);
+    if(witnessed[i]&&!tool_invocations[i].certificate.is_null())certificates.push_back(tool_invocations[i].certificate);
   return certificates;
 }
 
 bool PnrContext::tool_exempts(const TimelineArcObservation &event,const std::vector<bool> &witnessed) const {
   for(const auto &binding:tool_bindings[event.object]){
     const auto &tool=tool_invocations[binding.invocation];
-    if(witnessed[binding.invocation]&&event.finger==binding.finger&&event.time>=tool.begin&&event.time<=tool.end)return true;
+    if(event.time<tool.begin||event.time>tool.end)continue;
+    if(tool.certificate.is_null()||(witnessed[binding.invocation]&&event.finger==binding.finger))return true;
   }
   return false;
 }

@@ -339,6 +339,52 @@ Tool witnesses index actual hit and dye-acquisition events by their bound
 Source and clock. An invocation still requires both named controllers to be
 physically down together within its declared interval.
 
+### Arc lockings and Hold handoffs
+
+An arc-locking candidate pairs a tap or ArcTap with a scoring Arc. The
+discrete note is at or before the authored Arc head, within one
+`bigPureMs` interval. At least one generated down placement must fall
+inside both the discrete note's own region and the Arc's native region
+at its head. Region overlap alone cannot create the relation. A qualifying
+down gets priority over simultaneous continuous controls when opposite-color
+heads at distinct positions can both use it. Coincident heads use the
+usual Arc-first ordering and native dye replay.
+
+To use the lock, the actual down point must pass the same head check and
+its clock must fall within the interval leading up to the head. One finger
+consumes the discrete input and carries the Arc in the same physical
+episode without lifting. At a two-color fork each down can carry one head,
+and either head can enter independently. Replay uses the actual contact age,
+color ownership and hand.
+
+Hold activation comes from the original down. For a two-index handoff, PnR
+checks the native windows of the Hold's ticks against the other index's
+stationary or moving Arc path. A candidate with competing head geometry or
+an earlier opposite-color duty can transfer consecutive ticks onto that
+path. The original index keeps its real down and earlier duties. A later
+ground contact can cover the remaining ticks using the original Hold
+activation. The search tries releases before the incoming Arc and uses
+native replay to verify the transfer, retain earlier judgments and inputs,
+and check for a concrete improvement in Arc coverage, wrong-hand hits or
+dye ambiguity. A cut can also free an index for a specific upcoming duty
+that overlaps the occupied interval. The same global dye and cooldown
+timeline spans the handoff. When two ongoing Holds cross under simultaneous
+Arcs, PnR can propose both Arc continuations together and exchange the Hold
+ticks each path actually covers. The path through each existing down stays
+in the replay.
+
+The two base indices can exchange Hold coverage inside a partition that
+already has independent extra-finger authorization. A thumb with grants
+for both Hold duties can hand its first Hold to an existing same-hand
+index Arc before activating its next Hold. This is the case considered
+for the opening of vicious [ANTi] heroism. Every extra contact still
+requires its existing AFF grant or explicit tool scope.
+
+When simultaneous gray Arcs separate, the search can steer the two already
+down indices into their respective Arc regions before dye returns. It
+preserves the downs and retains the route only when native replay recovers
+an Arc tick or reduces wrong-hand hits while keeping earlier judgments.
+
 A closed Macro can contribute a template after its interior has been routed.
 An identity template shifts contact clocks. A mirror template also reflects
 horizontal coordinates and swaps hands. Both require a bijection of owned
@@ -364,7 +410,11 @@ replay. Identical native layouts can reuse an oracle report within the same
 ECO run. High-frequency lost Sources can expand the next bounded window, and
 the same failed window and writable scope run once per unchanged layout.
 E006 and E007 defects with the same observed acquisition or cooldown start
-share a window that reaches back to that event. E006 also follows an active
+share a window that reaches back to that event. When a tail acquires the other
+color and starts cooldown on release, a single edit can trim that tail and
+route the correct index from its last observed duty into its next episode.
+The commit replay checks the earlier gray hit, all consumed inputs and the
+later color judgments together. E006 also follows an active
 owner whose acquisition earned no wrong-hand judgment. An observed E007
 capture and the E006 defects from its uninterrupted owner's subsequent
 cooldown share one target, retaining the exact release clock for proposals.
@@ -741,3 +791,19 @@ An untouched Hold requires a new down inside its native box. A Legality ECO
 window may reroute an existing base-index episode to supply that down. The
 independent commit gate verifies the activation and preserves existing physical
 inputs, credited judgments and auxiliary permissions.
+
+## Fixed Hold and Arc hands
+
+`fixed-hold-arc-hands` declares one Hold and a set of scoring Arcs inside its
+authored interval. The first binding names the Hold and its index finger.
+The second binding names the Arcs and the opposite index finger. Generation
+keeps these roles even when Arc colors alternate. Independent replay exempts
+all E007 events for those named Arcs inside the interval, using their actual
+judgment clocks. The tool supplies no additional finger grant and replay
+still checks the Hold activation, every tick, dye, cooldown and motion.
+
+The Qualia FTR supplement declares only the opening Hold at 0–9791 ms and
+the ending Hold at 136666–142500 ms, on the normalized timeline. The opening
+uses the right index for the Hold and the left index for the Arcs. The ending
+swaps those roles. Use `--supplement config/execution-supplements/qualia-ftr.json`
+when solving the chart.
