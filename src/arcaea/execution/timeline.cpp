@@ -1,3 +1,4 @@
+#include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/timeline.hpp"
 #include <algorithm>
@@ -488,9 +489,16 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
         if(input.contact.press!=o.id)emit("J007","Actual input consumption differs from the planned source",time,time,{o.id,input.contact.id});
       }else if(input.contact.press)emit("J007","Planned discrete input was not consumed",time,time,{*input.contact.press});
     }
-    // Oldest touch wins. Simultaneous competing color order is not fabricated.
-    // A later gray release starts a new acquisition episode even for the same
-    // contacts/colors. Chart-wide pair deduplication would hide that hazard.
+    // Prefer a free touch on the Arc's required hand; fall back to oldest
+    // touch within the same hand-match tier. A later gray release starts a new
+    // acquisition episode even for the same contacts/colors.
+    const std::string hand0=required_arc_hand(0),hand1=required_arc_hand(1);
+    auto hand_matches=[&](int color,int index){
+      const std::string &req=color==0?hand0:color==1?hand1:required_arc_hand(color);
+      if(req.empty())return true;
+      const auto &f=inputs[index].contact.finger;
+      return !f.empty()&&f[0]==req[0];
+    };
     std::set<std::tuple<int,int,int>> ambiguous_owners;
     std::set<std::pair<int,int>> ambiguous_colors;
     if(geometry_changed){ordered_arcs=arcs;std::stable_sort(ordered_arcs.begin(),ordered_arcs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});}
@@ -506,24 +514,28 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
       while(audit_last<ordered_arcs.size()&&s.objects[ordered_arcs[audit_last]].time-onset<=eps)++audit_last;
       acquisition_packet.clear();
       // Audit a simultaneous Source packet before any of its acquisitions
-      // mutate eligibility. An overlap is ambiguous only when the same touch
-      // is among the oldest actual candidates for both competing units.
-      // Keep the former Source-onset comparison resolution for the audit;
-      // actual acquisitions still follow the exact authored onset ordering.
+      // mutate eligibility. An overlap is ambiguous only when competing
+      // touches tie in both hand-match priority and touch start time.
       for(auto i=first;i<audit_last;++i){auto oi=ordered_arcs[i];const auto &o=s.objects[oi];int color=int(o.arc.color);
         if(o.auxiliary||released.count(color)||owner.count(color)||cooling[color]>time+eps)continue;
         auto &list=acquisition_candidates[oi];list.clear();
         for(int index:eligible[color])if(inputs[index].color<0&&region(oi).contains(positions[index]))list.push_back(index);
-        std::stable_sort(list.begin(),list.end(),[&](int a,int b){return inputs[a].start<inputs[b].start;});
+        std::stable_sort(list.begin(),list.end(),[&](int a,int b){
+          const bool ma=hand_matches(color,a),mb=hand_matches(color,b);
+          if(ma!=mb)return ma;
+          return inputs[a].start<inputs[b].start;
+        });
         if(list.empty())continue;acquisition_packet.push_back(oi);
-        int selected=list.front();for(int other:list)if(other!=selected&&std::abs(inputs[other].start-inputs[selected].start)<eps&&ambiguous_owners.emplace(color,std::min(selected,other),std::max(selected,other)).second)
+        int selected=list.front();const bool sel_match=hand_matches(color,selected);
+        for(int other:list)if(other!=selected&&hand_matches(color,other)==sel_match&&std::abs(inputs[other].start-inputs[selected].start)<eps&&ambiguous_owners.emplace(color,std::min(selected,other),std::max(selected,other)).second)
           ledger.ambiguities.push_back({time,oi,color,selected,other,{}});
       }
       for(std::size_t i=0;i<acquisition_packet.size();++i)for(std::size_t j=i+1;j<acquisition_packet.size();++j){
         auto oi=acquisition_packet[i],qi=acquisition_packet[j];const auto &o=s.objects[oi],&q=s.objects[qi];int color=int(o.arc.color),second=int(q.arc.color);if(color==second)continue;
         const auto &a=acquisition_candidates[oi],&b=acquisition_candidates[qi];int competing=-1;
-        for(int candidate:a){if(std::abs(inputs[candidate].start-inputs[a.front()].start)>=eps)break;
-          if(std::find(b.begin(),b.end(),candidate)!=b.end()&&std::abs(inputs[candidate].start-inputs[b.front()].start)<eps){competing=candidate;break;}}
+        const bool a_match=hand_matches(color,a.front()),b_match=hand_matches(second,b.front());
+        for(int candidate:a){if(hand_matches(color,candidate)!=a_match||std::abs(inputs[candidate].start-inputs[a.front()].start)>=eps)break;
+          if(std::find(b.begin(),b.end(),candidate)!=b.end()&&hand_matches(second,candidate)==b_match&&std::abs(inputs[candidate].start-inputs[b.front()].start)<eps){competing=candidate;break;}}
         if(competing>=0&&ambiguous_colors.emplace(std::min(color,second),std::max(color,second)).second)
           ledger.ambiguities.push_back({time,oi,color,competing,-1,qi});
       }

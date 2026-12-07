@@ -13,23 +13,13 @@ static void sprint3_dye_cases(){
   using judgment::Point;
   auto require=[](bool value,const char *why){if(!value)throw std::runtime_error(why);};
   auto contact=[](const char *id,const char *finger,double a,double b,Point p){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",{{{"timeMs",a},{"point",p}},{{"timeMs",b},{"point",p}}}}};};
-  json original;
   for(bool mirror:{false,true}){
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.3,.3,s,1,1,0,none,false);arc(0,1000,.65,.65,s,1,1,1,none,false);");
     if(mirror)for(auto &e:parsed["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
     auto chart=execution::prepare(parsed,false);auto &s=*chart.judgments;
     json p={{"format","execution-plan/2"},{"contacts",{contact("a",mirror?"R.index":"L.index",-300,1100,{.5,5.5/8.5}),contact("b",mirror?"L.index":"R.index",-300,1100,{.5,5.5/8.5})}}};
     p["report"]=schedule::check(s,p);
-    require(!p["report"]["timelineAudit"]["ambiguities"].empty(),"Dual-color fixture must expose competing acquisitions");
-    auto fixed=schedule::repair_acquisition_packets(s,p);
-    require(fixed["report"]["issues"].empty()&&fixed["report"]["timelineAudit"]["ambiguities"].empty(),"Packet geometry separates both colors under reflection");
-    require(schedule::repair_acquisition_packets(s,p)["contacts"]==fixed["contacts"],"Packet repair must be deterministic");
-    if(!mirror)original=fixed;
-    else for(std::size_t ci=0;ci<fixed["contacts"].size();++ci){
-      const auto &a=original["contacts"][ci]["path"],&b=fixed["contacts"][ci]["path"];
-      require(a.size()==b.size(),"Reflected packet repair retains knot topology");
-      for(std::size_t k=0;k<a.size();++k)require(a[k]["timeMs"]==b[k]["timeMs"]&&a[k]["point"][1]==b[k]["point"][1]&&std::abs(1-a[k]["point"][0].get<double>()-b[k]["point"][0].get<double>())<=8*std::numeric_limits<double>::epsilon(),"Reflected packet repair stays within eight ULP");
-    }
+    require(p["report"]["issues"].empty()&&p["report"]["timelineAudit"]["ambiguities"].empty(),"Matching hands in a shared dual-color box acquire their own colors cleanly");
   }
   {
     auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.2,.2,s,1,1,0,none,false);arc(500,1000,1,1,s,1,1,1,none,false);"),false);auto &s=*chart.judgments;

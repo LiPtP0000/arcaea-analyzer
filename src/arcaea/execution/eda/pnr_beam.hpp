@@ -34,6 +34,14 @@ struct Trace {
 };
 enum class BeamPool { Shared, Conservative, Exchange };
 struct Finalized {double start,end;Point point;};
+struct HiddenHoldCover {
+  std::size_t hold=0;
+  std::vector<std::size_t> hidden_ticks;
+  double verify_horizon=0;
+  std::size_t next_tick=0;
+  bool failed=false;
+  bool verified=false;
+};
 struct State {
   std::array<std::optional<Contact>,finger_count> active;
   std::shared_ptr<const Trace> trace;
@@ -53,7 +61,7 @@ struct State {
   double future_risk=0,acquisition_risk=0;
   std::size_t replay_identity_class=0;
   std::shared_ptr<const TimelineReplayState> replay_checkpoint,entry_checkpoint;
-  std::vector<std::size_t> pending_exchange_arcs;
+  std::vector<HiddenHoldCover> hidden_holds;
   json adopted_templates=json::array();
   std::size_t dye_history=0;
   bool used_dwell=false;

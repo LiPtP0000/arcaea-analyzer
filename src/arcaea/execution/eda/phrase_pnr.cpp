@@ -96,6 +96,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     if(inner.contains("upstreamPlanning")){
       const auto &planning=inner.at("upstreamPlanning");
       for(const auto *key:{"pointLockPackets","holdHandoffsReplayed","holdHandoffsAdmitted",
+                          "hiddenHoldCoversDetected","hiddenHoldCoversVerified",
                           "reacquisitionsReplayed","reacquisitionsAdmitted"})
         stage[key]=planning.value(key,0u);
     }

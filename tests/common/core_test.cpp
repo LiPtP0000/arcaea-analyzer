@@ -186,21 +186,20 @@ static void arc_acquisition_regressions() {
     check(acquired.at(mirror?1:0)=="old","Oldest touch retains priority on an actually touched unit");
     if(pair)check(acquired.at(mirror?0:1)=="new","Later same-color geometry cannot borrow an earlier unit's priority");
   }
-  for(bool mirror:{false,true})for(int mode:{0,1,2}){
+  for(bool mirror:{false,true}){
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.3,.3,s,1,1,0,none,false);arc(0,1000,.65,.65,s,1,1,1,none,false);");
     if(mirror)for(auto &e:parsed["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
     auto chart=execution::prepare(parsed,false);json contacts=json::array();
-    for(int i=0;i<2;++i){double x=i?.5:mode==1?.5:.25,start=i&&mode!=2?-10:-20;if(mirror)x=1-x;
+    // Opposite hands overlapping both boxes acquire their own required color without ambiguity.
+    for(int i=0;i<2;++i){double x=.5,start=i?-10:-20;if(mirror)x=1-x;
       contacts.push_back({{"id",i?"new":"old"},{"finger",(i==0)!=mirror?"L.index":"R.index"},{"startMs",start},{"endMs",1020},{"pressSource",nullptr},{"sources",json::array()},
         {"path",{{{"timeMs",start},{"point",{x,5.5/8.5}}},{{"timeMs",1020},{"point",{x,5.5/8.5}}}}}});
     }
     auto report=schedule::replay_timeline(*chart.judgments,{&contacts[0],&contacts[1]});
-    check(report["issues"].empty(),"Simultaneous-packet audit preserves actual Source coverage");
-    check(report["ambiguities"].empty()==(mode==0),"Unique oldest-touch assignments stay unambiguous in both orientations; actual alternatives remain rejected");
-    std::map<std::string,int> kinds;for(const auto &e:report["ambiguities"])++kinds[e["kind"].get<std::string>()];
-    if(mode==1)check(kinds["simultaneous-color-priority"]==1&&kinds["simultaneous-touch-priority"]==0,"A real competing-color choice remains visible under reflection");
-    if(mode==2)check(kinds["simultaneous-color-priority"]==1&&kinds["simultaneous-touch-priority"]==1,"Touch ties and color alternatives are audited from one unchanged packet snapshot");
-    if(mode==0){std::map<int,std::string> actual;for(const auto &e:report["dye"])if(e["kind"]=="acquire")actual[e["color"].get<int>()]=e["contact"].get<std::string>();check(actual.at(mirror?1:0)=="old"&&actual.at(mirror?0:1)=="new","Audit correction does not alter the unique physical acquisition");}
+    check(report["issues"].empty(),"Hand-matched simultaneous acquisition preserves actual Source coverage");
+    check(report["ambiguities"].empty(),"Matching hands in a shared box acquire their own colors unambiguously");
+    std::map<int,std::string> actual;for(const auto &e:report["dye"])if(e["kind"]=="acquire")actual[e["color"].get<int>()]=e["contact"].get<std::string>();
+    check(actual.at(mirror?1:0)=="old"&&actual.at(mirror?0:1)=="new","Each Arc acquires its matching hand regardless of touch age");
   }
 
 }

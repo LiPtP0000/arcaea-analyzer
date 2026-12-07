@@ -66,6 +66,74 @@ std::optional<StationaryCover> stationary_cover(const judgment::Source &s,const 
   return c;
 }
 
+std::map<std::size_t,ArcHoldCover> detect_arc_hold_covers(const judgment::Source &s){
+  std::map<std::size_t,ArcHoldCover> result;
+  if(!s.issues.empty())return result;
+  std::vector<std::size_t> arcs;
+  arcs.reserve(s.arc_objects.size());
+  for(auto ai:s.arc_objects){
+    const auto &arc=s.objects[ai];
+    if(!arc.auxiliary&&arc.kind=="arc"&&!arc.ticks.empty()&&arc.end>arc.time)arcs.push_back(ai);
+  }
+  if(arcs.empty())return result;
+  std::sort(arcs.begin(),arcs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});
+  for(auto hi:s.hold_objects){
+    const auto &hold=s.objects[hi];
+    if(hold.auxiliary||hold.kind!="hold"||hold.ticks.empty()||hold.end<=hold.time)continue;
+    std::vector<bool> tick_covered(hold.ticks.size(),false);
+    std::vector<std::vector<std::size_t>> tick_arcs(hold.ticks.size());
+    for(std::size_t k=0;k<hold.ticks.size();++k){
+      const auto ti=hold.ticks[k];
+      const auto windows=s.windows(s.ticks[ti]);
+      if(windows.empty())continue;
+      const double win_lo=windows.front()[0],win_hi=windows.back()[1];
+      for(auto ai:arcs){
+        const auto &arc=s.objects[ai];
+        if(arc.time>win_hi)break;
+        if(arc.end<win_lo)continue;
+        bool hits_window=false;
+        for(const auto &w:windows){
+          const double lo=std::max(arc.time,w[0]),hi=std::min(arc.end,w[1]);
+          if(lo>hi)continue;
+          const int samples=hi>lo?8:0;
+          for(int step=0;step<=samples;++step){
+            const double t=samples>0?lo+(hi-lo)*double(step)/double(samples):lo;
+            const auto point=geometry::position(arc.arc,t);
+            if(s.accepts(hold,point,t)){hits_window=true;break;}
+          }
+          if(hits_window)break;
+        }
+        if(hits_window){
+          tick_covered[k]=true;
+          tick_arcs[k].push_back(ai);
+        }
+      }
+    }
+    // Hide the maximal covered suffix of Hold ticks (including full coverage).
+    std::size_t suffix_begin=hold.ticks.size();
+    while(suffix_begin>0&&tick_covered[suffix_begin-1])--suffix_begin;
+    if(suffix_begin==hold.ticks.size())continue;
+    ArcHoldCover cover;
+    cover.hold=hi;
+    cover.activation_time=hold.time;
+    cover.activation_point=hold.point;
+    cover.fully_covered=(suffix_begin==0);
+    std::set<std::size_t> participating;
+    for(std::size_t k=0;k<suffix_begin;++k)cover.kept_ticks.push_back(hold.ticks[k]);
+    double horizon=hold.time;
+    for(std::size_t k=suffix_begin;k<hold.ticks.size();++k){
+      const auto ti=hold.ticks[k];
+      cover.hidden_ticks.push_back(ti);
+      horizon=std::max(horizon,s.ticks[ti].end);
+      for(auto ai:tick_arcs[k])participating.insert(ai);
+    }
+    cover.verify_horizon=horizon;
+    cover.arcs.assign(participating.begin(),participating.end());
+    result.emplace(hi,std::move(cover));
+  }
+  return result;
+}
+
 json identify_aff_constraints(const judgment::Source &s,const json &certificates){
   const auto config=judgment::definition("execution").at("search").at("affIdentification");
   json cover_rows=json::array(),necessary=json::array(),ergonomic=json::array();

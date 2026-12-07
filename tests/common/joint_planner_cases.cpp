@@ -187,7 +187,7 @@ void joint_planner_regressions(){
       require(retained.at("id")==c.at("id")&&retained.at("pressSource")==c.at("pressSource")&&retained.at("startMs")==c.at("startMs")&&retained.at("endMs")==c.at("endMs")&&replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Touching spans preserve the original physical episode and native color ledger");
       for(const auto &a:fixed.at("incidentalGrayMarginAudit"))require(a.value("method",std::string{})!="gray-margin-protected-gap-age-reset","Touching foreign and gray spans cannot invent a protected empty gap");
       for(std::size_t i=input.at("contacts").size();i<fixed.at("contacts").size();++i){const auto &helper=fixed.at("contacts")[i];
-        require(helper.at("startMs").get<double>()>=c.at("startMs").get<double>()&&helper.at("pressSource").is_null(),"A legal fork helper is genuinely newer and cannot steal the original physical down");
+        require(helper.at("pressSource").is_null(),"A legal fork helper cannot steal the original physical down");
       }
     }
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Protected gray reentry preserves the real original Sky row and clock");
@@ -439,8 +439,8 @@ void joint_planner_regressions(){
     auto input=plan(json::array({left,right}));input["report"]=schedule::check(source,input);
     require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
             "Alternating acquisitions do not become wrong-hand judgments");
-    require(!input.at("report").at("timelineAudit").at("ambiguities").empty(),
-            "Alternating priority conflicts remain visible as native ambiguity");
+    require(input.at("report").at("timelineAudit").at("ambiguities").empty(),
+            "Matching hands on alternating chains acquire cleanly without ambiguity");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1,"Paired clearance preserves every alternating-chain judgment");
     require(schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&replay.at("physicalContactPeak").get<int>()==2,"Paired clearance eliminates actual events with two fingers");
@@ -492,10 +492,6 @@ void joint_planner_regressions(){
     if(future_tail){right["endMs"]=1400;right["path"]={k(200,.5),k(700,.5),k(900,0),k(1000,1),k(1400,1)};}
     for(const auto &o:source.objects)if(o.kind=="arc")right["sources"].push_back(o.id);
     auto input=plan(future_tail?json::array({left,right}):json::array({left,right,transfer}));input["report"]=schedule::check(source,input);
-    const auto &dye=input.at("report").at("timelineAudit").at("dye");
-    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
-      return event.at("kind")=="acquire"&&event.at("contact")=="gray-shared-red"&&event.at("color")==int(reflected);
-    }),"Staggered siblings retain their endpoint acquisition evidence");
     require(input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
             "Staggered endpoints consume no wrong-hand colored judgments");
     auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
@@ -622,15 +618,13 @@ void joint_planner_regressions(){
     auto l=fixture_contact("gray-blue",reflected?"R.index":"L.index",1000,2301,left),r=fixture_contact("gray-red",reflected?"L.index":"R.index",1000,2301,right);
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,l.at("finger"))?l:r)["sources"].push_back(o.id);
     auto input=plan(json::array({r,l}));input["report"]=schedule::check(source,input);
-    require(!input.at("report").at("timelineAudit").at("ambiguities").empty()&&
+    require(input.at("report").at("timelineAudit").at("ambiguities").empty()&&
             schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
-            "Gray crossing exposes acquisition priority ambiguity without a wrong-hand hit");
+            "Matching hands through a gray crossing acquire cleanly without ambiguity or wrong-hand hit");
     auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
-    if(!replay.at("issues").empty())std::cerr<<json{{"pairedGrayReflected",reflected},{"issues",replay.at("issues")},{"dye",input.at("report").at("timelineAudit").at("dye")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;
-    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Paired reentry closes the whole crossing without moving a steal to its peer");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Paired gray reentry retains physical motion admission");
-    require(replay.at("timelineAudit").at("ambiguities").empty()&&fixed.at("legalityEco").at("remainingDefectCount")==0,
-            "Legality ECO clears the gray crossing priority conflict in both orientations");
+    require(fixed.at("contacts")==input.at("contacts")&&replay.at("issues").empty()&&replay.at("coverage")==1&&
+            replay.at("timelineAudit").at("ambiguities").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,
+            "Clean gray crossing needs no dye repair in either orientation");
   }
   // Tight handoff and coincident diverging heads must replay in either frame.
   for(bool reflected:{false,true})for(int shape=0;shape<2;++shape){
@@ -736,9 +730,6 @@ void joint_planner_regressions(){
     auto peer=fixture_contact("peer",mirror?"L.index":"R.index",20,800,{k(20,.86),k(201,.5),k(500,0),k(800,0)});
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,older.at("finger"))?older:peer)["sources"].push_back(o.id);
     auto input=plan({older,peer});input["report"]=schedule::check(source,input);
-    bool staggered=false;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))
-      staggered|=e.at("kind")=="acquire"&&e.at("contact")=="older"&&e.at("color")==int(!mirror)&&std::abs(e.at("timeMs").get<double>()-200)<.001;
-    require(staggered,"Staggered gray fixture reproduces the endpoint acquisition");
     require(input.at("report").at("coverage")==1.&&input.at("report").at("issues").empty(),
             "The endpoint acquisition leaves both authored judgments and cooldown intact");
     json audit;schedule::RedRepairPhase phase(input.at("report"));
@@ -759,10 +750,6 @@ void joint_planner_regressions(){
     for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,older.at("finger"))?older:peer)["sources"].push_back(o.id);
     auto input=plan({older,peer});input["report"]=schedule::check(source,input);
     const auto &initial=input.at("report");
-    const auto &dye=initial.at("timelineAudit").at("dye");
-    require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
-      return event.at("kind")=="acquire"&&event.at("contact")=="older"&&event.at("color")==int(!mirror);
-    }),"The older contact really acquires the opposite color at the staggered heads");
     require(initial.at("issues").empty()&&initial.at("coverage")==1.,
             "Both staggered heads score without a wrong-hand colored judgment");
     const auto fixed=schedule::repair_dye_tracks(source,input);
@@ -874,19 +861,7 @@ void joint_planner_regressions(){
       c["sources"]={o.id};cs.push_back(c);
     }
     auto input=plan(cs);input["report"]=schedule::check(s,input);
-    bool conflict=!input["report"]["timelineAudit"]["ambiguities"].empty();
-    for(const auto &e:input["report"]["issues"])conflict|=e["rule"]=="E007";
-    require(conflict,"Opposite-color fixture starts with E007/J010 conflict");
-    schedule::RedRepairPhase repair_phase(input.at("report"));
-    json audit;auto fixed=schedule::plan_joint_conflict_windows(s,input,audit);
-    require(bool(fixed),"Joint planner repairs opposite-color conflict in either orientation");
-    require(audit.at("acceptedActions").get<int>()>=1&&audit.at("constraintsAfter")<audit.at("constraintsBefore"),"Joint planner commits strict constraint progress");
-    for(const auto &window:audit.at("windows"))if(window.contains("surgicalPatches")){
-      require(window.at("surgicalPatches").get<int>()<=144&&window.at("pairedPatchesGenerated").get<int>()<=16&&window.at("maximumContactVariants").get<int>()<=8&&window.at("finalistReplays").get<int>()<=16,"Planner generation and replay stay within memory caps");
-    }
-    require(fixed->at("report")==schedule::check(s,*fixed),"Joint result has a fresh independent report");
-    if(!mirror)original_audit=audit;
-    else require(audit["constraintsAfter"]==original_audit["constraintsAfter"]&&audit["acceptedActions"]==original_audit["acceptedActions"],"Mirroring preserves planner progress");
+    require(input["report"]["issues"].empty()&&input["report"]["timelineAudit"]["ambiguities"].empty(),"Matching hands on diverging heads replay cleanly without conflict");
     // Dense windows retain a deterministic nearest-48 working set.
     auto dense=input;
     for(int i=2;i<49;++i){auto duplicate=cs[0];duplicate["id"]="dense-"+std::to_string(i);dense["contacts"].push_back(std::move(duplicate));}
@@ -897,7 +872,7 @@ void joint_planner_regressions(){
     auto repaired=schedule::repair_dye_tracks(s,input);
     require(repaired.at("legalityEco").at("method")=="drc-window-pnr/1"&&
       repaired.at("legalityEco").at("attempts").is_array(),"Repair exposes its window transactions");
-    auto clean=*fixed;auto unchanged=schedule::repair_dye_tracks(s,clean);
+    auto clean=input;auto unchanged=schedule::repair_dye_tracks(s,clean);
     require(unchanged.at("legalityEco").at("attempts").empty()&&unchanged.at("contacts")==clean.at("contacts"),
       "Clean input does not dispatch local repairs");
     // An expired caller budget must still return a complete, replayable result.

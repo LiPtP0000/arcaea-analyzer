@@ -996,9 +996,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     auto sequence=[&](const auto &values){field(values.size());for(auto n:values)field(n);};
     field(state.trace?state.trace->topology_id:0);
     field(state.dye_history);
-    if(!state.pending_exchange_arcs.empty()){
-      field(state.pending_exchange_arcs.size());
-      for(auto id:state.pending_exchange_arcs)field(id);
+    if(!state.hidden_holds.empty()){
+      std::size_t pending=0;
+      for(const auto &h:state.hidden_holds)if(!h.verified)++pending;
+      if(pending>0){
+        field(pending);
+        for(const auto &h:state.hidden_holds)if(!h.verified)field(h.hold);
+      }
     }
     sequence(state.missing);
     sequence(state.covered_press);
@@ -1414,6 +1418,34 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     }
     return diverse;
   };
+  const auto detected_hold_covers=detect_arc_hold_covers(s);
+  std::size_t hidden_holds_detected=0,hidden_holds_verified=0;
+  for(auto oi:order)if(detected_hold_covers.count(oi))++hidden_holds_detected;
+  auto verify_hidden_holds=[&](State &state,double horizon,bool final_pass){
+    for(auto &hidden:state.hidden_holds){
+      if(hidden.verified)continue;
+      while(hidden.next_tick<hidden.hidden_ticks.size()){
+        const auto ti=hidden.hidden_ticks[hidden.next_tick];
+        const auto &tick=s.ticks[ti];
+        if(!final_pass&&tick.end>=horizon)break;
+        bool covered=false;
+        for(const auto &c:state.active)
+          if(c&&c->end>=tick.time-eps&&c->start<=tick.end+eps&&hit(s,*c,ti)){covered=true;break;}
+        for(auto t=state.trace;!covered&&t&&t->max_end>=tick.time-eps;t=t->previous)
+          if(t->contact.end>=tick.time-eps&&t->contact.start<=tick.end+eps&&hit(s,t->contact,ti)){covered=true;break;}
+        if(!covered){
+          hidden.failed=true;
+          ++state.unresolved;
+          state.cost+=proposal_parameter("unresolvedPenalty");
+        }
+        ++hidden.next_tick;
+      }
+      if(hidden.next_tick==hidden.hidden_ticks.size()){
+        hidden.verified=true;
+        if(!hidden.failed)++hidden_holds_verified;
+      }
+    }
+  };
   std::size_t visited_objects=0;
   std::size_t hold_gap_proposals=0,native_hold_gaps_admitted=0,hold_handoffs_replayed=0,hold_handoffs_admitted=0;
   std::size_t reacquisitions_replayed=0,reacquisitions_admitted=0;
@@ -1434,15 +1466,6 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     }
     struct GapProposal {State state;std::vector<std::size_t> retained_ticks;double horizon;bool serial_hold=false;int owner=-1;bool late_hold=false;std::shared_ptr<const State> baseline;};
     std::vector<GapProposal> relaxed_gaps;
-    struct HoldEntryExchange {
-      State state;
-      const State *baseline;
-      std::size_t outgoing_hold;
-      int carrier;
-      std::vector<std::size_t> transferred;
-      double horizon;
-    };
-    std::vector<HoldEntryExchange> hold_entry_exchanges;
     auto replay_candidate=[&](const State &state,double horizon){
       std::vector<TimelineContact> actual;
       for(const auto &episode:contact_view(state,work_cache.mirror))
@@ -1476,20 +1499,9 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         return replay_hold_started(checkpoint,a.source);
       });
     };
-    auto clip_handoff=[&](const Contact &episode,double end){
-      auto result=episode;
-      auto route=native_contact(s,episode,0);
-      const auto up_point=timeline_contact_point(route,end);
-      route.end=end;
-      while(!route.path.empty()&&route.path.back().time>=end)route.path.pop_back();
-      route.path.push_back({end,up_point});
-      result.frozen_route=std::make_shared<const TimelineContact>(std::move(route));
-      result.end=result.frozen_through=end;
-      return result;
-    };
     const int mf_segment=mode==1?segment_at(o.time):-1;
     in_multi_region=mf_segment>=0;
-    retain_pools|=in_multi_region&&work_cache.diverse_beam;
+    retain_pools|=(in_multi_region||hidden_holds_detected>0)&&work_cache.diverse_beam;
     if(mode==1)width=!note_domain&&in_multi_region?std::min<std::size_t>(base_width,10):base_width;
     if(note_domain){width=low_risk?std::min<std::size_t>(base_width,discrete(o)?4:6):base_width;
       maximum_packet_width=std::max(maximum_packet_width,width);
@@ -1616,18 +1628,6 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       std::shared_ptr<const State> hold_gap_baseline;
       std::map<std::tuple<WorkKey,double,std::size_t,bool>,bool> continuation_admissions;
       if(discrete(o)&&state.covered(oi)){next.push_back(state);continue;}
-      if(std::find(state.pending_exchange_arcs.begin(),state.pending_exchange_arcs.end(),oi)!=state.pending_exchange_arcs.end()&&
-         std::any_of(state.active.begin(),state.active.end(),[&](const auto &c){
-           return c&&std::all_of(o.ticks.begin(),o.ticks.end(),[&](auto ti){
-             return std::find(c->ticks.begin(),c->ticks.end(),ti)!=c->ticks.end();
-           });
-         })){
-        auto routed=state;
-        auto it=std::find(routed.pending_exchange_arcs.begin(),routed.pending_exchange_arcs.end(),oi);
-        routed.pending_exchange_arcs.erase(it);
-        next.push_back(std::move(routed));
-        continue;
-      }
       if(!discrete(o)){
         auto covered=[&](const Contact &c){return c.macro<macro_graph.macros.size()&&macro_graph.macros[c.macro].kind==MacroKind::Dwell&&std::find(c.objects.begin(),c.objects.end(),oi)!=c.objects.end()&&std::all_of(o.ticks.begin(),o.ticks.end(),[&](auto ti){return std::find(c.ticks.begin(),c.ticks.end(),ti)!=c.ticks.end();});};
         bool mapped=false;for(const auto &c:state.active)if(c)mapped|=covered(*c);
@@ -1719,6 +1719,10 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           if(other_owner)continue;
         }
         for(auto a:starts)for(auto placement:placements[oi][f]) {
+          const auto detected_cover=o.kind=="hold"&&!placement.dwell?detected_hold_covers.find(oi):detected_hold_covers.end();
+          for(int hide_mode=0;hide_mode<=(detected_cover!=detected_hold_covers.end()?1:0);++hide_mode){
+          const bool hide_hold=hide_mode==1;
+          if(hide_hold&&a!=starts.front())continue;
           const bool tail_acquisition=a==late_acquisition_start;
           if(tail_acquisition&&(placement.dwell||!arc_hand_allowed(o,owners[f])))continue;
           if(mode==1&&f>=2&&o.kind=="arc"&&shared_onset&&a>o.time)continue;
@@ -1733,9 +1737,14 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
           if(placement.release)c.end=*placement.release;
           else if(o.kind=="arc")c.end=std::max(c.end,o.end);
-          if(c.end<=c.start+eps)continue;
           c.macro=placement.macro;
           c.objects={oi};c.ticks=discrete(o)?std::vector<std::size_t>{}:o.ticks;c.point=placement;c.stationary=o.kind!="arc"||placement.dwell;
+          if(hide_hold){
+            const auto &cover=detected_cover->second;
+            c.ticks=cover.kept_ticks;
+            c.end=cover.kept_ticks.empty()?std::min(o.end,a+8.):std::min(o.end,std::max(a+8.,earliest_release(s,c)+packet_quantum));
+          }
+          if(c.end<=c.start+eps)continue;
           if(placement.dwell&&placement.macro<macro_graph.macros.size()){
             const auto &macro=macro_graph.macros[placement.macro];c.objects=macro.sources;c.ticks=macro.covers;
           }
@@ -1750,81 +1759,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           // the viable parent of a later real down/Hold continuation.
           if(placement.dwell&&!stable(s,c))continue;
           State candidate=state;candidate.used_dwell|=placement.dwell;
+          if(hide_hold){
+            const auto &cover=detected_cover->second;
+            candidate.hidden_holds.push_back({oi,cover.hidden_ticks,cover.verify_horizon,0,false,false});
+            candidate.pool=BeamPool::Exchange;
+          }
           if(candidate.active[f]) {
             auto old=*candidate.active[f];bool applied=false;
-            // Activate a new Hold on a finger whose earlier Hold can be
-            // picked up by an existing Arc controller. Thumbs participate
-            // only if both Hold duties already have independent grants.
-            if(o.kind=="hold"&&!fallback&&hold_entry_exchanges.size()<4&&old.end>a&&
-               (f<2||((f==6||f==7)&&mode==1&&necessity.eligible_extra_sources.count(oi)))){
-              const int peer=f<2?f^1:f%2;
-              if(candidate.active[peer]&&(!note_domain->window_fingers||note_domain->window_fingers->count(peer))){
-                const auto &other=*candidate.active[peer];
-                const bool has_arc=std::any_of(other.objects.begin(),other.objects.end(),[&](auto id){
-                  return s.objects[id].kind=="arc";
-                });
-                for(auto hold:old.objects){
-                  if(!has_arc||s.objects[hold].kind!="hold"||
-                     (f>=2&&!necessity.eligible_extra_sources.count(hold)))continue;
-                  const double up=a-1000*cost_parameter("minimumTransferSeconds")-packet_quantum;
-                  if(up<=old.start||up<=old.frozen_at||up<other.start)continue;
-                  auto prefix=clip_handoff(old,up),carrier=other,entry=c;
-                  carrier.frozen_route=std::make_shared<const TimelineContact>(native_contact(s,other,0));
-                  carrier.frozen_through=other.end;
-                  auto exchange=candidate;
-                  // The receiving index can keep its already-authorized Arc
-                  // chain through the old Hold's tail while the thumb moves.
-                  if(f>=2&&carrier.end<old.end){
-                    std::set<std::size_t> successors;
-                    for(auto previous:other.objects){
-                      const auto &arc=s.objects[previous];
-                      if(arc.kind!="arc"||arc.end<other.end-margin_ms())continue;
-                      for(auto id:arc.successors){
-                        const auto &next=s.objects[id];
-                        if(owned.count(id)&&next.time>o.time&&next.time<=other.end+margin_ms()&&
-                           next.end>other.end&&next.arc.color==arc.arc.color&&arc_hand_allowed(next,owners[peer]))
-                          successors.insert(id);
-                      }
-                    }
-                    if(successors.size()==1){
-                      const auto id=*successors.begin();
-                      const auto &next=s.objects[id];
-                      carrier.end=next.end;
-                      if(std::find(carrier.objects.begin(),carrier.objects.end(),id)==carrier.objects.end()){
-                        carrier.objects.push_back(id);
-                        carrier.ticks.insert(carrier.ticks.end(),next.ticks.begin(),next.ticks.end());
-                        exchange.pending_exchange_arcs.push_back(id);
-                      }
-                    }
-                  }
-                  prefix.ticks.clear();
-                  std::vector<std::size_t> transferred;
-                  for(auto ti:old.ticks){
-                    if(s.ticks[ti].object==hold&&!hit(s,prefix,ti)){
-                      if(std::find(carrier.ticks.begin(),carrier.ticks.end(),ti)==carrier.ticks.end())
-                        carrier.ticks.push_back(ti);
-                      transferred.push_back(ti);
-                    }else prefix.ticks.push_back(ti);
-                  }
-                  if(transferred.empty()||!valid(s,prefix)||!scoped_contact(exchange,prefix))continue;
-                  if(std::find(carrier.objects.begin(),carrier.objects.end(),hold)==carrier.objects.end())
-                    carrier.objects.push_back(hold);
-                  exchange.active[f].reset();
-                  append(s,work_cache,exchange,prefix);
-                  if(!coarse_valid(carrier,&exchange)||!scoped_contact(exchange,carrier)||
-                     !capacity(s,exchange,carrier,peer))continue;
-                  exchange.active[peer]=std::move(carrier);
-                  if(!coarse_valid(entry,&exchange)||!coarse_down_safe(exchange,entry)||entry.press||
-                     !capacity(s,exchange,entry,f)||(mode==1&&
-                     (!same_hand_span_ok(s,exchange,*exchange.active[peer],peer)||!same_hand_span_ok(s,exchange,entry,f))))continue;
-                  exchange.active[f]=std::move(entry);
-                  exchange.last_press[f]=a;
-                  const double horizon=std::max({old.end,c.end,exchange.active[peer]->end});
-                  hold_entry_exchanges.push_back({std::move(exchange),&state,hold,peer,std::move(transferred),horizon});
-                  break;
-                }
-              }
-            }
             // A Macro may time-share an existing base index between an Arc
             // and a short Hold. Keep every old tick assigned to a surviving
             // prefix or suffix; a fresh down must activate the Hold. These
@@ -2087,15 +2028,10 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
                 if(f<2)base_available=true;++searched;applied=true;
               }
               auto choices=seeds(s,oi);choices.push_back(at(s,old,a));
-              const auto cover=stationary_cover(s,joined.objects);
-              const bool identified_cover=moving_arc(s,joined)&&cover&&!cover->mixed_colors;
+              const auto cover=moving_arc(s,joined)?stationary_cover(s,joined.objects):std::nullopt;
+              const bool identified_cover=cover&&!cover->mixed_colors;
               const auto stationary_choices=!moving_arc(s,joined)?choices:identified_cover?cover->points:std::vector<Point>{};
               if(identified_cover)for(auto source:joined.objects){
-                // This family covers complete Source paths, including their
-                // entries. Late independent clocks can let a peer consume a
-                // gray Arc first, despite a correct geometric assignment.
-                // Capacity/activation/input checks below reject an occupied
-                // prefix; never borrow a finalized episode or invent a lift.
                 joined.start=std::min(joined.start,s.objects[source].time);
                 joined.end=std::max(joined.end,s.objects[source].end);
               }
@@ -2162,128 +2098,11 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           candidate.active[f]=c;candidate.last_press[f]=c.start;
           if(c.press){candidate.record_press(*c.press);candidate.nominal_press[f]=s.objects[*c.press].time;}
           if(fallback)++candidate.unsafe_lifts;rank(s,work_cache,candidate);next.push_back(std::move(candidate));possible=true;if(f<2)base_available=true;++searched;
+          }
         }
       }
       }
       if(!possible) {auto missing=state;++missing.unresolved;missing.missing.push_back(oi);missing.cost+=proposal_parameter("unresolvedPenalty");next.push_back(std::move(missing));}
-    }
-    for(auto &exchange:hold_entry_exchanges){
-      if(optional_work_exhausted()||work_limits.replayChecks-work_usage.replayChecks<2)break;
-      ++hold_handoffs_replayed;
-      auto before=replay_candidate(*exchange.baseline,exchange.horizon),after=replay_candidate(exchange.state,exchange.horizon);
-      if(!before.checkpoint||!after.checkpoint||!replay_hold_started(after.checkpoint,oi)||
-         !replay_hold_started(after.checkpoint,exchange.outgoing_hold))continue;
-      const auto previous=replay_ledger(*before.checkpoint),current=replay_ledger(*after.checkpoint);
-      if(!retains_native_ledger(previous,current,after.checkpoint)||
-         !std::all_of(o.ticks.begin(),o.ticks.end(),[&](auto ti){return current.completed[ti];})||
-         !std::all_of(exchange.transferred.begin(),exchange.transferred.end(),[&](auto ti){
-           return std::any_of(current.hits.begin(),current.hits.end(),[&](const auto &hit){
-             return hit.tick==ti&&current.contacts[hit.contact].finger==owners[exchange.carrier];
-           });
-         }))continue;
-      const auto old_wrong=wrong_hand(previous),new_wrong=wrong_hand(current);
-      if(!std::includes(old_wrong.begin(),old_wrong.end(),new_wrong.begin(),new_wrong.end()))continue;
-      rank(s,work_cache,exchange.state);
-      next.push_back(std::move(exchange.state));
-      ++hold_handoffs_admitted;
-      ++searched;
-      break;
-    }
-    // Two ongoing Holds can cross when both continuing Arcs exchange lanes.
-    // Try both continuations together so the first Arc never has to reserve
-    // both of its old duties until the other Arc is expanded.
-    if(o.kind=="arc"&&step+1<order.size()&&!optional_work_exhausted()){
-      const auto opposite=order[step+1];
-      const auto &other=s.objects[opposite];
-      const int first=arc_hand_allowed(o,owners[0])?0:1,second=first^1;
-      if(other.kind=="arc"&&other.arc.color!=o.arc.color&&other.time-o.time<=packet_quantum&&
-         !arc_hand_allowed(o,owners[second])&&arc_hand_allowed(other,owners[second])&&
-         !arc_hand_allowed(other,owners[first])&&
-         (!note_domain->window_fingers||(note_domain->window_fingers->count(first)&&note_domain->window_fingers->count(second)))){
-        std::size_t attempted=0;
-        for(const auto &parent:beam){
-          if(attempted>=2||optional_work_exhausted()||work_limits.replayChecks-work_usage.replayChecks<2)break;
-          if(!parent.active[first]||!parent.active[second])continue;
-          auto exchange=parent;
-          bool ready=true;
-          std::array<std::vector<std::size_t>,2> hold_ticks;
-          for(int f:{first,second}){
-            const auto id=f==first?oi:opposite;
-            const auto &arc=s.objects[id];
-            auto &contact=*exchange.active[f];
-            const double cut=std::max(arc.time,contact.frozen_through);
-            if(contact.start>=cut||contact.end<arc.time-2*margin_ms()||contact.offset!=Point{}||
-               std::find(contact.objects.begin(),contact.objects.end(),id)!=contact.objects.end()){
-              ready=false;
-              break;
-            }
-            for(auto ti:contact.ticks)if(s.objects[s.ticks[ti].object].kind=="hold")hold_ticks[f].push_back(ti);
-            if(hold_ticks[f].empty()){
-              ready=false;
-              break;
-            }
-            auto route=native_contact(s,contact,0);
-            const auto point=timeline_contact_point(route,cut);
-            while(!route.path.empty()&&route.path.back().time>=cut)route.path.pop_back();
-            route.path.push_back({cut,point});
-            contact.frozen_route=std::make_shared<const TimelineContact>(std::move(route));
-            contact.frozen_through=cut;
-            contact.end=std::max(contact.end,arc.end);
-            contact.objects.push_back(id);
-            contact.ticks.insert(contact.ticks.end(),arc.ticks.begin(),arc.ticks.end());
-            contact.stationary=false;
-          }
-          if(!ready)continue;
-          std::array<std::vector<std::size_t>,2> transfers;
-          for(int f:{first,second}){
-            const auto &contact=*exchange.active[f],&peer=*exchange.active[f^1];
-            for(auto tick:hold_ticks[f])if(!hit(s,contact,tick)&&hit(s,peer,tick))transfers[f].push_back(tick);
-          }
-          if(transfers[0].empty()||transfers[1].empty())continue;
-          for(int f:{first,second}){
-            auto &contact=*exchange.active[f];
-            for(auto ti:transfers[f]){
-              auto it=std::find(contact.ticks.begin(),contact.ticks.end(),ti);
-              if(it!=contact.ticks.end())contact.ticks.erase(it);
-            }
-            for(auto ti:transfers[f^1]){
-              const auto hold=s.ticks[ti].object;
-              if(std::find(contact.objects.begin(),contact.objects.end(),hold)==contact.objects.end())
-                contact.objects.push_back(hold);
-              if(std::find(contact.ticks.begin(),contact.ticks.end(),ti)==contact.ticks.end())contact.ticks.push_back(ti);
-            }
-            ready&=valid(s,contact)&&scoped_contact(parent,contact)&&capacity(s,exchange,contact,f)&&
-              (mode!=1||same_hand_span_ok(s,exchange,contact,f));
-          }
-          if(!ready)continue;
-          ++attempted;
-          ++hold_handoffs_replayed;
-          const double horizon=std::max(exchange.active[0]->end,exchange.active[1]->end);
-          auto before=replay_candidate(parent,horizon),after=replay_candidate(exchange,horizon);
-          if(!before.checkpoint||!after.checkpoint)continue;
-          const auto previous=replay_ledger(*before.checkpoint),current=replay_ledger(*after.checkpoint);
-          if(!retains_native_ledger(previous,current,after.checkpoint))continue;
-          const auto actual=[&](std::size_t tick,int f){
-            return std::any_of(current.hits.begin(),current.hits.end(),[&](const auto &hit){
-              return hit.tick==tick&&current.contacts[hit.contact].finger==owners[f];
-            });
-          };
-          for(int f:{first,second}){
-            const auto &arc=f==first?o:other;
-            for(auto ti:arc.ticks)ready&=current.completed[ti];
-            for(auto ti:hold_ticks[f])ready&=current.completed[ti];
-            for(auto ti:transfers[f])ready&=actual(ti,f^1);
-          }
-          const auto old_wrong=wrong_hand(previous),new_wrong=wrong_hand(current);
-          if(!ready||!std::includes(old_wrong.begin(),old_wrong.end(),new_wrong.begin(),new_wrong.end()))continue;
-          exchange.pending_exchange_arcs.push_back(opposite);
-          rank(s,work_cache,exchange);
-          next.push_back(std::move(exchange));
-          ++hold_handoffs_admitted;
-          ++searched;
-          break;
-        }
-      }
     }
     // Keep both real downs through a gray fork. Bias the two existing paths
     // toward their own regions before the first colored replay frame.
@@ -2452,187 +2271,6 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         next.push_back(std::move(excursion));++searched;if(o.kind=="hold")++native_hold_gaps_admitted;
       }
     }
-    // Keep the existing down and route through the handoff. Only the two
-    // base indices exchange Hold coverage, including in a partitioned search.
-    if((o.kind=="hold"||o.kind=="arc")&&!optional_work_exhausted()){
-      const auto original_count=next.size();
-      std::size_t replayed=0,baselines_checked=0;
-      for(std::size_t row=0;row<original_count&&replayed<4&&baselines_checked<4;++row){
-        const auto &parent=next[row];
-        std::optional<State> admitted;
-        for(int ground:{0,1}){
-          if(admitted||replayed>=4||optional_work_exhausted())break;
-          const int sky=ground^1;
-          if(!parent.active[ground]||!parent.active[sky])continue;
-          const auto &old=*parent.active[ground],&arc=*parent.active[sky];
-          if(arc.start>=old.end||arc.end<=old.start)continue;
-          if(note_domain->window_fingers&&(!note_domain->window_fingers->count(ground)||
-                                          !note_domain->window_fingers->count(sky)))continue;
-          for(auto hold:old.objects){
-            if(admitted||replayed>=4||optional_work_exhausted())break;
-            if(s.objects[hold].kind!="hold"||
-               (o.kind=="hold"?hold!=oi:std::find(arc.objects.begin(),arc.objects.end(),oi)==arc.objects.end()))continue;
-            const auto incoming=std::find_if(arc.objects.rbegin(),arc.objects.rend(),[&](auto id){
-              return s.objects[id].kind=="arc"&&(o.kind=="hold"||id==oi);
-            });
-            if(incoming==arc.objects.rend())continue;
-            const auto &head=s.objects[*incoming];
-            // A shared ground box alone is no reason to cut a working hold.
-            // Require actual competing geometry at the Arc entry, or a
-            // previous colored duty that could occupy the outgoing finger.
-            const double entry=std::max(head.time,arc.start);
-            if(entry>=old.end)continue;
-            const auto possible_hit=hit(s,old,head.ticks.front());
-            const bool competes=(!schedule_hand_allowed(s,head,owners[ground],entry)&&
-              s.accepts(head,at(s,old,entry),entry))||
-              (possible_hit&&!schedule_hand_allowed(s,head,owners[ground],*possible_hit));
-            const bool dyed=std::any_of(old.objects.begin(),old.objects.end(),[&](auto id){
-              const auto &previous=s.objects[id];
-              return previous.kind=="arc"&&previous.arc.color!=head.arc.color&&previous.end<=entry;
-            });
-            std::vector<std::size_t> ticks;
-            for(auto ti:old.ticks)if(s.ticks[ti].object==hold)ticks.push_back(ti);
-            if(ticks.empty())continue;
-            // Opening the old index's calendar is useful when an upcoming
-            // Arc would need that index elsewhere or acquire on it by mistake.
-            // A free episode with no conflicting next duty needs no cut.
-            std::optional<double> next_conflict;
-            for(std::size_t j=step+1;j<order.size();++j){
-              const auto &future=s.objects[order[j]];
-              if(future.time>=old.end)break;
-              if(future.time<=entry)continue;
-              if(discrete(future)&&arc.start<future.time&&future.time<arc.end){
-                next_conflict=future.time;
-                break;
-              }
-              if(future.kind!="arc")continue;
-              const auto point=at(s,old,future.time);
-              const bool own=arc_hand_allowed(future,owners[ground]);
-              if(own!=s.accepts(future,point,future.time)){
-                next_conflict=future.time;
-                break;
-              }
-            }
-            if(!competes&&!dyed&&!next_conflict)continue;
-            std::vector<std::optional<double>> coverage;
-            for(auto ti:ticks)coverage.push_back(hit(s,arc,ti));
-            const double horizon=std::max(old.end,arc.end);
-            std::shared_ptr<const TimelineReplayState> previous_checkpoint;
-            for(std::size_t first=0;first<coverage.size()&&replayed<4;){
-              if(!coverage[first]){++first;continue;}
-              auto last=first+1;
-              while(last<coverage.size()&&coverage[last])++last;
-              const auto run=first;
-              first=last;
-              const auto delegated=[&](auto ti){
-                return std::find(ticks.begin()+run,ticks.begin()+last,ti)!=ticks.begin()+last;
-              };
-              auto prefix=old;
-              const auto original_route=std::make_shared<const TimelineContact>(native_contact(s,old,0));
-              prefix.frozen_route=original_route;
-              prefix.frozen_through=old.end;
-              prefix.ticks.erase(std::remove_if(prefix.ticks.begin(),prefix.ticks.end(),[&](auto ti){
-                return delegated(ti)||(s.ticks[ti].object==hold&&
-                  std::find(ticks.begin()+last,ticks.end(),ti)!=ticks.end());
-              }),prefix.ticks.end());
-              const double release=std::max({old.start+packet_quantum,old.frozen_at+packet_quantum,
-                earliest_release(s,prefix)+packet_quantum});
-              if(release>=old.end||release>*coverage[run]+packet_quantum)continue;
-
-              const std::set<double> releases{release,std::max(release,std::min(entry,arc.start)-packet_quantum),
-                                              std::max(release,*coverage[run]-packet_quantum)};
-              for(double time:releases){
-                if(optional_work_exhausted()||replayed>=4||
-                   work_limits.replayChecks-work_usage.replayChecks<(previous_checkpoint?1u:2u))break;
-                if(time>=old.end)continue;
-                const bool frees_next=next_conflict&&time<*next_conflict&&
-                  (last==coverage.size()||*coverage[last-1]>*next_conflict);
-                auto split=parent;
-                auto clipped=clip_handoff(old,time);
-                clipped.ticks=prefix.ticks;
-                if(!valid(s,clipped)||!scoped_contact(split,clipped))continue;
-                split.active[ground]=clipped;
-                if(last<coverage.size()){
-                  const auto &windows=s.windows(s.ticks[ticks[last]]);
-                  if(windows.empty())continue;
-                  auto suffix=old;
-                  suffix.objects={hold};
-                  suffix.ticks.assign(ticks.begin()+last,ticks.end());
-                  suffix.start=std::max({clipped.end+packet_quantum,*coverage[last-1],windows.front()[0]});
-                  suffix.end=std::min(old.end,s.objects[hold].end);
-                  suffix.point=s.objects[hold].point;
-                  suffix.stationary=true;
-                  suffix.press.reset();
-                  suffix.offset={};
-                  suffix.entry_return=0;
-                  if(suffix.start>=suffix.end||suffix.start<=old.frozen_at)continue;
-                  suffix.frozen_route.reset();
-                  suffix.frozen_at=suffix.frozen_through=-std::numeric_limits<double>::infinity();
-                  append(s,work_cache,split,std::move(clipped));
-                  split.active[ground].reset();
-                  if(!valid(s,suffix)||!down_safe(s,split,suffix)||suffix.press||
-                     !holds_activated(s,split,suffix)||!scoped_contact(split,suffix)||
-                     !capacity(s,split,suffix,ground)||(mode==1&&!same_hand_span_ok(s,split,suffix,ground)))continue;
-                  split.active[ground]=std::move(suffix);
-                  split.last_press[ground]=split.active[ground]->start;
-                }
-                auto &carrier=*split.active[sky];
-                carrier.frozen_route=std::make_shared<const TimelineContact>(native_contact(s,arc,0));
-                carrier.frozen_through=arc.end;
-                if(std::find(carrier.objects.begin(),carrier.objects.end(),hold)==carrier.objects.end())
-                  carrier.objects.push_back(hold);
-                for(auto it=ticks.begin()+run;it!=ticks.begin()+last;++it)
-                  if(std::find(carrier.ticks.begin(),carrier.ticks.end(),*it)==carrier.ticks.end())carrier.ticks.push_back(*it);
-                if(!valid(s,carrier)||!scoped_contact(split,carrier)||!capacity(s,split,carrier,sky)||
-                   (mode==1&&!same_hand_span_ok(s,split,carrier,sky)))continue;
-
-                if(!previous_checkpoint){
-                  if(baselines_checked>=4)break;
-                  ++baselines_checked;
-                  previous_checkpoint=replay_candidate(parent,horizon).checkpoint;
-                }
-                if(!previous_checkpoint)continue;
-                const auto previous=replay_ledger(*previous_checkpoint);
-                const auto old_wrong=wrong_hand(previous);
-                const bool arc_conflict=std::any_of(head.ticks.begin(),head.ticks.end(),[&](auto ti){
-                  return !previous.completed[ti]||old_wrong.count(ti);
-                })||std::any_of(previous.ambiguities.begin(),previous.ambiguities.end(),[&](const auto &a){
-                  return a.source==*incoming||a.other_source==*incoming;
-                });
-                if(!arc_conflict&&!frees_next)continue;
-                ++replayed;
-                ++hold_handoffs_replayed;
-                auto after=replay_candidate(split,horizon);
-                if(!after.checkpoint||!replay_hold_started(after.checkpoint,hold))continue;
-                const auto current=replay_ledger(*after.checkpoint);
-                if(!retains_native_ledger(previous,current,after.checkpoint)||
-                   !std::all_of(ticks.begin(),ticks.end(),[&](auto ti){return current.completed[ti];}))continue;
-                const bool arc_gain=std::any_of(head.ticks.begin(),head.ticks.end(),[&](auto ti){
-                  return !previous.completed[ti]&&current.completed[ti];
-                });
-                const auto new_wrong=wrong_hand(current);
-                if(!std::includes(old_wrong.begin(),old_wrong.end(),new_wrong.begin(),new_wrong.end())||
-                   (!frees_next&&!arc_gain&&old_wrong.size()==new_wrong.size()&&
-                    current.ambiguities.size()==previous.ambiguities.size()))continue;
-                if(!std::any_of(current.hits.begin(),current.hits.end(),[&](const auto &hit){
-                     return delegated(hit.tick)&&current.contacts[hit.contact].finger==owners[sky];
-                   }))continue;
-                rank(s,work_cache,split);
-                admitted=std::move(split);
-                break;
-              }
-              if(admitted)break;
-            }
-          }
-        }
-        if(admitted){
-          next.push_back(std::move(*admitted));
-          ++hold_handoffs_admitted;
-          ++searched;
-          break;
-        }
-      }
-    }
     if(oi==closed_tail_source){
       // A carry that already reaches the native clearance point can keep its
       // authored path and real down. Offer an up just beyond the event.
@@ -2669,6 +2307,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       next=beam;
       for(auto &state:next){++state.unresolved;state.missing.push_back(oi);}
     }
+    for(auto &state:next)verify_hidden_holds(state,o.time,false);
     return next;
   };
   const auto candidate_multiplier=prefix_rules.at("candidateMultiplier").get<std::size_t>();
@@ -2894,6 +2533,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         if(packet_risks[begin]&(1u<<i))++risk_packets[i];
     }
   }
+  for(auto &state:beam)verify_hidden_holds(state,std::numeric_limits<double>::infinity(),true);
   timings.mark("beam-generation");
   json planning_windows_audit=json::array();std::size_t max_window_states=0;double max_window_seconds=0;
   if(joint)for(const auto &[oi,budget]:window_budgets){
@@ -3144,6 +2784,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         {"holdGapProposals",hold_gap_proposals},{"nativeHoldGapsAdmitted",native_hold_gaps_admitted},
         {"pointLockPackets",point_lock_packets},
         {"holdHandoffsReplayed",hold_handoffs_replayed},{"holdHandoffsAdmitted",hold_handoffs_admitted},
+        {"hiddenHoldCoversDetected",hidden_holds_detected},{"hiddenHoldCoversVerified",hidden_holds_verified},
         {"reacquisitionsReplayed",reacquisitions_replayed},{"reacquisitionsAdmitted",reacquisitions_admitted},
         {"windowBudgetScope","shared-coupled-acquisition-component"},{"windows",planning_windows_audit}};
       plan["search"]["probeBudgetExhausted"]=probe_budget_exhausted;
