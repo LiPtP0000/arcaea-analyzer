@@ -922,6 +922,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       };
       auto x=posture(a),y=posture(b);if(x!=y)return x<y;
     }
+    if(a.unsafe_lifts!=b.unsafe_lifts)return a.unsafe_lifts<b.unsafe_lifts;
     if(a.acquisition_risk!=b.acquisition_risk)return a.acquisition_risk<b.acquisition_risk;
     const bool a_fast=proposal_scalar_key(a.speed_excess)>0,b_fast=proposal_scalar_key(b.speed_excess)>0;
     if(a_fast!=b_fast)return !a_fast;
@@ -1501,7 +1502,10 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     };
     const int mf_segment=mode==1?segment_at(o.time):-1;
     in_multi_region=mf_segment>=0;
-    retain_pools|=(in_multi_region||hidden_holds_detected>0)&&work_cache.diverse_beam;
+    const bool has_pending_hidden=std::any_of(beam.begin(),beam.end(),[](const State &st){
+      return std::any_of(st.hidden_holds.begin(),st.hidden_holds.end(),[](const auto &h){return !h.verified;});
+    });
+    retain_pools=(in_multi_region||has_pending_hidden)&&work_cache.diverse_beam;
     if(mode==1)width=!note_domain&&in_multi_region?std::min<std::size_t>(base_width,10):base_width;
     if(note_domain){width=low_risk?std::min<std::size_t>(base_width,discrete(o)?4:6):base_width;
       maximum_packet_width=std::max(maximum_packet_width,width);
@@ -1749,6 +1753,26 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             const auto &macro=macro_graph.macros[placement.macro];c.objects=macro.sources;c.ticks=macro.covers;
           }
           if(discrete(o))c.press=oi;
+          // Avoid incidental opposite-color Arc capture when placing a non-Arc
+          // contact inside its own native box.
+          if(o.kind!="arc"&&!placement.dwell&&f<2){
+            for(auto ai:s.arc_objects){
+              const auto &arc=s.objects[ai];
+              if(arc.auxiliary||arc.ticks.empty()||arc.time>c.end+50.||arc.end<c.start-50.)continue;
+              if(arc_hand_allowed(arc,owners[f]))continue;
+              const double probe_t=std::clamp(c.start,arc.time,arc.end);
+              if(!s.accepts(arc,c.point,probe_t))continue;
+              const auto ap=geometry::position(arc.arc,probe_t);
+              const double dir=c.point[0]>=ap[0]?1.:-1.;
+              for(double dx:{0.12,0.20,0.24}){
+                Point shifted{c.point[0]+dir*dx,c.point[1]};
+                if(s.accepts(o,shifted,c.start)&&!s.accepts(arc,shifted,probe_t)){c.point=shifted;break;}
+                Point shifted_opp{c.point[0]-dir*dx,c.point[1]};
+                if(s.accepts(o,shifted_opp,c.start)&&!s.accepts(arc,shifted_opp,probe_t)){c.point=shifted_opp;break;}
+              }
+              break;
+            }
+          }
           if(tail_acquisition){
             c.end=std::max(c.end,closed_tail_clock+packet_quantum);
             c.point=s.target(o,closed_tail_clock);
@@ -1980,7 +2004,8 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
               o.time-old.start<=judgment_parameter("bigPureMs")&&
               std::find(preparation.point_lock_arcs[*old.press].begin(),preparation.point_lock_arcs[*old.press].end(),oi)!=
                 preparation.point_lock_arcs[*old.press].end()&&s.accepts(o,at(s,old,old.start),o.time);
-            if(!discrete(o)&&old.press&&(point_lock||offer_ground||(!carrier_only&&old.end<=a))&&discrete_carry_clear(s,old,c)){
+            const bool middle_or_ring=f>=2&&f!=6&&f!=7;
+            if(!discrete(o)&&old.press&&(!middle_or_ring||necessity.necessary_extra_sources.count(oi))&&(point_lock||offer_ground||(!carrier_only&&old.end<=a))&&discrete_carry_clear(s,old,c)){
               auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
               joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
               const auto carry_end=ground_carry_end(joined);
@@ -2017,7 +2042,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             if(applied)continue;
             // Two long sources can share one real continuous contact, with all
             // original ticks retained and independently replayed.
-            if(!discrete(o)&&!old.press&&old.end>=a) {
+            if(!discrete(o)&&!old.press&&old.end>=a&&(!middle_or_ring||necessity.necessary_extra_sources.count(oi))) {
               auto joined=old;joined.start=std::min(old.start,a);joined.end=std::max(old.end,c.end);
               for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());
               // Preserve the ordinary moving prefix and share only the later

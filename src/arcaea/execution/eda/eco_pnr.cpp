@@ -650,6 +650,22 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     {"committedMacros",0},{"attempts",json::array()},{"replayChecks",0}};
   return result;
  }
+ // Independent bounded work pool for post-ECO macro replacement so earlier
+ // ECO stages cannot starve this fallback pass.
+ struct ScopedMacroBudget {
+  WorkLimits prev_limits=work_limits;
+  std::size_t prev_repair_end=repair_work_end;
+  ScopedMacroBudget(){
+   work_limits.replayChecks=std::max(work_limits.replayChecks,work_usage.replayChecks+2048);
+   work_limits.probeChecks=std::max(work_limits.probeChecks,work_usage.probeChecks+std::size_t(32)*1024*1024);
+   work_limits.checkpoints=std::max(work_limits.checkpoints,work_usage.checkpoints+65536);
+   repair_work_end=work_limits.replayChecks;
+  }
+  ~ScopedMacroBudget(){
+   work_limits=prev_limits;
+   repair_work_end=prev_repair_end;
+  }
+ } macro_budget;
  const double maximum_span=std::clamp(settings.value("maximumMacroSpanMs",10000.),1000.,15000.);
  const int maximum_macros=std::clamp(settings.value("maximumMacroReplacements",8),0,32);
  const int scale=std::clamp(settings.value("workScale",1),1,16);
