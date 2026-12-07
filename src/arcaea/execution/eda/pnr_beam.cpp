@@ -1429,11 +1429,14 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         const auto ti=hidden.hidden_ticks[hidden.next_tick];
         const auto &tick=s.ticks[ti];
         if(!final_pass&&tick.end>=horizon)break;
+        const auto act=state.started_hold_times.find(hidden.hold);
         bool covered=false;
-        for(const auto &c:state.active)
-          if(c&&c->end>=tick.time-eps&&c->start<=tick.end+eps&&hit(s,*c,ti)){covered=true;break;}
-        for(auto t=state.trace;!covered&&t&&t->max_end>=tick.time-eps;t=t->previous)
-          if(t->contact.end>=tick.time-eps&&t->contact.start<=tick.end+eps&&hit(s,t->contact,ti)){covered=true;break;}
+        if(act!=state.started_hold_times.end()&&act->second<=tick.end+eps){
+          for(const auto &c:state.active)
+            if(c&&c->end>=tick.time-eps&&c->start<=tick.end+eps&&hit(s,*c,ti)){covered=true;break;}
+          for(auto t=state.trace;!covered&&t&&t->max_end>=tick.time-eps;t=t->previous)
+            if(t->contact.end>=tick.time-eps&&t->contact.start<=tick.end+eps&&hit(s,t->contact,ti)){covered=true;break;}
+        }
         if(!covered){
           hidden.failed=true;
           ++state.unresolved;
@@ -1502,10 +1505,10 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     };
     const int mf_segment=mode==1?segment_at(o.time):-1;
     in_multi_region=mf_segment>=0;
-    const bool has_pending_hidden=std::any_of(beam.begin(),beam.end(),[](const State &st){
+    const bool has_pending_hidden=detected_hold_covers.count(oi)>0||std::any_of(beam.begin(),beam.end(),[](const State &st){
       return std::any_of(st.hidden_holds.begin(),st.hidden_holds.end(),[](const auto &h){return !h.verified;});
     });
-    retain_pools=(in_multi_region||has_pending_hidden)&&work_cache.diverse_beam;
+    retain_pools=(in_multi_region&&work_cache.diverse_beam)||(has_pending_hidden&&base_width>1);
     if(mode==1)width=!note_domain&&in_multi_region?std::min<std::size_t>(base_width,10):base_width;
     if(note_domain){width=low_risk?std::min<std::size_t>(base_width,discrete(o)?4:6):base_width;
       maximum_packet_width=std::max(maximum_packet_width,width);
@@ -1723,7 +1726,8 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           if(other_owner)continue;
         }
         for(auto a:starts)for(auto placement:placements[oi][f]) {
-          const auto detected_cover=o.kind=="hold"&&!placement.dwell?detected_hold_covers.find(oi):detected_hold_covers.end();
+          const bool hide_allowed=(f<2||necessity.necessary_extra_sources.count(oi));
+          const auto detected_cover=hide_allowed&&o.kind=="hold"&&!placement.dwell?detected_hold_covers.find(oi):detected_hold_covers.end();
           for(int hide_mode=0;hide_mode<=(detected_cover!=detected_hold_covers.end()?1:0);++hide_mode){
           const bool hide_hold=hide_mode==1;
           if(hide_hold&&a!=starts.front())continue;
