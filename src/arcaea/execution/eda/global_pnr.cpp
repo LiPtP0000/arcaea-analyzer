@@ -578,7 +578,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     // into the entry can finalize an authorized finger *after* this entire
     // repair window and wrongly rule out all its local candidates.
     if(down>=end){frozen_suffix_auxiliary+=auxiliary;continue;}
-    if(down<begin||auxiliary||scope)prefix.push_back(&contact);
+    if(down<begin||auxiliary||(scope&&!scope->admission_layout))prefix.push_back(&contact);
   }
   if(evidence){
     (*evidence)["entryContacts"]=prefix.size();
@@ -630,9 +630,12 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   GroundCarryEvidence carries;
   std::vector<std::pair<std::size_t,json>> candidates;
   DrcOracle oracle(s);
-  const auto before=plan.contains("report")?plan.at("report"):oracle.assess(plan);
-  const auto before_policy=assess_finger_scope(s,plan,design->finger_grants(),before,arc_hand_violations(s,plan,before));
-  const auto before_motion=review_route_motion(plan);
+  const auto &reference=scope&&scope->admission_layout?*scope->admission_layout:plan;
+  const double reference_begin=scope?scope->admission_begin.value_or(begin):begin;
+  const auto before=reference.contains("report")?reference.at("report"):oracle.assess(reference);
+  const auto before_policy=assess_finger_scope(s,reference,design->finger_grants(),before,
+    arc_hand_violations(s,reference,before));
+  const auto before_motion=review_route_motion(reference);
   const auto &before_audit=before.at("timelineAudit");
   auto identities=[](const json &rows,const char *field){
     std::set<std::string> ids;
@@ -647,7 +650,21 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   auto includes_all=[](const auto &superset,const auto &subset){
     return std::includes(superset.begin(),superset.end(),subset.begin(),subset.end());
   };
-  std::vector<std::pair<std::size_t,json>> restitch_seeds;
+  const auto sync_state=[&](const json &layout,double clock){
+    std::vector<TimelineContact> prefix;
+    for(const auto &c:layout.at("contacts"))if(c.at("startMs")<clock)
+      prefix.push_back(timeline_contact_from_json(c));
+    ++work_usage.replayChecks;
+    auto state=replay_timeline_checkpoint(preparation.timeline,prefix,clock);
+    return replay_state_view(state.checkpoint);
+  };
+  std::optional<json> protected_holds;
+  struct RestitchSeed {
+    std::size_t defects;
+    double last_missing_witness;
+    json layout;
+  };
+  std::vector<RestitchSeed> restitch_seeds;
   auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
     auto &contacts=candidate["contacts"];
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
@@ -660,27 +677,53 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       carries.carries+=actual.carries;
       carries.thumb_carries+=actual.thumb_carries;
     }
+    const auto new_hits=identities(report.at("judgmentHits"),"judgment");
     auto offer_suffix=[&]{
       if(restitched||!scope||!scope->suffix_join)return;
-      if(!includes_all(identities(audit.at("physicalInputConsumptions"),"source"),old_inputs)||
-         !includes_all(audit.value("holdStartedSources",std::set<std::string>{}),old_holds))return;
-      const auto new_hits=identities(report.at("judgmentHits"),"judgment");
-      for(const auto &old:before.at("judgmentHits"))if(!new_hits.count(old.at("judgment"))&&
-          (old.at("timeMs")<end||old.at("timeMs")>scope->suffix_limit))return;
+      double last_missing_witness=end;
+      const auto missing_witnesses_fit=[&](const json &old_rows,const auto &ids,const char *identity){
+        for(const auto &old:old_rows){
+          if(ids.count(old.at(identity)))continue;
+          const double time=old.at("timeMs");
+          if(time<end||time>scope->suffix_limit)return false;
+          last_missing_witness=std::max(last_missing_witness,time);
+        }
+        return true;
+      };
+      const auto new_inputs=identities(audit.at("physicalInputConsumptions"),"source");
+      if(!missing_witnesses_fit(before_audit.at("physicalInputConsumptions"),new_inputs,"source")||
+         !missing_witnesses_fit(before.at("judgmentHits"),new_hits,"judgment"))return;
+      const auto new_holds=audit.value("holdStartedSources",std::set<std::string>{});
+      if(!includes_all(new_holds,old_holds)){
+        if(!protected_holds){
+          auto observed=sync_state(reference,end);
+          if(!observed.value("observed",false))return;
+          protected_holds=std::move(observed.at("holdStarted"));
+        }
+        for(std::size_t oi=0;oi<protected_holds->size();++oi)
+          if(protected_holds->at(oi).get<bool>()&&!new_holds.count(s.objects[oi].id))return;
+      }
       candidate["report"]=report;
-      restitch_seeds.emplace_back(constraint_errors(report),std::move(candidate));
+      restitch_seeds.push_back({constraint_errors(report),last_missing_witness,std::move(candidate)});
     };
-    if(!includes_all(identities(report.at("judgmentHits"),"judgment"),old_hits)){
+    if(!includes_all(new_hits,old_hits)){
+      if(evidence&&!evidence->contains("firstLostJudgment")){
+        const auto &hits=before.at("judgmentHits");
+        const auto lost=std::find_if(hits.begin(),hits.end(),[&](const auto &hit){
+          return !new_hits.count(hit.at("judgment"));
+        });
+        if(lost!=hits.end())(*evidence)["firstLostJudgment"]=*lost;
+      }
       ++rejected["lost-judgments"];offer_suffix();return;
     }
     if(!includes_all(identities(audit.at("physicalInputConsumptions"),"source"),old_inputs)||
        !includes_all(audit.value("holdStartedSources",std::set<std::string>{}),old_holds)){
-      ++rejected["lost-down-or-hold-activation"];return;
+      ++rejected["lost-down-or-hold-activation"];offer_suffix();return;
     }
     const bool changed_dye_or_rules=!includes_all(old_issues,stable_rule_events(report))||
        !includes_all(old_ambiguities,stable_event_rows(audit.at("ambiguities")));
     const bool zipper=scope&&scope->dye_progress&&
-      eco_detail::zipper_dye_progress(before,report,begin,write_end);
+      eco_detail::zipper_dye_progress(before,report,reference_begin,write_end);
     if(changed_dye_or_rules&&!zipper){
       ++rejected["new-rule-or-dye-defect"];offer_suffix();return;
     }
@@ -737,26 +780,32 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     evaluate(std::move(candidate),end,new_auxiliary,false);
   }
   if(candidates.empty()&&!restitch_seeds.empty()&&!repair_work_exhausted()&&budget.states<budget.maximum_states){
-    const auto sync_state=[&](const json &layout,double clock){
-      std::vector<TimelineContact> prefix;
-      for(const auto &c:layout.at("contacts"))if(c.at("startMs")<clock)
-        prefix.push_back(timeline_contact_from_json(c));
-      ++work_usage.replayChecks;
-      auto state=replay_timeline_checkpoint(preparation.timeline,prefix,clock);
-      return replay_state_view(state.checkpoint);
-    };
-    std::stable_sort(restitch_seeds.begin(),restitch_seeds.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+    std::stable_sort(restitch_seeds.begin(),restitch_seeds.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
     const std::set<double> joins{*scope->suffix_join,scope->suffix_limit};
+    std::size_t attempts_left=0;
+    for(const double join:joins)for(const auto &seed:restitch_seeds)
+      attempts_left+=seed.last_missing_witness<=join;
     for(const double join:joins){
       if(repair_work_exhausted()||!candidates.empty())break;
       const auto baseline_sync=sync_state(plan,join);
-      for(std::size_t i=0;i<restitch_seeds.size()&&!repair_work_exhausted()&&budget.states<budget.maximum_states;++i){
+      for(const auto &seed:restitch_seeds){
+        if(repair_work_exhausted()||budget.states>=budget.maximum_states)break;
+        // A join before a known lost witness cannot own its recovery.
+        // Reserve search budget for eligible later joins.
+        if(seed.last_missing_witness>join)continue;
         auto suffix_settings=settings;
-        const auto attempts_left=restitch_seeds.size()-i;
         const auto remaining=budget.maximum_states-budget.states;
-        suffix_settings["maximumPnrWindowStates"]=std::max(std::size_t(1),remaining/attempts_left);
+        suffix_settings["maximumPnrWindowStates"]=std::max(std::size_t(1),remaining/attempts_left--);
+        PnrWindowScope suffix_scope;
+        suffix_scope.admission_layout=&reference;
+        suffix_scope.admission_begin=reference_begin;
+        suffix_scope.dye_progress=scope->dye_progress;
+        for(const auto &contact:seed.layout.at("contacts")){
+          if(finger(contact.at("finger"))<2&&contact.at("startMs")>=end&&contact.at("endMs")<=join)
+            suffix_scope.editable_contact_ids.insert(contact.at("id"));
+        }
         json suffix_evidence;
-        auto suffixes=replan_pnr_window(context,restitch_seeds[i].second,end,join,suffix_settings,nullptr,&suffix_evidence);
+        auto suffixes=replan_pnr_window(context,seed.layout,end,join,suffix_settings,&suffix_scope,&suffix_evidence);
         budget.states+=suffix_evidence.value("probes",std::size_t(0));
         for(auto &joined:suffixes){
           const auto new_sync=sync_state(joined,join);
@@ -775,6 +824,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   if(evidence){
     (*evidence)["outcome"]=candidates.empty()?"no-native-suffix-admission":"candidates-ready";
     (*evidence)["admissibleExits"]=candidates.size();
+    (*evidence)["suffixSeeds"]=restitch_seeds.size();
     for(const auto *field:{"zipperProgress","nativeSuffixRestitched"})
       (*evidence)[field]=std::count_if(candidates.begin(),candidates.end(),[&](const auto &row){
         return row.second.at("windowPnR").value(field,false);

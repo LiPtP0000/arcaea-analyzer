@@ -128,9 +128,13 @@ json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::si
   auto ids=[](const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;};
   auto contains=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
   auto supported=policy(best,best.at("report"));json audit=best.value("unusedAuxiliaryCleanup",json::array());
+  std::set<std::string> activating_contacts;
+  for(const auto &hold:best.at("report").at("timelineAudit").at("holdActivations"))
+    activating_contacts.insert(hold.at("contact"));
   std::vector<std::string> unused;
   for(const auto &e:supported.at("extraEpisodes"))if(e.at("status")=="two-index-search-unresolved"&&e.at("sources").empty()&&
-      e.at("holdActivationSources").empty()&&e.at("carrierAcquisitionSources").empty())unused.push_back(e.at("contact"));
+      e.at("holdActivationSources").empty()&&e.at("carrierAcquisitionSources").empty()&&
+      !activating_contacts.count(e.at("contact")))unused.push_back(e.at("contact"));
   std::size_t checked=0;
   for(const auto &id:unused){
     if(checked++>=maximum)break;auto candidate=best;auto &contacts=candidate["contacts"];
@@ -138,6 +142,8 @@ json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::si
     auto report=assess_actual(candidate);const auto &old=best.at("report");
     const bool ledger=contains(ids(report),ids(old))&&contains(stable_rule_events(old),stable_rule_events(report))&&
       contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(report.at("timelineAudit").at("ambiguities")))&&
+      contains(report.at("timelineAudit").at("holdStartedSources").get<std::set<std::string>>(),
+        old.at("timelineAudit").at("holdStartedSources").get<std::set<std::string>>())&&
       stable_event_rows(old.at("timelineAudit").at("physicalInputConsumptions"))==stable_event_rows(report.at("timelineAudit").at("physicalInputConsumptions"));
     const auto before=review_route_motion(best),after=review_route_motion(candidate);
     const bool accepted=ledger&&after.at("invalidRouteConditions").get<int>()<=before.at("invalidRouteConditions").get<int>()&&

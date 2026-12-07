@@ -405,6 +405,10 @@ void prefix_replay_regressions(){
     handed[1]["path"].insert(handed[1]["path"].begin()+1,json{{"timeMs",1250},{"point",{x,0}}});
     auto long_report=schedule::replay_timeline(long_source,pointers(handed));
     require(long_report["judgmentHits"].size()==long_source.ticks.size(),"Hold activation survives release and permits a later dragged contact from the other hand");
+    require(long_report.at("holdActivations").size()==1&&
+            long_report.at("holdActivations").front().at("contact")=="activate"&&
+            long_report.at("holdActivations").front().at("source")==long_source.objects.front().id,
+            "The Hold activation ledger identifies the real down rather than the later carrier");
     auto activated_prefix=schedule::replay_timeline_incremental(long_source,pointers(handed),1120.);
     auto activated_resume=schedule::replay_timeline_incremental(long_source,pointers(handed),std::nullopt,activated_prefix.checkpoint);
     require(activated_resume.report==long_report&&activated_resume.reusedSteps>0,"Resumed replay retains Hold activation after the activating contact has lifted");

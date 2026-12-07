@@ -111,10 +111,103 @@ remain mandatory. A speculative auxiliary carry may surrender only its tail,
 retaining its existing real opening down; fresh replay must retain every hit
 and input after that release. Motion yellow lines still require final Signoff.
 
+Legality ECO can reopen a base-index contact with a real down in a missed
+multi-tick Hold. The proposal uses the native regions of previously consumed
+Arc judgments to find a nearby return pose. Its Hold visits use native tick
+windows and allow travel around existing duties. The unchanged prefix and
+continuation enter the same replay transaction.
+
+Missing judgments attributed to one missing physical down or Hold activation
+share its ECO target. After a commit, the queue is rebuilt from actual replay
+and the scan resumes after the previous target at the same search stage and
+window scale. This gives later independent defects a turn within the existing
+window allowance.
+
+Native replay records the actual contact and clock of each Hold activation
+in `timelineAudit.holdActivations`. A later scoring contact may be a
+different finger. Legality ECO can move an unlicensed activation to an idle
+base index while preserving the existing Hold and its judgments.
+
+Consecutive missed ticks on an activated Hold form one coverage target. An
+existing index can cover them between its observed duties and follow a
+same-hand Arc wherever the native Arc and Hold boxes intersect. Other
+consumed duties split the gap into separately reachable spans. Fresh replay
+checks the full route and the previously activated Hold.
+
+When a missed Arc is in reach of its designated index but the dye ledger
+shows that index carrying the opposite color, Legality ECO may end the old
+contact before the unwanted acquisition and re-enter within the missed
+Arc's native window. The real release and down must retain prior judgments
+and inputs and pass the same original and reflected dye checks.
+
+At a simultaneous color-priority event, a moving index may enter the portion
+of its own native Arc box outside the competing box. The candidate joins the
+prior and following actual witnesses on the same contact. Both chart views
+must clear the ambiguity without losing existing duties.
+
+If a real ground down and the other index's sky down coincide at an Arc
+head, Legality ECO can place the ground down earlier inside its native
+window. The same index then reaches its Arc before the sky contact can
+acquire it. The replay retains both actual input sources.
+
+A certified four-down packet with paired ground taps and Arc heads also has
+an index-carrier layout. The thumbs take stationary poses inside the ground
+boxes and outside the Arc heads. The same-hand indices take their real sky
+downs inside the corresponding Arc boxes and keep the color through the
+continuous duty. The short thumb episodes and the base-index continuation
+are checked together under the original certificate and native replay.
+
+If an early up starts a cooldown and the following contact also carries a
+discrete input, ECO can keep the original color owner through the later Arc
+and move the discrete down to the other idle index at its original clock and
+position. The join must be reachable before any retained judgment. The
+combined edit commits only after fresh full replay.
+
+Uncovered auxiliary episodes tied to the same activated Hold can form one
+authorization target. A base index may take over its scored ticks in an idle
+span or across successive actual gaps between the base indices' existing
+downs. An auxiliary contact with an established discrete down retains that
+down and its exact path up to the proposed release. Replay checks the actual
+consumers and recomputes auxiliary scope for the whole transaction.
+
+An unauthorized Arc tail can move to the base index while the certified
+Hold down and its scored prefix remain on the auxiliary contact. If the
+base index's preceding release blocked that Arc color, the same transaction
+can keep the original owner down through the transferred tail. An
+overlapping Hold-only contact can move to the other base index if it is idle.
+Replay checks the original Hold activations, color ownership and scope.
+
 Local motion ECO may interpolate a Corridor between actual native judgment
 and down witnesses surrounding a yellow region. Witness clocks/positions and
 exterior path knots stay fixed. All-source replay, scope checks and independent
 component commit must still pass; authored curve claims do not certify it.
+
+Motion ECO can reduce the travel in a straight approach to a stationary
+Arc tail, or use part of an existing dwell to spread a short movement over
+more time. The candidate keeps the consumed duties within their native
+boxes and passes the unchanged motion ruler and fresh replay.
+
+For an airborne transition into a Hold, an actual activation can land
+later when time is available before the first required score. The original
+landing pose and following path stay fixed. An isolated preceding down
+can move to the other base index if that index is available.
+
+An isolated stationary down on a yellow airborne transition may move to the
+other base index if it has an empty writable interval. Its clock, pose and
+dwell stay fixed. The adjacent continuous episode retains its route, and
+fresh replay checks all actual downs, Hold activations and scored judgments.
+
+For a fast auxiliary transfer into an already activated Hold, motion ECO may
+release the auxiliary contact at its existing overlap certificate boundary.
+A base index can then cover the remaining Hold ticks inside their native
+windows between its original judgment, down and dye anchors. The auxiliary
+path before release is unchanged and no auxiliary interval is extended.
+
+For two continuously crossing, level Arc chains, motion ECO can fit both
+indices in a narrower horizontal band and prepare their vertical position
+before the crossings. Near the native box boundary each finger enters only
+when its own Arc is spatially distinct from the competing color. The pair
+uses the original Arc geometry, native replay and the existing motion ruler.
 
 A separate native-box Dwell/Corridor proposal may move an interior witness
 within its unchanged native region. It retains real down positions, clocks,
@@ -241,12 +334,19 @@ extend from several beam exits within their shared window budget. The join
 checks the active contacts, cooldown expiries, protection origins, live Hold
 activations and the free fingers' transfers to their next downs. An incidental
 acquisition can use a release and re-entry between observed duties or avoid
-the blocking color within a long contact's local write window. When a
-color-released judgment immediately precedes the wrong-hand acquisition,
-ECO can propose routing the wrong-hand contact outside the box if the
-required index is already present for both events. The judgment must
-still replay and the later wrong-hand judgment must disappear. A
-cooldown caused by a lift can use one continuous episode when the next
+the blocking color within a long contact's local write window. When the
+required index is already in the box, ECO can route the wrong-hand
+contact outside it. An adjacent color-released judgment must still
+replay. If the required index is holding the other color, ECO can trace
+back to that uninterrupted acquisition and try the handoff there. These
+proposals also apply to a combined E006/E007 window. If a contact reacquired
+its color between its final observed duty
+and the up that started a blocking cooldown, ECO can instead replay an up
+after that duty and before the reacquisition. An up can also wait until
+the next native color-group release or protection, if the same finger has
+time before its next down. If this exposes a later wrong-hand acquisition,
+ECO can repair that acquisition in the same transaction. A cooldown caused by a lift can use one
+continuous episode when the next
 episode has no required down. Both edits retain the existing trajectory
 outside the gap. Dye repairs also pass a fresh replay of the reflected
 layout before commit. Scope failures enter the same queue from actual
@@ -257,11 +357,21 @@ registered quota at each occupied clock and uses thumb-only ergonomic
 evidence only for thumbs. A paired ground-down Arc can offer an up within
 its certified Arc so a base index can take later duties. For an unresolved
 long auxiliary episode, ECO can shorten the unchanged contact prefix and
-route the uncovered tail on its same-hand index. An offloaded down needs
-its own applicable certificate and an actual replayed consumption.
+route the uncovered tail on its same-hand index. For a single witnessed
+color-released judgment with no discrete down, either index can offer the
+nearest point inside the native Arc box before removing the unsupported
+contact. An offloaded down needs its own applicable certificate and an
+actual replayed consumption.
 A missing discrete input can use a gap between actual duties. The proposal
 uses the native input window and preserves the original episode's judged
-prefix and any required re-entry. Independent causes receive local
+prefix and any required re-entry. If the re-entry point is inside the
+input box, the real down can continue directly on the retained Arc path.
+For a single-judgment Hold, ECO can
+release a base finger on a retained trajectory knot after the last observed
+duty, then place a separate down in the Hold box between existing
+contacts. The shortened contact and new down are checked together against
+the original input, judgment, motion and finger-policy ledgers.
+Independent causes receive local
 attempts before the search widens their windows. Each changed auxiliary
 episode needs its own Source or tool grant. A scoped step can commit while
 unresolved episodes outside that step retain their existing witnesses.
@@ -275,7 +385,10 @@ down supplies a speed lower bound. A topology proposal that needs to change a
 read-only episode is skipped before replay. The retained touch trajectory and
 all judgment and input duties are verified on the complete route. A fast
 in-contact ingress can move its down within the native judgment window and
-box. A sharp reversal can use points within the native box at the affected
+box. When an airborne transfer ends at an observed Hold activation, a
+candidate down point can balance the incoming and outgoing distances
+inside the Hold box while keeping its clock. A sharp reversal can use
+points within the native box at the affected
 clocks. Both edits must preserve all input and judgment duties on replay.
 
 The corpus runner calls the native `solve` flow once per AFF. The native command
@@ -297,10 +410,14 @@ When a dye window clears its local defects, the remaining suffix can change
 dye events if the first suffix defect moves later or the total defect count
 decreases. The original and mirror commit gates retain all prior judgments,
 real inputs and Hold activations, and check the frozen prefix and non-dye
-rules. If a candidate collides with the
-immediate suffix, search can continue from its actual exit to a bounded idle
-join. The join requires empty contact and cooldown ledgers and matching
-protection tokens in both routes. The combined write passes fresh replay.
+rules. If a candidate collides with the immediate suffix, search can
+continue from its actual exit to a bounded join. The join compares live
+contacts, color owners, cooldown, protection and Hold state, and checks
+the geometry or airborne transfer into the retained suffix. The suffix
+search uses the staged exit as its entry and the original layout as its
+admission reference. It can replace a missing input or Hold activation
+in the suffix after proving the earlier duties remain protected. The
+combined write passes fresh replay.
 
 Use `--congestion` and `--no-congestion` with separate output directories for
 paired runs. Both arms record generation probes, the draft's actual replay

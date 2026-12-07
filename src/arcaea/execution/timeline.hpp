@@ -61,6 +61,7 @@ public:
 struct TimelineReplayState;
 struct TimelineHit {std::size_t tick;int contact;double time;std::optional<bool> released;};
 struct TimelineDown {std::size_t source;int contact;double time;bool hit;};
+struct TimelineHoldActivation {std::size_t source;int contact;double time;};
 struct TimelineDyeEvent {
   const char *kind;double time;int color,contact;
   std::optional<std::size_t> source;
@@ -76,6 +77,7 @@ struct TimelineLedgerView {
   const std::vector<TimelineContact> &contacts;
   const std::vector<TimelineHit> &hits;
   const std::vector<TimelineDown> &downs;
+  const std::vector<TimelineHoldActivation> &hold_activations;
   const std::vector<TimelineDyeEvent> &dye;
   const std::vector<TimelineIssue> &issues;
   const std::vector<TimelineAmbiguity> &ambiguities;

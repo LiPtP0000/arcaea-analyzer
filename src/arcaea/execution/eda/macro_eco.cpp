@@ -187,10 +187,95 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
  bool partial_write=false;
  for(const auto &w:result.cone.write)for(const auto &c:input.physical_layout.at("contacts"))if(c.at("id")==w.contact)partial_write|=w.begin>c.at("startMs").get<double>()||w.end<c.at("endMs").get<double>();
  if(nominal_acceptance_only){
+  auto move_within_box=[](judgment::Point from,judgment::Point toward,double fraction,auto accepts){
+   auto point=[&](double u){return judgment::Point{from[0]+u*(toward[0]-from[0]),from[1]+u*(toward[1]-from[1])};};
+   if(accepts(point(fraction)))return point(fraction);
+   double low=0,high=fraction;
+   while(high-low>route_edits::kEps){
+    const double mid=(low+high)/2;
+    if(accepts(point(mid)))low=mid;else high=mid;
+   }
+   return point(low);
+  };
+  const auto events=reference_motion.at("yellowEvents");
+  // A standalone real down can keep its exact clock, pose and dwell while
+  // the other available index takes it. This frees the original index for
+  // the following duty without moving either continuous route.
+  for(const auto &event:events){
+   if(!allow_topology||event.at("kind")!="peak-speed"||!event.value("freeTransferLowerBound",false))continue;
+   for(const auto &id:event.at("contacts")){
+    const auto &contacts=result.seed.physical_layout.at("contacts");
+    const auto pulse=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    if(pulse==contacts.end()||!eco_detail::base(*pulse)||pulse->at("pressSource").is_null())continue;
+    const auto &press=pulse->at("pressSource");
+    const auto &audit=result.seed.drc_assessment.at("timelineAudit");
+    const auto &downs=audit.at("physicalInputConsumptions");
+    const auto input=std::find_if(downs.begin(),downs.end(),[&](const auto &d){return d.at("contact")==id;});
+    const double down=pulse->at("startMs"),up=pulse->at("endMs");
+    if(input==downs.end()||input->at("source")!=press||input->at("timeMs")!=down||
+       std::any_of(std::next(input),downs.end(),[&](const auto &d){return d.at("contact")==id;}))continue;
+    const auto &hits=result.seed.drc_assessment.at("judgmentHits");
+    if(std::any_of(hits.begin(),hits.end(),[&](const auto &h){return h.at("contact")==id&&h.at("source")!=press;}))continue;
+    if(!std::all_of(pulse->at("path").begin(),pulse->at("path").end(),[&](const auto &k){return k.at("point")==pulse->at("path").front().at("point");}))continue;
+    const char *peer=pulse->at("finger")=="L.index"?"R.index":"L.index";
+    if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("finger")==peer&&c.at("startMs")<up&&c.at("endMs")>down;}))continue;
+    const auto &write=result.cone.write;
+    const auto domain=[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.begin<=down&&w.end>=up;};
+    if(!std::any_of(write.begin(),write.end(),[&](const auto &w){return w.contact==id&&domain(w);})||
+       !std::any_of(write.begin(),write.end(),[&](const auto &w){return w.contact.empty()&&w.finger==peer&&domain(w);}))continue;
+    const auto new_id=id.get<std::string>()+"/peer-down";
+    if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==new_id;}))continue;
+    auto candidate=result.seed.physical_layout;
+    auto &transferred=candidate["contacts"][std::size_t(pulse-contacts.begin())];
+    transferred["id"]=new_id;transferred["finger"]=peer;
+    try_candidate(std::move(candidate),"macro-peer-stationary-down");
+   }
+  }
+  for(const auto &event:events){
+   if(event.at("kind")!="peak-speed"||!event.value("freeTransferLowerBound",false))continue;
+   const double previous_up=event.at("startMs"),down=event.at("endMs");
+   const auto &contacts=result.seed.physical_layout.at("contacts");
+   const auto prior=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+    return c.at("finger")==event.at("finger")&&c.at("endMs")==previous_up;
+   });
+   const auto next=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+    return c.at("finger")==event.at("finger")&&c.at("startMs")==down;
+   });
+   if(prior==contacts.end()||next==contacts.end()||!eco_detail::base(*next)||
+      !next->at("pressSource").is_null()||next->at("path").size()<2||down<=previous_up)continue;
+   const auto write=std::find_if(result.cone.write.begin(),result.cone.write.end(),[&](const auto &w){
+    return w.contact==next->at("id")&&w.permission==EditPermission::PhysicalEdit&&w.begin<=down;
+   });
+   if(write==result.cone.write.end())continue;
+   const auto &report=result.seed.drc_assessment;
+   const auto &activated=report.at("timelineAudit").at("holdStartedSources");
+   const auto &hits=report.at("judgmentHits");
+   const auto hit=std::find_if(hits.begin(),hits.end(),[&](const auto &h){
+    return h.at("contact")==next->at("id")&&h.at("timeMs")==down&&
+           std::find(activated.begin(),activated.end(),h.at("source"))!=activated.end();
+   });
+   if(hit==hits.end())continue;
+   const auto hold=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){
+    return o.kind=="hold"&&o.id==hit->at("source");
+   });
+   if(hold==s.objects.end())continue;
+   const auto &path=next->at("path");
+   const auto from=prior->at("path").back().at("point").get<judgment::Point>();
+   const auto origin=path[0].at("point").get<judgment::Point>();
+   const auto to=path[1].at("point").get<judgment::Point>();
+   const double arrival=down-previous_up,departure=path[1].at("timeMs").get<double>()-down;
+   const judgment::Point ideal{(from[0]*departure+to[0]*arrival)/(arrival+departure),
+                               (from[1]*departure+to[1]*arrival)/(arrival+departure)};
+   const auto pose=move_within_box(origin,ideal,1.,[&](auto point){return s.accepts(*hold,point,down);});
+   if(pose==origin)continue;
+   auto candidate=result.seed.physical_layout;
+   candidate["contacts"][std::size_t(next-contacts.begin())]["path"][0]["point"]=pose;
+   try_candidate(std::move(candidate),"native-hold-box-free-transfer");
+  }
+
   // A straight ingress can start at a different point of the same native
   // down box. Keep its down clock and the next control pose. A path with
   // interior knots or another consumed duty is handled by the normal fit.
-  const auto events=reference_motion.at("yellowEvents");
   for(const auto &event:events){
    if(event.at("kind")!="peak-speed"||event.value("freeTransferLowerBound",false)||event.at("contacts").size()!=1)continue;
    const auto &id=event.at("contacts")[0];
@@ -218,16 +303,6 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    const double distance=compat::hypot(destination[0]-origin[0],destination[1]-origin[1]);
    const double reach=route_peak_speed_trigger()*(end-start)/1000.*(1.-1e-8);
    if(!(distance>reach&&reach>0))continue;
-   auto move_within_box=[](judgment::Point from,judgment::Point toward,double fraction,auto accepts){
-    auto point=[&](double u){return judgment::Point{from[0]+u*(toward[0]-from[0]),from[1]+u*(toward[1]-from[1])};};
-    if(accepts(point(fraction)))return point(fraction);
-    double low=0,high=fraction;
-    while(high-low>route_edits::kEps){
-     const double mid=(low+high)/2;
-     if(accepts(point(mid)))low=mid;else high=mid;
-    }
-    return point(low);
-   };
    const auto moved=move_within_box(origin,destination,1.-reach/distance,[&](auto point){return s.accepts(*source,point,start);});
    auto endpoint=destination;
    const double remaining=compat::hypot(destination[0]-moved[0],destination[1]-moved[1]);

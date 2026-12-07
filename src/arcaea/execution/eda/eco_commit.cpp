@@ -318,6 +318,14 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    const bool native_admitted=authorized_auxiliary&&eco_detail::admission(design.source(),next,after,ref,design.finger_grants(),
      &reason,!target&&scoped_auxiliary_edit,target!=nullptr,mutable_extras,resolved_unauthorized,target?target->zipper_window:std::nullopt);
    if(!authorized_auxiliary)reason="unlicensed-auxiliary-edit";
+   if(reason=="lost-existing-judgment"){
+    const auto remaining=pnr_detail::hits(after);
+    const auto &previous=before.at("judgmentHits");
+    const auto lost=std::find_if(previous.begin(),previous.end(),[&](const auto &hit){
+     return !remaining.count(hit.at("judgment"));
+    });
+    if(lost!=previous.end())evidence["firstLostJudgment"]=*lost;
+   }
    bool accepted=native_admitted;
    evidence["scopedPhysicalAuxiliaryEdit"]=scoped_auxiliary_edit;
    json ta_witness;const bool ta_admitted=refinement_touch_area_admitted(design.source(),out.layout,before,next,after,&ta_witness);accepted&=ta_admitted;
@@ -342,7 +350,10 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    for(const auto &c:next.at("contacts")){
     const auto finger=c.at("finger").get<std::string>();if(finger=="L.index"||finger=="R.index")continue;
     auto original=std::find_if(out.layout.at("contacts").begin(),out.layout.at("contacts").end(),[&](const json &v){return v.at("id")==c.at("id");});
-    if(original==out.layout.at("contacts").end()||*original!=c){accepted=false;reason="unlicensed-auxiliary-edit";}
+    if(original==out.layout.at("contacts").end()||*original!=c){
+     accepted=false;
+     if(reason.is_null())reason="unlicensed-auxiliary-edit";
+    }
    }
    if(target&&accepted){
     if(!target->preserved_down_contacts.empty()){

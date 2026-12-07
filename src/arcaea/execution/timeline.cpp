@@ -97,12 +97,13 @@ namespace {
 struct TimelineLedger {
   std::vector<TimelineHit> hits;
   std::vector<TimelineDown> physical;
+  std::vector<TimelineHoldActivation> hold_activations;
   std::vector<TimelineIssue> issues;
   std::vector<TimelineDyeEvent> dye;
   std::vector<TimelineAmbiguity> ambiguities;
 
   json report(const judgment::Source &s,const std::vector<TimelineContact> &contacts) const {
-    json result={{"judgmentHits",json::array()},{"physicalInputConsumptions",json::array()},
+    json result={{"judgmentHits",json::array()},{"physicalInputConsumptions",json::array()},{"holdActivations",json::array()},
       {"issues",json::array()},{"dye",json::array()},{"ambiguities",json::array()}};
     auto &judgments=result["judgmentHits"];
     for(const auto &hit:hits){
@@ -117,6 +118,9 @@ struct TimelineLedger {
       physical_rows.push_back({{"source",o.id},{"judgment",s.ticks[o.ticks.front()].id},{"contact",contacts[input.contact].id},
         {"timeMs",input.time},{"targetJudgmentHit",input.hit},{"zeroScoreInput",o.score==0}});
     }
+    auto &hold_rows=result["holdActivations"];
+    for(const auto &hold:hold_activations)
+      hold_rows.push_back({{"source",s.objects[hold.source].id},{"contact",contacts[hold.contact].id},{"timeMs",hold.time}});
     auto &issue_rows=result["issues"];
     for(const auto &issue:issues)issue_rows.push_back({{"rule",issue.rule},{"reason",issue.reason},
       {"startMs",issue.start},{"endMs",issue.end},{"sources",issue.sources}});
@@ -155,7 +159,7 @@ struct TimelineReplayState {
   std::vector<int> colors;
 };
 TimelineLedgerView replay_ledger(const TimelineReplayState &state){
-  return {state.contacts,state.ledger.hits,state.ledger.physical,state.ledger.dye,
+  return {state.contacts,state.ledger.hits,state.ledger.physical,state.ledger.hold_activations,state.ledger.dye,
     state.ledger.issues,state.ledger.ambiguities,state.done,state.consumed,state.spatial_seen};
 }
 TimelineContact timeline_contact_from_json(const json &row){
@@ -444,6 +448,7 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
         auto found=hold_priority.find(index);
         if(found==hold_priority.end()||o.time<found->second)hold_priority[index]=o.time;
         hold_started[oi]=true;
+        ledger.hold_activations.push_back({oi,index,time});
       }
     }
     std::map<int,std::size_t> assignments;

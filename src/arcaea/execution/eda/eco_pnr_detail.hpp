@@ -1,0 +1,123 @@
+#pragma once
+
+#include "arcaea/execution/eda/eco_pnr.hpp"
+#include <functional>
+
+namespace arcaea::schedule::eda {
+class DrcOracle;
+}
+
+namespace arcaea::schedule::eda::eco_pnr_detail {
+
+struct EcoTarget {
+ double begin,end;
+ std::string kind,source;
+ std::vector<std::string> contacts={};
+ std::string related_source={};
+};
+
+using HoldVisit = std::pair<const judgment::Tick *,double>;
+struct HoldVisitRoute {
+ json path;
+ std::vector<judgment::Interval> writes;
+};
+
+using ProposalSink = std::function<bool(json)>;
+using EndSink = std::function<bool(json, double)>;
+using SpanSink = std::function<bool(json, double, double)>;
+
+std::vector<EcoTarget> legality_defects(const judgment::Source &source,const json &report);
+
+bool base_finger(const json &contact);
+
+void enqueue_scope_targets(const judgment::Source &source,std::vector<EcoTarget> &queue,
+                           const json &layout,const json &policy,double maximum_span);
+
+void include_crossing_defect_contacts(const json &contacts,const EcoTarget &defect,
+                                      const json &policy,const EcoAuxiliaryGrants &grants,
+                                      const std::set<std::string> &relinquish,
+                                      double maximum_span,double &first,double &last);
+
+std::map<std::string,std::string> preserve_down_identities(const json &baseline,json &candidate,const std::set<std::string> &relinquish);
+
+std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &current,const json &candidate,double first,double last,
+                                    const json &before_policy,const EcoAuxiliaryGrants &grants,
+                                    const std::set<std::string> &relinquish);
+
+PnrWindowScope pnr_window_scope(const json &layout,const json &policy,const EcoAuxiliaryGrants &grants,
+    double first,double last,const std::set<std::string> &relinquish);
+
+std::optional<double> next_idle_join(const judgment::Source &s,const json &layout,double last,double limit);
+
+json advance_required_entry(const judgment::Source &s,const json &plan,const EcoTarget &defect);
+
+void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object &arc,
+                                const json &layout,const EcoTarget &defect,double first,double last,const ProposalSink &accept);
+
+void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
+                                  const json &layout,double first,double last,double maximum_span,const SpanSink &accept);
+
+void prevent_causal_tail_acquisition(const judgment::Source &source,const json &layout,
+                                      const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
+                              double first,double last,const ProposalSink &accept);
+
+void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &oracle,
+                               const json &layout,const EcoTarget &target,double first,double last,double limit,const EndSink &accept);
+
+void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,const EcoTarget &target,
+                            double first,double last,const ProposalSink &accept);
+
+void ambiguity_placements(const judgment::Source &source,const json &plan,const EcoTarget &defect,
+                          double write_limit,const EndSink &accept);
+
+json offload_rolled_down(const json &plan,const EcoTarget &defect);
+
+double last_observed_duty(const json &report,const json &contact);
+
+json release_contact_prefix(const json &contact,double release);
+
+bool free_index_for_down(const json &layout,const char *finger,double down,double up,
+                         double first,double last,json &candidate,bool allow_reentry=false);
+
+void recover_discrete_down(const judgment::Source &source,const judgment::Object &object,
+                           const json &layout,double first,double last,const ProposalSink &accept);
+
+void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
+                                 double first,double last,const ProposalSink &accept);
+
+std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,const judgment::Object &hold,
+ const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
+ double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs={});
+
+void cover_activated_hold_gap(const judgment::Source &source,const judgment::Object &hold,
+                              const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+void activate_hold_with_arc_continuation(const judgment::Source &source,const judgment::Object &hold,
+                                        const json &layout,double first,double last,const ProposalSink &accept);
+
+void activate_hold_from_idle_gap(const judgment::Source &source,const judgment::Object &hold,
+                                 const json &layout,double first,double last,const ProposalSink &accept);
+
+void redistribute_excess_downs(const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+std::optional<json> restore_base_arc_roles(const DesignSpec &design,const json &layout,
+    const EcoTarget &target,const EcoAuxiliaryGrants &grants,double first,double last,
+    std::optional<double> split=std::nullopt,bool bridge_color_gap=false);
+
+void offer_four_down_base_carriers(const DesignSpec &design,const json &layout,const EcoTarget &target,
+                                  double first,double last,const ProposalSink &accept);
+
+std::set<double> unauthorized_arc_tail_clocks(const judgment::Source &s,const json &layout,
+                                               const json &policy,const EcoTarget &target);
+
+void separate_auxiliary_down(const judgment::Source &s,const json &layout,const json &policy,
+                             const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+void transfer_unauthorized_hold(const judgment::Source &s,const json &layout,const json &policy,
+                                const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+void graft_unauthorized_arc(const judgment::Source &s,const json &layout,const EcoTarget &target,
+                           double first,double last,const ProposalSink &accept);
+}

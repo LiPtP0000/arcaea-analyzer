@@ -3,6 +3,7 @@
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/global_pnr.hpp"
 #include "arcaea/execution/repair.hpp"
+#include "arcaea/execution/robustness.hpp"
 #include "eco_closure_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/eco_closure.hpp"
@@ -131,6 +132,48 @@ void eco_closure_regressions(bool components_only){
   require(recovered.at("contacts")[0].at("endMs").get<double>()<120.&&
           recovered.at("report").at("timelineAudit").at("physicalInputConsumptions").size()==2,
           "A recovered down must preserve the original physical input as well");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);hold(500,2500,4);"));
+  const json draft={{"format","execution-plan/2"},{"contacts",json::array()}};
+  const auto result=legalize_layout_seed(source,draft,{{"maximumLegalityWindows",0}});
+  require(result.at("report").at("issues").size()>2,
+          "The missing Hold fixture must produce multiple missed judgments");
+  require(result.at("legalityEco").at("initialDefectCount")==2,
+          "Missing judgment reports must share their causal down or Hold activation target");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,4000,4);"));
+  const auto &hold=source.objects.front();
+  const double middle=source.ticks[hold.ticks[hold.ticks.size()/2]].time;
+  const auto open=contact("hold-activation","L.index",0.,hold.point[0]);
+  const auto scored=contact("hold-middle","L.index",middle,hold.point[0]);
+  const json draft={{"format","execution-plan/2"},{"contacts",json::array({open,scored})}};
+  const auto result=legalize_layout_seed(source,draft,{{"maximumLegalityWindows",0}});
+  require(result.at("report").at("issues").size()>2&&
+          result.at("report").at("timelineAudit").at("holdStartedSources")==json::array({hold.id}),
+          "The activated Hold fixture must leave multiple ticks unscored around the middle contact");
+  require(result.at("legalityEco").at("initialDefectCount")==2,
+          "A credited run must separate the missing tick targets of an activated Hold");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);hold(1025,1450,4);"));
+  auto tap=contact("isolated-tap","L.index",1000.,source.objects[0].point[0]);
+  tap["pressSource"]=source.objects[0].id;
+  tap["sources"]={source.objects[0].id};
+  auto hold=contact("following-hold","L.index",1025.,source.objects[1].point[0]);
+  hold["endMs"]=1451.;hold["path"][1]["timeMs"]=1451.;hold["sources"]={source.objects[1].id};
+  const json draft={{"format","execution-plan/2"},{"contacts",json::array({tap,hold})}};
+  schedule::NominalAcceptanceScope nominal;
+  const auto result=refine_layout_seed(source,draft,{{"strength","deep"}});
+  require(result.at("trajectoryRefinement").at("yellowLineClear")==true,
+          "Motion ECO should clear the airborne transition through the free peer index");
+  const auto &contacts=result.at("contacts");
+  require(std::find(contacts.begin(),contacts.end(),hold)!=contacts.end(),
+          "Reassigning an isolated down must preserve the following actual Hold");
+  const auto &downs=result.at("report").at("timelineAudit").at("physicalInputConsumptions");
+  require(downs.size()==1&&downs.front().at("source")==source.objects[0].id&&downs.front().at("timeMs")==1000.,
+          "The free peer must consume the original down at its original clock");
  }
  if(components_only)return;
  plan["contacts"][1]["finger"]="L.index";
