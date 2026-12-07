@@ -9,6 +9,7 @@
 
 namespace arcaea::schedule::eda::global_detail {
 using namespace eda::layout_detail;
+inline constexpr std::size_t maximum_schedule_probes=4*1024*1024;
 struct ScheduleProbeLimit:std::exception {
   bool deadline;
   explicit ScheduleProbeLimit(bool exhausted):deadline(exhausted){}
@@ -44,6 +45,7 @@ struct State {
   double cost=0;int unsafe_lifts=0;int unresolved=0;std::vector<std::size_t> missing;
   std::size_t prefix_errors=0;
   std::size_t fixed_prefix_errors=0;
+  std::size_t prefix_retained_judgments_missing=0;
   std::size_t prefix_hand_events=0;
   bool prefix_tail_judged=false;
   std::size_t wrong_hand_touches=0,closed_wrong_hand_touches=0;
@@ -138,6 +140,7 @@ struct NoteDomain {
   std::vector<State> prepared;
   bool skip_notes=false,templated=false;
   std::optional<std::set<int>> window_fingers;
+  std::vector<std::size_t> retained_judgments;
 };
 
 extern thread_local PnrBudget *mapped_budget;

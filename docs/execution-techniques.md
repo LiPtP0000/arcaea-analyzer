@@ -451,6 +451,26 @@ as `--seeds` and run repair, any eligible motion refinement, and fresh dual
 Signoff. `--saved-layout` uses the saved post-ECO contacts as the development
 seed. Both replay modes publish separate development results.
 
+Local Legality ECO uses the same congestion classification as Global PnR.
+If the local probe budget runs out after visiting some Notes, the search can
+retry from its original entry using the observed probe cost and the existing
+per-kernel ceiling. An incomplete exit cannot write contacts. For a base
+index that crosses the write window, a split may retain the exterior path
+and offer a new down after the gap. The Notes search can also extend a
+retained prefix while preserving its original down. Full replay checks the
+exterior judgments and the resulting dye state. The local beam prefers
+retaining previously judged ticks once their windows have closed. The
+remaining lost judgment Sources guide the next expansion. A candidate can
+keep a previously credited episode outside the target defect if the
+overlapping replacement episodes are entirely local. The combined
+contacts still pass the same replay gates.
+
+Legality ECO first tries red-line repairs that leave the yellow region
+count unchanged or lower. It can fall back to an admitted repair with a
+timed yellow transfer. The exit still rejects route structure defects and
+untimed displacement. Motion ECO and dual Signoff keep their existing
+yellow-line checks.
+
 When a dye window clears its local defects, the remaining suffix can change
 dye events if the first suffix defect moves later or the total defect count
 decreases. The original and mirror commit gates retain all prior judgments,

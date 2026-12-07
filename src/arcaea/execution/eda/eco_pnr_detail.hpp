@@ -47,7 +47,7 @@ std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &curren
 
 PnrWindowScope pnr_window_scope(const json &layout,const json &policy,const EcoAuxiliaryGrants &grants,
     double first,double last,const std::set<std::string> &relinquish);
-std::optional<std::pair<json,double>> split_idle_peer(const json &,const EcoTarget &,double first,double last,double limit);
+std::optional<std::pair<json,double>> split_crossing_index(const json &,const EcoTarget &,double first,double last);
 
 std::optional<double> next_idle_join(const judgment::Source &s,const json &layout,double last,double limit);
 
@@ -72,7 +72,7 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
                             double first,double last,const ProposalSink &accept);
 
 void ambiguity_placements(const judgment::Source &source,const json &plan,const EcoTarget &defect,
-                          double write_limit,const EndSink &accept);
+                          double write_limit,const EndSink &accept,bool sustained_only=false);
 
 json offload_rolled_down(const json &plan,const EcoTarget &defect);
 
@@ -81,7 +81,8 @@ double last_observed_duty(const json &report,const json &contact);
 json release_contact_prefix(const json &contact,double release);
 
 bool free_index_for_down(const json &layout,const char *finger,double down,double up,
-                         double first,double last,json &candidate,bool allow_reentry=false);
+                         double first,double last,json &candidate,bool allow_reentry=false,
+                         double *retained_suffix_end=nullptr);
 
 void recover_discrete_down(const judgment::Source &source,const judgment::Object &object,
                            const json &layout,double first,double last,const ProposalSink &accept);

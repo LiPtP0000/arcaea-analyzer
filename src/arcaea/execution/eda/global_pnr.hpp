@@ -36,6 +36,7 @@ struct PnrWindowScope {
   std::set<std::string> auxiliary_fingers;
   bool dye_progress=false;
   std::string target_kind;
+  std::optional<judgment::Interval> target_interval;
   std::optional<double> suffix_join;
   double suffix_limit=0;
   // A suffix search continues from a staged exit but must preserve the

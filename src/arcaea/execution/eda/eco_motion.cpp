@@ -349,29 +349,63 @@ bool propose_speed_repair_using_idle_time(const DesignSpec &design,const json &s
 }
 
 template<class Accept>
-bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
+bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,const json &motion,Accept accept,
+                                   bool include_continuous=false){
  const auto &source=design.source();
  const auto &contacts=seed.at("contacts");
- const auto &consumed=seed.at("report").at("timelineAudit").at("physicalInputConsumptions");
+ const auto &report=seed.at("report"),&consumed=report.at("timelineAudit").at("physicalInputConsumptions");
  const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
- const double speed=motion.at("peakSpeedThreshold"),phase=motion.at("phaseMs");
+ const double speed=motion.at("peakSpeedThreshold");
+ const auto input_for=[&](const json &route)->const judgment::Object *{
+  if(!base_finger(route))return nullptr;
+  const auto &id=route.at("id");
+  const auto down=std::find_if(consumed.begin(),consumed.end(),[&](const auto &hit){
+   return hit.at("contact")==id&&hit.at("targetJudgmentHit")&&hit.at("timeMs")==route.at("startMs");
+  });
+  if(down==consumed.end())return nullptr;
+  if(std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &hit){
+   return hit.at("contact")==id&&hit.at("source")!=down->at("source");
+  }))return nullptr;
+  const auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){
+   return o.id==down->at("source")&&(o.kind=="tap"||o.kind=="sky")&&o.ticks.size()==1;
+  });
+  return object==source.objects.end()?nullptr:&*object;
+ };
  for(const auto &event:motion.at("yellowEvents")){
   const auto &ids=event.at("contacts");
-  if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound")||ids.size()!=2)continue;
+  if(event.at("kind")!="peak-speed")continue;
+  if(ids.size()==1&&!event.at("freeTransferLowerBound")){
+   const auto route=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.at(0);});
+   if(route==contacts.end()||!base_finger(*route))continue;
+   const auto &id=route->at("id");
+   const auto pose=route->at("path").front().at("point").template get<judgment::Point>();
+   if(!input_for(*route)){
+    if(!include_continuous)continue;
+    bool credited=false,fits=true;
+    for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==id){
+     const auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){
+      return o.id==hit.at("source");
+     });
+     credited=true;
+     fits&=object!=source.objects.end()&&source.accepts(*object,pose,hit.at("timeMs"));
+    }
+    if(!credited||!fits)continue;
+   }
+   auto candidate=seed;
+   auto &path=candidate["contacts"][std::size_t(route-contacts.begin())]["path"];
+   for(auto &k:path)k["point"]=pose;
+   std::vector<EcoWindow> write{{route->at("id"),route->at("finger"),route->at("startMs"),route->at("endMs")}};
+   if(accept(std::move(candidate),std::move(write)))return true;
+   continue;
+  }
+  if(!event.at("freeTransferLowerBound")||ids.size()!=2)continue;
   std::array<std::size_t,2> indices{};
   std::array<const judgment::Object *,2> taps{};
   for(std::size_t i=0;i<2;++i){
    const auto route=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.at(i);});
-   if(route==contacts.end()||!base_finger(*route))break;
-   const auto &path=route->at("path");
-   if(path.empty()||std::any_of(path.begin(),path.end(),[&](const auto &p){return p.at("point")!=path.front().at("point");}))break;
-   const auto hit=std::find_if(consumed.begin(),consumed.end(),[&](const auto &h){
-    return h.at("contact")==ids.at(i)&&h.at("targetJudgmentHit")&&h.at("source")==route->at("pressSource");
-   });
-   if(hit==consumed.end())break;
-   const auto o=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &obj){return obj.id==hit->at("source");});
-   if(o==source.objects.end()||o->kind!="tap"||o->ticks.size()!=1)break;
-   taps[i]=&*o;
+   if(route==contacts.end())break;
+   taps[i]=input_for(*route);
+   if(!taps[i])break;
    indices[i]=std::size_t(route-contacts.begin());
   }
   if(!taps[0]||!taps[1])continue;
@@ -394,14 +428,31 @@ bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,con
   };
   points[0]=project(0,points[1],start);
   points[1]=project(1,points[0],arrival);
-  const auto earliest=source.windows(source.ticks.at(taps[0]->ticks.front()));
-  const auto latest=source.windows(source.ticks.at(taps[1]->ticks.front()));
-  if(earliest.empty()||latest.empty())continue;
-  const double early=std::max(0.,start-earliest.front()[0]-step);
-  const double late=std::max(0.,latest.back()[1]-arrival-step);
-  const double needed=1000.*layout_detail::distance(points[0],points[1])/speed+step-(arrival-release);
-  for(const double shifted:{std::clamp(needed/2.,0.,phase),phase}){
-   const std::array<double,2> offsets{-std::min(shifted,early),std::min(shifted,late)};
+  const auto early_windows=source.windows(source.ticks.at(taps[0]->ticks.front()));
+  const auto late_windows=source.windows(source.ticks.at(taps[1]->ticks.front()));
+  const auto early_window=std::find_if(early_windows.begin(),early_windows.end(),[&](const auto &w){
+   return w[0]<=start&&start<=w[1];
+  });
+  const auto late_window=std::find_if(late_windows.begin(),late_windows.end(),[&](const auto &w){
+   return w[0]<=arrival&&arrival<=w[1];
+  });
+  if(early_window==early_windows.end()||late_window==late_windows.end())continue;
+  double earliest=(*early_window)[0],latest=(*late_window)[1];
+  const double after_end=after.at("endMs");
+  for(const auto &other:contacts){
+   if(other.at("finger")!=finger)continue;
+   const double a=other.at("startMs"),b=other.at("endMs");
+   if(b<=start)earliest=std::max(earliest,b);
+   if(a>=after_end)latest=std::min(latest,arrival+a-after_end);
+  }
+  const double early=std::max(0.,start-earliest-step);
+  const double late=std::max(0.,latest-arrival-step);
+  const double needed=std::max(0.,1000.*layout_detail::distance(points[0],points[1])/speed+step-(arrival-release));
+  if(needed>early+late)continue;
+  const double hi=std::min(needed,early),lo=std::clamp(needed-late,0.,hi);
+  const std::set<double> allocations{std::clamp(needed/2.,lo,hi),lo,hi};
+  for(const double advance:allocations){
+   const std::array<double,2> offsets{-advance,needed-advance};
    auto candidate=seed;
    std::vector<EcoWindow> write;
    for(std::size_t i=0;i<2;++i){
@@ -426,7 +477,7 @@ bool propose_in_contact_jump_smooth(const DesignSpec &design,const json &seed,co
  const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
  for(const auto &event:motion.at("yellowEvents")){
   const auto &ids=event.at("contacts");
-  if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")||ids.size()!=1)continue;
+  if((event.at("kind")!="peak-speed"&&event.at("kind")!="acute-reversal")||ids.size()!=1)continue;
   const auto original=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.front();});
   if(original==contacts.end()||!base_finger(*original))continue;
   const std::size_t idx=std::size_t(original-contacts.begin());
@@ -918,6 +969,11 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
          propose_free_transfer_hand_swap_or_trim(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-free-transfer-swap-or-trim");
          }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_discrete_air_transfer(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-discrete-air-transfer");
+         },true))
     motion=review_route_motion(result);
   }
  }catch(const RepairDeadlineReached &){completed=false;return finish("work-budget-exhausted");}

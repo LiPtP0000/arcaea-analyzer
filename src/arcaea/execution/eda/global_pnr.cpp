@@ -9,6 +9,7 @@
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/planning_budget.hpp"
 #include "arcaea/execution/robustness.hpp"
+#include "arcaea/execution/route_edits.hpp"
 #include "arcaea/execution/work_budget.hpp"
 #include <algorithm>
 #include <cmath>
@@ -370,9 +371,14 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
       local.erase("_nativeAcquisitionContinuation");
       local.erase("_nativeClosedArcTail");
       const auto missed=baseline.front().missed,errors=baseline.front().errors;
+      const auto retained_missing=[](const PhraseAlternative &row){
+        return row.layout.physical_layout.at("search").value("retainedJudgmentsMissedAtExit",std::size_t(0));
+      };
+      const auto retained_before=retained_missing(baseline.front());
       const auto incumbent=std::dynamic_pointer_cast<const NotesContinuation>(baseline.front().continuation);
       auto improves=[&](const auto &row){
         const auto observed=std::dynamic_pointer_cast<const NotesContinuation>(row.continuation);
+        if(retained_missing(row)!=retained_before)return retained_missing(row)<retained_before;
         return observed&&incumbent&&row.errors<=errors&&row.missed<=missed&&(row.errors<errors||row.missed<missed)&&
           std::includes(incumbent->missed_duties.begin(),incumbent->missed_duties.end(),
             observed->missed_duties.begin(),observed->missed_duties.end());
@@ -423,7 +429,7 @@ std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared
   SolveToolScope tools(design->source(),explicit_tool_request(design->tools()));
   auto graph=std::make_shared<PhraseActionGraph>();
   graph->whole_note_actions=std::make_shared<const MacroGraph>(synthesize_macros(*design));
-  return prepare_phrase_search(std::move(design),std::move(graph));
+  return prepare_phrase_search(std::move(design),std::move(graph),true);
 }
 
 double close_pnr_window_right(const judgment::Source &source,double begin,double end,double limit){
@@ -551,9 +557,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   }
   if(window.notes.empty())return stop(beyond_window.empty()?"no-owned-sources":"right-boundary-limit");
   const auto configured=settings.value("maximumPnrWindowStates",std::size_t(1048576));
-  const std::size_t note_allowance=std::size_t(262144)<<(window.notes.size()>24?2:window.notes.size()>8?1:0);
   PnrBudget budget;
-  budget.maximum_states=std::min({configured,note_allowance,work_limits.probeChecks-work_usage.probeChecks});
+  budget.maximum_states=std::min(configured,work_limits.probeChecks-work_usage.probeChecks);
   if(!budget.maximum_states)return stop("no-local-probe-budget");
   auto inside_window=[&](const json &c){
     return c.at("startMs").get<double>()>=begin&&c.at("endMs").get<double>()<=end;
@@ -613,29 +618,54 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   NoteDomain domain{&preparation,&window,{entry}};
   WholePlanningBudget planning;
   domain.window_fingers=window_fingers;
-  auto local=settings;
-  local["congestion"]=false;
-  auto rows=search_notes_pipeline(domain,budget,local,true);
-  if(evidence){
-    (*evidence)["beamExits"]=rows.size();
-    (*evidence)["ownedSources"]=window.notes.size();
-    (*evidence)["probes"]=budget.states;
-    (*evidence)["maximumProbes"]=budget.maximum_states;
-    (*evidence)["visitedSources"]=0;
-    for(const auto &row:rows){
-      const auto n=row.layout.physical_layout.at("search").value("ownedNotesVisited",std::size_t(0));
-      (*evidence)["visitedSources"]=std::max(n,evidence->at("visitedSources").get<std::size_t>());
-    }
-  }
-  if(rows.empty())return stop("no-native-beam-exit");
-  std::map<std::string,std::size_t> rejected;
-  GroundCarryEvidence carries;
-  std::vector<std::pair<std::size_t,json>> candidates;
   DrcOracle oracle(s);
   const auto &reference=scope&&scope->admission_layout?*scope->admission_layout:plan;
   const double reference_begin=scope?scope->admission_begin.value_or(begin):begin;
   auto assess=[&](const json &layout){return cache?cache->assess(*design,layout):oracle.assess(layout);};
   const auto before=reference.contains("report")?reference.at("report"):assess(reference);
+  std::set<std::string> retained;
+  for(const auto &hit:before.at("judgmentHits"))
+    if(hit.at("timeMs")>=begin&&hit.at("timeMs")<=end)retained.insert(hit.at("judgment"));
+  for(std::size_t i=0;i<s.ticks.size();++i)if(retained.count(s.ticks[i].id))
+    domain.retained_judgments.push_back(i);
+  auto local=settings;
+  const bool congestion=settings.value("congestion",true);
+  local["congestion"]=congestion;
+  auto rows=search_notes_pipeline(domain,budget,local,true);
+  const auto notes_visited=[](const PhraseFrontier &exits){
+    std::size_t count=0;
+    for(const auto &row:exits)
+      count=std::max(count,row.layout.physical_layout.at("search").value("ownedNotesVisited",std::size_t(0)));
+    return count;
+  };
+  const auto visited=notes_visited(rows);
+  if(!settings.contains("maximumPnrWindowStates")&&visited>0&&visited<window.notes.size()&&
+     budget.states>=budget.maximum_states&&!repair_work_exhausted()){
+    // Project the cost from this window's actual progress and retry its
+    // entire chronological search with the ordinary per-kernel ceiling.
+    const auto projected=std::size_t(std::ceil(double(budget.states)*window.notes.size()/visited));
+    PnrBudget finishing;
+    finishing.maximum_states=std::min({projected,maximum_schedule_probes,
+      work_limits.probeChecks-work_usage.probeChecks});
+    if(finishing.maximum_states>budget.maximum_states){
+      auto retry=search_notes_pipeline(domain,finishing,local,true);
+      if(notes_visited(retry)>visited)rows=std::move(retry);
+      budget.states+=finishing.states;
+      budget.maximum_states+=finishing.maximum_states;
+      if(evidence)(*evidence)["completionRetryAfterSources"]=visited;
+    }
+  }
+  if(evidence){
+    (*evidence)["beamExits"]=rows.size();
+    (*evidence)["ownedSources"]=window.notes.size();
+    (*evidence)["probes"]=budget.states;
+    (*evidence)["maximumProbes"]=budget.maximum_states;
+    (*evidence)["visitedSources"]=notes_visited(rows);
+  }
+  if(rows.empty())return stop("no-native-beam-exit");
+  std::map<std::string,std::size_t> rejected;
+  GroundCarryEvidence carries;
+  std::vector<std::pair<std::size_t,json>> candidates;
   const auto before_policy=assess_finger_scope(s,reference,design->finger_grants(),before,
     arc_hand_violations(s,reference,before));
   const auto before_motion=review_route_motion(reference);
@@ -685,24 +715,76 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   };
   const double horizon=end+margin_ms();
   const auto baseline_local=replay_local(reference,horizon);
-  const auto baseline_facts=replay_prefix_facts(preparation.timeline,baseline_local,reference_begin,horizon);
-  const auto baseline_defects=baseline_facts.errors-baseline_facts.fixed_errors;
-  auto prescreen=[&](json candidate,std::set<std::string> auxiliary){
+  auto count_local_defects=[&](const TimelineReplayResult &replay){
+    const auto facts=replay_prefix_facts(preparation.timeline,replay,reference_begin,horizon);
+    auto defects=facts.errors-facts.fixed_errors;
+    if(!replay.checkpoint)return defects;
+    const auto witnessed=preparation.witnessed_tools(facts,replay_ledger(*replay.checkpoint).contacts);
+    std::set<std::pair<int,int>> wrong;
+    for(const auto &event:facts.arc_judgments){
+      const int color=int(s.objects[event.object].arc.color);
+      const auto hand=required_arc_hand(color);
+      if(event.time>=reference_begin&&!event.color_released&&!hand.empty()&&event.finger.substr(0,1)!=hand&&
+         !preparation.tool_exempts(event,witnessed))wrong.emplace(event.contact,color);
+    }
+    return defects+wrong.size();
+  };
+  const auto baseline_defects=count_local_defects(baseline_local);
+  auto prescreen=[&](auto &&retry,json candidate,std::set<std::string> auxiliary,bool restore_duties)->void{
     auto replay=replay_local(candidate,horizon);
     if(baseline_local.checkpoint&&replay.checkpoint){
       const auto old=replay_ledger(*baseline_local.checkpoint),next=replay_ledger(*replay.checkpoint);
-      bool lost=false;
+      std::set<std::string> lost_contacts;
+      std::vector<const TimelineHit *> lost_hits;
       for(const auto &hit:old.hits){
         const auto &tick=s.ticks[hit.tick];
         if(hit.time>=reference_begin&&hit.time<=end&&tick.end<horizon&&!next.completed[hit.tick]){
-          ++lost_sources[s.objects[tick.object].id];
-          if(evidence&&!evidence->contains("firstLostJudgment"))
-            (*evidence)["firstLostJudgment"]={{"judgment",tick.id},{"source",s.objects[tick.object].id},
-              {"timeMs",hit.time},{"contact",old.contacts[hit.contact].id}};
-          lost=true;
+          lost_hits.push_back(&hit);
+          lost_contacts.insert(old.contacts[hit.contact].id);
         }
       }
-      if(lost){++rejected["lost-judgments"];return;}
+      if(!lost_contacts.empty()){
+        ++rejected["lost-judgments"];
+        if(restore_duties&&scope&&scope->target_interval&&!repair_work_exhausted()){
+          auto &contacts=candidate.at("contacts");
+          bool restored=false;
+          const auto &target=*scope->target_interval;
+          const auto outside_target=[&](const json &episode){
+            return episode.at("endMs")<target[0]||episode.at("startMs")>target[1];
+          };
+          for(const auto &original:reference.at("contacts")){
+            if(!lost_contacts.count(original.at("id"))||finger(original.at("finger"))>=2||
+               !inside_window(original)||!outside_target(original)||!editable(original))continue;
+            if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==original.at("id");}))continue;
+            const auto overlaps=[&](const json &episode){
+              return episode.at("finger")==original.at("finger")&&episode.at("endMs")>original.at("startMs")&&
+                episode.at("startMs")<original.at("endMs");
+            };
+            if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &episode){
+              return overlaps(episode)&&(!outside_target(episode)||occupied_ids.count(episode.at("id")));
+            }))continue;
+            contacts.erase(std::remove_if(contacts.begin(),contacts.end(),overlaps),contacts.end());
+            contacts.push_back(original);
+            restored=true;
+          }
+          if(restored){
+            std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
+            if(evidence)(*evidence)["retainedDutyRetries"]=evidence->value("retainedDutyRetries",0)+1;
+            ++work_usage.replayChecks;
+            retry(retry,std::move(candidate),std::move(auxiliary),false);
+            return;
+          }
+        }
+        for(const auto *hit:lost_hits){
+          const auto &tick=s.ticks[hit->tick];
+          const auto &source=s.objects[tick.object].id;
+          ++lost_sources[source];
+          if(evidence&&!evidence->contains("firstLostJudgment"))
+            (*evidence)["firstLostJudgment"]={{"judgment",tick.id},{"source",source},
+              {"timeMs",hit->time},{"contact",old.contacts[hit->contact].id}};
+        }
+        return;
+      }
       const auto missing=[&](const auto &rows,const auto &seen){
         return std::any_of(rows.begin(),rows.end(),[&](const auto &row){
           const auto &object=s.objects[row.source];
@@ -715,13 +797,15 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
         ++rejected["lost-down-or-hold-activation"];return;
       }
     }
-    const auto facts=replay_prefix_facts(preparation.timeline,replay,reference_begin,horizon);
-    const auto defects=facts.errors-facts.fixed_errors;
+    const auto defects=count_local_defects(replay);
     // Scope and wrong-hand changes require full DRC. A dye continuation
     // can also improve only after its first window joins the suffix.
     const bool needs_full=scope&&(scope->dye_progress||scope->target_kind=="finger-authorization"||
       scope->target_kind=="missing-down"||scope->target_kind=="missing-hold-activation");
     if(defects>=baseline_defects&&!needs_full){++rejected["no-local-defect-progress"];return;}
+    if(std::any_of(local_exits.begin(),local_exits.end(),[&](const auto &exit){
+      return exit.layout.at("contacts")==candidate.at("contacts");
+    }))return;
     local_exits.push_back({defects,std::move(candidate),std::move(auxiliary)});
   };
   auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
@@ -802,14 +886,14 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     }
     const auto motion=review_route_motion(candidate);
     if(motion.at("invalidRouteConditions")>before_motion.at("invalidRouteConditions")||
-       motion.at("yellowRegionCount")>before_motion.at("yellowRegionCount")||
+       ((!scope||scope->target_kind.empty())&&motion.at("yellowRegionCount")>before_motion.at("yellowRegionCount"))||
        motion.at("route").at("untimedDisplacements")>before_motion.at("route").at("untimedDisplacements")){
       ++rejected["motion-regression"];return;
     }
     const auto defects=constraint_errors(report)+s.ticks.size()-report.at("judgmentHits").size();
     candidate["report"]=std::move(report);
     candidate["windowPnR"]={{"beginMs",begin},{"endMs",write_end},{"probes",budget.states},
-      {"suffixReplayed",true},{"congestionPolicy","full-search"},{"zipperProgress",zipper},
+      {"suffixReplayed",true},{"congestionPolicy",congestion?"risk-packets":"full-search"},{"zipperProgress",zipper},
       {"nativeSuffixRestitched",restitched}};
     candidates.emplace_back(defects,std::move(candidate));
   };
@@ -824,21 +908,58 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     std::set<std::string> new_auxiliary;
     for(auto c:row.layout.physical_layout.at("contacts")){
       const auto f=finger(c.at("finger"));
-      if(!inside_window(c)||!window_fingers.count(f))continue;
+      if(!window_fingers.count(f))continue;
       const auto untouched=std::any_of(prefix.begin(),prefix.end(),[&](const auto *old){
         return old->at("finger")==c.at("finger")&&old->at("startMs")==c.at("startMs")&&old->at("endMs")==c.at("endMs");
       });
       if(untouched)continue;
+      // The kernel can grow a base prefix through the repair window. Keep
+      // its real down and exterior geometry instead of discarding the
+      // continuation because the episode started before the left seam.
+      if(f<2&&c.at("startMs")<begin&&c.at("endMs")>begin){
+        const auto fixed=std::find_if(prefix.begin(),prefix.end(),[&](const auto *old){
+          return old->at("finger")==c.at("finger")&&old->at("startMs")==c.at("startMs")&&old->at("endMs")==begin;
+        });
+        if(fixed!=prefix.end()&&distance(path_at(c,begin),path_at(**fixed,begin))<=eps){
+          const double stop=std::min(end,c.at("endMs").get<double>());
+          const auto extension=route_edits::clip_contact(c,begin,stop);
+          const auto old=std::find_if(contacts.begin(),contacts.end(),[&](const auto &episode){
+            return episode.at("id")==(*fixed)->at("id");
+          });
+          auto &path=old->at("path");
+          for(const auto &k:extension.at("path"))if(k.at("timeMs")>begin)path.push_back(k);
+          (*old)["endMs"]=stop;
+          auto &sources=old->at("sources");
+          for(const auto &id:c.at("sources"))
+            if(std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);
+          ++new_contacts;
+          continue;
+        }
+      }
+      if(!inside_window(c)){
+        const double start=std::max(begin,c.at("startMs").get<double>());
+        const double stop=std::min(end,c.at("endMs").get<double>());
+        // A generated base episode can spend its placement shoulder beyond
+        // the write window. Try its in-window part if none of its authored
+        // duties extends across the cut. The original prefix stays frozen.
+        if(f>=2||start>=stop||std::any_of(c.at("sources").begin(),c.at("sources").end(),[&](const auto &id){
+          const auto found=preparation.source_lookup.find(id);
+          return found==preparation.source_lookup.end()||
+            s.objects[found->second].time<begin||s.objects[found->second].end>end;
+        }))continue;
+        c=route_edits::clip_contact(c,start,stop);
+      }
       do{c["id"]="eco-pnr-"+std::to_string(id++);}while(occupied_ids.count(c.at("id")));
       if(f>=2)new_auxiliary.insert(c.at("id"));
       contacts.push_back(std::move(c));
       ++new_contacts;
     }
-    if(!new_contacts&&frozen.size()==plan.at("contacts").size()){
+    if(!new_contacts&&frozen.size()==plan.at("contacts").size()&&
+       (!scope||!scope->admission_layout||contacts==reference.at("contacts"))){
       ++rejected["no-editable-contact"];continue;
     }
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
-    prescreen(std::move(candidate),std::move(new_auxiliary));
+    prescreen(prescreen,std::move(candidate),std::move(new_auxiliary),true);
   }
   std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
   std::size_t full_checks=0;
@@ -868,6 +989,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
         suffix_scope.admission_layout=&reference;
         suffix_scope.admission_begin=reference_begin;
         suffix_scope.dye_progress=scope->dye_progress;
+        suffix_scope.target_kind=scope->target_kind;
+        suffix_scope.target_interval=scope->target_interval;
         for(const auto &contact:seed.layout.at("contacts")){
           if(finger(contact.at("finger"))<2&&contact.at("startMs")>=end&&contact.at("endMs")<=join)
             suffix_scope.editable_contact_ids.insert(contact.at("id"));

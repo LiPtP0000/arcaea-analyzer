@@ -55,9 +55,6 @@ thread_local ScheduleProbeBudget *schedule_probe_budget=nullptr;
 struct ScheduleProbeBudget {
   ScheduleProbeBudget *previous=schedule_probe_budget;
   std::size_t probes=0;
-  // Deterministic first: reject pathological expansion before its cost can
-  // depend on machine load. The wall clock is only the emergency exit.
-  static constexpr std::size_t maximum_probes=4*1024*1024;
   ScheduleProbeBudget(){schedule_probe_budget=this;}
   ~ScheduleProbeBudget(){schedule_probe_budget=previous;}
 };
@@ -65,7 +62,7 @@ void schedule_checkpoint(){
   if(mapped_budget&&!mapped_budget->spend())throw ScheduleProbeLimit{false};
   if(!schedule_probe_budget)return;
   auto &n=schedule_probe_budget->probes;
-  if((++work_usage.probeChecks,++n)>ScheduleProbeBudget::maximum_probes)throw ScheduleProbeLimit{false};
+  if((++work_usage.probeChecks,++n)>maximum_schedule_probes)throw ScheduleProbeLimit{false};
   if((n&255)==1&&solve_expired(schedule_solve_reserve))throw ScheduleProbeLimit{true};
 }
 class DiagnosticTimings {
@@ -823,6 +820,8 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
   auto prefer=[&](const State &a,const State &b){
     // Only history before every still-mutable contact and future down window
     // is settled. Tentative coverage must not eliminate a viable continuation.
+    if(a.prefix_retained_judgments_missing!=b.prefix_retained_judgments_missing)
+      return a.prefix_retained_judgments_missing<b.prefix_retained_judgments_missing;
     if(a.fixed_prefix_errors!=b.fixed_prefix_errors)return a.fixed_prefix_errors<b.fixed_prefix_errors;
     if(a.unresolved!=b.unresolved)return a.unresolved<b.unresolved;
     // The parent cohort's hand events remain a proposal-risk heuristic, not
@@ -871,6 +870,12 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     auto x=std::tuple{proposal_scalar_key(a.speed_excess),proposal_scalar_key(a.cost+a.future_risk/1000)},y=std::tuple{proposal_scalar_key(b.speed_excess),proposal_scalar_key(b.cost+b.future_risk/1000)};
     if(x!=y)return x<y;
     return prefix_ranking&&a.prefix_errors<b.prefix_errors;
+  };
+  auto missing_retained_judgments=[&](const auto &checkpoint,double closed_before){
+    if(note_domain->retained_judgments.empty())return std::size_t(0);
+    const auto ledger=checkpoint?std::optional<TimelineLedgerView>(replay_ledger(*checkpoint)):std::nullopt;
+    return std::size_t(std::count_if(note_domain->retained_judgments.begin(),note_domain->retained_judgments.end(),
+      [&](auto tick){return s.ticks[tick].end<closed_before-eps&&(!ledger||!ledger->completed[tick]);}));
   };
   auto signature=[&](const State &state,bool include_state=true,bool exact=false){
     std::string key;
@@ -2084,7 +2089,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         const auto allowance=base_width*candidate_multiplier;
         std::set<std::string> completed;
         auto expand_packet=[&](auto &&expand,std::size_t action,State parent,std::size_t stop)->void{
-          if(next.size()>=stop||generation_deadline||probes.probes>=ScheduleProbeBudget::maximum_probes)return;
+          if(next.size()>=stop||generation_deadline||probes.probes>=maximum_schedule_probes)return;
           if(action==end){
             if(completed.insert(signature(parent,true,true)).second)next.push_back(std::move(parent));
             return;
@@ -2121,7 +2126,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             queue.push_back(i);
           }
           for(const auto *queue:{&distinct,&phases})for(auto i:*queue){
-            if(next.size()>=stop||generation_deadline||probes.probes>=ScheduleProbeBudget::maximum_probes)return;
+            if(next.size()>=stop||generation_deadline||probes.probes>=maximum_schedule_probes)return;
             expand(expand,action+1,std::move(children[i]),stop);
           }
         };
@@ -2134,7 +2139,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         }catch(const ScheduleProbeLimit &limit){
           if(limit.deadline)generation_deadline=true;
         }
-        if(next.size()>=allowance||probes.probes>=ScheduleProbeBudget::maximum_probes)++packet_replays_deferred;
+        if(next.size()>=allowance||probes.probes>=maximum_schedule_probes)++packet_replays_deferred;
       }
       if(next.empty()&&!generation_deadline){
         // The optional packet can spend its probe allowance before finding
@@ -2224,6 +2229,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         const auto witnessed=preparation.witnessed_tools(facts,actual);
         state.prefix_errors=facts.errors;
         state.fixed_prefix_errors=facts.fixed_errors;
+        state.prefix_retained_judgments_missing=missing_retained_judgments(result.checkpoint,horizon);
         state.prefix_hand_events=0;
         if(!closed_tail_judgment.empty())
           state.prefix_tail_judged=replay_judgment_before(state.replay_checkpoint,closed_tail_judgment,horizon);
@@ -2304,7 +2310,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     PnrFinalization completion;
     auto &domain=*note_domain;const auto &phrase=*domain.phrase;
     const double seam=phrase.end-std::max(judgment_parameter("bigPureMs"),judgment_parameter("earlyLostMs"))-margin_ms();
-    using Quality=std::tuple<std::size_t,std::size_t,bool,bool,std::size_t,double>;
+    using Quality=std::tuple<std::size_t,std::size_t,std::size_t,bool,bool,std::size_t,double>;
     std::vector<std::pair<Quality,PhraseAlternative>> checked;
     std::size_t boundary_steps=0,boundary_reused_steps=0,boundary_fallbacks=0;
     bool deferred_at_boundary=false;
@@ -2546,15 +2552,21 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       // preferring a faster route that moved it onto another auxiliary digit.
       const std::size_t auxiliary_episodes=required&&preparation.tool_invocations.empty()?
         std::count_if(actual.begin(),actual.end(),[](const EpisodeView &episode){return episode.contact->owner>=2;}):0;
-      checked.push_back({{missed,errors,yellow,prefer_base&&uses_auxiliary(state),auxiliary_episodes,speed},
+      const auto retained_missing=missing_retained_judgments(replay.checkpoint,checked_until);
+      if(!domain.retained_judgments.empty())seed.physical_layout["search"]["retainedJudgmentsMissedAtExit"]=retained_missing;
+      checked.push_back({{retained_missing,missed,errors,yellow,prefer_base&&uses_auxiliary(state),auxiliary_episodes,speed},
         {std::move(seed),continuation,view,missed,errors,complete}});
     }
     if(settings.value("diagnosticTimings",false))for(auto &candidate:checked)
       candidate.second.layout.physical_layout["search"]["nativeBoundaryReplayWork"]={
         {"freshSteps",boundary_steps},{"reusedSteps",boundary_reused_steps},{"entryCheckpointFallbacks",boundary_fallbacks}};
     std::stable_sort(checked.begin(),checked.end(),[](const auto &a,const auto &b){return a.first<b.first;});
-    const auto limit=std::clamp(settings.value("phraseExitAlternatives",4),1,16);
-    for(auto &candidate:checked){domain.rows.push_back(std::move(candidate.second));if(domain.rows.size()>=std::size_t(limit))break;}
+    // Local ECO prescreens against the existing ledger and frozen suffix.
+    // Finish the small beam here so globally invalid exits cannot fill all
+    // four musical Macro slots before that window-specific comparison.
+    const auto limit=domain.window_fingers&&!settings.contains("phraseExitAlternatives")?checked.size():
+      std::size_t(std::clamp(settings.value("phraseExitAlternatives",4),1,16));
+    for(auto &candidate:checked){domain.rows.push_back(std::move(candidate.second));if(domain.rows.size()>=limit)break;}
     timings.mark("native-boundary-validation");
     return;
   }

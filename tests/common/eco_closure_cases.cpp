@@ -58,6 +58,22 @@ void eco_closure_regressions(bool components_only){
    "An oversized carry belongs to the frozen suffix past the bounded window");
  }
  {
+  auto long_touch=contact("crossing","L.index",0,.25);
+  long_touch["endMs"]=8500;
+  long_touch["path"].back()["timeMs"]=8500;
+  auto seed=json{{"contacts",json::array({long_touch})},
+   {"report",{{"judgmentHits",json::array()},{"timelineAudit",{
+    {"physicalInputConsumptions",json::array()},{"holdActivations",json::array()},{"dye",json::array()}}}}}};
+  const eco_pnr_detail::EcoTarget target{1100,1400,"E006","",{"crossing"}};
+  const auto split=eco_pnr_detail::split_crossing_index(seed,target,1000,1500);
+  require(split&&split->second==8500,"A long index can retain its exterior past the search window");
+  const auto &prefix=split->first.at("contacts").at(0),&suffix=split->first.at("contacts").at(1);
+  require(prefix.at("startMs")==0&&prefix.at("endMs")==1000&&
+          suffix.at("startMs")==1500&&suffix.at("endMs")==8500&&suffix.at("pressSource").is_null()&&
+          prefix.at("path").front()==long_touch.at("path").front()&&suffix.at("path").back()==long_touch.at("path").back(),
+   "Splitting a crossing index must preserve the retained exterior geometry");
+ }
+ {
   judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
    "arc(500,800,.1,.1,s,1,1,0,none,false);arc(850,1200,.1,.1,s,1,1,0,none,false);"));
   const auto &head=source.objects[source.arc_objects.front()],&tail=source.objects[source.arc_objects.back()];
@@ -89,6 +105,20 @@ void eco_closure_regressions(bool components_only){
  auto rejected=commit_eco_components(design,missing,recovered,bounded,nullptr,&wrong);
  require(rejected.committed==0&&rejected.layout.at("contacts")==missing.at("contacts"),
    "An unrelated improvement was committed as a target defect reduction");
+ {
+  auto seed=missing;
+  seed["contacts"].push_back(contact("idle","L.index",20,s.target(s.objects[1],1000)[0]));
+  auto proposal=seed;
+  proposal["contacts"].push_back(down);
+  require(schedule::review_route_motion(seed).at("yellowLineClear")&&
+          !schedule::review_route_motion(proposal).at("yellowLineClear"),
+   "The recovered down must introduce a timed yellow transfer in the fixture");
+  auto cone=derive_eco_cone(design,seed,{{"left","L.index",-25,15}});
+  auto repair=commit_eco_components(design,seed,proposal,cone,nullptr,&early);
+  require(repair.committed==1&&repair.layout.at("report").at("coverage")==1&&
+          !schedule::review_route_motion(repair.layout).at("yellowLineClear"),
+   "Legality can recover a true down and leave a timed yellow transfer for Motion ECO");
+ }
 
  // Two color locks require a short extra real down. The same physical change
  // must fail when its commit target does not intersect that certificate.

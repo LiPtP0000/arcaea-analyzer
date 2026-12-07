@@ -503,11 +503,13 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    evidence["nativeAdmitted"]=native_admitted;evidence["nativeAdmissionReason"]=reason;evidence["taWitness"]=ta_witness;
    auto a=review_route_motion(out.layout),b=review_route_motion(next);
    const auto &old_peak=a.at("route").at("peakSpeed"),&new_peak=b.at("route").at("peakSpeed");
-   const bool peak_admitted=!target||!target->preserve_route_peak||
+   const bool peak_admitted=!target||!target->preserve_route_peak||b.at("yellowLineClear").get<bool>()||
      (old_peak.is_number()&&new_peak.is_number()&&new_peak.get<double>()<=old_peak.get<double>()+1e-7);
+   // A targeted Legality ECO must repair its red defect on fresh replay.
+   // Timed but yellow movement is still subject to Motion ECO and Signoff.
    const bool motion_admitted=b.at("invalidRouteConditions").get<int>()<=a.at("invalidRouteConditions").get<int>()&&
-     b.at("yellowRegionCount").get<int>()<=a.at("yellowRegionCount").get<int>()&&
-     peak_admitted&&(!target||continuous_red_repair_admitted(design.source(),out.layout,next));
+     b.at("route").at("untimedDisplacements")<=a.at("route").at("untimedDisplacements")&&
+     (target||b.at("yellowRegionCount")<=a.at("yellowRegionCount"))&&peak_admitted;
    if(!peak_admitted&&reason.is_null())reason="directed-placement-peak-regression";
    accepted&=motion_admitted;
    evidence["taAdmitted"]=ta_admitted;evidence["motionNonRegression"]=motion_admitted;
@@ -591,7 +593,7 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
       &mirror_reason,false,true,mutable_extras,resolved_unauthorized,target->zipper_window,path_only,causal_release,recovered_down_source);
     const auto mirror_motion_before=review_route_motion(old_mirror),mirror_motion_after=review_route_motion(new_mirror);
     if(mirror_motion_after.at("invalidRouteConditions")>mirror_motion_before.at("invalidRouteConditions")||
-       mirror_motion_after.at("yellowRegionCount")>mirror_motion_before.at("yellowRegionCount")){
+       mirror_motion_after.at("route").at("untimedDisplacements")>mirror_motion_before.at("route").at("untimedDisplacements")){
       accepted=false;
       if(mirror_reason.is_null())mirror_reason="motion-regression";
     }

@@ -46,7 +46,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   WholePlanningBudget planning;
   const auto initial_budget=budget.states;
   const bool congestion=settings.value("congestion",false);
-  const auto context=prepare_phrase_search(partition.design,std::move(graph),congestion);
+  const auto context=prepare_phrase_search(partition.design,std::move(graph),congestion||
+    (shared_search&&settings.value("congestion",true)));
   if(shared_search)*shared_search=context;
   const bool templates_enabled=settings.value("phraseTemplateReuse",true)&&design.tools().empty();
   std::set<std::size_t> needed_templates;
@@ -56,7 +57,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   PhraseFrontier frontier;
   json stages=json::array();
   std::size_t completed=0,continued_with_defects=0,reused=0,fallbacks=0;
-  json congestion_audit={{"enabled",congestion},{"ecoPolicy","full-search"},
+  json congestion_audit={{"enabled",congestion},{"ecoPolicy",settings.value("congestion",true)?"risk-packets":"full-search"},
     {"lowRiskPackets",0u},{"fullSearchPackets",0u},{"lowRiskSources",0u},{"fullSearchSources",0u},
     {"riskPackets",{{"oppositeColorProximity",0u},{"cooldownReentry",0u},{"hold",0u},{"fingerGrant",0u},{"tool",0u}}}};
   bool stopped=false;

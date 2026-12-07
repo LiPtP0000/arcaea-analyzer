@@ -153,7 +153,10 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        const auto &source=entry.second;
        const auto note=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==source;});
        if(note==s.objects.end())continue;
-       const double left=std::min(first,note->time),right=std::max(last,note->end+layout_detail::margin_ms());
+       const auto &parameters=design.techfile().judgment_rules().at("parameters");
+       const double shoulder=std::max(parameters.at("bigPureMs").get<double>(),parameters.at("earlyLostMs").get<double>())+
+         layout_detail::margin_ms();
+       const double left=std::min(first,note->time-shoulder),right=std::max(last,note->end+layout_detail::margin_ms());
        if(right-left<=maximum_span){first=left;last=right;}
       }
      }
@@ -168,6 +171,28 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      json event={{"defect",defect.kind},{"source",defect.source},{"startMs",first},{"endMs",last},
        {"beamWidth",local_settings.at("beamWidth")},{"mechanism",window_search_pass?"window-pnr":"directed"},
        {"accepted",false}};
+     struct DeferredRepair {
+      EcoCommitResult transaction;
+      json event;
+      int yellow;
+     };
+     std::optional<DeferredRepair> deferred;
+     auto apply_transaction=[&](EcoCommitResult transaction){
+      result=std::move(transaction.layout);
+      policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
+        arc_hand_violations(design.source(),result,result.at("report")));
+      committed+=transaction.committed;
+      event["accepted"]=changed=true;
+      event["suffixVerifiedByFreshReplay"]=true;
+      event.erase("reason");
+      if(!repair_work_exhausted())clean_empty_auxiliary();
+     };
+     auto apply_deferred=[&]{
+      if(changed||!deferred)return;
+      if(event.contains("windowSearch"))deferred->event["windowSearch"]=std::move(event["windowSearch"]);
+      event=std::move(deferred->event);
+      apply_transaction(std::move(deferred->transaction));
+     };
      auto try_transaction=[&](json proposal,bool preserve_route_peak=false){
       if(proposal.is_null()){event["reason"]="no-window-route";return;}
       auto expected=target;
@@ -185,18 +210,31 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       auto transaction=commit_eco_components(design,result,proposal,*cone,&ledger,&expected);
       event["components"]=std::move(transaction.components);
       if(!transaction.committed)return;
-      result=std::move(transaction.layout);
-      policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
-        arc_hand_violations(design.source(),result,result.at("report")));
-      committed+=transaction.committed;
-      event["accepted"]=changed=true;
-      event["suffixVerifiedByFreshReplay"]=true;
-      if(expected.zipper_window)event["zipperProgress"]=true;
-      if(window_search_pass&&proposal.at("windowPnR").value("nativeSuffixRestitched",false))
-       event["nativeSuffixRestitched"]=true;
-      event.erase("reason");
-      if(!repair_work_exhausted())clean_empty_auxiliary();
+      // Keep an admitted timed yellow route available while looking for
+      // another red repair that leaves the yellow count unchanged.
+      const auto evidence=std::find_if(event.at("components").rbegin(),event.at("components").rend(),
+        [](const auto &component){return component.value("accepted",false);});
+      const auto record_route=[&](json &audit){
+       if(expected.zipper_window)audit["zipperProgress"]=true;
+       if(window_search_pass&&proposal.at("windowPnR").value("nativeSuffixRestitched",false))
+        audit["nativeSuffixRestitched"]=true;
+      };
+      if(evidence!=event.at("components").rend()&&evidence->at("afterYellowCount")>evidence->at("beforeYellowCount")){
+       const int yellow=evidence->at("afterYellowCount");
+       if(!deferred||yellow<deferred->yellow){
+        auto audit=event;
+        record_route(audit);
+        audit["startMs"]=first;
+        audit["endMs"]=last;
+        audit["yellowDeferred"]=true;
+        deferred=DeferredRepair{std::move(transaction),std::move(audit),yellow};
+       }
+       return;
+      }
+      record_route(event);
+      apply_transaction(std::move(transaction));
      };
+     try{
      if(!window_search_pass){
      std::optional<double> same_hand_span;
      auto try_down_transaction=[&](json proposal){
@@ -390,7 +428,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       const double saved_first=first,saved_last=last;
       first=defect.begin-150.;
       last=defect.end+150.;
-      ambiguity_placements(design.source(),result,defect,first+maximum_span,[&](json placement,double end){
+      const auto offer=[&](json placement,double end){
        repair_checkpoint();
        const double original_end=last;
        last=std::max(last,end);
@@ -399,7 +437,9 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        if(changed){event["startMs"]=first;event["endMs"]=last;}
        else last=original_end;
        return changed;
-      });
+      };
+      ambiguity_placements(design.source(),result,defect,first+maximum_span,offer);
+      if(!changed)ambiguity_placements(design.source(),result,defect,first+maximum_span,offer,true);
       first=saved_first;
       last=saved_last;
      }
@@ -453,16 +493,18 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        last=stop;
        writable_cause=true;
       }
-      if(known_cause&&!writable_cause){
+      const double requested_exit=last;
+      last=close_pnr_window_right(design.source(),first,last,std::max(last,first+maximum_span));
+      const auto split=dye?split_crossing_index(result,defect,first,last):std::nullopt;
+      if(known_cause&&!writable_cause&&!split){
        event["windowSearch"].push_back({{"outcome","frozen-defect-contact"},{"startMs",first},{"endMs",last}});
        return false;
       }
-      const double requested_exit=last;
-      last=close_pnr_window_right(design.source(),first,last,std::max(last,first+maximum_span));
       event["endMs"]=last;
       auto scope=pnr_window_scope(result,policy,grants,first,last,target.unauthorized_episodes);
       scope.dye_progress=dye;
       scope.target_kind=defect.kind;
+      scope.target_interval=judgment::Interval{defect.begin,defect.end};
       if(!attempted_windows.emplace(first,last,scope.editable_contact_ids,scope.auxiliary_fingers,defect.kind).second){
        event["windowSearch"].push_back({{"outcome","already-failed-window"},{"startMs",first},{"endMs",last}});
        return false;
@@ -485,17 +527,16 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        }
       }
       json window_evidence;
-      const auto peer_split=dye?split_idle_peer(result,defect,first,last,first+maximum_span):std::nullopt;
-      if(peer_split)scope.admission_layout=&result;
-      const auto &seed=peer_split?peer_split->first:result;
+      if(split)scope.admission_layout=&result;
+      const auto &seed=split?split->first:result;
       auto proposals=replan_pnr_window(*shared_window_search,seed,first,last,local_settings,&scope,&window_evidence,&ledger);
-      if(peer_split){
-       window_evidence["idlePeerSplit"]=true;
+      if(split){
+       window_evidence["crossingIndexSplit"]=true;
        for(auto &proposal:proposals){
         auto &route=proposal["windowPnR"];
         const double search_end=route.at("endMs");
         route["searchEndMs"]=search_end;
-        route["endMs"]=std::max(peer_split->second,search_end);
+        route["endMs"]=std::max(split->second,search_end);
        }
       }
       if(window_evidence.contains("lostJudgmentSources"))
@@ -531,6 +572,12 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       }
      }
      }
+     }catch(const RepairDeadlineReached &){
+      apply_deferred();
+      audit.push_back(std::move(event));
+      throw;
+     }
+     apply_deferred();
      audit.push_back(std::move(event));
      if(changed||attempted>=maximum_windows)break;
     }

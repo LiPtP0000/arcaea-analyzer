@@ -66,14 +66,14 @@ json release_contact_prefix(const json &contact,double release){
 }
 
 bool free_index_for_down(const json &layout,const char *finger,double down,double up,
-                         double first,double last,json &candidate,bool allow_reentry){
+                         double first,double last,json &candidate,bool allow_reentry,double *retained_suffix_end){
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &occupied=contacts[i];
   const double begin=occupied.at("startMs"),end=occupied.at("endMs");
   if(occupied.at("finger")!=finger||begin>=up||end<=down)continue;
-  if(begin>=down||end>last)return false;
+  if(begin>=down||(end>last&&!retained_suffix_end))return false;
   double previous=begin,next=end;
   const auto &audit=report.at("timelineAudit");
   for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")}){
@@ -86,12 +86,12 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
   }
   const double release=std::max(first,previous+quantum);
   if(release>=down)return false;
-  if(next<end){
+  if(next<end||end>last){
    if(!allow_reentry||next<=up)return false;
    // Return before the next credited duty. The ordinary replay can
    // reject a re-entry whose color has not recovered in time.
-   const double reentry=std::max(up+quantum,next-quantum);
-   if(reentry>next)return false;
+   const double reentry=std::max(up+quantum,std::min(last,next-quantum));
+   if(reentry>next||reentry>last||reentry>=end)return false;
    auto resume=route_edits::clip_contact(occupied,reentry,end);
    const auto id=occupied.at("id").get<std::string>()+"/quota-reentry";
    if(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const auto &c){return c.at("id")==id;}))return false;
@@ -99,6 +99,7 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
    resume["pressSource"]=nullptr;
    resume["method"]="index-reentry-after-certified-down";
    candidate["contacts"].push_back(std::move(resume));
+   if(retained_suffix_end)*retained_suffix_end=std::max(*retained_suffix_end,end);
   }
   candidate["contacts"][i]=release_contact_prefix(occupied,release);
  }
