@@ -54,9 +54,10 @@ inputs. Declared `sources` and `pressSource` remain planning diagnostics and can
 supply authorization evidence. This agrees with the label-stripped independent
 Signoff; native timing, geometry, E007 and finger grants are unchanged.
 
-Legality ECO may remove an unsupported
-auxiliary episode only when actual judgment consumption, Hold activation and color
-acquisition are all empty. Each removal receives fresh physical replay and must
+Legality ECO checks for unused auxiliary episodes on entry and after a committed
+repair. It may remove an episode when its actual admission duties, incidental
+continuous judgments, Hold activations and color acquisitions are all empty.
+Each removal receives fresh physical replay and must
 preserve all old judgments/real inputs and avoid new rule, dye or motion defects.
 Explicit partial-write refinement does not perform this global cleanup.
 
@@ -356,9 +357,12 @@ replay allowance. The widest attempt can include entire
 base-finger episodes and eligible auxiliary episodes crossing a window edge
 if they were down at the defect and fit together within the configured span.
 Frozen auxiliary episodes starting after the window stay in the suffix used
-for fresh replay. The search audit records visited Sources, beam exits and
-which replay checks rejected those exits. The commit gate can try another
-exit from the same search when the first exit fails the target-specific check.
+for full replay. The window prefilter advances native contacts from the
+entry checkpoint and rejects candidates that lose a closed judgment, consumed
+input or activated Hold. Up to three locally ranked exits per search get full
+replay. Identical native layouts can reuse an oracle report within the same
+ECO run. High-frequency lost Sources can expand the next bounded window, and
+the same failed window and writable scope run once per unchanged layout.
 E006 and E007 defects with the same observed acquisition or cooldown start
 share a window that reaches back to that event. E006 also follows an active
 owner whose acquisition earned no wrong-hand judgment. An observed E007
@@ -367,6 +371,9 @@ cooldown share one target, retaining the exact release clock for proposals.
 A certified discrete down can move inside its native press box to avoid
 the incidental capture. The original down and its authorization survive
 and any Arc judgment from that capture must replay on the correct index.
+A dye repair can split an opposite index that has an observed duty gap
+covering the window. The suffix returns before its next credited duty.
+Full native replay checks both pieces and the newly assigned downs together.
 A failed splice can
 extend from several beam exits within their shared window budget. The join
 checks the active contacts, cooldown expiries, protection origins, live Hold

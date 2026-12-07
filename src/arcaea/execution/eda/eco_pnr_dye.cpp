@@ -21,6 +21,45 @@
 
 namespace arcaea::schedule::eda::eco_pnr_detail {
 
+std::optional<std::pair<json,double>> split_idle_peer(const json &layout,const EcoTarget &target,
+                                                      double first,double last,double limit){
+ const auto &contacts=layout.at("contacts"),&report=layout.at("report"),&audit=report.at("timelineAudit");
+ const auto root=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+  return base_finger(c)&&std::find(target.contacts.begin(),target.contacts.end(),c.at("id"))!=target.contacts.end();
+ });
+ if(root==contacts.end())return {};
+ const char *peer=root->at("finger")=="L.index"?"R.index":"L.index";
+ const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &c=contacts[i];
+  const double begin=c.at("startMs"),end=c.at("endMs");
+  if(c.at("finger")!=peer||begin>=first||end<=last||end>limit)continue;
+  const auto &id=c.at("id");
+  double previous=begin,next=end;
+  bool busy=false;
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),
+       &audit.at("holdActivations"),&audit.at("dye")})for(const auto &row:*rows){
+   if(row.value("contact",json())!=id||(rows==&audit.at("dye")&&row.at("kind")!="acquire"))continue;
+   const double time=row.at("timeMs");
+   if(time<first)previous=std::max(previous,time);
+   else if(time>last)next=std::min(next,time);
+   else busy=true;
+  }
+  if(busy||previous+step>=first||next-step<last)continue;
+  const auto suffix_id=id.get<std::string>()+"/dye-gap-return";
+  if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &row){return row.at("id")==suffix_id;}))continue;
+  auto split=layout;
+  split["contacts"][i]=release_contact_prefix(c,first);
+  auto suffix=route_edits::clip_contact(c,next-step,end);
+  suffix["id"]=suffix_id;
+  suffix["pressSource"]=nullptr;
+  suffix["method"]="base-index-return-after-idle-dye-gap";
+  split["contacts"].push_back(std::move(suffix));
+  return std::pair{std::move(split),end};
+ }
+ return {};
+}
+
 json advance_required_entry(const judgment::Source &s,const json &plan,const EcoTarget &defect){
  if(defect.kind!="E007"||defect.source.empty())return nullptr;
  auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==defect.source;});
@@ -504,7 +543,12 @@ void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &o
     }
     const char *peer=prior->at("finger")=="L.index"?"R.index":"L.index";
     auto exchanged=layout;
-    if(std::isfinite(deadline)&&free_index_for_down(layout,peer,down,pulse_end,first,last,exchanged,false)){
+    double writable_end=last;
+    for(const auto &contact:contacts)if(contact.at("finger")==peer&&
+         contact.at("startMs").get<double>()<pulse_end&&contact.at("endMs").get<double>()>down)
+      writable_end=std::max(writable_end,contact.at("endMs").get<double>());
+    if(std::isfinite(deadline)&&writable_end<=limit&&
+       free_index_for_down(layout,peer,down,pulse_end,first,writable_end,exchanged,true)){
      auto press_only=route_edits::clip_contact(*next,down,pulse_end);
      press_only["finger"]=peer;press_only["sources"]=json::array({press});
      exchanged["contacts"][std::size_t(next-contacts.begin())]=std::move(press_only);
@@ -525,7 +569,7 @@ void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &o
       auto &duties=continued["sources"];
       for(const auto &duty:next->at("sources"))if(duty!=press&&std::find(duties.begin(),duties.end(),duty)==duties.end())duties.push_back(duty);
       continued["method"]="causal-dye-bridge-with-peer-down";
-      if(accept(std::move(proposal),last))return;
+      if(accept(std::move(proposal),writable_end))return;
      }
     }
    }

@@ -75,7 +75,8 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
   if(occupied.at("finger")!=finger||begin>=up||end<=down)continue;
   if(begin>=down||end>last)return false;
   double previous=begin,next=end;
-  for(const auto *rows:{&report.at("judgmentHits"),&report.at("timelineAudit").at("physicalInputConsumptions")}){
+  const auto &audit=report.at("timelineAudit");
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")}){
    for(const auto &duty:*rows){
     if(duty.at("contact")!=occupied.at("id"))continue;
     const double clock=duty.at("timeMs");
@@ -87,7 +88,11 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
   if(release>=down)return false;
   if(next<end){
    if(!allow_reentry||next<=up)return false;
-   auto resume=route_edits::clip_contact(occupied,next,end);
+   // Return before the next credited duty. The ordinary replay can
+   // reject a re-entry whose color has not recovered in time.
+   const double reentry=std::max(up+quantum,next-quantum);
+   if(reentry>next)return false;
+   auto resume=route_edits::clip_contact(occupied,reentry,end);
    const auto id=occupied.at("id").get<std::string>()+"/quota-reentry";
    if(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const auto &c){return c.at("id")==id;}))return false;
    resume["id"]=id;
@@ -95,7 +100,7 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
    resume["method"]="index-reentry-after-certified-down";
    candidate["contacts"].push_back(std::move(resume));
   }
-  candidate["contacts"][i]=route_edits::clip_contact(occupied,begin,release);
+  candidate["contacts"][i]=release_contact_prefix(occupied,release);
  }
  return true;
 }
@@ -224,7 +229,8 @@ void recover_down_between_duties(const judgment::Source &s,const judgment::Objec
    });
    if(carried!=contacts.end()&&s.accepts(o,route_edits::path_at(*carried,down),down)){
     double carried_duty=carried->at("startMs");
-    for(const auto *rows:{&report.at("judgmentHits"),&report.at("timelineAudit").at("physicalInputConsumptions")})
+    for(const auto *rows:{&report.at("judgmentHits"),&report.at("timelineAudit").at("physicalInputConsumptions"),
+         &report.at("timelineAudit").at("holdActivations")})
      for(const auto &row:*rows)if(row.at("contact")==carried->at("id")){
       const double clock=row.at("timeMs").template get<double>();
       if(clock<down)carried_duty=std::max(carried_duty,clock);
@@ -254,6 +260,29 @@ void recover_down_between_duties(const judgment::Source &s,const judgment::Objec
       if(accept(std::move(proposal)))return;
      }
     }
+   }
+   // A co-located discrete input can itself be the opening of a later
+   // continuous contact. Move its actual down earlier and keep the route.
+   for(std::size_t i=0;i<contacts.size();++i){
+    const auto &track=contacts[i];
+    const double entry=track.at("startMs"),end=track.at("endMs");
+    if(track.at("finger")!=finger||!track.at("pressSource").is_null()||entry<down||end>last||
+       entry-down>dwell||down>=end)continue;
+    const auto pose=track.at("path").front().at("point").get<judgment::Point>();
+    if(!s.accepts(o,pose,down))continue;
+    const auto controls_arc=std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &hit){
+     return hit.at("contact")==track.at("id")&&hit.contains("nativeColorReleased");
+    });
+    if(!controls_arc)continue;
+    auto candidate=layout;
+    if(!free_index_for_down(layout,finger,down,entry,first,last,candidate,true))continue;
+    auto &joined=candidate["contacts"][i];
+    joined["startMs"]=down;
+    if(down<entry)joined["path"].insert(joined["path"].begin(),{{"timeMs",down},{"point",pose}});
+    joined["pressSource"]=o.id;
+    joined["sources"].push_back(o.id);
+    joined["method"]="native-down-into-arc";
+    if(accept(std::move(candidate)))return;
    }
    repair_checkpoint();
    auto proposal=layout;
@@ -456,6 +485,13 @@ std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &sour
    if(!fit)continue;
   }
   const auto &head=points.front(),&tail=points.back();
+  bool reachable=true;
+  for(std::size_t i=1;i<points.size();++i)
+   if(layout_detail::distance(points[i-1].pose,points[i].pose)>speed*(points[i].clock-points[i-1].clock)){
+    reachable=false;
+    break;
+   }
+  if(!reachable){if(keep_partial)continue;return {};}
   const double lo=head.clock-head.lead,hi=tail.clock+tail.trail;
   const auto enter=route_edits::path_at(base,lo),leave=route_edits::path_at(base,hi);
   if(layout_detail::distance(enter,head.pose)>speed*head.lead||

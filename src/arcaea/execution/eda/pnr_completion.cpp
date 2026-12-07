@@ -127,20 +127,31 @@ json remove_unused_auxiliary(const judgment::Source &s,const json &input,std::si
   auto policy=[&](const json &p,const json &r){return assess_finger_scope(s,p,grants,r,arc_hand_violations(s,p,r));};
   auto ids=[](const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;};
   auto contains=[](const auto &a,const auto &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());};
+  auto retained_issue_allowance=[](const json &report){
+    // Removing an idle contact can change why an already missing tick
+    // lacked support. Keep the scored tick and its clock as the identity.
+    auto allowed=stable_rule_events(report);
+    for(auto issue:report.at("issues"))if(issue.at("rule")=="E006"){
+      issue["rule"]="E001";
+      issue["reason"]="Missing judgment on the common timeline";
+      allowed.insert(stable_event_key(std::move(issue)));
+    }
+    return allowed;
+  };
   auto supported=policy(best,best.at("report"));json audit=best.value("unusedAuxiliaryCleanup",json::array());
   std::set<std::string> activating_contacts;
   for(const auto &hold:best.at("report").at("timelineAudit").at("holdActivations"))
     activating_contacts.insert(hold.at("contact"));
   std::vector<std::string> unused;
-  for(const auto &e:supported.at("extraEpisodes"))if(e.at("status")=="two-index-search-unresolved"&&e.at("sources").empty()&&
-      e.at("holdActivationSources").empty()&&e.at("carrierAcquisitionSources").empty()&&
+  for(const auto &e:supported.at("extraEpisodes"))if(e.at("admissionSources").empty()&&
+      e.at("incidentalContinuousSources").empty()&&e.at("holdActivationSources").empty()&&e.at("carrierAcquisitionSources").empty()&&
       !activating_contacts.count(e.at("contact")))unused.push_back(e.at("contact"));
   std::size_t checked=0;
   for(const auto &id:unused){
     if(checked++>=maximum)break;auto candidate=best;auto &contacts=candidate["contacts"];
     contacts.erase(std::remove_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}),contacts.end());
     auto report=assess_actual(candidate);const auto &old=best.at("report");
-    const bool ledger=contains(ids(report),ids(old))&&contains(stable_rule_events(old),stable_rule_events(report))&&
+    const bool ledger=contains(ids(report),ids(old))&&contains(retained_issue_allowance(old),stable_rule_events(report))&&
       contains(stable_event_rows(old.at("timelineAudit").at("ambiguities")),stable_event_rows(report.at("timelineAudit").at("ambiguities")))&&
       contains(report.at("timelineAudit").at("holdStartedSources").get<std::set<std::string>>(),
         old.at("timelineAudit").at("holdStartedSources").get<std::set<std::string>>())&&

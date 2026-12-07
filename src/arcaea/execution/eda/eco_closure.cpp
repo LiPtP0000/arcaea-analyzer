@@ -30,7 +30,11 @@ EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double tar
   for(const auto &proof:design.finger_grants().certificates){
     if(proof.at("minimumDistinctFingers").get<int>()<=2||
        proof.at("minimumDistinctFingers").get<int>()>maximum||proof.at("extraBeyondTwo").get<int>()<=0||!intersects(proof))continue;
-    if(proof.at("basis")=="necessary")out[proof.at("id")]={"L.thumb","R.thumb","L.middle","R.middle"};
+    if(proof.at("basis")=="necessary"){
+      auto &fingers=out[proof.at("id").get<std::string>()];
+      fingers={"L.thumb","R.thumb","L.middle","R.middle"};
+      if(proof.at("minimumDistinctFingers")==5)fingers.insert({"L.ring","R.ring"});
+    }
     else if(ergonomic_thumb_edits&&((proof.at("kind")=="ergonomic-concurrent-occupancy"&&!proof.at("downSources").empty())||
                                   proof.at("kind")=="ergonomic-sustained-overlap"))
       out[proof.at("id")]={"L.thumb","R.thumb"};

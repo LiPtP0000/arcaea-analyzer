@@ -206,7 +206,7 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
   const double dx=std::abs(a[0]-b[0]),dy=std::abs(a[1]-b[1]);
   auto outside=[&](double outer,double inner){return f[0]=='L'?outer<=inner+eps:outer>=inner-eps;};
   if(u=="ring"||v=="ring"){
-    if(dx>2*lane+eps||dy>2*sky+eps)return false;
+    if(dx>.8+eps||dy>2*sky+eps)return false;
     if(u=="middle")return outside(b[0],a[0]);
     if(v=="middle")return outside(a[0],b[0]);
     return true;

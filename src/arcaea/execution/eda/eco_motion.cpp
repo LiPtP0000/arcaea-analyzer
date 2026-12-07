@@ -421,6 +421,45 @@ bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,con
 }
 
 template<class Accept>
+bool propose_base_contact_split(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
+ const auto &contacts=seed.at("contacts"),&report=seed.at("report"),&audit=report.at("timelineAudit");
+ const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+ const double speed=motion.at("peakSpeedThreshold").get<double>()/1000.;
+ for(const auto &event:motion.at("yellowEvents")){
+  const auto &ids=event.at("contacts");
+  if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")||ids.size()!=1)continue;
+  const auto original=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.front();});
+  if(original==contacts.end()||!base_finger(*original))continue;
+  const double begin=original->at("startMs"),end=original->at("endMs");
+  const double cut=event.at("startMs"),arrive=event.at("endMs");
+  if(cut<=begin||arrive>=end)continue;
+  double previous=begin,next=end;
+  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+   for(const auto &row:*rows)if(row.at("contact")==ids.front()){
+    const double time=row.at("timeMs");
+    if(time<=cut)previous=std::max(previous,time);
+    else next=std::min(next,time);
+   }
+  const double release=previous+step,reentry=next-step;
+  if(release>=reentry||
+     layout_detail::distance(route_edits::path_at(*original,release),route_edits::path_at(*original,reentry))>
+       speed*(reentry-release))continue;
+  const auto suffix_id=original->at("id").template get<std::string>()+"/motion-reentry";
+  if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==suffix_id;}))continue;
+  auto candidate=seed;
+  candidate["contacts"][std::size_t(original-contacts.begin())]=release_contact_prefix(*original,release);
+  auto suffix=route_edits::clip_contact(*original,reentry,end);
+  suffix["id"]=suffix_id;
+  suffix["pressSource"]=nullptr;
+  suffix["method"]="motion-split-between-native-duties";
+  candidate["contacts"].push_back(std::move(suffix));
+  const auto name=original->at("finger").template get<std::string>();
+  if(accept(std::move(candidate),std::vector<EcoWindow>{{ids.front(),name,release,end},{suffix_id,name,reentry,end}}))return true;
+ }
+ return false;
+}
+
+template<class Accept>
 bool propose_hold_air_entry(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
  const auto &source=design.source();
  const auto &contacts=seed.at("contacts"),&report=seed.at("report");
@@ -613,6 +652,11 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_speed_repair_using_idle_time(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-speed-repair-idle-approach");
+         }))
+    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_base_contact_split(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-motion-gap-split");
          }))
     motion=review_route_motion(result);
   }

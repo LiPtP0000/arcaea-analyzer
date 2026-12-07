@@ -47,6 +47,7 @@ std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &curren
 
 PnrWindowScope pnr_window_scope(const json &layout,const json &policy,const EcoAuxiliaryGrants &grants,
     double first,double last,const std::set<std::string> &relinquish);
+std::optional<std::pair<json,double>> split_idle_peer(const json &,const EcoTarget &,double first,double last,double limit);
 
 std::optional<double> next_idle_join(const judgment::Source &s,const json &layout,double last,double limit);
 
