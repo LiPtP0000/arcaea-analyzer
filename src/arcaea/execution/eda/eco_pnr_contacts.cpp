@@ -120,6 +120,71 @@ void recover_discrete_down(const judgment::Source &source,const judgment::Object
  }
 }
 
+void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::Object &object,
+                                const json &layout,const json &proposal,double first,double last,
+                                double span_limit,const ProposalSink &accept){
+ const auto &contacts=proposal.at("contacts");
+ const auto &prior=layout.at("contacts");
+ const auto down=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+  return base_finger(c)&&c.at("sources")==json::array({object.id})&&
+    std::none_of(prior.begin(),prior.end(),[&](const auto &old){return old.at("id")==c.at("id");});
+ });
+ if(down==contacts.end())return;
+ const double begin=down->at("startMs"),end=down->at("endMs");
+ const auto landing=route_edits::path_at(*down,begin);
+ if(route_edits::path_at(*down,end)!=landing)return;
+ const auto hand=down->at("finger").get<std::string>().front();
+ const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+ const double speed=route_peak_speed_trigger()/1000. *
+   judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>();
+ const auto distance=[](judgment::Point a,judgment::Point b){return std::hypot(a[0]-b[0],a[1]-b[1]);};
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &arc_contact=contacts[i];
+  if(base_finger(arc_contact)||arc_contact.at("finger").get<std::string>().front()!=hand||
+     arc_contact.at("startMs")>=begin||arc_contact.at("endMs")<=end)continue;
+  const auto anchor=route_edits::path_at(arc_contact,(begin+end)/2);
+  if(distance(anchor,landing)<=span_limit)continue;
+  auto point=landing;
+  const auto input_box=source.region(object,begin);
+  const double edge=input_box.radius_x-4*route_edits::kEps;
+  point[0]=std::clamp(anchor[0],input_box.center[0]-edge,input_box.center[0]+edge);
+  if(!source.accepts(object,point,begin)||!source.accepts(object,point,end))point=landing;
+  const double separation=distance(anchor,point);
+  if(separation<=route_edits::kEps)continue;
+  const double pull=std::max(0.,separation-span_limit);
+  for(const auto &arc:source.objects){
+   if(arc.kind!="arc"||arc.auxiliary||arc.time>begin||arc.end<end||
+      std::find(arc_contact.at("sources").begin(),arc_contact.at("sources").end(),arc.id)==arc_contact.at("sources").end())continue;
+   if(!source.accepts(arc,anchor,(begin+end)/2))continue;
+   // The existing episode keeps its clock and duties. Project only a short
+   // overlap toward the new base down, inside the authored Arc region.
+   for(double shift:{pull+speed,pull+speed*phase}){
+    const double reach=std::max(phase,shift/speed+phase);
+    if(begin-reach<first||end+reach>last||arc.time>begin-reach||arc.end<end+reach||
+       arc_contact.at("startMs")>=begin-reach||arc_contact.at("endMs")<=end+reach)continue;
+    const auto displaced=[&](double time){
+     const auto at=route_edits::path_at(arc_contact,time);
+     const judgment::Point shifted{at[0]+shift*(point[0]-anchor[0])/separation,at[1]+shift*(point[1]-anchor[1])/separation};
+     return shifted;
+    };
+    auto adjusted=route_edits::overlay_fn(arc_contact,begin,end,displaced,reach,true);
+    if(adjusted==arc_contact)continue;
+    bool supported=true;
+    for(const auto &k:adjusted.at("path")){
+     const double time=k.at("timeMs");
+     if(time<begin-reach||time>end+reach)continue;
+     supported&=source.accepts(arc,k.at("point"),time);
+    }
+    if(!supported)continue;
+    auto candidate=proposal;
+    candidate["contacts"][i]=std::move(adjusted);
+    for(auto &k:candidate["contacts"][std::size_t(down-contacts.begin())]["path"])k["point"]=point;
+    if(accept(std::move(candidate)))return;
+   }
+  }
+ }
+}
+
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
                                  double first,double last,const ProposalSink &accept){
  if(o.ticks.size()!=1||(o.kind!="tap"&&o.kind!="sky"))return;
@@ -223,25 +288,57 @@ void recover_down_between_duties(const judgment::Source &s,const judgment::Objec
 
 std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,const judgment::Object &hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
- double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs){
+ double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs,bool elastic_holds){
  const double begin=std::max(first,base.at("startMs").get<double>());
  const double end=std::min(last,base.at("endMs").get<double>());
  if(begin>=end)return {};
  const auto &audit=report.at("timelineAudit");
+ struct Duty {const judgment::Tick *tick;double nominal;const judgment::Object *ground,*arc;};
+ std::vector<Duty> duties;
+ for(const auto &[tick,clock]:visits)duties.push_back({tick,clock,&hold,nullptr});
+ std::map<std::string,const judgment::Tick *> elastic;
+ if(elastic_holds){
+  for(auto oi:source.hold_objects){
+   const auto &other=source.objects[oi];
+   if(other.id==hold.id||other.end<begin||other.time>end||other.point==hold.point)continue;
+   for(auto ti:other.ticks){
+    const auto &tick=source.ticks[ti];
+    if(tick.time<end&&tick.end>begin)elastic.emplace(tick.id,&tick);
+   }
+  }
+ }
  std::set<double> barriers{begin,end};
  for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("dye")})
   for(const auto &h:*rows)if(h.contains("contact")&&h.at("contact")==base.at("id")){
    const double clock=h.at("timeMs");
-   if(begin<clock&&clock<end)barriers.insert(clock);
+   if(clock<=begin||clock>=end)continue;
+   if(rows==&report.at("judgmentHits")&&elastic.count(h.at("judgment"))){
+    const auto *tick=elastic.at(h.at("judgment"));
+    duties.push_back({tick,clock,&source.objects[tick->object],nullptr});
+   }else barriers.insert(clock);
   }
- struct Visit {double clock,lead,trail;judgment::Point pose;};
+ struct Visit {double clock,lead,trail,earliest,latest;judgment::Point pose;};
  std::map<double,std::vector<Visit>> route;
- for(const auto &[tick,old_clock]:visits){
+ for(auto oi:source.arc_objects){
+  const auto &arc=source.objects[oi];
+  if(!missing_arcs.count(arc.id)||!arc_hand_allowed_at(arc,base.at("finger"),false))continue;
+  for(auto ti:arc.ticks){
+   const auto &tick=source.ticks[ti];
+   if(tick.time<=begin||tick.time>=end||tick.time<hold.time||tick.time>hold.end)continue;
+   const bool already_hit=std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &hit){
+    return hit.at("judgment")==tick.id;
+   });
+   if(!already_hit)duties.push_back({&tick,tick.time,&hold,&arc});
+  }
+ }
+ for(const auto &[tick,old_clock,ground,arc_duty]:duties){
   pnr_detail::WindowNode region;
-  if(!pnr_detail::source_box(source,hold,old_clock,0.,region,false)){
+  if(!pnr_detail::source_box(source,*ground,old_clock,0.,region,false)){
    if(keep_partial)continue;
    return {};
   }
+  if(arc_duty&&(!pnr_detail::source_box(source,*arc_duty,old_clock,0.,region,false)||
+     region.low[0]>=region.high[0]||region.low[1]>=region.high[1]))continue;
   const auto incumbent=route_edits::path_at(base,old_clock);
   auto project=[&](const pnr_detail::WindowNode &box){
    auto point=incumbent;
@@ -252,7 +349,7 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
    return point;
   };
   auto pose=project(region);
-  if(!missing_arcs.empty()){
+  if(!arc_duty&&ground==&hold&&!missing_arcs.empty()){
    double distance=INFINITY;
    for(auto oi:source.arc_objects){
     const auto &arc=source.objects[oi];
@@ -274,16 +371,39 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
     const double lo=std::max(window[0],*b+lead),hi=std::min(window[1],*e-trail);
     if(lo>hi)continue;
     const double clock=std::clamp(old_clock,lo,hi);
-    if(std::abs(clock-old_clock)<best){best=std::abs(clock-old_clock);gap=*b;choice={clock,lead,trail,pose};}
+    if(!source.accepts(*ground,pose,clock)||
+       (arc_duty&&(!source.present(*arc_duty,clock)||!source.accepts(*arc_duty,pose,clock))))continue;
+    if(std::abs(clock-old_clock)<best){best=std::abs(clock-old_clock);gap=*b;choice={clock,lead,trail,lo,hi,pose};}
    }
   }
   if(std::isfinite(best))route[gap].push_back(choice);
-  else if(!keep_partial)return {};
+  else if(!keep_partial||ground!=&hold)return {};
  }
  if(route.empty())return {};
  HoldVisitRoute result{base.at("path"),{}};
  for(auto &[gap,points]:route){
   std::stable_sort(points.begin(),points.end(),[](const auto &a,const auto &b){return a.clock<b.clock;});
+  if(elastic_holds){
+   // Fit the selected visits in order inside their native clock windows.
+   // An already scored Hold can slide within its window, while the
+   // physical downs, dye events and unrelated scored duties stay anchors.
+   const auto travel=[&](const Visit &a,const Visit &b){
+    const double d=layout_detail::distance(a.pose,b.pose);
+    return d>route_edits::kEps?d/speed+quantum:0.;
+   };
+   for(std::size_t i=points.size()-1;i>0;--i)
+    points[i-1].latest=std::min(points[i-1].latest,points[i].latest-travel(points[i-1],points[i]));
+   if(points.front().clock>points.front().latest)points.front().clock=points.front().latest;
+   if(points.front().clock<points.front().earliest)continue;
+   bool fit=true;
+   for(std::size_t i=1;i<points.size();++i){
+    auto &point=points[i];
+    const double earliest=std::max(point.earliest,points[i-1].clock+travel(points[i-1],point));
+    if(earliest>point.latest){fit=false;break;}
+    point.clock=std::clamp(point.clock,earliest,point.latest);
+   }
+   if(!fit)continue;
+  }
   const auto &head=points.front(),&tail=points.back();
   const double lo=head.clock-head.lead,hi=tail.clock+tail.trail;
   const auto enter=route_edits::path_at(base,lo),leave=route_edits::path_at(base,hi);
@@ -416,16 +536,45 @@ void cover_activated_hold_gap(const judgment::Source &source,const judgment::Obj
  for(std::size_t index=0;index<contacts.size();++index){
   const auto &base=contacts[index];
   if(!base_finger(base)||base.at("startMs")>=target.end||base.at("endMs")<=gap_begin)continue;
-  for(bool combined:{true,false}){
-   if(combined&&missing_arcs.empty())continue;
-   auto fitted=combined?fit_hold_visits(source,hold,report,base,visits,first,last,speed,step,true,missing_arcs):
-      fit_hold_visits(source,hold,report,base,visits,first,last,speed,step,true);
+  for(const auto [combined,elastic]:{std::pair{true,false},std::pair{false,false},std::pair{true,true}}){
+   if(combined&&!elastic&&missing_arcs.empty())continue;
+   const double route_speed=elastic?speed*judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>():speed;
+   const std::set<std::string> no_arcs;
+   auto fitted=fit_hold_visits(source,hold,report,base,visits,first,last,route_speed,step,true,
+                              combined?missing_arcs:no_arcs,elastic);
    if(!fitted)continue;
    auto candidate=layout;
    auto &updated=candidate["contacts"][index];
    updated["path"]=std::move(fitted->path);
    updated["method"]="native-activated-hold-visits";
    if(accept(std::move(candidate)))return;
+  }
+ }
+}
+
+void cover_arc_in_active_holds(const judgment::Source &source,const judgment::Object &arc,
+                               const json &layout,double first,double last,const ProposalSink &accept){
+ if(arc.kind!="arc"||arc.auxiliary)return;
+ const auto &report=layout.at("report"),&contacts=layout.at("contacts");
+ const auto &active=report.at("timelineAudit").at("holdStartedSources");
+ const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+ const double speed=route_peak_speed_trigger()/1000.;
+ const double turn_speed=speed*judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>();
+ for(auto oi:source.hold_objects){
+  const auto &hold=source.objects[oi];
+  if(hold.end<arc.time||hold.time>arc.end||hold.time>last||hold.end<first||
+     std::find(active.begin(),active.end(),hold.id)==active.end())continue;
+  for(std::size_t i=0;i<contacts.size();++i){
+   const auto &base=contacts[i];
+   if(!base_finger(base)||!arc_hand_allowed(arc,base.at("finger"))||
+      base.at("startMs")>=std::min(arc.end,last)||base.at("endMs")<=std::max(arc.time,first))continue;
+   for(bool elastic:{false,true}){
+    auto fitted=fit_hold_visits(source,hold,report,base,{},first,last,elastic?turn_speed:speed,step,true,{arc.id},elastic);
+    if(!fitted)continue;
+    auto candidate=layout;
+    candidate["contacts"][i]["path"]=std::move(fitted->path);
+    if(accept(std::move(candidate)))return;
+   }
   }
  }
 }
@@ -457,7 +606,7 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &contact=contacts[i];
   const double start=contact.at("startMs"),end=contact.at("endMs");
-  if(!base_finger(contact)||start>=hold.time||end<=last_tick||end>last)continue;
+  if(!base_finger(contact)||start>=hold.time||end<=first_tick||end>last)continue;
   std::vector<judgment::NativeRegionView> arc_regions;
   std::vector<double> duties;
   for(const auto &hit:report.at("judgmentHits")){
@@ -472,18 +621,50 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
   for(const auto &entry:report.at("timelineAudit").at("physicalInputConsumptions"))
    if(entry.at("contact")==contact.at("id"))duties.push_back(entry.at("timeMs"));
   std::sort(duties.begin(),duties.end());
+  const auto id="hold-arc-continuation/"+hold.id;
+  if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}))return;
+  const auto hold_fits=[&](judgment::Point p){return source.accepts(hold,p,hold.time);};
+  if(!hold_fits(hold.point))continue;
+  // Recover the activation in one observed gap first. Once the Hold is
+  // active, the ordinary coverage operator can visit its later ticks
+  // independently, with the original Arc suffix kept at its exact clocks.
+  for(const auto &window:source.windows(source.ticks[hold.ticks.front()])){
+   for(auto next=duties.begin();next!=duties.end();++next){
+    if(*next<=window[0]+quantum||*next>end)continue;
+    const double release=next==duties.begin()?std::max(first,start+quantum):*std::prev(next)+quantum;
+    if(release>*next||release>window[1]||release<first)continue;
+    const auto from=route_edits::path_at(contact,release),to=route_edits::path_at(contact,*next);
+    const auto pose=interior(hold.point,{(from[0]+to[0])/2.,(from[1]+to[1])/2.},hold_fits,speed*quantum);
+    const double down=std::max({hold.time,window[0],release+quantum+distance(from,pose)/speed});
+    const double leave=down+quantum,join=std::min(*next,last);
+    if(down>window[1]||leave>=join||distance(to,pose)>turn_speed*(join-leave)||!source.accepts(hold,pose,down))continue;
+    auto proposal=layout;
+    proposal["contacts"][i]=release_contact_prefix(contact,release);
+    auto suffix=route_edits::clip_contact(contact,join,end);
+    suffix["id"]=id;
+    suffix["startMs"]=down;
+    suffix["pressSource"]=nullptr;
+    suffix["method"]="real-hold-down-between-native-duties";
+    if(std::find(suffix["sources"].begin(),suffix["sources"].end(),hold.id)==suffix["sources"].end())
+     suffix["sources"].push_back(hold.id);
+    json path=json::array();
+    route_edits::push_knot(path,down,pose);
+    route_edits::push_knot(path,leave,pose);
+    for(const auto &k:suffix["path"])path.push_back(k);
+    suffix["path"]=std::move(path);
+    proposal["contacts"].push_back(std::move(suffix));
+    if(accept(std::move(proposal)))return;
+   }
+  }
+  if(end<=last_tick)continue;
   const auto arc_fits=[&](judgment::Point p){
    return std::all_of(arc_regions.begin(),arc_regions.end(),[&](const auto &region){return region.contains(p);});
   };
   const auto anchor=route_edits::path_at(contact,hold.time);
   if(!arc_fits(anchor))continue;
   const auto arc_pose=interior(anchor,hold.point,arc_fits,speed*quantum);
-  const auto hold_fits=[&](judgment::Point p){return source.accepts(hold,p,hold.time);};
-  if(!hold_fits(hold.point))continue;
   const auto ground=interior(hold.point,arc_pose,hold_fits,speed*quantum);
   const double travel=distance(ground,arc_pose)/turn_speed+quantum;
-  const auto id="hold-arc-continuation/"+hold.id;
-  if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}))return;
   for(double desired:{hold.time,first_tick-travel}){
    auto before=std::lower_bound(duties.begin(),duties.end(),desired);
    if(before==duties.begin())continue;
@@ -549,7 +730,7 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
 
 void activate_hold_from_idle_gap(const judgment::Source &source,const judgment::Object &hold,
                                  const json &layout,double first,double last,const ProposalSink &accept){
- if(hold.kind!="hold"||hold.ticks.size()!=1)return;
+ if(hold.kind!="hold"||hold.ticks.empty())return;
  const auto &contacts=layout.at("contacts");
  const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -589,8 +770,8 @@ void activate_hold_from_idle_gap(const judgment::Source &source,const judgment::
     }
    }
    for(const double release:releases){
-    // This helper covers a single judged Hold. An earlier up proposal needs
-    // only a replay quantum of new contact if the down itself earns the tick.
+    // Place the real activation and the first judged tick. Later ticks of
+    // an activated Hold can use the separate native coverage operator.
     const double duration=release<original_up?quantum:dwell;
     const double gap_begin=previous?release+quantum:first;
     if(gap_begin>=hold.end)continue;

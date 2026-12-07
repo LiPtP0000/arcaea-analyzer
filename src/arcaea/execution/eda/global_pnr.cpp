@@ -578,7 +578,10 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     // into the entry can finalize an authorized finger *after* this entire
     // repair window and wrongly rule out all its local candidates.
     if(down>=end){frozen_suffix_auxiliary+=auxiliary;continue;}
-    if(down<begin||auxiliary||(scope&&!scope->admission_layout))prefix.push_back(&contact);
+    // A frozen base episode can begin inside a continuation and cross its
+    // join. Reserve it just like a frozen auxiliary episode so the beam
+    // does not route through its real occupancy or ignore its dye.
+    if(down<begin||auxiliary||scope)prefix.push_back(&contact);
   }
   if(evidence){
     (*evidence)["entryContacts"]=prefix.size();

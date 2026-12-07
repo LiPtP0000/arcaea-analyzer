@@ -75,13 +75,27 @@ std::vector<EcoTarget> legality_defects(const judgment::Source &source,const jso
       std::find(contacts.begin(),contacts.end(),root)!=contacts.end();
     if(root.empty()||(!dye_blocker&&!observed_wrong_owner))break;
     contacts.push_back(root);
-    const auto [found,inserted]=causal_targets.emplace(Cause{color,clock,root},defects.size());
-    if(inserted)defects.push_back({clock,last,kind,source_id,std::move(contacts),{}});
+    double acquisition_clock=clock;
+    if(cooling){
+     // E007 can be reported at the acquisition and later E006 at the up.
+     // Only an uninterrupted acquisition by this same actor links them.
+     const auto prior=std::find_if(std::next(event),dye.rend(),[&](const auto &row){
+      return row.at("color")==color&&row.value("contact",std::string())==root&&
+       (row.at("kind")=="acquire"||row.at("kind")=="proximity-release"||
+        row.at("kind")=="protected-up"||row.at("kind")=="cooldown-start");
+     });
+     if(prior!=dye.rend()&&prior->at("kind")=="acquire")acquisition_clock=prior->at("timeMs");
+    }
+    const auto [found,inserted]=causal_targets.emplace(Cause{color,acquisition_clock,root},defects.size());
+    if(inserted)defects.push_back({clock,last,kind,source_id,std::move(contacts),{},
+                                 cooling?std::optional{clock}:std::nullopt});
     else {
      auto &target=defects[found->second];
      target.kind="dye-cascade";
      target.source.clear();
+     target.begin=std::min(target.begin,clock);
      target.end=std::max(target.end,last);
+     if(cooling)target.dye_release=clock;
      for(const auto &id:contacts)if(std::find(target.contacts.begin(),target.contacts.end(),id)==target.contacts.end())target.contacts.push_back(id);
     }
     kind.clear();
@@ -256,7 +270,12 @@ std::optional<EcoCone> legality_cone(const DesignSpec &design,const json &curren
    window.auxiliary_grants.insert(required.begin(),required.end());
    return !required.empty();
   };
-  if(!grant_contact(old,true)||!grant_contact(next,false))return {};
+  if(!grant_contact(old,true)||!grant_contact(next,false)){
+   if(!old||!next||base_finger(*old)||!same_contact_except_path(*old,*next)||
+      !before_policy.value("fingerScopeSupported",false))return {};
+   window.auxiliary_grants.clear();
+   window.permission=EditPermission::PathOnly;
+  }
   if(!old&&(next->at("startMs").get<double>()<first||next->at("endMs").get<double>()>last))return {};
   return window;
  };

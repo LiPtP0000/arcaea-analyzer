@@ -1,6 +1,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/eda/eco_pnr_detail.hpp"
 #include "arcaea/execution/eda/global_pnr.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -55,6 +56,21 @@ void eco_closure_regressions(bool components_only){
    "A window must close over continuous duties starting in its expanded right shoulder");
   require(close_pnr_window_right(source,400,800,1900)==1800,
    "An oversized carry belongs to the frozen suffix past the bounded window");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+   "arc(500,800,.1,.1,s,1,1,0,none,false);arc(850,1200,.1,.1,s,1,1,0,none,false);"));
+  const auto &head=source.objects[source.arc_objects.front()],&tail=source.objects[source.arc_objects.back()];
+  json report={{"issues",json::array({
+   {{"rule","E007"},{"startMs",500},{"endMs",500},{"sources",{head.id,"wrong-hand"}}},
+   {{"rule","E006"},{"startMs",880},{"endMs",920},{"sources",{tail.id}}}})},
+   {"timelineAudit",{{"physicalInputConsumptions",json::array()},{"ambiguities",json::array()},
+    {"dye",json::array({
+     {{"kind","acquire"},{"color",0},{"timeMs",500},{"source",head.id},{"contact","wrong-hand"}},
+     {{"kind","cooldown-start"},{"color",0},{"timeMs",800},{"contact","wrong-hand"}}})}}}};
+  const auto targets=eco_pnr_detail::legality_defects(source,report);
+  require(targets.size()==1&&targets.front().kind=="dye-cascade"&&targets.front().begin==500&&
+          targets.front().dye_release==800,"The wrong capture and its later cooldown need one target and two clocks");
  }
  // A repaired early down and the frozen later episode share one fresh replay.
  auto missing=plan;
@@ -121,6 +137,24 @@ void eco_closure_regressions(bool components_only){
  const EcoLegalityTarget outside_packet{2500,2500,"missing-down",tap};
  auto out_of_scope=commit_eco_components(packet_design,packet,completed,auxiliary,nullptr,&outside_packet);
  require(out_of_scope.committed==0&&out_of_scope.layout.at("contacts")==packet.at("contacts"),"Claimed local write evidence cannot expand the native auxiliary clock scope");
+ {
+  const auto &later=packet.at("contacts").back();
+  require(later.at("pressSource")==later_tap,"Path-only fixture needs an already certified auxiliary down");
+  const auto path_only=derive_eco_cone(packet_design,packet,
+   {{later.at("id"),later.at("finger"),1900,2100,EditPermission::PathOnly}},0,true);
+  auto removed=packet;
+  removed["contacts"].erase(removed["contacts"].end()-1);
+  auto moved_down=packet;
+  moved_down["contacts"].back()["startMs"]=1999;
+  moved_down["contacts"].back()["path"].front()["timeMs"]=1999;
+  auto reassigned=packet;
+  reassigned["contacts"].back()["pressSource"]=tap;
+  for(const auto &invalid:{removed,moved_down,reassigned}){
+   const auto denied=commit_eco_components(packet_design,packet,invalid,path_only,nullptr,&packet_target);
+   require(denied.committed==0&&denied.components.front().at("reason")=="unauthorized-write",
+     "Path-only authority must not delete or move an existing auxiliary down");
+  }
+ }
  {
   judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(120,1);"));
   auto idle_tail=contact("idle-tail","L.index",0,source.objects[0].point[0]);

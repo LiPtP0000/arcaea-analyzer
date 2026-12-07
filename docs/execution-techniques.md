@@ -116,6 +116,20 @@ multi-tick Hold. The proposal uses the native regions of previously consumed
 Arc judgments to find a nearby return pose. Its Hold visits use native tick
 windows and allow travel around existing duties. The unchanged prefix and
 continuation enter the same replay transaction.
+For a shorter repair, ECO can first recover the real Hold down and its first
+tick, then use later windows to recover ticks of the already activated Hold.
+When a base index serves two adjacent active Holds, the visit scheduler can
+place both sets of ticks inside their native windows while keeping actual
+downs, dye events, and unrelated judgments at their observed anchors. Arc
+visits can share a legal region with one of those Holds.
+
+A local path-only write can move an already authorized auxiliary contact
+inside an Arc box to make room for a recovered base down. The auxiliary
+episode retains its identity, clocks, input and certificate witnesses.
+Both chart views replay the new duty and recheck scope, motion, and same-hand
+limits. When a new base contact only serves the recovered short input, the
+existing contacts' coordination is also checked separately from the added
+input's necessary overlap.
 
 Missing judgments attributed to one missing physical down or Hold activation
 share its ECO target. After a commit, the queue is rebuilt from actual replay
@@ -329,7 +343,13 @@ which replay checks rejected those exits. The commit gate can try another
 exit from the same search when the first exit fails the target-specific check.
 E006 and E007 defects with the same observed acquisition or cooldown start
 share a window that reaches back to that event. E006 also follows an active
-owner whose acquisition earned no wrong-hand judgment. A failed splice can
+owner whose acquisition earned no wrong-hand judgment. An observed E007
+capture and the E006 defects from its uninterrupted owner's subsequent
+cooldown share one target, retaining the exact release clock for proposals.
+A certified discrete down can move inside its native press box to avoid
+the incidental capture. The original down and its authorization survive
+and any Arc judgment from that capture must replay on the correct index.
+A failed splice can
 extend from several beam exits within their shared window budget. The join
 checks the active contacts, cooldown expiries, protection origins, live Hold
 activations and the free fingers' transfers to their next downs. An incidental

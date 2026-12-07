@@ -9,9 +9,15 @@
 #include <numeric>
 
 namespace arcaea::schedule::eda {
+bool same_contact_except_path(const json &before,const json &after){
+ if(before.size()!=after.size()||!before.contains("path")||!after.contains("path"))return false;
+ for(auto it=before.begin();it!=before.end();++it)
+  if(it.key()!="path"&&(!after.contains(it.key())||after.at(it.key())!=it.value()))return false;
+ return true;
+}
 namespace {
 bool base_finger(const DesignSpec &design,const std::string &name){const auto &base=design.profile().at("baseFingers");return std::find(base.begin(),base.end(),name)!=base.end();}
-json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"},{"auxiliaryGrants",w.auxiliary_grants}});return out;}
+json windows_json(const std::vector<EcoWindow> &windows){json out=json::array();for(const auto &w:windows)out.push_back({{"contact",w.contact},{"finger",w.finger},{"startMs",w.begin},{"endMs",w.end},{"permission",w.permission==EditPermission::PhysicalEdit?"physical-edit":w.permission==EditPermission::PathOnly?"path-only":w.permission==EditPermission::ReleaseOnly?"release-only":"remove-only"},{"auxiliaryGrants",w.auxiliary_grants}});return out;}
 }
 
 EcoAuxiliaryGrants legality_auxiliary_grants(const DesignSpec &design,double target_begin,double target_end,
@@ -96,7 +102,7 @@ EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vec
     const bool scoped_auxiliary=atomic_window&&!window.auxiliary_grants.empty();
     if(index.count(window.contact)&&!scoped_auxiliary)window.finger=contacts[index.at(window.contact)].at("finger");
     else if(!scoped_auxiliary&&!base_finger(design,window.finger)){cone.status=ConeStatus::NeedsWiderCone;cone.defects.push_back({{"reason","unknown-contact-without-base-Finger-domain"},{"contact",window.contact}});continue;}
-    if(!scoped_auxiliary&&!base_finger(design,window.finger)){
+    if(!scoped_auxiliary&&!base_finger(design,window.finger)&&window.permission!=EditPermission::PathOnly){
       bool granted=false;
       for(const auto &proof:design.finger_grants().certificates){
         if(window.begin<proof.at("startMs").get<double>()||window.end>proof.at("endMs").get<double>())continue;

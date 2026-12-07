@@ -97,6 +97,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      const auto &defect=defects[(offset+visited)%defects.size()];
      previous=target_key(defect);
      EcoLegalityTarget target{defect.begin,defect.end,defect.kind,defect.source};
+     target.dye_release=defect.dye_release;
      if(defect.kind=="finger-authorization")target.unauthorized_episodes.insert(defect.contacts.begin(),defect.contacts.end());
      const auto grants=legality_auxiliary_grants(design,defect.begin,defect.end,defect.kind=="finger-authorization");
      const auto object=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==defect.source;});
@@ -177,6 +178,24 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       event.erase("reason");
      };
      if(!window_search_pass){
+     std::optional<double> same_hand_span;
+     auto try_down_transaction=[&](json proposal){
+      repair_checkpoint();
+      try_transaction(proposal);
+      if(changed||object==s.objects.end()||!policy.value("fingerScopeSupported",false)||
+         policy.at("extraEpisodes").empty())return changed;
+      if(!same_hand_span){
+       const auto geometry=eco_detail::gate_same_hand_geometry(result);
+       same_hand_span=geometry.is_null()?0.:geometry.at("peakSpanCoordinates").get<double>();
+      }
+      if(*same_hand_span>0.)fit_down_with_same_hand_arc(s,*object,result,proposal,first,last,*same_hand_span,[&](json candidate){
+       repair_checkpoint();
+       try_transaction(std::move(candidate));
+       event["coupledDownArcCandidates"]=event.value("coupledDownArcCandidates",0)+1;
+       return changed;
+      });
+      return changed;
+     };
      if(expansion<=1&&defect.kind=="finger-authorization")
       offer_four_down_base_carriers(design,result,defect,first,last,[&](json proposal){
        repair_checkpoint();
@@ -231,21 +250,15 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       if(changed)event["endMs"]=last;
       else last=original_end;
      }
-     if(defect.kind=="missing-down"&&object!=s.objects.end())recover_discrete_down(design.source(),*object,result,first,last,[&](json proposal){
-      repair_checkpoint();
-      try_transaction(std::move(proposal));
-      return changed;
-     });
+     if(defect.kind=="missing-down"&&object!=s.objects.end())
+      recover_discrete_down(design.source(),*object,result,first,last,try_down_transaction);
      if(!changed&&expansion==0&&object!=s.objects.end()&&
          defect.kind=="missing-down"){
       const double original_end=last;
       for(const auto &c:result.at("contacts"))if(base_finger(c)&&
           c.at("startMs").get<double>()<defect.end+padding&&c.at("endMs").get<double>()>defect.begin-padding&&
           c.at("endMs").get<double>()-first<=maximum_span)last=std::max(last,c.at("endMs").get<double>());
-      recover_down_between_duties(s,*object,result,first,last,[&](json proposal){
-       try_transaction(std::move(proposal));
-       return changed;
-      });
+      recover_down_between_duties(s,*object,result,first,last,try_down_transaction);
       if(changed)event["endMs"]=last;else last=original_end;
      }
      if(!changed&&defect.kind=="E007"&&object!=s.objects.end())
@@ -274,6 +287,13 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        event["activatedHoldGapCandidates"]=event.value("activatedHoldGapCandidates",0)+1;
        return changed;
       });
+     if(!changed&&expansion<=1&&defect.kind=="E001"&&object!=s.objects.end())
+      cover_arc_in_active_holds(s,*object,result,first,last,[&](json proposal){
+       repair_checkpoint();
+       try_transaction(std::move(proposal));
+       event["activeHoldArcCandidates"]=event.value("activeHoldArcCandidates",0)+1;
+       return changed;
+      });
      if(!changed&&expansion<=1&&object!=s.objects.end()){
       const auto holds=result.at("report").at("timelineAudit").value("holdStartedSources",std::set<std::string>{});
       if(object->kind=="hold"&&!holds.count(object->id)){
@@ -293,7 +313,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        });
        if(!changed)activate_hold_from_idle_gap(design.source(),*object,result,first,last,[&](json proposal){
         repair_checkpoint();
-        try_transaction(std::move(proposal));
+        try_down_transaction(std::move(proposal));
         event["idleHoldPlacements"]=event.value("idleHoldPlacements",0)+1;
         return changed;
        });
@@ -341,20 +361,22 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        try_transaction(std::move(proposal));
        return changed;
       });
-     if(!changed&&(defect.kind=="E007"||defect.kind=="dye-cascade"))
+     if(!changed&&(defect.kind=="E006"||defect.kind=="E007"||defect.kind=="dye-cascade"))
       transfer_arc_acquisition(s,result,defect,first,last,[&](json proposal){
        repair_checkpoint();
        try_transaction(std::move(proposal));
        return changed;
       });
+     auto release_target=defect;
+     if(defect.dye_release)release_target.begin=*defect.dye_release;
      if(!changed&&(defect.kind=="E006"||defect.kind=="dye-cascade"))
-      prevent_causal_tail_acquisition(s,result,defect,first,last,[&](json proposal){
+      prevent_causal_tail_acquisition(s,result,release_target,first,last,[&](json proposal){
        repair_checkpoint();
        try_transaction(std::move(proposal));
        return changed;
       });
      if(!changed&&(defect.kind=="E006"||defect.kind=="dye-cascade"))
-      bridge_causal_dye_release(design.source(),oracle,result,defect,first,last,std::max(last,first+maximum_span),[&](json proposal,double end){
+      bridge_causal_dye_release(design.source(),oracle,result,release_target,first,last,std::max(last,first+maximum_span),[&](json proposal,double end){
        repair_checkpoint();
        const double original_end=last;
        last=end;
@@ -379,7 +401,9 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        const double start=std::min(first,c.at("startMs").get<double>());
        const double stop=std::max(last,c.at("endMs").get<double>());
        if(stop-start>std::max(maximum_span,last-first))continue;
-       if(!writable_cause){first=start;last=stop;writable_cause=true;}
+       first=start;
+       last=stop;
+       writable_cause=true;
       }
       if(known_cause&&!writable_cause){
        event["windowSearch"].push_back({{"outcome","frozen-defect-contact"},{"startMs",first},{"endMs",last}});

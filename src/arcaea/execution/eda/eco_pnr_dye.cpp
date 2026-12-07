@@ -185,7 +185,7 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
   const std::string id=up->at("contact");
   if(std::find(target.contacts.begin(),target.contacts.end(),id)==target.contacts.end())continue;
   const auto prior=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
-  if(prior==contacts.end()||!base_finger(*prior)||prior->at("endMs")!=up->at("timeMs")||target.begin>last)continue;
+  if(prior==contacts.end()||prior->at("endMs")!=up->at("timeMs")||target.begin>last)continue;
 
   const auto same_owner=[&](const json &e){
    return e.contains("contact")&&e.at("contact")==id&&e.at("color")==up->at("color");
@@ -197,6 +197,61 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
   }
   if(!same_owner(*acquire)||acquire->at("kind")!="acquire")continue;
   const double acquired=acquire->at("timeMs").template get<double>();
+  const auto &inputs=report.at("timelineAudit").at("physicalInputConsumptions");
+  const auto coincident_input=std::find_if(inputs.begin(),inputs.end(),[&](const auto &row){
+   return row.at("contact")==id&&row.at("timeMs")==acquired;
+  });
+  if(coincident_input!=inputs.end()&&acquire->contains("source")){
+   const auto arc=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==acquire->at("source");});
+   const auto input=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==coincident_input->at("source");});
+   if(arc!=source.objects.end()&&arc->kind=="arc"&&input!=source.objects.end()){
+    const auto required=required_arc_hand(int(arc->arc.color))+".index";
+    const auto box=source.region(*arc,acquired),blocked=source.region(*input,acquired);
+    const double speed=route_peak_speed_trigger()/1000.;
+    for(std::size_t i=0;i<contacts.size();++i){
+     const auto &carrier=contacts[i];
+     const double join=carrier.at("startMs");
+     if(carrier.at("finger")!=required||!carrier.at("pressSource").is_null()||
+        join<=acquired||join>std::min({last,arc->end,target.end})||
+        std::find(carrier.at("sources").begin(),carrier.at("sources").end(),arc->id)==carrier.at("sources").end())continue;
+     const auto pose=carrier.at("path").front().at("point").get<judgment::Point>();
+     for(double entry:{acquired-quantum,acquired-quantum/2.}){
+      if(entry<first)continue;
+      const auto airborne=std::find_if(contacts.rbegin(),contacts.rend(),[&](const auto &c){
+       return c.at("finger")==required&&c.at("startMs")<join;
+      });
+      for(int axis=0;axis<2;++axis){
+       const double arc_radius=axis==0?box.radius_x:box.radius_y;
+       const double input_radius=axis==0?blocked.radius_x:blocked.radius_y;
+       const double low=box.center[axis]-arc_radius;
+       const double high=box.center[axis]+arc_radius;
+       for(double edge:{blocked.center[axis]-input_radius-4*route_edits::kEps,
+                        blocked.center[axis]+input_radius+4*route_edits::kEps}){
+        if(edge<low||edge>high)continue;
+        auto landing=pose;
+        landing[axis]=edge;
+        if(source.accepts(*input,landing,acquired)||!source.accepts(*arc,landing,acquired)||
+           layout_detail::distance(pose,landing)>speed*(join-acquired))continue;
+        if(airborne!=contacts.rend()){
+         const double release=airborne->at("endMs");
+         if(release>=entry||layout_detail::distance(route_edits::path_at(*airborne,release),landing)>speed*(entry-release))continue;
+        }
+        auto proposal=layout;
+        auto &route=proposal["contacts"][i];
+        route["startMs"]=entry;
+        json path=json::array();
+        route_edits::push_knot(path,entry,landing);
+        route_edits::push_knot(path,acquired,landing);
+        for(const auto &k:carrier.at("path"))path.push_back(k);
+        route["path"]=std::move(path);
+        if(accept(std::move(proposal)))return;
+       }
+      }
+     }
+    }
+   }
+  }
+  const bool base=base_finger(*prior);
   const double latest=acquired-quantum;
   double earliest=std::max(first,last_observed_duty(report,*prior)+quantum);
   for(auto old=acquire;old!=dye.begin();){
@@ -208,7 +263,7 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
   }
   const auto &path=prior->at("path");
   const auto ci=std::size_t(prior-contacts.begin());
-  if(earliest<=latest){
+  if(base&&earliest<=latest){
    const auto next=std::upper_bound(path.begin(),path.end(),latest,
      [](double clock,const auto &point){return clock<point.at("timeMs");});
    const double knot=next==path.begin()?latest:(next-1)->at("timeMs").template get<double>();
@@ -236,8 +291,13 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
   if(!consumed)continue;
   const auto box=source.region(*arc,acquired);
   const double inset=4*route_edits::kEps;
-  for(double x:{box.center[0]-box.radius_x-inset,box.center[0]+box.radius_x+inset}){
-   const judgment::Point pose{x,point.at(1).template get<double>()};
+  const auto previous=point.get<judgment::Point>();
+  const auto input_box=source.region(*input,down);
+  for(const judgment::Point &pose:{
+      judgment::Point{box.center[0]-box.radius_x-inset,previous[1]},
+      judgment::Point{box.center[0]+box.radius_x+inset,previous[1]},
+      judgment::Point{previous[0],std::min(input_box.center[1],box.center[1]-box.radius_y-inset)},
+      judgment::Point{previous[0],std::max(input_box.center[1],box.center[1]+box.radius_y+inset)}}){
    if(!source.accepts(*input,pose,down))continue;
    bool exclusive=true;
    for(double t=down;t<target.begin&&exclusive;t+=quantum)exclusive=!source.accepts(*arc,pose,t);

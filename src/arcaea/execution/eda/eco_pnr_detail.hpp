@@ -14,6 +14,7 @@ struct EcoTarget {
  std::string kind,source;
  std::vector<std::string> contacts={};
  std::string related_source={};
+ std::optional<double> dye_release={};
 };
 
 using HoldVisit = std::pair<const judgment::Tick *,double>;
@@ -84,15 +85,22 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
 void recover_discrete_down(const judgment::Source &source,const judgment::Object &object,
                            const json &layout,double first,double last,const ProposalSink &accept);
 
+void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::Object &object,
+                                 const json &layout,const json &proposal,double first,double last,
+                                 double span_limit,const ProposalSink &accept);
+
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
                                  double first,double last,const ProposalSink &accept);
 
 std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,const judgment::Object &hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
- double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs={});
+ double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs={},bool elastic_holds=false);
 
 void cover_activated_hold_gap(const judgment::Source &source,const judgment::Object &hold,
                               const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+void cover_arc_in_active_holds(const judgment::Source &source,const judgment::Object &arc,
+                               const json &layout,double first,double last,const ProposalSink &accept);
 
 void activate_hold_with_arc_continuation(const judgment::Source &source,const judgment::Object &hold,
                                         const json &layout,double first,double last,const ProposalSink &accept);
