@@ -78,7 +78,7 @@ void propose_hold_tail_release_for_motion(const DesignSpec &design,const json &s
    const auto &base=contacts[index];
    const double first=base.at("startMs"),last=base.at("endMs");
    if(!base_finger(base)||first>=visits.front().second||last<=visits.back().second)continue;
-   auto fitted=fit_hold_visits(s,hold,report,base,visits,first,last,speed,quantum,false);
+   auto fitted=fit_continuous_visits(s,&hold,report,base,visits,first,last,speed,quantum,false);
    if(!fitted)continue;
    auto candidate=seed;auto &receiver=candidate.at("contacts")[index];
    receiver["path"]=std::move(fitted->path);
@@ -288,6 +288,62 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
   }
   if(inside_native_support&&accept(std::move(candidate),std::vector<EcoWindow>{{id,route->at("finger"),write_begin,write_end}}))
    return true;
+ }
+ return false;
+}
+
+template<class Accept>
+bool propose_speed_repair_using_idle_time(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
+ const auto &source=design.source();
+ const auto &contacts=seed.at("contacts");
+ const auto &downs=seed.at("report").at("timelineAudit").at("physicalInputConsumptions");
+ const double speed=motion.at("peakSpeedThreshold").get<double>()/1000.;
+ const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+ for(const auto &event:motion.at("yellowEvents")){
+  const auto &ids=event.at("contacts");
+  if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")||ids.size()!=1)continue;
+  auto track=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.front();});
+  if(track==contacts.end()||!base_finger(*track))continue;
+  const auto &path=track->at("path");
+  const double begin=event.at("startMs"),end=event.at("endMs");
+  auto entry=std::find_if(path.begin(),path.end(),[&](const auto &k){return k.at("timeMs")==begin;});
+  if(entry==path.end()||std::next(entry)==path.end()||std::next(entry)->at("timeMs")!=end)continue;
+  const double latest=end-layout_detail::distance(entry->at("point"),std::next(entry)->at("point"))/speed-step;
+  if(latest>=begin)continue;
+  auto candidate=seed;
+  auto &route=candidate.at("contacts")[std::size_t(track-contacts.begin())];
+  auto &knots=route.at("path");
+  double write_begin;
+  if(entry==path.begin()){
+   auto down=std::find_if(downs.begin(),downs.end(),[&](const auto &row){
+    return row.at("contact")==track->at("id")&&row.at("targetJudgmentHit")&&row.at("timeMs")==begin;
+   });
+   if(down==downs.end())continue;
+   auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==down->at("source");});
+   if(object==source.objects.end()||(object->kind!="tap"&&object->kind!="sky")||object->ticks.size()!=1)continue;
+   const auto windows=source.windows(source.ticks.at(object->ticks.front()));
+   auto window=std::find_if(windows.begin(),windows.end(),[&](const auto &row){return row[0]<=begin&&begin<=row[1];});
+   if(window==windows.end()||latest<(*window)[0])continue;
+   write_begin=(*window)[0];
+   for(const auto &prior:contacts)if(prior.at("finger")==track->at("finger")&&prior.at("endMs")<=begin)
+    write_begin=std::max(write_begin,prior.at("endMs").get<double>()+step);
+   if(write_begin>latest)continue;
+   route["startMs"]=write_begin;
+   knots.front()["timeMs"]=write_begin;
+  }else{
+   // Use the whole stationary approach. Its sampling knots encode no
+   // additional motion. Full replay keeps every duty in the edited span.
+   auto plateau=entry;
+   while(plateau!=path.begin()&&std::prev(plateau)->at("point")==entry->at("point"))--plateau;
+   write_begin=plateau->at("timeMs");
+   if(latest<=write_begin||plateau==entry)continue;
+   auto splice=std::upper_bound(plateau,entry,latest,[](double clock,const auto &k){return clock<k.at("timeMs");});
+   const auto splice_index=splice-path.begin();
+   knots.erase(knots.begin()+splice_index,knots.begin()+(entry-path.begin()));
+   knots[splice_index]["timeMs"]=latest;
+  }
+  route.erase("sourceWindowExclusive");
+  if(accept(std::move(candidate),std::vector<EcoWindow>{{track->at("id"),track->at("finger"),write_begin,end}}))return true;
  }
  return false;
 }
@@ -550,6 +606,13 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_hold_air_entry(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-hold-air-entry");
+         }))
+    motion=review_route_motion(result);
+   // Finish the incumbent motion search before borrowing idle time. An
+   // early retime can shrink the write domains needed by the joint route.
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_speed_repair_using_idle_time(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-speed-repair-idle-approach");
          }))
     motion=review_route_motion(result);
   }

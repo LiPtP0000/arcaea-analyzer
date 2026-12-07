@@ -284,9 +284,60 @@ void recover_down_between_duties(const judgment::Source &s,const judgment::Objec
    }
   }
  }
+ // A paired sky down may already be in reach of the opposite index at
+ // that index's actual opening. Move the incumbent down to that opening
+ // and give its original finger a new entry into the retained route.
+ if(o.kind!="sky"||o.time<first||o.time>=last)return;
+ const auto &audit=report.at("timelineAudit");
+ const auto &inputs=audit.at("physicalInputConsumptions"),&activations=audit.at("holdActivations");
+ const double speed=route_peak_speed_trigger()/1000.*
+   judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>();
+ for(const auto &input:inputs){
+  if(!input.at("targetJudgmentHit"))continue;
+  auto paired=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &object){
+   return object.id==input.at("source")&&object.kind=="sky"&&object.time==o.time;
+  });
+  if(paired==s.objects.end()||paired->ticks.size()!=1)continue;
+  auto donor=std::find_if(contacts.begin(),contacts.end(),[&](const auto &contact){
+   return contact.at("id")==input.at("contact")&&base_finger(contact)&&contact.at("startMs")==input.at("timeMs");
+  });
+  if(donor==contacts.end()||donor->at("startMs")<first||donor->at("startMs")>o.time||donor->at("endMs")>last||
+     donor->at("pressSource")!=paired->id)continue;
+  const auto performed_activation=[&](const auto &row){return row.at("contact")==donor->at("id");};
+  if(std::any_of(activations.begin(),activations.end(),performed_activation))continue;
+  const auto windows=s.windows(s.ticks.at(paired->ticks.front()));
+  for(auto peer=contacts.begin();peer!=contacts.end();++peer){
+   if(!base_finger(*peer)||peer->at("finger")==donor->at("finger")||!peer->at("pressSource").is_null())continue;
+   const double clock=peer->at("startMs");
+   if(clock<first||clock>last||
+      std::none_of(windows.begin(),windows.end(),[&](const auto &w){return w[0]<=clock&&clock<=w[1];})||
+      !s.accepts(*paired,peer->at("path").front().at("point"),clock)||
+      std::any_of(inputs.begin(),inputs.end(),[&](const auto &row){return row.at("contact")==peer->at("id");}))continue;
+   const double leave=o.time+judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs").get<double>();
+   const auto pose=s.target(o,o.time);
+   double deadline=donor->at("endMs");
+   for(const auto &hit:report.at("judgmentHits"))if(hit.at("contact")==donor->at("id")&&hit.at("source")!=paired->id)
+    deadline=std::min(deadline,hit.at("timeMs").get<double>());
+   const auto &path=donor->at("path");
+   const auto join=std::find_if(path.begin(),path.end(),[&](const auto &knot){
+    const double time=knot.at("timeMs");
+    return time>leave&&time<=deadline&&layout_detail::distance(knot.at("point"),pose)<=speed*(time-leave);
+   });
+   if(join==path.end())continue;
+   auto proposal=layout;
+   auto &replacement=proposal["contacts"][std::size_t(donor-contacts.begin())];
+   replacement["startMs"]=o.time;replacement["pressSource"]=o.id;
+   replacement.erase("sourceWindowExclusive");
+   replacement["path"]=json::array({json{{"timeMs",o.time},{"point",pose}},json{{"timeMs",leave},{"point",pose}}});
+   for(auto knot=join;knot!=path.end();++knot)replacement["path"].push_back(*knot);
+   auto &receiver=proposal["contacts"][std::size_t(peer-contacts.begin())];
+   receiver["pressSource"]=paired->id;
+   if(accept(std::move(proposal)))return;
+  }
+ }
 }
 
-std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,const judgment::Object &hold,
+std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &source,const judgment::Object *hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
  double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs,bool elastic_holds){
  const double begin=std::max(first,base.at("startMs").get<double>());
@@ -295,12 +346,12 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
  const auto &audit=report.at("timelineAudit");
  struct Duty {const judgment::Tick *tick;double nominal;const judgment::Object *ground,*arc;};
  std::vector<Duty> duties;
- for(const auto &[tick,clock]:visits)duties.push_back({tick,clock,&hold,nullptr});
+ for(const auto &[tick,clock]:visits)duties.push_back({tick,clock,hold,nullptr});
  std::map<std::string,const judgment::Tick *> elastic;
- if(elastic_holds){
+ if(elastic_holds&&hold){
   for(auto oi:source.hold_objects){
    const auto &other=source.objects[oi];
-   if(other.id==hold.id||other.end<begin||other.time>end||other.point==hold.point)continue;
+   if(other.id==hold->id||other.end<begin||other.time>end||other.point==hold->point)continue;
    for(auto ti:other.ticks){
     const auto &tick=source.ticks[ti];
     if(tick.time<end&&tick.end>begin)elastic.emplace(tick.id,&tick);
@@ -324,16 +375,16 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
   if(!missing_arcs.count(arc.id)||!arc_hand_allowed_at(arc,base.at("finger"),false))continue;
   for(auto ti:arc.ticks){
    const auto &tick=source.ticks[ti];
-   if(tick.time<=begin||tick.time>=end||tick.time<hold.time||tick.time>hold.end)continue;
+   if(tick.time<=begin||tick.time>=end||(hold&&(tick.time<hold->time||tick.time>hold->end)))continue;
    const bool already_hit=std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &hit){
     return hit.at("judgment")==tick.id;
    });
-   if(!already_hit)duties.push_back({&tick,tick.time,&hold,&arc});
+   if(!already_hit)duties.push_back({&tick,tick.time,hold,&arc});
   }
  }
  for(const auto &[tick,old_clock,ground,arc_duty]:duties){
   pnr_detail::WindowNode region;
-  if(!pnr_detail::source_box(source,*ground,old_clock,0.,region,false)){
+  if(ground&&!pnr_detail::source_box(source,*ground,old_clock,0.,region,false)){
    if(keep_partial)continue;
    return {};
   }
@@ -349,7 +400,7 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
    return point;
   };
   auto pose=project(region);
-  if(!arc_duty&&ground==&hold&&!missing_arcs.empty()){
+  if(!arc_duty&&ground==hold&&!missing_arcs.empty()){
    double distance=INFINITY;
    for(auto oi:source.arc_objects){
     const auto &arc=source.objects[oi];
@@ -371,13 +422,13 @@ std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,con
     const double lo=std::max(window[0],*b+lead),hi=std::min(window[1],*e-trail);
     if(lo>hi)continue;
     const double clock=std::clamp(old_clock,lo,hi);
-    if(!source.accepts(*ground,pose,clock)||
+    if((ground&&!source.accepts(*ground,pose,clock))||
        (arc_duty&&(!source.present(*arc_duty,clock)||!source.accepts(*arc_duty,pose,clock))))continue;
     if(std::abs(clock-old_clock)<best){best=std::abs(clock-old_clock);gap=*b;choice={clock,lead,trail,lo,hi,pose};}
    }
   }
   if(std::isfinite(best))route[gap].push_back(choice);
-  else if(!keep_partial||ground!=&hold)return {};
+  else if(!keep_partial||ground!=hold)return {};
  }
  if(route.empty())return {};
  HoldVisitRoute result{base.at("path"),{}};
@@ -540,7 +591,7 @@ void cover_activated_hold_gap(const judgment::Source &source,const judgment::Obj
    if(combined&&!elastic&&missing_arcs.empty())continue;
    const double route_speed=elastic?speed*judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>():speed;
    const std::set<std::string> no_arcs;
-   auto fitted=fit_hold_visits(source,hold,report,base,visits,first,last,route_speed,step,true,
+   auto fitted=fit_continuous_visits(source,&hold,report,base,visits,first,last,route_speed,step,true,
                               combined?missing_arcs:no_arcs,elastic);
    if(!fitted)continue;
    auto candidate=layout;
@@ -552,7 +603,7 @@ void cover_activated_hold_gap(const judgment::Source &source,const judgment::Obj
  }
 }
 
-void cover_arc_in_active_holds(const judgment::Source &source,const judgment::Object &arc,
+void cover_missing_arc(const judgment::Source &source,const judgment::Object &arc,
                                const json &layout,double first,double last,const ProposalSink &accept){
  if(arc.kind!="arc"||arc.auxiliary)return;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
@@ -569,13 +620,25 @@ void cover_arc_in_active_holds(const judgment::Source &source,const judgment::Ob
    if(!base_finger(base)||!arc_hand_allowed(arc,base.at("finger"))||
       base.at("startMs")>=std::min(arc.end,last)||base.at("endMs")<=std::max(arc.time,first))continue;
    for(bool elastic:{false,true}){
-    auto fitted=fit_hold_visits(source,hold,report,base,{},first,last,elastic?turn_speed:speed,step,true,{arc.id},elastic);
+    auto fitted=fit_continuous_visits(source,&hold,report,base,{},first,last,elastic?turn_speed:speed,step,true,{arc.id},elastic);
     if(!fitted)continue;
     auto candidate=layout;
     candidate["contacts"][i]["path"]=std::move(fitted->path);
     if(accept(std::move(candidate)))return;
    }
   }
+ }
+ // A continuous index can also visit the Arc between its own actual duties
+ // without sharing a Hold box. Leave the observed clocks as splice anchors.
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &base=contacts[i];
+  if(!base_finger(base)||!arc_hand_allowed(arc,base.at("finger"))||
+     base.at("startMs")>=std::min(arc.end,last)||base.at("endMs")<=std::max(arc.time,first))continue;
+  auto fitted=fit_continuous_visits(source,nullptr,report,base,{},first,last,turn_speed,step,true,{arc.id},true);
+  if(!fitted)continue;
+  auto candidate=layout;
+  candidate["contacts"][i]["path"]=std::move(fitted->path);
+  if(accept(std::move(candidate)))return;
  }
 }
 

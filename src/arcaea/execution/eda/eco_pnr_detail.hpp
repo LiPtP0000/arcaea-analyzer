@@ -92,14 +92,14 @@ void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
                                  double first,double last,const ProposalSink &accept);
 
-std::optional<HoldVisitRoute> fit_hold_visits(const judgment::Source &source,const judgment::Object &hold,
+std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &source,const judgment::Object *hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
  double speed,double quantum,bool keep_partial,const std::set<std::string> &missing_arcs={},bool elastic_holds=false);
 
 void cover_activated_hold_gap(const judgment::Source &source,const judgment::Object &hold,
                               const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
 
-void cover_arc_in_active_holds(const judgment::Source &source,const judgment::Object &arc,
+void cover_missing_arc(const judgment::Source &source,const judgment::Object &arc,
                                const json &layout,double first,double last,const ProposalSink &accept);
 
 void activate_hold_with_arc_continuation(const judgment::Source &source,const judgment::Object &hold,

@@ -288,10 +288,10 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
        return changed;
       });
      if(!changed&&expansion<=1&&defect.kind=="E001"&&object!=s.objects.end())
-      cover_arc_in_active_holds(s,*object,result,first,last,[&](json proposal){
+      cover_missing_arc(s,*object,result,first,last,[&](json proposal){
        repair_checkpoint();
        try_transaction(std::move(proposal));
-       event["activeHoldArcCandidates"]=event.value("activeHoldArcCandidates",0)+1;
+       event["arcVisitCandidates"]=event.value("arcVisitCandidates",0)+1;
        return changed;
       });
      if(!changed&&expansion<=1&&object!=s.objects.end()){

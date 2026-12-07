@@ -149,6 +149,9 @@ existing index can cover them between its observed duties and follow a
 same-hand Arc wherever the native Arc and Hold boxes intersect. Other
 consumed duties split the gap into separately reachable spans. Fresh replay
 checks the full route and the previously activated Hold.
+An index may also make an Arc visit between its own observed duties without
+sharing a Hold box. The splice keeps those duties as clock and position
+anchors and uses the missed judgment's native window.
 
 When a missed Arc is in reach of its designated index but the dye ledger
 shows that index carrying the opposite color, Legality ECO may end the old
@@ -160,6 +163,9 @@ lets replay determine when the color releases and when protection is spent.
 A wrong-hand judgment can move to the correct hand after the offending
 contact releases. Both chart views must retain all judgments and inputs and
 pass the same dye, finger-scope, and motion checks.
+When a short base down causes an unwanted capture, it can move earlier
+within its own native scoring window so the full dwell ends before the
+capture. The replay checks both the real down and the new Arc owner.
 
 At a simultaneous color-priority event, a moving index may enter the portion
 of its own native Arc box outside the competing box. The candidate joins the
@@ -207,6 +213,11 @@ Motion ECO can reduce the travel in a straight approach to a stationary
 Arc tail, or use part of an existing dwell to spread a short movement over
 more time. The candidate keeps the consumed duties within their native
 boxes and passes the unchanged motion ruler and fresh replay.
+At a fast base-index departure, the available approach can span several
+stationary path samples. The endpoint and subsequent route stay fixed.
+When the departure starts at an actual discrete down, the down may instead
+move earlier within that Source's native scoring window and available finger
+time. Replay must retain every consumed input, activation and judgment.
 
 For an airborne transition into a Hold, an actual activation can land
 later when time is available before the first required score. The original

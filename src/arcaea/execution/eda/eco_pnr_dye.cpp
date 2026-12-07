@@ -336,10 +336,33 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
   if(input==source.objects.end()||(input->kind!="tap"&&input->kind!="sky")||arc==source.objects.end()||arc->kind!="arc")continue;
   const auto &point=path.front().at("point");
   if(!std::all_of(path.begin(),path.end(),[&](const auto &knot){return knot.at("point")==point;}))continue;
-  const auto consumed=std::any_of(report.at("timelineAudit").at("physicalInputConsumptions").begin(),
-     report.at("timelineAudit").at("physicalInputConsumptions").end(),
-     [&](const auto &row){return row.at("contact")==id&&row.at("source")==press;});
-  if(!consumed)continue;
+  const auto consumed=std::find_if(inputs.begin(),inputs.end(),[&](const auto &row){
+   return row.at("contact")==id&&row.at("source")==press;
+  });
+  if(consumed==inputs.end())continue;
+  // A short down may move wholly before the capture. Keep its dwell and
+  // pose, and let full replay verify the original input and the Arc handoff.
+  if(base&&consumed->at("targetJudgmentHit")&&input->ticks.size()==1){
+   const double duration=target.begin-down;
+   double free_since=first;
+   for(const auto &contact:contacts)if(contact.at("finger")==prior->at("finger")&&contact.at("endMs")<=down)
+    free_since=std::max(free_since,contact.at("endMs").get<double>()+quantum);
+   for(const auto &window:source.windows(source.ticks.at(input->ticks.front()))){
+    const double lo=std::max(window[0],free_since);
+    const double hi=std::min(window[1],acquired-quantum-duration);
+    if(lo>hi||hi>=down)continue;
+    for(const double start:{hi,lo}){
+     auto proposal=layout;
+     auto &contact=proposal["contacts"][ci];
+     contact["startMs"]=start;
+     contact["endMs"]=start+duration;
+     for(auto &knot:contact["path"])knot["timeMs"]=knot.at("timeMs").get<double>()+(start-down);
+     contact.erase("sourceWindowExclusive");
+     if(accept(std::move(proposal)))return;
+     if(hi==lo)break;
+    }
+   }
+  }
   const auto box=source.region(*arc,acquired);
   const double inset=4*route_edits::kEps;
   const auto previous=point.get<judgment::Point>();
