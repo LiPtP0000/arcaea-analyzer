@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.execution.test_schedule import contact
 from tests.judgment.test_source import chart, engine
 from arcaea.app.pipeline import configuration
 from arcaea.execution.ruler_validation import mirrored_aff, source_mapping
@@ -33,6 +34,61 @@ class AffIdentificationTest(unittest.TestCase):
         self.assertTrue(report['coupledCandidates'])
         self.assertTrue(all(not c['independentChunkCompositionAllowed'] for c in report['coupledCandidates']))
         self.assertIsNone(report['globalMinimumContacts'])
+
+    def test_hold_onset_consumes_a_down_only_when_its_box_is_separate(self):
+        for lane, count in ((2, 4), (3, 3)):
+            text=chart(f'hold(0,350,{lane});(0,3);'
+                       'arc(0,1,.5,.5,s,1,1,3,none,true)[arctap(0)];'
+                       'arc(0,1,1,1,s,1,1,3,none,true)[arctap(0)];')
+            for aff in (text, mirrored_aff(text)):
+                with self.subTest(lane=lane, mirrored=aff!=text):
+                    source=engine('judgment',aff)
+                    hold=next(o['id'] for o in source['objects'] if o['kind']=='hold')
+                    proofs=[p for p in engine('identify',aff)['necessaryMultiFingerEvidence']
+                            if p['kind']=='distinct-down-no-roll']
+                    self.assertEqual(len(proofs),1)
+                    self.assertEqual(proofs[0]['minimumDistinctFingers'],count)
+                    self.assertEqual(hold in proofs[0]['downSources'],count==4)
+
+    def test_one_certified_contact_can_activate_both_overlapping_holds(self):
+        text=chart('hold(0,350,2);hold(0,450,2);(0,3);'
+                   'arc(0,1,.25,.25,s,1,1,3,none,true)[arctap(0)];'
+                   'arc(0,1,.75,.75,s,1,1,3,none,true)[arctap(0)];')
+        objects=engine('judgment',text)['objects']
+        contacts=[contact(0,'L.thumb',0,451,[.25,0])]
+        for o in objects:
+            if o['kind']=='tap':
+                contacts.append(contact(len(contacts),'R.thumb',0,8,o['point'],o['id']))
+            if o['kind']=='sky':
+                finger='L.index' if o['point'][0]<.5 else 'R.index'
+                contacts.append(contact(len(contacts),finger,0,8,o['point'],o['id']))
+        plan=dict(format='execution-plan/2',contacts=contacts)
+        checked=engine('check',text,plan=plan)
+        activations=checked['report']['timelineAudit']['holdActivations']
+        self.assertEqual([a['contact'] for a in activations],['c0','c0'])
+        self.assertEqual(checked['report']['physicalContactPeak'],4)
+        self.assertTrue(checked['fingerPolicy']['fingerScopeSupported'])
+        self.assertTrue(engine('signoff',text,plan=plan)['signoff']['passed'])
+
+    def test_short_packet_requires_actual_color_owners_when_remote_anchor_is_missing(self):
+        text=chart('arc(0,2000,0,0,s,1,1,0,none,false);'
+                   'arc(0,2000,1,1,s,1,1,1,none,false);(600,2);(600,3);', bpm=240)
+        taps=[o for o in engine('judgment',text)['objects'] if o['kind']=='tap']
+        for end in (900,550):
+            with self.subTest(end=end):
+                contacts=[contact(0,'L.index',0,end,[0,5.5/8.5]),
+                          contact(1,'R.index',0,2000,[1,5.5/8.5])]
+                for i,tap in enumerate(taps):
+                    finger='L.ring' if tap['point'][0]<.5 else 'R.ring'
+                    contacts.append(contact(i+2,finger,600,608,tap['point'],tap['id']))
+                if end==550:
+                    contacts.append(contact(4,'L.index',590,620,[-.25,0]))
+                plan=dict(format='execution-plan/2',contacts=contacts)
+                checked=engine('check',text,plan=plan)
+                self.assertTrue(checked['report']['issues'])
+                self.assertEqual(checked['fingerPolicy']['fingerScopeSupported'],end==900)
+                scenarios=engine('signoff',text,plan=plan)['signoff']['scenarios']
+                self.assertEqual([v['scope']['fingerScopeSupported'] for v in scenarios],[end==900]*2)
 
     def test_solver_discovers_two_index_cover_without_explicit_points_or_roles(self):
         result=engine('solve',ending(),settings=dict(beamWidth=12))

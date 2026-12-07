@@ -526,6 +526,13 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     if(evidence)(*evidence)["outcome"]=reason;
     return {};
   };
+  const bool motion_mode=scope&&scope->target_kind=="motion-yellow";
+  const bool macro_red=scope&&scope->target_kind=="macro-red";
+  const bool macro_mode=motion_mode||macro_red;
+  auto checkpoint=[&]{
+    if(macro_mode&&std::chrono::steady_clock::now()>=repair_deadline)throw RepairDeadlineReached{};
+  };
+  checkpoint();
   if(evidence)*evidence=json::object();
   if(!(begin<end)||!std::isfinite(begin)||!std::isfinite(end))return stop("invalid-window");
   if(optional_work_exhausted())return stop("work-budget-exhausted");
@@ -557,8 +564,13 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   }
   if(window.notes.empty())return stop(beyond_window.empty()?"no-owned-sources":"right-boundary-limit");
   const auto configured=settings.value("maximumPnrWindowStates",std::size_t(1048576));
+  const auto wall_probe_limit=[&]{
+    if(!macro_mode||repair_deadline==std::chrono::steady_clock::time_point::max())return std::numeric_limits<std::size_t>::max();
+    const double remaining=std::chrono::duration<double>(repair_deadline-std::chrono::steady_clock::now()).count();
+    return std::size_t(std::clamp(remaining*180000.,0.,double(maximum_schedule_probes)));
+  };
   PnrBudget budget;
-  budget.maximum_states=std::min(configured,work_limits.probeChecks-work_usage.probeChecks);
+  budget.maximum_states=std::min({configured,work_limits.probeChecks-work_usage.probeChecks,wall_probe_limit()});
   if(!budget.maximum_states)return stop("no-local-probe-budget");
   auto inside_window=[&](const json &c){
     return c.at("startMs").get<double>()>=begin&&c.at("endMs").get<double>()<=end;
@@ -632,6 +644,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   const bool congestion=settings.value("congestion",true);
   local["congestion"]=congestion;
   auto rows=search_notes_pipeline(domain,budget,local,true);
+  checkpoint();
   const auto notes_visited=[](const PhraseFrontier &exits){
     std::size_t count=0;
     for(const auto &row:exits)
@@ -639,16 +652,25 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     return count;
   };
   const auto visited=notes_visited(rows);
-  if(!settings.contains("maximumPnrWindowStates")&&visited>0&&visited<window.notes.size()&&
+  if(!settings.contains("maximumPnrWindowStates")&&(visited>0||macro_mode)&&visited<window.notes.size()&&
      budget.states>=budget.maximum_states&&!repair_work_exhausted()){
     // Project the cost from this window's actual progress and retry its
     // entire chronological search with the ordinary per-kernel ceiling.
-    const auto projected=std::size_t(std::ceil(double(budget.states)*window.notes.size()/visited));
+    const auto projected=visited?std::size_t(std::ceil(double(budget.states)*window.notes.size()/visited)):2*budget.states;
     PnrBudget finishing;
-    finishing.maximum_states=std::min({projected,maximum_schedule_probes,
+    finishing.maximum_states=std::min({projected,maximum_schedule_probes,wall_probe_limit(),
       work_limits.probeChecks-work_usage.probeChecks});
     if(finishing.maximum_states>budget.maximum_states){
-      auto retry=search_notes_pipeline(domain,finishing,local,true);
+      checkpoint();
+      auto finish_settings=local;
+      if(macro_red){
+        // When a causal window truncates, prefer a complete chronological
+        // route over more alternatives at the same upstream branch.
+        finish_settings["beamWidth"]=std::clamp(local.value("beamWidth",24)/2,8,12);
+        if(evidence)(*evidence)["completionRetryBeamWidth"]=finish_settings.at("beamWidth");
+      }
+      auto retry=search_notes_pipeline(domain,finishing,finish_settings,true);
+      checkpoint();
       if(notes_visited(retry)>visited)rows=std::move(retry);
       budget.states+=finishing.states;
       budget.maximum_states+=finishing.maximum_states;
@@ -665,7 +687,13 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   if(rows.empty())return stop("no-native-beam-exit");
   std::map<std::string,std::size_t> rejected;
   GroundCarryEvidence carries;
-  std::vector<std::pair<std::size_t,json>> candidates;
+  struct WindowCandidate {
+    std::size_t defects;
+    std::size_t yellow_regions,yellow_events;
+    double peak_speed;
+    json layout;
+  };
+  std::vector<WindowCandidate> candidates;
   const auto before_policy=assess_finger_scope(s,reference,design->finger_grants(),before,
     arc_hand_violations(s,reference,before));
   const auto before_motion=review_route_motion(reference);
@@ -676,6 +704,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     return ids;
   };
   const auto old_hits=identities(before.at("judgmentHits"),"judgment");
+  const auto prior_defects=constraint_errors(before)+s.ticks.size()-old_hits.size();
   const auto old_inputs=identities(before_audit.at("physicalInputConsumptions"),"source");
   const auto old_holds=before_audit.value("holdStartedSources",std::set<std::string>{});
   const auto old_issues=stable_rule_events(before);
@@ -801,8 +830,9 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     // Scope and wrong-hand changes require full DRC. A dye continuation
     // can also improve only after its first window joins the suffix.
     const bool needs_full=scope&&(scope->dye_progress||scope->target_kind=="finger-authorization"||
-      scope->target_kind=="missing-down"||scope->target_kind=="missing-hold-activation");
-    if(defects>=baseline_defects&&!needs_full){++rejected["no-local-defect-progress"];return;}
+      scope->target_kind=="missing-down"||scope->target_kind=="missing-hold-activation"||motion_mode);
+    if(motion_mode&&defects>baseline_defects){++rejected["motion-mode-red-regression"];return;}
+    if(!motion_mode&&defects>=baseline_defects&&!needs_full){++rejected["no-local-defect-progress"];return;}
     if(std::any_of(local_exits.begin(),local_exits.end(),[&](const auto &exit){
       return exit.layout.at("contacts")==candidate.at("contacts");
     }))return;
@@ -868,7 +898,10 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
        !includes_all(old_ambiguities,stable_event_rows(audit.at("ambiguities")));
     const bool zipper=scope&&scope->dye_progress&&
       eco_detail::zipper_dye_progress(before,report,reference_begin,write_end);
-    if(changed_dye_or_rules&&!zipper){
+    const auto defects=constraint_errors(report)+s.ticks.size()-report.at("judgmentHits").size();
+    const bool macro_progress=macro_red&&defects<prior_defects;
+    if(macro_red&&!macro_progress){++rejected["no-full-defect-progress"];return;}
+    if(changed_dye_or_rules&&!zipper&&!macro_progress){
       ++rejected["new-rule-or-dye-defect"];offer_suffix();return;
     }
     const auto policy=assess_finger_scope(s,candidate,design->finger_grants(),report,arc_hand_violations(s,candidate,report));
@@ -890,14 +923,17 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
        motion.at("route").at("untimedDisplacements")>before_motion.at("route").at("untimedDisplacements")){
       ++rejected["motion-regression"];return;
     }
-    const auto defects=constraint_errors(report)+s.ticks.size()-report.at("judgmentHits").size();
     candidate["report"]=std::move(report);
     candidate["windowPnR"]={{"beginMs",begin},{"endMs",write_end},{"probes",budget.states},
       {"suffixReplayed",true},{"congestionPolicy",congestion?"risk-packets":"full-search"},{"zipperProgress",zipper},
       {"nativeSuffixRestitched",restitched}};
-    candidates.emplace_back(defects,std::move(candidate));
+    const auto &peak=motion.at("route").at("peakSpeed");
+    candidates.push_back({defects,motion.at("yellowRegionCount").get<std::size_t>(),
+      motion.at("yellowEvents").size(),peak.is_number()?peak.get<double>():std::numeric_limits<double>::infinity(),
+      std::move(candidate)});
   };
   for(const auto &row:rows){
+    checkpoint();
     if(!row.layout.physical_layout.at("search").value("generationCompleted",false)){
       ++rejected["incomplete-window"];continue;
     }
@@ -961,10 +997,27 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
     prescreen(prescreen,std::move(candidate),std::move(new_auxiliary),true);
   }
-  std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
+  if(motion_mode){
+    std::vector<std::tuple<std::size_t,std::size_t,std::size_t,double,std::size_t>> order;
+    order.reserve(local_exits.size());
+    for(std::size_t i=0;i<local_exits.size();++i){
+      const auto m=review_route_motion(local_exits[i].layout);
+      const auto &p=m.at("route").at("peakSpeed");
+      const double peak=p.is_number()?p.get<double>():std::numeric_limits<double>::infinity();
+      order.emplace_back(local_exits[i].defects,m.at("yellowRegionCount").get<std::size_t>(),m.at("yellowEvents").size(),peak,i);
+    }
+    std::stable_sort(order.begin(),order.end());
+    std::vector<LocalExit> sorted;sorted.reserve(local_exits.size());
+    for(const auto &row:order)sorted.push_back(std::move(local_exits[std::get<4>(row)]));
+    local_exits=std::move(sorted);
+  }else{
+    std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
+  }
+  const std::size_t max_full_checks=macro_red?local_exits.size():motion_mode?8u:3u;
   std::size_t full_checks=0;
   for(auto &exit:local_exits){
-    if(full_checks==3||repair_work_exhausted())break;
+    if(full_checks==max_full_checks||repair_work_exhausted())break;
+    checkpoint();
     ++full_checks;
     evaluate(std::move(exit.layout),end,exit.auxiliary,false);
   }
@@ -1019,7 +1072,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     (*evidence)["suffixSeeds"]=restitch_seeds.size();
     for(const auto *field:{"zipperProgress","nativeSuffixRestitched"})
       (*evidence)[field]=std::count_if(candidates.begin(),candidates.end(),[&](const auto &row){
-        return row.second.at("windowPnR").value(field,false);
+        return row.layout.at("windowPnR").value(field,false);
       });
     (*evidence)["rejectedExits"]=rejected;
     (*evidence)["lostJudgmentSources"]=lost_sources;
@@ -1029,10 +1082,14 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     (*evidence)["nativeGroundDownArcCarries"]=carries.carries;
     (*evidence)["nativeThumbGroundDownArcCarries"]=carries.thumb_carries;
   }
-  std::stable_sort(candidates.begin(),candidates.end(),[](const auto &left,const auto &right){return left.first<right.first;});
+  std::stable_sort(candidates.begin(),candidates.end(),[&](const auto &left,const auto &right){
+    if(!macro_mode)return left.defects<right.defects;
+    return std::tie(left.defects,left.yellow_regions,left.yellow_events,left.peak_speed)<
+           std::tie(right.defects,right.yellow_regions,right.yellow_events,right.peak_speed);
+  });
   std::vector<json> proposals;
   proposals.reserve(candidates.size());
-  for(auto &candidate:candidates)proposals.push_back(std::move(candidate.second));
+  for(auto &candidate:candidates)proposals.push_back(std::move(candidate.layout));
   return proposals;
 }
 

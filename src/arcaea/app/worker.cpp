@@ -61,7 +61,7 @@ int main(int argc,char **argv) {
                       {"reading",reading::analyze(chart)},{"executionSearchUsed",false}}).dump()<<'\n';
       return 0;
     }
-    if(command=="signoff"||command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
+    if(command=="signoff"||command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="macro-replace"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);schedule::MotionFrame motion_frame(*chart.judgments);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
       std::optional<schedule::NominalAcceptanceScope> nominal_acceptance;
@@ -94,6 +94,13 @@ int main(int argc,char **argv) {
           if(argc>=6&&std::string(argv[4])=="--timeout")seconds=std::max(.01,std::stod(argv[5]));
           plan=schedule::eda::legalize_layout_seed(*chart.judgments,plan,{{"maximumLegalitySeconds",seconds}});
           if(command=="window-replan")plan["localWindowReplanAudit"]=plan.at("legalityEco").at("attempts");
+        }
+        if(command=="macro-replace"){
+          json macro_settings=request;
+          if(argc>=6&&std::string(argv[4])=="--timeout")macro_settings["maximumMacroSeconds"]=std::max(.01,std::stod(argv[5]));
+          plan=schedule::eda::macro_replace_layout(*chart.judgments,plan,macro_settings);
+          plan["signoff"]=schedule::eda::signoff(*chart.judgments,plan,macro_settings);
+          plan["softwareAccepted"]=plan.at("signoff").at("passed");
         }
         if(command=="roles")plan=schedule::optimize_index_roles(*chart.judgments,plan);
         if(command=="complete"){plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);plan=schedule::complete_necessary_packets(*chart.judgments,plan,necessity);}

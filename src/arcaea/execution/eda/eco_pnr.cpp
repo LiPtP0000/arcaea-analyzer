@@ -2,6 +2,7 @@
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/flow_driver.hpp"
+#include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
@@ -611,6 +612,620 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
    {"redLineClear",clean},{"initialDefectCount",initial},{"remainingDefectCount",remaining},{"committedWindows",committed},
    {"stopReason",clean?"red-clear":stop_reason},{"attempts",std::move(audit)},
    {"replayChecks",work_usage.replayChecks-replay_begin},{"signoffIssued",false}};
+ return result;
+}
+
+json macro_replace_layout(const judgment::Source &s,const json &input,const json &settings,
+                          const PhraseSearchContext *shared_window_search){
+ NominalAcceptanceScope acceptance;
+ const auto started=std::chrono::steady_clock::now();
+ const double maximum_seconds=std::clamp(settings.value("maximumMacroSeconds",45.),.01,180.);
+ auto deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+   std::chrono::duration<double>(maximum_seconds));
+ const auto replay_begin=work_usage.replayChecks;
+ auto result=input;
+ std::shared_ptr<const DesignSpec> owned_design;
+ if(!shared_window_search)owned_design=std::make_shared<const DesignSpec>(elaborate(s,explicit_tool_request(validated_technique_invocations(s,input))));
+ const auto &design=shared_window_search?window_search_design(*shared_window_search):*owned_design;
+ MotionFrame frame(design.source());
+ std::shared_ptr<const PhraseSearchContext> owned_window_search;
+ DrcOracle oracle(design.source());
+ auto evaluate=[&](json &plan){
+  struct MandatoryReplay {
+   std::chrono::steady_clock::time_point previous=repair_deadline;
+   MandatoryReplay(){repair_deadline=std::chrono::steady_clock::time_point::max();}
+   ~MandatoryReplay(){repair_deadline=previous;}
+  } mandatory;
+  plan["report"]=oracle.assess(plan);
+  plan["fingerPolicy"]=assess_finger_scope(design.source(),plan,design.finger_grants(),plan.at("report"),
+    arc_hand_violations(design.source(),plan,plan.at("report")));
+ };
+ evaluate(result);
+ auto motion=review_route_motion(result);
+ bool red_clear=layout_red_clear(s,result);
+ const bool started_red=!red_clear;
+ bool yellow_clear=motion.at("yellowLineClear").get<bool>();
+ if(red_clear&&yellow_clear){
+  result["macroReplacement"]={{"method","post-eco-macro-pnr/1"},{"status","already-clear"},
+    {"committedMacros",0},{"attempts",json::array()},{"replayChecks",0}};
+  return result;
+ }
+ const double maximum_span=std::clamp(settings.value("maximumMacroSpanMs",10000.),1000.,15000.);
+ const int maximum_macros=std::clamp(settings.value("maximumMacroReplacements",8),0,32);
+ const int scale=std::clamp(settings.value("workScale",1),1,16);
+ EcoCommitCache ledger(design);
+ json attempts=json::array();
+ std::size_t committed=0;
+ bool exhausted=false;
+ const char *stop_reason="no-improving-macro-route";
+ auto defect_count=[&](const json &plan){
+  auto queue=legality_defects(design.source(),plan.at("report"));
+  enqueue_scope_targets(s,queue,plan,plan.at("fingerPolicy"),maximum_span);
+  return std::max(queue.size(),layout_constraint_errors(plan.at("report")));
+ };
+ auto motion_quality=[](const json &m){
+  const auto &p=m.at("route").at("peakSpeed");
+  double excess=0.;
+  for(const auto &event:m.at("yellowEvents"))excess+=event.at("ratio").get<double>()-1.;
+  return std::tuple{m.at("yellowRegionCount").get<std::size_t>(),m.at("yellowEvents").size(),excess,
+    p.is_number()?p.get<double>():std::numeric_limits<double>::infinity()};
+ };
+ auto checkpoint=[&]{
+  if(std::chrono::steady_clock::now()>=deadline)throw RepairDeadlineReached{};
+  repair_checkpoint();
+ };
+ // Both nominal views must preserve their existing duties and legality.
+ const auto retains=[](const json &before,const json &after,const char *field){
+  std::set<std::string> seen;
+  for(const auto &row:after)seen.insert(row.at(field));
+  return std::all_of(before.begin(),before.end(),[&](const auto &row){return seen.count(row.at(field));});
+ };
+ auto red_quality=[](const json &scenario){
+  const auto &native=scenario.at("native");
+  const auto &scope=scenario.at("scope");
+  const auto &inputs=scenario.at("physicalInputs");
+  return std::tuple{scope.value("accepted",false),scope.value("fingerScopeSupported",false),
+    native.at("coverage").get<double>(),inputs.at("consumedDiscrete").get<std::size_t>(),
+    inputs.at("missingHoldActivations").size(),
+    native.at("issues").size()+native.at("timelineAudit").at("ambiguities").size()+
+      scenario.at("responsibility").at("violations").size()};
+ };
+ json nominal;
+ auto admit=[&](const json &candidate,bool clean,bool improving_motion){
+  checkpoint();
+  auto checked=signoff(s,candidate);
+  checkpoint();
+  if(!nominal.value("complete",false)||!checked.value("complete",false))return false;
+  for(std::size_t i=0;i<2;++i){
+   const auto &view=checked.at("scenarios").at(i);
+   const auto &prior=nominal.at("scenarios").at(i);
+   auto [scope,fingers,coverage,downs,holds,defects]=red_quality(view);
+   auto [old_scope,old_fingers,old_coverage,old_downs,old_holds,old_defects]=red_quality(prior);
+   if((old_scope&&!scope)||(old_fingers&&!fingers)||coverage<old_coverage||downs<old_downs||
+      holds>old_holds||defects>old_defects) return false;
+   const auto &old_native=prior.at("native"),&native=view.at("native");
+   const auto &old_audit=old_native.at("timelineAudit"),&audit=native.at("timelineAudit");
+   if(!retains(old_native.at("judgmentHits"),native.at("judgmentHits"),"judgment")||
+      !retains(old_audit.at("physicalInputConsumptions"),audit.at("physicalInputConsumptions"),"source")||
+      !retains(old_audit.at("holdActivations"),audit.at("holdActivations"),"source"))return false;
+   const auto &m=view.at("motion");
+   const auto &old_motion=prior.at("motion");
+   if(m.at("invalidRouteConditions")>old_motion.at("invalidRouteConditions")||
+      m.at("route").at("untimedDisplacements")>old_motion.at("route").at("untimedDisplacements"))return false;
+   if(clean&&(!scope||!fingers||coverage!=1.||holds||defects||
+      m.at("invalidRouteConditions")!=0||m.at("route").at("untimedDisplacements")!=0))return false;
+   if(improving_motion&&m.at("yellowRegionCount")>prior.at("motion").at("yellowRegionCount"))return false;
+  }
+  if(clean&&checked.at("scenarios").front().at("motion").at("yellowLineClear")==true&&
+    !checked.value("passed",false))return false;
+  nominal=std::move(checked);
+  return true;
+ };
+ struct Cluster {
+  double begin,end;
+  judgment::Interval target;
+  std::string mode;
+  std::set<std::string> contacts,unauthorized;
+ };
+ auto collect_clusters=[&](){
+  std::vector<Cluster> raw;
+  if(!red_clear){
+   auto queue=legality_defects(design.source(),result.at("report"));
+   enqueue_scope_targets(s,queue,result,result.at("fingerPolicy"),maximum_span);
+   for(const auto &d:queue){
+    Cluster c{d.begin,d.end,{d.begin,d.end},"red",{},{}};
+    c.contacts.insert(d.contacts.begin(),d.contacts.end());
+    // legality_defects already follows the dye ledger to the causal actor.
+    // Include the entire actor episode before clustering and padding.
+    for(const auto &contact:result.at("contacts"))if(c.contacts.count(contact.at("id"))){
+     const auto begin=std::min(c.begin,contact.at("startMs").get<double>());
+     const auto end=std::max(c.end,contact.at("endMs").get<double>());
+     if(end-begin<=maximum_span){c.begin=begin;c.end=end;}
+    }
+    if(d.kind=="finger-authorization")c.unauthorized.insert(d.contacts.begin(),d.contacts.end());
+    raw.push_back(std::move(c));
+   }
+  }else if(!yellow_clear){
+   for(const auto &r:motion.at("yellowRegions")){
+    const double begin=r.at("startMs"),end=r.at("endMs");
+    Cluster c{begin,end,{begin,end},"yellow",{},{}};
+    for(const auto &id:r.value("contacts",json::array()))c.contacts.insert(id.get<std::string>());
+    raw.push_back(std::move(c));
+   }
+  }
+  std::sort(raw.begin(),raw.end(),[](const auto &a,const auto &b){return std::tie(a.begin,a.end)<std::tie(b.begin,b.end);});
+  std::vector<Cluster> merged;
+  for(auto &c:raw){
+   if(!merged.empty()&&c.begin<=merged.back().end+800.&&std::max(merged.back().end,c.end)-merged.back().begin<=maximum_span*0.6){
+    merged.back().end=std::max(merged.back().end,c.end);
+    merged.back().target[0]=std::min(merged.back().target[0],c.target[0]);
+    merged.back().target[1]=std::max(merged.back().target[1],c.target[1]);
+    merged.back().contacts.insert(c.contacts.begin(),c.contacts.end());
+    merged.back().unauthorized.insert(c.unauthorized.begin(),c.unauthorized.end());
+   }else merged.push_back(std::move(c));
+  }
+  return merged;
+ };
+ try{
+  RepairBudget budget(maximum_seconds);
+  repair_deadline=std::min(repair_deadline,deadline);
+  checkpoint();
+  const auto replay_started=std::chrono::steady_clock::now();
+  nominal=signoff(s,result);
+  // Leave time for the caller's final independent signoff and serialization.
+  const auto replay_duration=std::chrono::steady_clock::now()-replay_started;
+  deadline-=replay_duration*2+std::chrono::milliseconds(2500);
+  repair_deadline=std::min(repair_deadline,deadline);
+  checkpoint();
+  std::size_t marginal_chords=0;
+  auto commit=[&](json proposal,const char *operation,json *window=nullptr){
+   checkpoint();
+   auto pm=review_route_motion(proposal);
+   if(red_clear&&motion_quality(pm)>=motion_quality(motion))return false;
+   const bool marginal_chord=started_red&&red_clear&&std::string_view(operation)=="motion-local-chord"&&
+     pm.at("yellowRegionCount")==motion.at("yellowRegionCount")&&pm.at("yellowEvents").size()==motion.at("yellowEvents").size();
+   if(marginal_chord&&marginal_chords>=1)return false;
+   if(pm.at("invalidRouteConditions")>motion.at("invalidRouteConditions")||
+      pm.at("route").at("untimedDisplacements")>motion.at("route").at("untimedDisplacements"))return false;
+   evaluate(proposal);
+   const bool clean=layout_red_clear(s,proposal);
+   if(red_clear?!clean:defect_count(proposal)>=defect_count(result))return false;
+   if(!admit(proposal,clean,red_clear))return false;
+   result=std::move(proposal);
+   motion=std::move(pm);
+   red_clear=clean;
+   yellow_clear=motion.at("yellowLineClear").get<bool>();
+   ++committed;
+   marginal_chords=marginal_chord?marginal_chords+1:0;
+   json record={{"operation",operation},{"accepted",true},{"redLineClear",red_clear},
+    {"yellowLineClear",yellow_clear},{"yellowRegionCount",motion.at("yellowRegionCount")},
+    {"remainingDefects",defect_count(result)}};
+   if(window)window->update(record);
+   else attempts.push_back(std::move(record));
+   return true;
+  };
+  auto polish=[&]{
+   checkpoint();
+   const double remaining=std::chrono::duration<double>(deadline-std::chrono::steady_clock::now()).count();
+   if(remaining<3.)return false;
+   const int replay_limit=std::clamp(int(remaining*2.),4,48);
+   auto polished=refine_trajectory(s,result,{{"workScale",scale},{"strength","deep"},{"maximumReplayChecks",replay_limit}});
+   return commit(std::move(polished),"trajectory-refinement");
+  };
+  auto retime_motion_duty=[&]{
+   const auto &contacts=result.at("contacts");
+   const auto &report=result.at("report");
+   const auto &downs=report.at("timelineAudit").at("physicalInputConsumptions");
+   std::set<std::string> tried_contacts;
+   for(const auto &region:motion.at("yellowRegions"))for(const auto &id:region.at("contacts")){
+    checkpoint();
+    if(!tried_contacts.insert(id).second)continue;
+    const auto pos=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    if(pos==contacts.end()||!base_finger(*pos))continue;
+    const auto index=std::size_t(pos-contacts.begin());
+    const auto &path=pos->at("path");
+    const double start=pos->at("startMs"),end=pos->at("endMs");
+    const double duty=last_observed_duty(report,*pos);
+    if(duty>=start&&duty+1.<end){
+     auto candidate=result;
+     candidate.at("contacts")[index]=release_contact_prefix(*pos,std::max(start+1.,duty+1.));
+     if(commit(std::move(candidate),"motion-idle-tail"))return true;
+    }
+    const auto down=std::find_if(downs.begin(),downs.end(),[&](const auto &row){return row.at("contact")==id;});
+    if(down==downs.end()||!std::all_of(path.begin(),path.end(),[&](const auto &k){return k.at("point")==path.front().at("point");}))continue;
+    const auto source=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==down->at("source");});
+    if(source==s.objects.end()||(source->kind!="tap"&&source->kind!="sky"))continue;
+    if(std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),[&](const auto &hit){
+      return hit.at("contact")==id&&hit.at("source")!=source->id;
+    }))continue;
+    const std::string other=pos->at("finger")=="L.index"?"R.index":"L.index";
+    for(const bool swap:{true,false})for(const double delta:{0.,-12.,12.,-24.,24.}){
+     if(!swap&&delta==0.)continue;
+     const double lo=source->time+delta,hi=lo+std::min(end-start,8.);
+     const json finger=swap?json(other):pos->at("finger");
+     if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &row){
+       return row.at("id")!=id&&row.at("finger")==finger&&row.at("startMs")<=hi&&row.at("endMs")>=lo;
+     }))continue;
+     auto candidate=result;
+     auto &contact=candidate.at("contacts")[index];
+     contact["finger"]=finger;
+     contact["startMs"]=lo;contact["endMs"]=hi;
+     contact["path"]=json::array({{{"timeMs",lo},{"point",path.front().at("point")}},
+                                  {{"timeMs",hi},{"point",path.front().at("point")}}});
+     if(commit(std::move(candidate),"motion-discrete-retiming"))return true;
+    }
+   }
+   return false;
+  };
+  auto shorten_free_transfer=[&]{
+   const auto &contacts=result.at("contacts");
+   for(const auto &event:motion.at("yellowEvents")){
+    checkpoint();
+    if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound").get<bool>())continue;
+    const double from_clock=event.at("witnessStartMs"),to_clock=event.at("witnessEndMs");
+    const auto from=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+     return c.at("finger")==event.at("finger")&&c.at("endMs")==from_clock;
+    });
+    const auto to=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+     return c.at("finger")==event.at("finger")&&c.at("startMs")==to_clock;
+    });
+    if(from==contacts.end()||to==contacts.end()||!base_finger(*from))continue;
+    const auto a=route_edits::path_at(*from,from_clock),b=route_edits::path_at(*to,to_clock);
+    for(const double ratio:{.15,.30,.45})for(const bool entry:{true,false}){
+     const auto pos=entry?to:from;
+     const auto origin=entry?b:a,target=entry?a:b;
+     const judgment::Point point{origin[0]+ratio*(target[0]-origin[0]),origin[1]+ratio*(target[1]-origin[1])};
+     auto candidate=result;
+     auto &path=candidate.at("contacts")[std::size_t(pos-contacts.begin())].at("path");
+     const double clock=entry?to_clock:from_clock;
+     const double start=pos->at("startMs"),end=pos->at("endMs");
+     const double phase=motion.at("phaseMs");
+     const bool short_stationary=end-start<=2.*phase&&std::all_of(path.begin(),path.end(),[&](const auto &k){
+      return k.at("point")==path.front().at("point");
+     });
+     if(short_stationary){
+      for(auto &k:path)k["point"]=point;
+     }else{
+      const double anchor=std::clamp(clock+(entry?phase:-phase),start,end);
+      if(anchor==clock)continue;
+      const auto pose=route_edits::path_at(*pos,anchor);
+      if(entry){
+       while(!path.empty()&&path.front().at("timeMs")<=anchor)path.erase(path.begin());
+       path.insert(path.begin(),json{{"timeMs",anchor},{"point",pose}});
+       path.insert(path.begin(),json{{"timeMs",clock},{"point",point}});
+      }else{
+       while(!path.empty()&&path.back().at("timeMs")>=anchor)path.erase(std::prev(path.end()));
+       route_edits::push_knot(path,anchor,pose);
+       route_edits::push_knot(path,clock,point);
+      }
+     }
+     if(commit(std::move(candidate),"motion-free-transfer-endpoint"))return true;
+    }
+   }
+   return false;
+  };
+  auto smooth_motion_knot=[&]{
+   const auto &contacts=result.at("contacts");
+   for(const auto &event:motion.at("yellowEvents")){
+    checkpoint();
+    if(event.at("freeTransferLowerBound")||event.at("contacts").size()!=1||
+       event.at("kind")=="window-displacement")continue;
+    const auto &id=event.at("contacts").front();
+    const auto pos=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    if(pos==contacts.end()||!base_finger(*pos))continue;
+    const auto index=std::size_t(pos-contacts.begin());
+    const double start=pos->at("startMs"),end=pos->at("endMs");
+    const double witness_start=event.at("witnessStartMs"),witness_end=event.at("witnessEndMs");
+    const double phase=motion.at("phaseMs");
+    for(const double shoulder:{phase/2.,phase,2.*phase,4.*phase}){
+     const double first=std::max(start,witness_start-shoulder),last=std::min(end,witness_end+shoulder);
+     if(first>=last)continue;
+     auto candidate=result;
+     auto &path=candidate.at("contacts")[index].at("path");
+     const auto &old=pos->at("path");
+     path=json::array();
+     for(const auto &k:old)if(k.at("timeMs")<first)path.push_back(k);
+     route_edits::push_knot(path,first,route_edits::path_at(*pos,first));
+     route_edits::push_knot(path,last,route_edits::path_at(*pos,last));
+     for(const auto &k:old)if(k.at("timeMs")>last)path.push_back(k);
+     if(commit(std::move(candidate),"motion-local-chord"))return true;
+    }
+   }
+   return false;
+  };
+  auto continue_dye_owner=[&](const json &seed,const EcoTarget &target,double first,double limit,
+                             const ProposalSink &submit){
+   if(!target.dye_release)return false;
+   const auto &contacts=seed.at("contacts");
+   const auto &audit=seed.at("report").at("timelineAudit");
+   const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+   const auto release=std::find_if(audit.at("dye").begin(),audit.at("dye").end(),[&](const auto &event){
+    return event.at("kind")=="cooldown-start"&&event.at("timeMs")==*target.dye_release&&
+      std::find(target.contacts.begin(),target.contacts.end(),event.at("contact"))!=target.contacts.end();
+   });
+   if(release==audit.at("dye").end())return false;
+   const auto owner=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==release->at("contact");});
+   if(owner==contacts.end()||!base_finger(*owner)||owner->at("startMs")<first)return false;
+   const auto finger=owner->at("finger");
+   const auto &downs=audit.at("physicalInputConsumptions");
+   std::vector<std::size_t> next;
+   for(std::size_t i=0;i<contacts.size();++i){
+    const auto &c=contacts[i];
+    if(c.at("id")!=owner->at("id")&&c.at("finger")==finger&&c.at("startMs")>=owner->at("endMs")&&
+       c.at("startMs")<=target.end&&c.at("endMs")<=limit)next.push_back(i);
+   }
+   std::stable_sort(next.begin(),next.end(),[&](auto a,auto b){return contacts[a].at("startMs")<contacts[b].at("startMs");});
+   std::vector<std::size_t> fuse{std::size_t(owner-contacts.begin())};
+   std::set<std::string> duties=owner->at("sources").get<std::set<std::string>>();
+   double up=owner->at("endMs");
+   for(auto i:next){
+    const auto &c=contacts[i];
+    const double down=c.at("startMs");
+    if(down-up>=cooldown||!c.at("pressSource").is_null()||std::any_of(downs.begin(),downs.end(),[&](const auto &d){
+     return d.at("contact")==c.at("id");
+    }))break;
+    auto candidate=seed;
+    fuse.push_back(i);
+    for(const auto &duty:c.at("sources"))duties.insert(duty);
+    const auto joined=route_edits::fuse_selected(candidate,fuse);
+    candidate.at("contacts").at(joined)["sources"]=duties;
+    if(submit(std::move(candidate)))return true;
+    up=c.at("endMs");
+    if(fuse.size()==4)break;
+   }
+   return false;
+  };
+  auto extend_protected_owner=[&](const json &seed,const EcoTarget &target,const judgment::Object &arc,
+                                  double first,double limit,const ProposalSink &submit){
+   if(arc.kind!="arc")return false;
+   const auto &contacts=seed.at("contacts");
+   const auto &dye=seed.at("report").at("timelineAudit").at("dye");
+   const auto color=int(arc.arc.color);
+   const std::string proper=required_arc_hand(color)+".index";
+   const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+   const double phase=motion.at("phaseMs");
+   for(auto capture=dye.begin();capture!=dye.end();++capture){
+    if(capture->at("kind")!="acquire"||capture->at("color")!=color||
+       capture->at("timeMs")!=target.begin)continue;
+    const auto &id=capture->at("contact");
+    if(std::find(target.contacts.begin(),target.contacts.end(),id)==target.contacts.end())continue;
+    const auto wrong=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    if(wrong==contacts.end()||arc_hand_allowed(arc,wrong->at("finger")))continue;
+    auto release=capture;
+    while(release!=dye.begin()){
+     --release;
+     const auto &kind=release->at("kind");
+     if(release->at("color")==color&&(kind=="protected-up"||kind=="acquire"||
+        kind=="cooldown-start"||kind=="proximity-release"))break;
+    }
+    if(release==capture||release->at("color")!=color||release->at("kind")!="protected-up")continue;
+    const double up=release->at("timeMs");
+    if(up<first||target.begin-up>8.*phase)continue;
+    const auto owner=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
+     return c.at("id")==release->at("contact")&&c.at("finger")==proper&&c.at("endMs")==up;
+    });
+    if(owner==contacts.end())continue;
+    double stop=std::min({limit,arc.end,target.end+phase});
+    for(const auto &c:contacts)if(c.at("finger")==proper&&c.at("startMs")>=up)
+     stop=std::min(stop,c.at("startMs").get<double>()-step);
+    const double entry=std::max(up+step,arc.time);
+    if(stop<=entry||stop<=target.begin)continue;
+    auto candidate=seed;
+    auto &receiver=candidate.at("contacts")[std::size_t(owner-contacts.begin())];
+    receiver["endMs"]=stop;
+    auto &path=receiver.at("path");
+    for(double time=entry;time<stop;time+=phase/2.)
+     route_edits::push_knot(path,time,design.source().target(arc,time));
+    route_edits::push_knot(path,stop,design.source().target(arc,stop));
+    auto &duties=receiver.at("sources");
+    if(std::find(duties.begin(),duties.end(),arc.id)==duties.end())duties.push_back(arc.id);
+    if(submit(std::move(candidate)))return true;
+   }
+   return false;
+  };
+  auto repair_cause=[&]{
+   const auto queue=legality_defects(design.source(),result.at("report"));
+   for(const auto &target:queue){
+    checkpoint();
+    double first=target.begin-400.,last=target.end+400.;
+    for(const auto &contact:result.at("contacts")){
+     if(!base_finger(contact)||std::find(target.contacts.begin(),target.contacts.end(),contact.at("id"))==target.contacts.end())continue;
+     const double lo=std::min(first,contact.at("startMs").get<double>()),hi=std::max(last,contact.at("endMs").get<double>());
+     if(hi-lo<=maximum_span){first=lo;last=hi;}
+    }
+    const double limit=first+maximum_span;
+    const auto &source=design.source();
+    const auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==target.source;});
+    // Generators read the incumbent throughout their enumeration.
+    // Keep it stable until a candidate has passed both nominal replays.
+    const auto seed=result;
+    const auto submit=[&](json candidate){return !candidate.is_null()&&commit(std::move(candidate),"native-causal-repair");};
+    if(target.kind=="E006"||target.kind=="dye-cascade"){
+     EcoTarget causal=target;
+     if(target.dye_release)causal.begin=*target.dye_release;
+     const auto with_end=[&](json candidate,double){return submit(std::move(candidate));};
+     if(continue_dye_owner(seed,target,first,limit,submit))return true;
+     bridge_causal_dye_release(source,oracle,seed,causal,first,last,limit,with_end);
+     if(result.at("contacts")!=seed.at("contacts"))return true;
+     prevent_causal_tail_acquisition(source,seed,causal,first,last,limit,submit,with_end);
+     if(result.at("contacts")!=seed.at("contacts"))return true;
+     transfer_arc_acquisition(source,seed,causal,first,last,submit);
+     if(result.at("contacts")!=seed.at("contacts"))return true;
+     avoid_dye_on_idle_span(source,seed,causal,first,last,submit);
+     if(result.at("contacts")!=seed.at("contacts"))return true;
+     if(object!=source.objects.end()){
+      if(extend_protected_owner(seed,causal,*object,first,limit,submit))return true;
+      cover_missing_arc(source,*object,seed,first,last,submit);
+      if(result.at("contacts")!=seed.at("contacts"))return true;
+      reset_opposite_dye_before_arc(source,*object,seed,first,last,maximum_span,
+        [&](json candidate,double,double){return submit(std::move(candidate));});
+     }
+    }else if(target.kind=="E001"&&object!=source.objects.end()&&object->kind=="hold"){
+     cover_activated_hold_gap(source,*object,seed,target,first,last,submit);
+    }
+    if(result.at("contacts")!=seed.at("contacts"))return true;
+   }
+   return false;
+  };
+  int tried=0;
+  double longest_window_seconds=0.;
+  bool polished_incumbent=false;
+  while(committed<std::size_t(maximum_macros)&&s.issues.empty()&&!(red_clear&&yellow_clear)){
+   if(!red_clear&&repair_cause())continue;
+   const auto &events=motion.at("yellowEvents");
+   const auto transfers=std::count_if(events.begin(),events.end(),[](const auto &event){
+    return event.at("freeTransferLowerBound")==true;
+   });
+   const bool multiple_transfers=motion.at("yellowRegionCount").get<std::size_t>()>1&&
+     std::size_t(transfers)>events.size()/2;
+   if(red_clear&&(tried>0||multiple_transfers)&&(retime_motion_duty()||smooth_motion_knot()||shorten_free_transfer()))continue;
+   if(red_clear&&multiple_transfers&&!polished_incumbent){
+    polished_incumbent=true;
+    if(polish())continue;
+   }
+   if(tried>=maximum_macros){
+    if(red_clear&&!polished_incumbent&&polish()){polished_incumbent=true;continue;}
+    break;
+   }
+   std::set<std::tuple<double,double,std::string>> seen_windows;
+   auto clusters=collect_clusters();
+   if(clusters.empty())break;
+   bool improved_round=false;
+   for(const auto &cluster:clusters){
+    if(tried>=maximum_macros||(red_clear&&yellow_clear))break;
+    for(const auto &[padding,align]:{std::pair{400.,false},{400.,true},{1000.,true},{1800.,true}}){
+     if(tried>=maximum_macros)break;
+     checkpoint();
+     const auto &policy=result.at("fingerPolicy");
+     const auto grants=legality_auxiliary_grants(design,cluster.target[0],cluster.target[1],!cluster.unauthorized.empty());
+     double first=cluster.begin,last=cluster.end;
+     if(last-first>maximum_span)continue;
+     const auto extend=[&](double begin,double end){
+      const double lo=std::min(first,begin),hi=std::max(last,end);
+      if(hi-lo>maximum_span)return false;
+      const bool changed=first!=lo||last!=hi;
+      first=lo;last=hi;
+      return changed;
+     };
+     const auto writable=[&](const json &contact){
+      const auto id=contact.at("id").get<std::string>();
+      return base_finger(contact)||cluster.unauthorized.count(id)||!admitted_eco_grants(policy,id,grants).empty();
+     };
+     if(!align){
+      first-=padding;last+=padding;
+      for(const auto &contact:result.at("contacts")){
+       const double cs=contact.at("startMs"),ce=contact.at("endMs");
+       if(writable(contact)&&(cluster.contacts.count(contact.at("id"))||
+          (cs<=cluster.end+50.&&ce>=cluster.begin-50.)))extend(cs-40.,ce+40.);
+      }
+      last=close_pnr_window_right(design.source(),first,last,first+maximum_span);
+     }else{
+      for(const auto &contact:result.at("contacts"))
+       if(cluster.contacts.count(contact.at("id"))&&writable(contact))
+        extend(contact.at("startMs").get<double>()-1.,contact.at("endMs").get<double>()+1.);
+      const double shoulder=std::max(0.,std::min(padding,(maximum_span-(last-first))/2.));
+      first-=shoulder;last+=shoulder;
+      bool grew=true;
+      while(grew){
+       grew=false;
+       for(const auto &contact:result.at("contacts")){
+        const double cs=contact.at("startMs"),ce=contact.at("endMs");
+        if(cs>=last||ce<=first||(cs>=first&&ce<=last)||!writable(contact))continue;
+        grew|=extend(cs-1.,ce+1.);
+       }
+       for(const auto &note:design.source().objects){
+        if(note.auxiliary||note.ticks.empty()||note.time>=last||note.end<=first||
+           (note.time>=first&&note.end<=last))continue;
+        grew|=extend(note.time-1.,note.end+1.);
+       }
+      }
+      if(const auto join=next_idle_join(design.source(),result,last,std::min(last+120.,first+maximum_span)))
+       last=*join;
+     }
+     if(!seen_windows.emplace(std::round(first),std::round(last),cluster.mode).second)continue;
+     ++tried;
+     if(!shared_window_search){
+      owned_window_search=prepare_pnr_window_search(owned_design);
+      shared_window_search=owned_window_search.get();
+     }
+     auto scope=pnr_window_scope(result,policy,grants,first,last,cluster.unauthorized);
+     scope.dye_progress=(cluster.mode=="red");
+     scope.target_kind=cluster.mode=="yellow"?"motion-yellow":"macro-red";
+     scope.target_interval=cluster.target;
+     if(cluster.mode=="red"){
+      // Let the retention retry restore duties before the first actual
+      // fault, even when the causal acquisition pulled the search upstream.
+      double first_fault=std::numeric_limits<double>::infinity();
+      for(const auto &issue:result.at("report").at("issues")){
+       const double time=issue.at("startMs");
+       if(time>=cluster.target[0]&&time<=cluster.target[1])first_fault=std::min(first_fault,time);
+      }
+      if(std::isfinite(first_fault))(*scope.target_interval)[0]=first_fault;
+      const double limit=std::min(first+maximum_span,last+1000.);
+      scope.suffix_join=next_idle_join(design.source(),result,last,limit);
+      scope.suffix_limit=limit;
+     }
+     json macro_settings=settings;
+     macro_settings["congestion"]=false;
+     macro_settings["beamWidth"]=std::max(settings.value("beamWidth",12),cluster.mode=="yellow"&&align?32:24);
+     const double remaining=std::chrono::duration<double>(deadline-std::chrono::steady_clock::now()).count();
+     if(remaining<std::max(3.,longest_window_seconds*1.5))break;
+     // If the span cap leaves the target crossing a seam, use the native
+     // idle-cut proposal and replay the splice against the uncut incumbent.
+     std::optional<std::pair<json,double>> split;
+     if(padding==1800.&&std::none_of(cluster.contacts.begin(),cluster.contacts.end(),[&](const auto &id){
+       return scope.editable_contact_ids.count(id);
+     })){
+      EcoTarget crossing{cluster.begin,cluster.end,scope.target_kind,"",
+       std::vector<std::string>(cluster.contacts.begin(),cluster.contacts.end())};
+      split=split_crossing_index(result,crossing,first,last);
+      if(split&&split->second<=first+maximum_span)scope.admission_layout=&result;
+      else split.reset();
+     }
+     json window_evidence;
+     const auto window_started=std::chrono::steady_clock::now();
+     auto proposals=replan_pnr_window(*shared_window_search,split?split->first:result,first,last,macro_settings,
+       &scope,&window_evidence,&ledger);
+     const auto window_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-window_started).count();
+     longest_window_seconds=std::max(longest_window_seconds,window_seconds);
+     window_evidence["idleSeamSplit"]=split.has_value();
+     window_evidence["elapsedSeconds"]=window_seconds;
+     checkpoint();
+     json ev={{"windowSearch",std::move(window_evidence)},{"mode",cluster.mode},{"startMs",first},{"endMs",last},{"paddingMs",padding},{"boundaryAligned",align},
+              {"proposals",proposals.size()},{"accepted",false}};
+     bool accepted=false;
+     for(auto &proposal:proposals){
+      if(!commit(std::move(proposal),"window-pnr",&ev))continue;
+      accepted=true;
+      improved_round=true;
+      break;
+     }
+     attempts.push_back(std::move(ev));
+     if(accepted)break;
+    }
+    if(improved_round)break;
+   }
+   if(red_clear&&!improved_round&&(retime_motion_duty()||smooth_motion_knot()||shorten_free_transfer()))continue;
+   if(red_clear&&!yellow_clear&&committed<std::size_t(maximum_macros)&&
+      (improved_round||!polished_incumbent)){
+    improved_round=polish()||improved_round;
+    polished_incumbent=true;
+   }
+   if(!improved_round)break;
+  }
+  exhausted=tried>=maximum_macros||committed>=std::size_t(maximum_macros);
+  if(exhausted)stop_reason="macro-budget";
+ }catch(const RepairDeadlineReached &){
+  exhausted=true;
+  stop_reason=std::chrono::steady_clock::now()>=deadline?"wall-clock-watchdog":"replay-or-probe-budget";
+ }
+ const bool both_clear=red_clear&&yellow_clear;
+ result["macroReplacement"]={{"method","post-eco-macro-pnr/1"},
+   {"status",both_clear?"clear":committed>0?"partial":exhausted?"budget-exhausted":"unresolved"},
+   {"redLineClear",red_clear},{"yellowLineClear",yellow_clear},{"committedMacros",committed},
+   {"stopReason",both_clear?"all-clear":stop_reason},{"attempts",std::move(attempts)},
+   {"replayChecks",work_usage.replayChecks-replay_begin},
+   {"elapsedSeconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()}};
  return result;
 }
 

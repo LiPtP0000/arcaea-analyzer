@@ -15,6 +15,12 @@ namespace arcaea::schedule::eda {
 namespace grant_detail {
 
 bool discrete(const judgment::Object &o){return o.kind=="tap"||o.kind=="sky";}
+static bool separate_hold_down(const judgment::Source &s,const judgment::Object &hold,const judgment::Object &other){
+  const auto a=s.region(hold,hold.time),b=s.region(other,other.time);
+  const double dx=std::abs(a.center[0]-b.center[0]);
+  if(b.strict_ground)return dx>=a.radius_x+b.radius_x;
+  return dx>a.radius_x+b.radius_x+eps||b.center[1]-b.radius_y-eps>(1+4.5*.4)/8.5;
+}
 // Whole-control proposals retain their hand restriction at every required tick.
 // Local visits below check their own actual candidate clock instead.
 bool arc_candidate_span(const judgment::Source &s,const judgment::Object &o,const std::string &finger,double begin,double end){
@@ -334,7 +340,10 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     proof["startMs"]=proof["spanMs"][0];proof["endMs"]=proof["spanMs"][1];
     proof["extraBeyondTwo"]=std::min(3,proof["minimumDistinctFingers"].get<int>()-2);
     for(auto oi:objects){
-      if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!discrete(s.objects[oi]))continue;
+      if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!discrete(s.objects[oi])){
+        const auto inputs=proof.value("holdActivationSources",json::array());
+        if(std::find(inputs.begin(),inputs.end(),json(s.objects[oi].id))==inputs.end())continue;
+      }
       result.eligible_extra_sources.insert(oi);result.thumb_only_extra_sources.insert(oi);
       result.extra_limit[oi]=std::max(result.extra_limit[oi],proof["extraBeyondTwo"].get<std::size_t>());
     }
@@ -384,9 +393,15 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
       std::vector<std::size_t> eligible(covered.begin(),covered.end());
       for(auto i:eligible){ids.push_back(s.objects[i].id);all.push_back(s.objects[i].id);}
       for(auto t:active){json chain=json::array();for(auto i:members[t])if(covered.count(i))chain.push_back(s.objects[i].id);if(!chain.empty())chains.push_back(chain);}
-      for(auto i:s.discrete_order)if(s.objects[i].time>begin&&s.objects[i].time<end){downs.push_back(s.objects[i].id);all.push_back(s.objects[i].id);eligible.push_back(i);}
-      emit({{"kind","ergonomic-sustained-overlap"},{"minimumDistinctFingers",std::min(4,int(signature.size()))},{"spanMs",{begin,end}},
-        {"sources",all},{"continuousSources",ids},{"controlChains",chains},{"downSources",downs}},eligible);
+      double until=end;
+      // Keep the assignment while this exact set of controls still spans
+      // the overlap, including when their hitboxes converge near its tail.
+      if(eligible.size()==active.size()&&std::all_of(eligible.begin(),eligible.end(),[&](auto i){
+          const auto &o=s.objects[i];return o.time==a&&o.end==b;
+        }))until=b;
+      for(auto i:s.discrete_order)if(s.objects[i].time>=begin&&s.objects[i].time<=end){downs.push_back(s.objects[i].id);all.push_back(s.objects[i].id);eligible.push_back(i);}
+      emit({{"kind","ergonomic-sustained-overlap"},{"minimumDistinctFingers",std::min(5,int(signature.size()))},{"spanMs",{begin,until}},
+        {"separatedSpanMs",{begin,end}},{"sources",all},{"continuousSources",ids},{"controlChains",chains},{"downSources",downs}},eligible);
     }signature.clear();covered.clear();};
     for(std::size_t n=1;n<atoms.size();++n){double lo=atoms[n-1],hi=atoms[n];std::vector<std::size_t> objects;std::map<std::size_t,std::size_t> track_of;
       for(auto t:active)for(auto i:members[t])if(s.objects[i].time<=lo+eps&&s.objects[i].end>=hi-eps){objects.push_back(i);track_of[i]=t;break;}
@@ -404,11 +419,11 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
   // cuts; only a missing/separation-failing member interrupts that support.
   // This remains the same ergonomic preference evidence, not an impossibility
   // claim derived from search failure or a count of overlapping objects.
-  struct SubsetSupport {double begin=0,end=0;std::set<std::size_t> covered;};
+  struct SubsetSupport {double begin=0,end=0,separated=0;std::set<std::size_t> covered;};
   using Subset=std::vector<std::size_t>;
   std::map<Subset,SubsetSupport> subset_support;
   auto flush_subset=[&](const Subset &tracks,const SubsetSupport &w){
-    if(w.end-w.begin<minimum_span-eps)return;
+    if(w.separated<minimum_span-eps)return;
     json ids=json::array(),downs=json::array(),all=json::array(),chains=json::array();
     std::vector<std::size_t> eligible(w.covered.begin(),w.covered.end());
     for(auto i:eligible){ids.push_back(s.objects[i].id);all.push_back(s.objects[i].id);}
@@ -420,7 +435,7 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
         proof.at("startMs").get<double>()<=w.begin+eps&&proof.at("endMs").get<double>()>=w.end-eps&&
         std::all_of(ids.begin(),ids.end(),[&](const json &id){return std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),id)!=proof.at("continuousSources").end();}))return;
     for(auto track:tracks){json chain=json::array();for(auto i:members[track])if(w.covered.count(i))chain.push_back(s.objects[i].id);chains.push_back(chain);}
-    for(auto i:s.discrete_order)if(s.objects[i].time>w.begin&&s.objects[i].time<w.end){downs.push_back(s.objects[i].id);all.push_back(s.objects[i].id);eligible.push_back(i);}
+    for(auto i:s.discrete_order)if(s.objects[i].time>=w.begin&&s.objects[i].time<=w.end){downs.push_back(s.objects[i].id);all.push_back(s.objects[i].id);eligible.push_back(i);}
     emit({{"kind","ergonomic-sustained-overlap"},{"minimumDistinctFingers",tracks.size()},{"spanMs",{w.begin,w.end}},
       {"sources",all},{"continuousSources",ids},{"controlChains",chains},{"downSources",downs},
       {"supportMethod","continuous-separated-source-subset"}},eligible);
@@ -446,9 +461,11 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
       // The Source frame makes the bounded proposal order mirror invariant.
       auto record=[&](std::initializer_list<std::size_t> indices){Subset key;for(auto index:indices)key.push_back(units[index].second);std::sort(key.begin(),key.end());
         if(!subset_support.count(key)&&subset_support.size()>=maximum_subsets)return;
-        auto [it,inserted]=subset_support.emplace(key,SubsetSupport{lo,hi,{}});auto &w=it->second;
-        if(!inserted&&std::abs(w.end-lo)>eps){flush_subset(key,w);w=SubsetSupport{lo,hi,{}};}
-        w.end=hi;for(auto index:indices)w.covered.insert(units[index].first);seen.insert(key);
+        auto [it,inserted]=subset_support.emplace(key,SubsetSupport{lo,hi,0,{}});auto &w=it->second;
+        // Connected AFF arcs can leave a one-ms charting seam. Keep the
+        // same subset across the seam without counting it as separation.
+        if(!inserted&&lo-w.end>1.+eps){flush_subset(key,w);w=SubsetSupport{lo,hi,0,{}};}
+        w.end=hi;w.separated+=hi-lo;for(auto index:indices)w.covered.insert(units[index].first);seen.insert(key);
       };
       for(std::size_t i=0;i<units.size()&&seen.size()<maximum_subsets&&comparisons<maximum_comparisons;++i)
         for(std::size_t j=i+1;j<units.size()&&seen.size()<maximum_subsets&&comparisons<maximum_comparisons;++j)if(apart(i,j))
@@ -457,7 +474,7 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
             for(std::size_t m=l+1;m<units.size()&&seen.size()<maximum_subsets&&comparisons<maximum_comparisons;++m)
               if(apart(i,m)&&apart(j,m)&&apart(l,m))record({i,j,l,m});
           }
-      for(auto it=subset_support.begin();it!=subset_support.end();)if(!seen.count(it->first)){flush_subset(it->first,it->second);it=subset_support.erase(it);}else ++it;
+      for(auto it=subset_support.begin();it!=subset_support.end();)if(!seen.count(it->first)&&hi-it->second.end>1.+eps){flush_subset(it->first,it->second);it=subset_support.erase(it);}else ++it;
     }
   }
   for(const auto &[key,w]:subset_support)flush_subset(key,w);
@@ -536,18 +553,23 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     }
     const auto count=independent.size();
     if(!((count>=1&&unmerged_downs.size()>=2&&count+unmerged_downs.size()>2)||(count>=2&&!unmerged_downs.empty())))continue;
-    json ids=json::array(),ds=json::array(),all=json::array();std::vector<std::size_t> eligible;
+    json ids=json::array(),ds=json::array(),all=json::array(),hold_inputs=json::array();std::vector<std::size_t> eligible;
     for(const auto &control:independent)for(auto oi:control.members){ids.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);eligible.push_back(oi);}
     // Once a genuine >=3-finger chord is proven by unmerged counts, every down
     // in the packet (including onset-merged taps on Arc heads) is eligible to
     // be pressed by one of the certified fingers without double-counting.
     for(auto oi:downs){ds.push_back(s.objects[oi].id);all.push_back(s.objects[oi].id);eligible.push_back(oi);}
+    for(const auto &control:independent)for(auto oi:control.members){
+      const auto &hold=s.objects[oi];
+      if(hold.kind=="hold"&&std::abs(hold.time-t)<=2.+eps)
+        hold_inputs.push_back(hold.id);
+    }
     json controls=json::array();
     for(const auto &control:independent){json sources=json::array();for(auto oi:control.members)sources.push_back(s.objects[oi].id);
       controls.push_back({{"sources",sources},{"nominalSupport",{t,t+pure}},{"extraEligible",false}});
     }
     auto proof=json{{"kind","ergonomic-concurrent-occupancy"},{"minimumDistinctFingers",std::min(5,int(independent.size()+unmerged_downs.size()))},
-      {"spanMs",{lo,hi}},{"sources",all},{"continuousSources",ids},{"downSources",ds},
+      {"spanMs",{lo,hi}},{"sources",all},{"continuousSources",ids},{"downSources",ds},{"holdActivationSources",hold_inputs},
       {"continuousCount",independent.size()},{"discreteCount",unmerged_downs.size()},{"controls",controls}};
     if(downs.size()==4&&count==2&&ground_arc_pairs.size()==2&&unmerged_downs.size()==2&&
        std::all_of(unmerged_downs.begin(),unmerged_downs.end(),[&](auto oi){return s.objects[oi].kind=="sky";})&&
@@ -830,9 +852,17 @@ Necessity derive_finger_grants(const judgment::Source &s){
   for(const auto &anchor:anchors)export_lock(anchor);
   auto certificate=[&](const std::vector<std::size_t> &downs,double a,double b,bool include_controls=true){
     double allowed_a=a,allowed_b=b;
-    for(auto oi:downs)for(auto ti:s.objects[oi].ticks){
-      const auto &windows=s.windows(s.ticks[ti]);if(windows.empty())return;
-      allowed_a=std::min(allowed_a,windows.front()[0]);allowed_b=std::max(allowed_b,windows.back()[1]);
+    for(auto oi:downs){
+      const auto &o=s.objects[oi];
+      double last_activation=std::numeric_limits<double>::infinity();
+      for(auto ti:o.ticks){
+        const auto &windows=s.windows(s.ticks[ti]);if(windows.empty())return;
+        if(o.kind=="hold")last_activation=std::min(last_activation,windows.back()[1]);
+        else {
+          allowed_a=std::min(allowed_a,windows.front()[0]);allowed_b=std::max(allowed_b,windows.back()[1]);
+        }
+      }
+      if(o.kind=="hold")allowed_b=std::max(allowed_b,last_activation);
     }
     std::vector<Anchor> candidates=anchors;
     if(include_controls&&!downs.empty())for(const auto &group:s.color_groups){const auto &members=group.members;
@@ -882,11 +912,32 @@ Necessity derive_finger_grants(const judgment::Source &s){
       {"allowedDownIntervalMs",{allowed_a,allowed_b}},
       {"downSources",sources},{"controls",controls},{"sources",all}});
   };
-  for(std::size_t i=0;i<s.discrete_order.size();){
-    std::vector<std::size_t> downs;double a=s.objects[s.discrete_order[i]].time;std::size_t end=i;
-    while(end<s.discrete_order.size()&&s.objects[s.discrete_order[end]].time<=a+packet){downs.push_back(s.discrete_order[end]);++end;}
-    if(downs.size()>=3)certificate(downs,a,s.objects[downs.back()].time,false);
-    certificate(downs,a,s.objects[downs.back()].time);i=end;
+  auto input_order=s.discrete_order;
+  for(auto oi:s.hold_objects)if(!s.objects[oi].auxiliary&&!s.objects[oi].ticks.empty())input_order.push_back(oi);
+  const bool mirrored=source_search_mirror(s);
+  std::stable_sort(input_order.begin(),input_order.end(),[&](auto i,auto j){
+    const auto &a=s.objects[i],&b=s.objects[j];
+    if(a.time!=b.time)return a.time<b.time;
+    if(discrete(a)!=discrete(b))return discrete(a);
+    return !discrete(a)&&source_search_key(a,mirrored)<source_search_key(b,mirrored);
+  });
+  for(std::size_t i=0;i<input_order.size();){
+    const double a=s.objects[input_order[i]].time;
+    std::vector<std::size_t> downs,holds;
+    while(i<input_order.size()&&s.objects[input_order[i]].time<=a+packet){
+      auto oi=input_order[i++];
+      (discrete(s.objects[oi])?downs:holds).push_back(oi);
+    }
+    const bool has_discrete=!downs.empty();
+    // A single native down can activate overlapping Holds or activate a
+    // Hold while consuming a Tap/Sky. Count a Hold only if its input box
+    // is disjoint from every down already counted in this packet.
+    for(auto oi:holds)if(std::all_of(downs.begin(),downs.end(),[&](auto other){
+        return separate_hold_down(s,s.objects[oi],s.objects[other]);
+      }))downs.push_back(oi);
+    double b=a;for(auto oi:downs)b=std::max(b,s.objects[oi].time);
+    if(downs.size()>=3)certificate(downs,a,b,false);
+    if(has_discrete)certificate(downs,a,b);
   }
   for(std::size_t i=0;i<anchors.size();++i)for(std::size_t j=i+1;j<anchors.size();++j)for(std::size_t k=j+1;k<anchors.size();++k){
     if(anchors[i].color==anchors[j].color||anchors[i].color==anchors[k].color||anchors[j].color==anchors[k].color)continue;

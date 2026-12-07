@@ -9,6 +9,8 @@ struct PhraseSearchContext;
 bool layout_red_clear(const judgment::Source &,const json &);
 json legalize_layout_seed(const judgment::Source &,const json &,const json &settings=json::object(),
                           const PhraseSearchContext *shared_window_search=nullptr);
+json macro_replace_layout(const judgment::Source &,const json &,const json &settings=json::object(),
+                          const PhraseSearchContext *shared_window_search=nullptr);
 json refine_layout_seed(const judgment::Source &,const json &,const json &options);
 }
 

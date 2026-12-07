@@ -51,12 +51,14 @@ NativeObservation DrcOracle::observe(const std::vector<const json*> &contacts) c
 #include <limits>
 #include <optional>
 namespace arcaea::schedule::eda {
-struct ScopeHit {std::string judgment,source,contact;double time;};
+struct ScopeHit {std::string judgment,source,contact;double time;bool released=false;};
 struct ScopeDown {std::string source,contact;bool hit;};
+struct ScopeHoldActivation {std::string source,contact;double time;};
 struct ScopeDye {std::string kind,source,contact;int color;double time;};
 struct ScopeEvidence {
   std::vector<ScopeHit> hits;
   std::vector<ScopeDown> downs;
+  std::vector<ScopeHoldActivation> hold_activations;
   std::vector<ScopeDye> dye;
 };
 static std::map<std::string,std::set<std::string>> shared_four_hold_middles(
@@ -179,38 +181,46 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     return it==auxiliary_activity.begin()?std::size_t(0):std::prev(it)->second;};
   // A down may consume a necessary physical Source while missing its target
   // score window. It remains an execution error, not an absent physical input.
-  for(const auto &p:evidence.downs)
+  std::map<std::string,std::string> consumed_downs;
+  for(const auto &p:evidence.downs){
+    if(has_extras)consumed_downs.emplace(p.source,p.contact);
     if(!p.hit)actual[p.contact].push_back(p.source);
-  // A short real down can activate a Hold before its first scoring window,
-  // then hand every tick to an existing controller. Recover that physical
-  // duty from Source geometry and chronology, never from declared sources.
+  }
+  // The contact that activates a Hold and the contact that scores it can
+  // differ. Keep the real activation as a duty even if every tick is handed off.
   std::map<std::string,std::set<std::string>> hold_activations;
+  std::map<std::string,double> hold_activation_clock;
+  std::map<std::string,bool> applicable;std::set<std::string> applied;
+  std::map<std::string,const judgment::Object*> source_objects;
+  for(const auto &o:s.objects)source_objects[o.id]=&o;
+  std::map<std::string,const TimelineContact*> observed_contacts;
+  std::vector<const TimelineContact*> base_contacts;
+  if(has_extras)for(const auto &c:layout){
+    observed_contacts[c.id]=&c;
+    if(c.finger=="L.index"||c.finger=="R.index")base_contacts.push_back(&c);
+  }
+  const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
   if(has_extras){
-    const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
-    std::vector<const TimelineContact*> short_extras;
-    for(const auto &c:layout)if(c.finger!="L.index"&&c.finger!="R.index"&&
-        c.end-c.start<=short_press+eps)short_extras.push_back(&c);
-    for(auto oi:s.hold_objects){if(short_extras.empty())break;const auto &o=s.objects[oi];
-      const TimelineContact *first=nullptr;double earliest=std::numeric_limits<double>::infinity();bool tied=false;
-      for(const auto *c:short_extras){double t=c->start;
-        if(t<o.time||t>o.end||c->path.empty()||!s.accepts(o,c->path.front().point,t))continue;
-        if(t<earliest-eps){earliest=t;first=c;tied=false;}else if(std::abs(t-earliest)<=eps)tied=true;
-      }
-      if(!first||tied)continue;
-      bool redundant=false;
-      for(const auto &c:layout){double t=c.start;if(&c==first||t<o.time||t>earliest+eps||c.path.empty())continue;
-        if(s.accepts(o,c.path.front().point,t)){redundant=true;break;}}
-      if(redundant)continue;
-      double first_hit=std::numeric_limits<double>::infinity();
-      for(const auto &h:evidence.hits)if(h.source==o.id)first_hit=std::min(first_hit,h.time);
-      if(earliest>first_hit||!std::isfinite(first_hit))continue;
-      const auto cid=first->id;hold_activations[cid].insert(o.id);
-      if(std::find(actual[cid].begin(),actual[cid].end(),o.id)==actual[cid].end())actual[cid].push_back(o.id);
+    std::set<std::string> scored;
+    for(const auto &hit:evidence.hits)scored.insert(hit.source);
+    for(const auto &activation:evidence.hold_activations){
+      const auto &c=*observed_contacts.at(activation.contact);
+      const auto &hold=*source_objects.at(activation.source);
+      hold_activation_clock.emplace(activation.source,activation.time);
+      if(c.finger=="L.index"||c.finger=="R.index")continue;
+      // A short activation alone requires a uniquely witnessed down and
+      // at least one actual score, which may belong to the receiving contact.
+      if(c.end-c.start<=short_press+eps&&
+         (!scored.count(hold.id)||activation.time<hold.time||activation.time>hold.end||
+          std::any_of(layout.begin(),layout.end(),[&](const auto &peer){
+            return peer.id!=c.id&&std::abs(peer.start-activation.time)<=eps&&
+              s.accepts(hold,peer.path.front().point,activation.time);
+          })))continue;
+      hold_activations[c.id].insert(hold.id);
+      auto &duties=actual[c.id];
+      if(std::find(duties.begin(),duties.end(),hold.id)==duties.end())duties.push_back(hold.id);
     }
   }
-  std::map<std::string,bool> applicable;std::set<std::string> applied;
-  std::map<std::string,std::string> source_kinds;std::map<std::string,const judgment::Object*> source_objects;
-  for(const auto &o:s.objects){source_kinds[o.id]=o.kind;source_objects[o.id]=&o;}
   // A new carry permission is an exact pair inside an existing chord.
   // Recover its two thumbs and two indices from native consumed downs.
   std::map<std::string,std::map<std::string,std::string>> chord_carries;
@@ -250,6 +260,7 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     return carrier_support.emplace(id,std::move(windows)).first->second;
   };
   const int maximum=judgment::definition("execution").at("profile").at("maximumSimultaneousContacts");
+  std::set<std::string> locally_witnessed_packets;
   for(const auto &proof:necessity.certificates){bool valid=proof.at("minimumDistinctFingers").get<int>()<=maximum;
     for(const auto &control:proof.at("controls")){
       if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!control.contains("firstJudgment"))continue;
@@ -259,28 +270,59 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       }
     }
     applicable[proof.at("id")]=valid;
+    if(valid||!has_extras||proof.at("minimumDistinctFingers").get<int>()>maximum||
+       !proof.contains("allowedDownIntervalMs")||proof.at("downSources").empty()||proof.at("controls").empty())continue;
+    // A missed remote anchor can still leave the packet itself witnessed.
+    // Recover its colored owners and fresh downs independently at these
+    // actual clocks. This supports only the packet's short down episodes.
+    const auto &window=proof.at("allowedDownIntervalMs");
+    double lo=window[1],hi=window[0];
+    std::set<std::string> fingers;
+    bool witnessed=true;
+    for(const auto &id:proof.at("downSources")){
+      auto consumed=consumed_downs.find(id);
+      if(consumed==consumed_downs.end()){witnessed=false;break;}
+      const auto &c=*observed_contacts.at(consumed->second);
+      if(c.start<window[0]||c.start>window[1]||!fingers.insert(c.finger).second){witnessed=false;break;}
+      lo=std::min(lo,c.start);hi=std::max(hi,c.start);
+    }
+    if(!witnessed)continue;
+    for(const auto &control:proof.at("controls")){
+      if(!control.contains("color")){witnessed=false;break;}
+      const int color=control.at("color");
+      const auto owners=acquisitions.find(color);
+      if(owners==acquisitions.end()){witnessed=false;break;}
+      const auto &events=owners->second;
+      auto next=std::lower_bound(events.begin(),events.end(),lo-eps,
+        [](const auto &event,double time){return event.first<time;});
+      if(next==events.begin()){witnessed=false;break;}
+      const auto &entry=*std::prev(next);
+      const double acquired=entry.first;
+      const auto &id=entry.second;
+      const auto &owner=*observed_contacts.at(id);
+      const auto &members=control.at("sources");
+      const auto roots=carrier_acquisitions.find(id);
+      if(owner.end<=hi||interruption_after(color,id,acquired)<=hi||!fingers.insert(owner.finger).second||
+         roots==carrier_acquisitions.end()||
+         std::none_of(members.begin(),members.end(),[&](const auto &member){
+           const auto key=member.template get<std::string>();
+           const auto root=roots->second.find(key);
+           return root!=roots->second.end()&&root->second==acquired&&
+             arc_hand_allowed_at(*source_objects.at(key),owner.finger,false);
+         })){witnessed=false;break;}
+    }
+    if(witnessed)locally_witnessed_packets.insert(proof.at("id"));
   }
   for(const auto &c:layout){
     auto name=c.finger;if(name=="L.index"||name=="R.index")continue;
     const auto cid=c.id;
     const auto &sources=actual[cid];std::set<std::string> unique(sources.begin(),sources.end()),covered,evidence_ids,incidental;
-    double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+    const double padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
     std::map<std::string,std::string> permitted_carries;
     for(const auto &[proof,carriers]:chord_carries)if(auto found=carriers.find(cid);found!=carriers.end()){
       const auto &arc=*source_objects.at(found->second);
       if(c.end<=arc.end+eps&&(unique.count(arc.id)||carrier_acquisitions[cid].count(arc.id)))
         permitted_carries.emplace(proof,arc.id);
-    }
-    bool stationary=!c.path.empty();
-    for(const auto &k:c.path)if(k.point!=c.path.front().point)stationary=false;
-    if(stationary&&c.press&&c.end-c.start<=short_press+eps){
-      auto down=*c.press;auto found=source_kinds.find(down);
-      if(unique.count(down)&&found!=source_kinds.end()&&(found->second=="tap"||found->second=="sky")){
-        for(auto it=unique.begin();it!=unique.end();){
-          if(source_kinds.at(*it)!="tap"&&source_kinds.at(*it)!="sky"){incidental.insert(*it);it=unique.erase(it);}
-          else ++it;
-        }
-      }
     }
     // A physical auxiliary episode can serve adjacent certificates. Merge
     // their closed certified spans, never bridge an uncertified time gap.
@@ -345,6 +387,19 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
           }
           for(auto next:o.successors)pending.push_back(next);
         }
+        pending=it->predecessors;
+        visited.clear();
+        while(!pending.empty()){
+          const auto oi=pending.back();pending.pop_back();if(!visited.insert(oi).second)continue;
+          const auto &o=s.objects[oi];if(o.kind!="arc"||o.arc.color!=it->arc.color)continue;
+          if(auto hit=hit_spans[cid].find(o.id);hit!=hit_spans[cid].end()&&
+             hit->second.first<=root_hit&&hit->second.last<interrupted_at&&
+             root_hit<interruption_after(color,cid,hit->second.first)){
+            allowed.insert(o.id);
+            carrier_intervals.push_back({hit->second.first,root_hit});
+          }
+          pending.insert(pending.end(),o.predecessors.begin(),o.predecessors.end());
+        }
       }
     }
     // Joining a down may use the support of its already certified carrier.
@@ -356,9 +411,76 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     std::sort(carrier_intervals.begin(),carrier_intervals.end());std::vector<judgment::Interval> episode_segments;
     for(auto span:carrier_intervals){if(episode_segments.empty()||span[0]>episode_segments.back()[1]+eps)episode_segments.push_back(span);
       else episode_segments.back()[1]=std::max(episode_segments.back()[1],span[1]);}
+    // A registered chord down can also be the real acquisition of an Arc
+    // starting at that down. Follow only replayed hits on its same-color chain.
+    std::map<std::string,std::set<std::string>> down_carriers;
+    std::map<std::string,double> down_carrier_end;
+    if(!physical_roots.empty())for(const auto &proof:necessity.certificates){
+      const auto kind=proof.at("kind");
+      if(kind!="distinct-down-no-roll"&&kind!="contiguous-color-control-and-downs"&&
+         kind!="general-continuous-routing"&&kind!="ergonomic-concurrent-occupancy")continue;
+      const auto id=proof.at("id").get<std::string>();
+      const auto &downs=proof.at("downSources");
+      if(!applicable.at(id)||c.start<proof.at("startMs").get<double>()-padding||
+         c.start>proof.at("endMs").get<double>()+padding)continue;
+      if(proof.at("basis")=="ergonomic"&&name!="L.thumb"&&name!="R.thumb")continue;
+      const bool certified_press=c.press&&std::find(downs.begin(),downs.end(),json(*c.press))!=downs.end();
+      const auto controls=proof.value("continuousSources",json::array());
+      for(const auto &[root,acquired]:physical_roots){
+        const auto &arc=*source_objects.at(root);
+        if(arc.kind!="arc"||acquired>c.start+eps)continue;
+        const double onset_padding=judgment::definition("techniques").at("ergonomicOccupancyRefinement").at("nominalOnsetAllowanceMs");
+        auto onset_matches=[&](double onset,const json *registered){
+          auto matches=[&](const auto &o){
+            return std::abs(onset-o.time)<=onset_padding+eps&&
+              (!registered||std::find(registered->begin(),registered->end(),json(o.id))!=registered->end());
+          };
+          if(matches(arc))return true;
+          if(std::abs(onset-arc.end)>onset_padding+eps)return false;
+          // At a connected seam replay may acquire the outgoing Source
+          // while the same contact scores the incoming one immediately.
+          return std::any_of(arc.successors.begin(),arc.successors.end(),[&](auto oi){
+            const auto &next=s.objects[oi];
+            return next.kind=="arc"&&next.arc.color==arc.arc.color&&
+              matches(next)&&hit_spans[cid].count(next.id);
+          });
+        };
+        const bool shared_onset=certified_press&&onset_matches(source_objects.at(*c.press)->time,nullptr);
+        const bool concurrent_onset=kind=="ergonomic-concurrent-occupancy"&&
+          std::any_of(downs.begin(),downs.end(),[&](const json &down){
+            auto consumed=consumed_downs.find(down);
+            if(consumed==consumed_downs.end()||consumed->second==cid)return false;
+            const auto &peer=*observed_contacts.at(consumed->second);
+            return peer.start>=c.start-padding&&peer.start<c.end&&peer.end>c.start&&
+              onset_matches(source_objects.at(down)->time,&controls);
+          });
+        if(!shared_onset&&!concurrent_onset)continue;
+        const double interrupted=interruption_after(int(arc.arc.color),cid,acquired);
+        std::vector<std::size_t> pending{std::size_t(&arc-s.objects.data())};
+        std::set<std::size_t> seen;
+        for(std::size_t i=0;i<pending.size();++i){
+          const auto oi=pending[i];if(!seen.insert(oi).second)continue;
+          const auto &o=s.objects[oi];if(o.kind!="arc"||o.arc.color!=arc.arc.color)continue;
+          if(auto hit=hit_spans[cid].find(o.id);hit!=hit_spans[cid].end()&&hit->second.last<interrupted){
+            down_carriers[id].insert(o.id);
+            for(const auto &w:support(o.id)){
+              auto [it,inserted]=down_carrier_end.emplace(id,std::min(w[1]+padding,interrupted));
+              if(!inserted)it->second=std::max(it->second,std::min(w[1]+padding,interrupted));
+            }
+          }
+          pending.insert(pending.end(),o.successors.begin(),o.successors.end());
+        }
+      }
+      if(auto end=down_carrier_end.find(id);end!=down_carrier_end.end()&&c.end>end->second+eps){
+        down_carrier_end.erase(end);down_carriers.erase(id);
+      }
+    }
     int entry_limit=maximum;std::set<std::string> quota_evidence_ids;
     for(const auto &source:unique){const json *chosen=nullptr;std::vector<const json*> serving_proofs;
-      for(const auto &proof:necessity.certificates){if(proof.at("kind")=="single-hand-dual-arc"||!applicable.at(proof.at("id")))continue;
+      for(const auto &proof:necessity.certificates){
+        if(proof.at("kind")=="single-hand-dual-arc")continue;
+        if(!applicable.at(proof.at("id"))&&(!locally_witnessed_packets.count(proof.at("id"))||
+           !c.press||source!=*c.press||c.end-c.start>short_press+eps))continue;
         if(proof.at("kind")=="invoked-single-hand-dual-arc"){
           bool bound=false;for(const auto &binding:proof.at("bindings")){
             const auto ids=invocation_sources(binding);
@@ -369,9 +491,12 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
           continue;
         }
         bool serves=std::find(proof.at("downSources").begin(),proof.at("downSources").end(),json(source))!=proof.at("downSources").end();
-        if(proof.value("supportMethod","")=="single-judgment-hold-input-window"&&hold_activations[cid].count(source)){
+        bool hold_input=false;
+        if(proof.contains("holdActivationSources")&&hold_activations[cid].count(source)){
           const auto &inputs=proof.at("holdActivationSources");
-          serves=std::find(inputs.begin(),inputs.end(),json(source))!=inputs.end();}
+          hold_input=std::find(inputs.begin(),inputs.end(),json(source))!=inputs.end();
+          serves|=hold_input;
+        }
         for(const auto &control:proof.at("controls"))if(control.value("extraEligible",true)&&c.start<proof.at("startMs").get<double>()&&c.end>proof.at("endMs").get<double>())
           if(std::find(control.at("sources").begin(),control.at("sources").end(),json(source))!=control.at("sources").end())serves=true;
         if(continuous_certificate(proof)&&proof.value("basis","")!="ergonomic"){
@@ -384,9 +509,11 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
           bool shared_middle=false;if(auto it=shared_middles.find(cid);it!=shared_middles.end())shared_middle=it->second.count(proof.at("id"));
           if(name!="L.thumb"&&name!="R.thumb"&&!shared_middle)continue;
           double lo=proof.at("startMs"),hi=proof.at("endMs");
-          if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end()){
+          if(proof.at("kind")=="ergonomic-concurrent-occupancy"&&!hold_input&&std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end()){
             auto carry=permitted_carries.find(proof.at("id"));
-            if(carry==permitted_carries.end()||carry->second!=source)continue;
+            auto acquired=down_carriers.find(proof.at("id"));
+            if((carry==permitted_carries.end()||carry->second!=source)&&
+               (acquired==down_carriers.end()||!acquired->second.count(source)))continue;
           }
           if(std::find(proof.at("continuousSources").begin(),proof.at("continuousSources").end(),json(source))!=proof.at("continuousSources").end())serves=c.start<=hi&&c.end>=lo;
           else if(closure[proof.at("id")].count(source))serves=true;
@@ -395,7 +522,6 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
             // Extending a discrete proof to a continuous carrier requires a
             // connected union of certified obligations, not just a valid down
             // at its entry. Preserve the original short-episode admission.
-            const double padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
             for(auto span:episode_segments)if(c.start>=span[0]-padding-eps&&
                 c.end<=span[1]+padding+eps)episode_covered=true;
             // A certified down can prepare the same necessary Arc carrier.
@@ -405,20 +531,77 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
             // suffix by that carrier's Source support, never an arbitrary tail.
             if(c.start>=lo-5-eps&&c.start<=hi+5+eps&&
                 c.end<=necessary_carrier_end+padding+eps)episode_covered=true;
+            // A nearby real opening press may lead directly into a
+            // certified Arc on this contact, including a gray Arc whose
+            // scoring does not emit an acquire event.
+            if(!serves&&episode_covered&&proof.at("kind")=="ergonomic-sustained-overlap"&&
+               c.press&&source==*c.press&&c.start<lo&&c.start>=lo-padding-eps){
+              for(const auto &id:proof.at("continuousSources")){
+                const auto &arc=*source_objects.at(id);
+                if(arc.kind!="arc"||arc.time<c.start||arc.time-c.start>padding+eps||!hit_spans[cid].count(arc.id))continue;
+                if(s.accepts(arc,timeline_contact_point(c,arc.time),arc.time)){serves=true;break;}
+              }
+            }
             serves=serves&&episode_covered;
           }
         }
+        if(auto carrier=down_carriers.find(proof.at("id"));carrier!=down_carriers.end()&&
+            (carrier->second.count(source)||(c.press&&source==*c.press&&
+              std::find(proof.at("downSources").begin(),proof.at("downSources").end(),json(source))!=proof.at("downSources").end())))serves=true;
         if(!serves)continue;
-        // Source admission still chooses its strongest individual witness.
-        // Equal-capacity adjacent witnesses also retain their own local
-        // quota clocks; choosing the first one must not erase the next span.
+        // Source admission chooses its strongest witness. Keep the other
+        // witnesses' clocks so a lower-capacity gap retains its own quota.
         serving_proofs.push_back(&proof);
         if(!chosen||proof.at("extraBeyondTwo").get<int>()>chosen->at("extraBeyondTwo").get<int>()||
            (proof.at("extraBeyondTwo")==chosen->at("extraBeyondTwo")&&proof.at("controls").empty()&&!chosen->at("controls").empty()))chosen=&proof;
       }
       if(chosen){covered.insert(source);evidence_ids.insert(chosen->at("id"));entry_limit=std::min(entry_limit,chosen->at("extraBeyondTwo").get<int>());
-        for(const auto *p:serving_proofs)if(p->at("extraBeyondTwo")==chosen->at("extraBeyondTwo"))quota_evidence_ids.insert(p->at("id"));}
+        for(const auto *p:serving_proofs)quota_evidence_ids.insert(p->at("id"));}
     }
+    // The continuous tick costs no new down when another episode already
+    // activated the Hold. Require an independently admitted duty on this
+    // contact, so a Hold-only auxiliary cannot authorize itself this way.
+    const bool short_stationary_down=c.press&&covered.count(*c.press)&&!c.path.empty()&&
+      c.end-c.start<=short_press+eps&&std::all_of(c.path.begin(),c.path.end(),
+        [&](const auto &knot){return knot.point==c.path.front().point;});
+    if(!covered.empty())for(const auto &source:unique){
+      if(covered.count(source))continue;
+      const auto &object=*source_objects.at(source);
+      if(short_stationary_down&&(object.kind=="hold"||object.kind=="arc")){
+        incidental.insert(source);
+        continue;
+      }
+      if(hold_activations[cid].count(source)){
+        // Coincident Hold heads in one timing group share the same real
+        // activation in this lane. The second judgment track has no new down.
+        const auto &activation=hold_activation_clock.at(source);
+        if(std::any_of(covered.begin(),covered.end(),[&](const auto &id){
+            if(!hold_activations[cid].count(id)||hold_activation_clock.at(id)!=activation)return false;
+            const auto &peer=*source_objects.at(id);
+            return peer.group==object.group&&peer.time==object.time&&peer.point==object.point;
+          })){
+          const auto &windows=support(source);
+          if(!windows.empty()&&c.end<=windows.back()[1]+padding+eps)incidental.insert(source);
+        }
+        continue;
+      }
+      auto activated=hold_activation_clock.find(source);
+      if(activated!=hold_activation_clock.end()&&activated->second<=hit_spans[cid].at(source).first+eps){
+        incidental.insert(source);
+        continue;
+      }
+      if(object.kind!="arc"||physical_roots.count(source))continue;
+      bool witnessed=false, redundant=true;
+      for(const auto &hit:evidence.hits)if(hit.contact==cid&&hit.source==source){
+        witnessed=true;
+        if(!hit.released||std::none_of(base_contacts.begin(),base_contacts.end(),[&](const auto *peer){
+            return peer->start<=hit.time&&peer->end>hit.time&&arc_hand_allowed_at(object,peer->finger,true)&&
+              s.accepts(object,timeline_contact_point(*peer,hit.time),hit.time);
+          })){redundant=false;break;}
+      }
+      if(witnessed&&redundant)incidental.insert(source);
+    }
+    for(const auto &source:incidental)unique.erase(source);
     json evidence=json::array();for(const auto &id:evidence_ids){if(output)evidence.push_back(id);applied.insert(id);}
     double start=c.start;const auto entry_extras=active_at(start+eps);
     quota_evidence_ids.insert(evidence_ids.begin(),evidence_ids.end());
@@ -430,9 +613,10 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       if(proof.at("basis")!="optional"&&proof.at("kind")!="single-hand-dual-arc"&&applicable.at(proof.at("id")))quota_proofs.push_back(&proof);
     const int common_limit=entry_limit;
     auto limit_at=[&](double t){int limit=0;
-      const double padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
       for(const auto *proof:selected_proofs){
-        if(t>=proof->at("startMs").get<double>()-padding-eps&&t<=proof->at("endMs").get<double>()+padding+eps)
+        double hi=proof->at("endMs").get<double>()+padding+eps;
+        if(auto it=down_carrier_end.find(proof->at("id"));it!=down_carrier_end.end())hi=std::max(hi,it->second);
+        if(t>=proof->at("startMs").get<double>()-padding-eps&&t<=hi)
           limit=std::max(limit,proof->at("extraBeyondTwo").get<int>());
       }
       // The named Arc thumb may coexist with separately certified downs.
@@ -588,10 +772,12 @@ PrefixFingerScope assess_prefix_finger_scope(const judgment::Source &s,const Nec
   const auto ledger=replay_ledger(state);
   for(const auto &h:ledger.hits)if(h.time<horizon){
     const auto &t=s.ticks[h.tick];
-    evidence.hits.push_back({t.id,s.objects[t.object].id,ledger.contacts[h.contact].id,h.time});
+    evidence.hits.push_back({t.id,s.objects[t.object].id,ledger.contacts[h.contact].id,h.time,h.released.value_or(false)});
   }
   for(const auto &d:ledger.downs)if(d.time<horizon)
     evidence.downs.push_back({s.objects[d.source].id,ledger.contacts[d.contact].id,d.hit});
+  for(const auto &h:ledger.hold_activations)if(h.time<horizon)
+    evidence.hold_activations.push_back({s.objects[h.source].id,ledger.contacts[h.contact].id,h.time});
   for(const auto &e:ledger.dye)if(e.time<horizon)
     evidence.dye.push_back({e.kind,e.source?s.objects[*e.source].id:std::string(),
       e.contact>=0?ledger.contacts[e.contact].id:std::string(),e.color,e.time});
@@ -614,9 +800,12 @@ json assess_finger_scope(const judgment::Source &s,const json &input,const Neces
     contacts.push_back(std::move(c));
   }
   ScopeEvidence evidence;
-  for(const auto &h:report.at("judgmentHits"))evidence.hits.push_back({h.at("judgment"),h.at("source"),h.at("contact"),h.at("timeMs")});
+  for(const auto &h:report.at("judgmentHits"))evidence.hits.push_back(
+    {h.at("judgment"),h.at("source"),h.at("contact"),h.at("timeMs"),h.value("nativeColorReleased",false)});
   for(const auto &p:report.at("timelineAudit").at("physicalInputConsumptions"))
     evidence.downs.push_back({p.at("source"),p.at("contact"),p.at("targetJudgmentHit")});
+  for(const auto &h:report.at("timelineAudit").at("holdActivations"))
+    evidence.hold_activations.push_back({h.at("source"),h.at("contact"),h.at("timeMs")});
   for(const auto &d:report.at("timelineAudit").at("dye"))
     evidence.dye.push_back({d.at("kind"),d.value("source",std::string()),d.value("contact",std::string()),d.at("color"),d.at("timeMs")});
   bind_scope_evidence(contacts,evidence);

@@ -109,6 +109,12 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
       snapshots["motion"]=stage_snapshot(s,result,review_route_motion(result));
     }
   }
+  if(!draft_only&&(!snapshots.at("motion").at("redLineClear").get<bool>()||
+                    !snapshots.at("motion").at("yellowLineClear").get<bool>())){
+    result=macro_replace_layout(s,result,settings,window_search.get());
+    snapshots["macroReplacement"]=stage_snapshot(s,result,review_route_motion(result));
+    snapshots["motion"]=snapshots.at("macroReplacement");
+  }
   const double motion=draft_only?0.:seconds_since(motion_started);
   result["search"]=search;
   result["nativeInitialDraft"]=std::move(draft);

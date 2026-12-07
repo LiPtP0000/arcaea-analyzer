@@ -346,6 +346,32 @@ class TechniqueInvocationTest(unittest.TestCase):
         self.assertIn('invocation/local-dual',episode['certificates'])
         self.assertTrue(any(k!='invocation/local-dual' for k in episode['certificates']))
 
+    def test_certified_down_carries_one_connected_arc_but_grants_no_later_down(self):
+        text=chart('(0,2);(0,3);(800,2);'
+                   'arc(0,1,.25,.25,s,1,1,3,none,true)[arctap(0)];'
+                   'arc(0,1,.75,.75,s,1,1,3,none,true)[arctap(0)];'
+                   'arc(0,300,.25,.25,s,0,0,0,none,false);'
+                   'arc(300,600,.25,.25,s,0,0,0,none,false);')
+        objects=engine('judgment',text)['objects']
+        contacts=[]
+        for o in objects:
+            if o['kind'] not in ('tap','sky'):
+                continue
+            side='L' if o['point'][0]<.5 else 'R'
+            finger='index' if o['kind']=='sky' or o['timeMs']==800 else 'thumb'
+            carries=side=='L' and finger=='thumb'
+            end=600 if carries else o['timeMs']+8
+            contacts.append(contact(len(contacts),side+'.'+finger,o['timeMs'],end,o['point'],o['id']))
+        plan=dict(format='execution-plan/2',contacts=contacts)
+        checked=engine('check',text,plan=plan)
+        self.assertTrue(checked['fingerPolicy']['fingerScopeSupported'])
+        signed=engine('signoff',text,plan=plan)['signoff']
+        self.assertEqual(signed['protocol'],'dual-nominal-native/1')
+        self.assertTrue(signed['passed'])
+        next(c for c in contacts if c['startMs']==800)['finger']='L.thumb'
+        checked=engine('check',text,plan=plan)
+        self.assertFalse(checked['fingerPolicy']['fingerScopeSupported'])
+
     def test_refinement_preserves_invocations_in_mirrored_replay(self):
         text, plan = self.fixture()
         text += '(1300,1);(1310,4);'

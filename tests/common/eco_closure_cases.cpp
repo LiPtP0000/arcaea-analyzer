@@ -3,6 +3,7 @@
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/eco_pnr_detail.hpp"
 #include "arcaea/execution/eda/global_pnr.hpp"
+#include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "eco_closure_cases.hpp"
@@ -48,6 +49,29 @@ void eco_closure_regressions(bool components_only){
   require(!eco_detail::zipper_dye_progress(before,
           report(json::array({issue("E003","suffix","c",201)})),75,125),
           "A cleared dye window cannot trade for a new physical violation");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(100,1);(145,4);"));
+  auto first=contact("first","L.index",100,source.target(source.objects[0],100)[0]);
+  auto second=contact("second","L.index",145,source.target(source.objects[1],145)[0]);
+  for(auto *episode:{&first,&second}){
+   const double up=episode->at("startMs").get<double>()+1.;
+   (*episode)["endMs"]=up;
+   (*episode)["path"].back()["timeMs"]=up;
+  }
+  first["pressSource"]=source.objects[0].id;
+  second["pressSource"]=source.objects[1].id;
+  json seed={{"format","execution-plan/2"},{"contacts",json::array({first,second})}};
+  const auto baseline=signoff(source,seed);
+  require(baseline.at("complete")&&baseline.at("scenarios").front().at("native").at("issues").empty()&&
+    !baseline.at("scenarios").front().at("motion").at("yellowLineClear").get<bool>(),
+    "The replacement fixture must start with legal input and a yellow transfer");
+  const auto disabled=macro_replace_layout(source,seed,{{"maximumMacroReplacements",0}});
+  require(disabled.at("contacts")==seed.at("contacts"),"A zero macro allowance changed contacts");
+  const auto fixed=macro_replace_layout(source,seed,{{"maximumMacroSeconds",5},{"maximumMacroReplacements",1}});
+  const auto checked=signoff(source,fixed);
+  require(checked.at("protocol")=="dual-nominal-native/1"&&checked.at("passed"),
+    "Macro replacement must preserve both physical downs and clear yellow in both nominal views");
  }
  {
   judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
