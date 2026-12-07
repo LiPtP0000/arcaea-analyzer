@@ -620,7 +620,10 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
   if(arc_regions.empty())continue;
   for(const auto &entry:report.at("timelineAudit").at("physicalInputConsumptions"))
    if(entry.at("contact")==contact.at("id"))duties.push_back(entry.at("timeMs"));
+  for(const auto &entry:report.at("timelineAudit").at("holdActivations"))
+   if(entry.at("contact")==contact.at("id"))duties.push_back(entry.at("timeMs"));
   std::sort(duties.begin(),duties.end());
+  duties.erase(std::unique(duties.begin(),duties.end()),duties.end());
   const auto id="hold-arc-continuation/"+hold.id;
   if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;}))return;
   const auto hold_fits=[&](judgment::Point p){return source.accepts(hold,p,hold.time);};
@@ -635,25 +638,34 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
     if(release>*next||release>window[1]||release<first)continue;
     const auto from=route_edits::path_at(contact,release),to=route_edits::path_at(contact,*next);
     const auto pose=interior(hold.point,{(from[0]+to[0])/2.,(from[1]+to[1])/2.},hold_fits,speed*quantum);
-    const double down=std::max({hold.time,window[0],release+quantum+distance(from,pose)/speed});
-    const double leave=down+quantum,join=std::min(*next,last);
-    if(down>window[1]||leave>=join||distance(to,pose)>turn_speed*(join-leave)||!source.accepts(hold,pose,down))continue;
-    auto proposal=layout;
-    proposal["contacts"][i]=release_contact_prefix(contact,release);
-    auto suffix=route_edits::clip_contact(contact,join,end);
-    suffix["id"]=id;
-    suffix["startMs"]=down;
-    suffix["pressSource"]=nullptr;
-    suffix["method"]="real-hold-down-between-native-duties";
-    if(std::find(suffix["sources"].begin(),suffix["sources"].end(),hold.id)==suffix["sources"].end())
-     suffix["sources"].push_back(hold.id);
-    json path=json::array();
-    route_edits::push_knot(path,down,pose);
-    route_edits::push_knot(path,leave,pose);
-    for(const auto &k:suffix["path"])path.push_back(k);
-    suffix["path"]=std::move(path);
-    proposal["contacts"].push_back(std::move(suffix));
-    if(accept(std::move(proposal)))return;
+    const double earliest=std::max({hold.time,window[0],release+quantum+distance(from,pose)/speed});
+    const double join=std::min(*next,last);
+    const double departure=distance(to,pose)/turn_speed;
+    const double latest=std::min(window[1],join-2*quantum-departure);
+    // In a gap with more than one feasible down clock, a later arrival
+    // takes less speed from the preceding duty and spends less time near
+    // overlapping Arc regions before rejoining the incumbent.
+    for(double down:{earliest,latest}){
+     const double leave=down+quantum;
+     if(down<earliest||down>window[1]||leave>=join||departure>join-leave||!source.accepts(hold,pose,down))continue;
+     auto proposal=layout;
+     proposal["contacts"][i]=release_contact_prefix(contact,release);
+     auto suffix=route_edits::clip_contact(contact,join,end);
+     suffix["id"]=id;
+     suffix["startMs"]=down;
+     suffix["pressSource"]=nullptr;
+     suffix["method"]="real-hold-down-between-native-duties";
+     if(std::find(suffix["sources"].begin(),suffix["sources"].end(),hold.id)==suffix["sources"].end())
+      suffix["sources"].push_back(hold.id);
+     json path=json::array();
+     route_edits::push_knot(path,down,pose);
+     route_edits::push_knot(path,leave,pose);
+     for(const auto &k:suffix["path"])path.push_back(k);
+     suffix["path"]=std::move(path);
+     proposal["contacts"].push_back(std::move(suffix));
+     if(accept(std::move(proposal)))return;
+     if(earliest==latest)break;
+    }
    }
   }
   if(end<=last_tick)continue;

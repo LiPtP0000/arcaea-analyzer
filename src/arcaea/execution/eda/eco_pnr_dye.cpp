@@ -146,6 +146,7 @@ void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment
  }
  const auto &dye=audit.at("dye");
  const auto color=int(arc.arc.color);
+ const auto &inputs=audit.at("physicalInputConsumptions"),&activations=audit.at("holdActivations");
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &track=contacts[i];
   const double track_begin=track.at("startMs"),track_end=track.at("endMs");
@@ -160,18 +161,68 @@ void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment
   for(const double down:starts){
    if(down>=track_end||!source.accepts(arc,route_edits::path_at(track,down),down)||source.color_released(arc,down))continue;
    double duty=track_begin;
-   for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions")})
-    for(const auto &row:*rows)if(row.at("contact")==track.at("id")&&row.at("timeMs")<down)
-     duty=std::max(duty,row.at("timeMs").get<double>());
-   const double up=duty+quantum;
-   const double begin=std::min(first,up),end=std::max(last,track_end);
-   if(up>=acquired||up>=down||end-begin>maximum_span)continue;
-   auto proposal=layout;
-   proposal["contacts"][i]=release_contact_prefix(track,up);
-   auto tail=route_edits::clip_contact(track,down,track_end);
-   tail["id"]=id;tail["pressSource"]=nullptr;tail["method"]="opposite-dye-free-arc-reentry";
-   proposal["contacts"].push_back(std::move(tail));
-   if(accept(std::move(proposal),begin,end))return;
+   for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+    for(const auto &row:*rows)if(row.at("contact")==track.at("id")){
+     const double time=row.at("timeMs");
+     if(time<down)duty=std::max(duty,time);
+    }
+   const double after_duty=duty+quantum;
+   // Prefer preventing the accidental acquisition. If it already carried
+   // an observed duty, keep the incumbent path through that duty and try
+   // releasing later. Replay must certify the resulting cooldown.
+   for(double up:{after_duty,std::max(after_duty,acquired+quantum)}){
+    if(up>=down||up==acquired)continue;
+    const double begin=std::min(first,up),end=std::max(last,track_end);
+    if(end-begin>maximum_span)continue;
+    {
+     auto proposal=layout;
+     auto &prefix=proposal["contacts"][i];
+     prefix=release_contact_prefix(track,up);
+     auto tail=route_edits::clip_contact(track,down,track_end);
+     prefix.erase("sourceWindowExclusive");
+     tail.erase("sourceWindowExclusive");
+     tail["id"]=id;tail["pressSource"]=nullptr;
+     tail["method"]=up<acquired?"opposite-dye-free-arc-reentry":"opposite-dye-arc-reentry-after-duty";
+     proposal["contacts"].push_back(std::move(tail));
+     if(accept(std::move(proposal),begin,end))return;
+    }
+    if(up>acquired&&track_end==arc.end){
+     // At a native Arc-group end, an up can spend the group's protection
+     // before a later contact needs it. Keep ownership across the idle
+     // transfer to the next contact when that contact has no real down duty.
+     auto next=contacts.end();
+     for(auto candidate=contacts.begin();candidate!=contacts.end();++candidate)
+      if(candidate->at("finger")==track.at("finger")&&candidate->at("startMs")>track_end&&
+         (next==contacts.end()||candidate->at("startMs")<next->at("startMs")))next=candidate;
+     if(next!=contacts.end()&&next->at("pressSource").is_null()){
+      const auto performed_down=[&](const auto &row){return row.at("contact")==next->at("id");};
+      const double next_down=next->at("startMs"),next_up=next->at("endMs");
+      const double extended_end=std::max(end,next_up);
+      if(extended_end-begin<=maximum_span&&
+         std::none_of(inputs.begin(),inputs.end(),performed_down)&&
+         std::none_of(activations.begin(),activations.end(),performed_down)&&
+         layout_detail::distance(track.at("path").back().at("point"),next->at("path").front().at("point"))<=
+          route_peak_speed_trigger()/1000.*(next_down-track_end)){
+       auto proposal=layout;
+       auto &rows=proposal.at("contacts");
+       rows[i]=release_contact_prefix(track,up);
+       rows[i].erase("sourceWindowExclusive");
+       auto carry=route_edits::clip_contact(track,down,track_end);
+       carry["id"]=id;carry["endMs"]=next_up;carry["pressSource"]=nullptr;
+       carry["method"]="opposite-dye-reentry-with-continuous-suffix";
+       carry.erase("sourceWindowExclusive");
+       auto sources=carry.at("sources").get<std::set<std::string>>();
+       for(const auto &source_id:next->at("sources"))sources.insert(source_id.get<std::string>());
+       carry["sources"]=std::move(sources);
+       for(const auto &k:next->at("path"))carry["path"].push_back(k);
+       rows.erase(rows.begin()+(next-contacts.begin()));
+       rows.push_back(std::move(carry));
+       if(accept(std::move(proposal),begin,extended_end))return;
+      }
+     }
+    }
+    if(up>=acquired)break;
+   }
   }
  }
 }
@@ -544,9 +595,25 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
      std::find(target.contacts.begin(),target.contacts.end(),id.get<std::string>())==target.contacts.end())continue;
   auto candidate=layout;
   candidate["contacts"][i]=route_edits::clip_contact(episode,down,up);
-  if(last_observed_duty(report,episode)<up){
+  const auto has_later_duty=[&](const json &rows){
+   return std::any_of(rows.begin(),rows.end(),[&](const auto &row){
+    return row.at("contact")==id&&row.at("timeMs").template get<double>()>=up;
+   });
+  };
+  const auto &hits=report.at("judgmentHits");
+  const bool retained_hit=std::any_of(hits.begin(),hits.end(),[&](const auto &hit){
+   const double time=hit.at("timeMs");
+   if(hit.at("contact")!=id||time<up)return false;
+   // This duty must survive full replay on the correct hand. Keeping it
+   // on the wrong contact would prevent a release that transfers ownership.
+   return target.kind!="E007"||target.source!=hit.at("source")||
+     time<target.begin||time>target.end;
+  });
+  if(!retained_hit&&!has_later_duty(audit.at("physicalInputConsumptions"))&&
+     !has_later_duty(audit.at("holdActivations"))){
    if(end<=last){
     candidate["contacts"][i]["method"]="release-finished-dye-tail";
+    candidate["contacts"][i].erase("sourceWindowExclusive");
     if(accept(candidate))return;
    }
   }

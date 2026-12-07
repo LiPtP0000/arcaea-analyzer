@@ -118,6 +118,8 @@ windows and allow travel around existing duties. The unchanged prefix and
 continuation enter the same replay transaction.
 For a shorter repair, ECO can first recover the real Hold down and its first
 tick, then use later windows to recover ticks of the already activated Hold.
+It can place the activation at either feasible edge between two observed
+duties. The contact rejoins the original path at the next duty.
 When a base index serves two adjacent active Holds, the visit scheduler can
 place both sets of ticks inside their native windows while keeping actual
 downs, dye events, and unrelated judgments at their observed anchors. Arc
@@ -150,9 +152,14 @@ checks the full route and the previously activated Hold.
 
 When a missed Arc is in reach of its designated index but the dye ledger
 shows that index carrying the opposite color, Legality ECO may end the old
-contact before the unwanted acquisition and re-enter within the missed
-Arc's native window. The real release and down must retain prior judgments
-and inputs and pass the same original and reflected dye checks.
+contact before the unwanted acquisition or after the last consumed duty.
+The index re-enters within the missed Arc's native window. At an Arc-group
+boundary, the re-entry may continue into the next same-finger contact when
+that contact has no consumed down or Hold activation. The continuous route
+lets replay determine when the color releases and when protection is spent.
+A wrong-hand judgment can move to the correct hand after the offending
+contact releases. Both chart views must retain all judgments and inputs and
+pass the same dye, finger-scope, and motion checks.
 
 At a simultaneous color-priority event, a moving index may enter the portion
 of its own native Arc box outside the competing box. The candidate joins the
