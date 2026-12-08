@@ -167,10 +167,16 @@ std::size_t incidental_wrong_hand_touches(const PnrContext &context,const Contac
   }
   if(has_arc&&!c.press&&!conditional_role)return 0;
   std::size_t count=0;
-  // A colorless visit may be followed by a colored unscored tail. Keep that
-  // future acquisition in the existing proposal-risk score, including pure
-  // Arc controllers. Final replay remains the actual hand constraint.
-  const double end_check=has_arc&&!conditional_role?std::min(c.end,c.start+8):c.end;
+  // A colorless visit that waits in place until a later same-hand Arc may sit
+  // on an intermediate opposite-hand Arc. Only check that waiting span when
+  // the contact is stationary and starts from a real press.
+  double check_limit=c.start+8;
+  if(has_arc&&!conditional_role&&c.stationary&&c.press){
+    double earliest_arc=c.end;
+    for(auto oi:c.objects)if(s.objects[oi].kind=="arc")earliest_arc=std::min(earliest_arc,s.objects[oi].time);
+    check_limit=std::max(check_limit,earliest_arc);
+  }
+  const double end_check=has_arc&&!conditional_role?std::min(c.end,check_limit):c.end;
   const auto &ordered=context.authored_arc_spans;
   const auto first=std::lower_bound(ordered.begin(),ordered.end(),c.start,
     [](const AuthoredArcSpan &span,double start){return span.latest_end<start;});

@@ -372,7 +372,7 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
  for(const auto &w:windows){clocks.push_back(w.begin);clocks.push_back(w.end);}
  std::sort(clocks.begin(),clocks.end());const auto ends=clocks;for(std::size_t i=1;i<ends.size();++i)clocks.push_back((ends[i-1]+ends[i])/2);
  for(double t:clocks){if(writable(t))continue;bool a=t>=old.at("startMs").get<double>()&&t<=old.at("endMs").get<double>(),b=t>=next.at("startMs").get<double>()&&t<=next.at("endMs").get<double>();
-  if(a!=b||(a&&(old.at("finger")!=next.at("finger")||layout_detail::path_at(old,t)!=layout_detail::path_at(next,t))))return false;
+  if(a!=b||(a&&(old.at("finger")!=next.at("finger")||layout_detail::distance(layout_detail::path_at(old,t),layout_detail::path_at(next,t))>1e-10)))return false;
  }
  return true;
 }
@@ -405,10 +405,6 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
  auto current_report=assess(baseline);
  std::map<std::string,const json*> old,candidate;for(const auto &c:baseline.at("contacts"))old[c.at("id")]=&c;for(const auto &c:proposal.at("contacts"))candidate[c.at("id")]=&c;
  for(const auto &component:cone.components){
-  if(!target&&std::any_of(component.write.begin(),component.write.end(),[](const auto &w){return w.permission==EditPermission::PathOnly;})){
-   out.components.push_back({{"component",component.id},{"accepted",false},{"reason","path-only-requires-legality-target"}});
-   continue;
-  }
   std::map<std::string,std::vector<EcoWindow>> authorized;for(const auto &w:component.write)authorized[w.contact].push_back(w);
   bool proposed_change=false;
   for(const auto &[id,windows]:authorized){(void)windows;auto a=old.find(id),b=candidate.find(id);
@@ -444,6 +440,16 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
    std::set<std::string> mutable_extras,resolved_unauthorized,path_only;
    bool authorized_auxiliary=true;
+   if(!target){
+    for(const auto &entry:authorized){
+     const auto &id=entry.first;
+     const auto &windows=entry.second;
+     const json *prior=old.count(id)?old.at(id):nullptr,*proposed=candidate.count(id)?candidate.at(id):nullptr;
+     if(prior&&proposed&&*prior!=*proposed&&!pnr_detail::base(*prior)&&same_contact_except_path(*prior,*proposed)&&
+        std::any_of(windows.begin(),windows.end(),[](const auto &w){return w.permission==EditPermission::PathOnly;}))
+      path_only.insert(id);
+    }
+   }
    if(target){
     const auto eligible=legality_auxiliary_grants(design,target->begin,target->end,target->kind=="finger-authorization");
     for(const auto &entry:authorized){

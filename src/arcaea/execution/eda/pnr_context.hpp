@@ -54,6 +54,7 @@ struct PnrContext {
   std::vector<ToolInvocation> tool_invocations;
   std::vector<std::vector<ToolBinding>> tool_bindings;
   std::vector<std::vector<DownQuota>> down_quotas;
+  std::vector<std::vector<DownQuota>> continuous_quotas;
   std::vector<std::vector<std::size_t>> input_arcs, point_lock_arcs;
   std::vector<double> controller_entry_distance;
   std::vector<ArcPresenceChange> arc_presence;

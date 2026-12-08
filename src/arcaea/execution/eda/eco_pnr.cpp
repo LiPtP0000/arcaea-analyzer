@@ -619,7 +619,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
                           const PhraseSearchContext *shared_window_search){
  NominalAcceptanceScope acceptance;
  const auto started=std::chrono::steady_clock::now();
- const double maximum_seconds=std::clamp(settings.value("maximumMacroSeconds",45.),.01,180.);
+ const double maximum_seconds=std::clamp(settings.value("maximumMacroSeconds",90.),.01,180.);
  auto deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
    std::chrono::duration<double>(maximum_seconds));
  const auto replay_begin=work_usage.replayChecks;
@@ -655,17 +655,18 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
  struct ScopedMacroBudget {
   WorkLimits prev_limits=work_limits;
   std::size_t prev_repair_end=repair_work_end;
-  ScopedMacroBudget(){
+  ScopedMacroBudget(bool isolate){
+   if(!isolate)return;
    work_limits.replayChecks=std::max(work_limits.replayChecks,work_usage.replayChecks+2048);
    work_limits.probeChecks=std::max(work_limits.probeChecks,work_usage.probeChecks+std::size_t(32)*1024*1024);
-   work_limits.checkpoints=std::max(work_limits.checkpoints,work_usage.checkpoints+65536);
+   work_limits.checkpoints=std::max(work_limits.checkpoints,work_usage.checkpoints+std::size_t(8)*1024*1024);
    repair_work_end=work_limits.replayChecks;
   }
   ~ScopedMacroBudget(){
    work_limits=prev_limits;
    repair_work_end=prev_repair_end;
   }
- } macro_budget;
+ } macro_budget(work_limits.probeChecks>=1024&&work_limits.replayChecks>=64);
  const double maximum_span=std::clamp(settings.value("maximumMacroSpanMs",10000.),1000.,15000.);
  const int maximum_macros=std::clamp(settings.value("maximumMacroReplacements",8),0,32);
  const int scale=std::clamp(settings.value("workScale",1),1,16);
@@ -1056,7 +1057,14 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     // Keep it stable until a candidate has passed both nominal replays.
     const auto seed=result;
     const auto submit=[&](json candidate){return !candidate.is_null()&&commit(std::move(candidate),"native-causal-repair");};
-    if(target.kind=="E006"||target.kind=="dye-cascade"){
+    if(target.kind=="dye-ambiguity"){
+     ambiguity_placements(source,seed,target,limit,[&](json candidate,double){return submit(std::move(candidate));});
+     if(result.at("contacts")!=seed.at("contacts"))return true;
+    }else if(target.kind=="E006"||target.kind=="dye-cascade"){
+     continue_thumb_pair(source,seed,target,maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"continuous-thumb-pair");
+     });
+     if(result.at("contacts")!=seed.at("contacts"))return true;
      EcoTarget causal=target;
      if(target.dye_release)causal.begin=*target.dye_release;
      const auto with_end=[&](json candidate,double){return submit(std::move(candidate));};
@@ -1087,7 +1095,13 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
   double longest_window_seconds=0.;
   bool polished_incumbent=false;
   while(committed<std::size_t(maximum_macros)&&s.issues.empty()&&!(red_clear&&yellow_clear)){
-   if(!red_clear&&repair_cause())continue;
+   if(!red_clear&&repair_cause()){
+    // The normal flow refines a legal layout before window search. Do the
+    // same when directed repair first establishes legality inside this pass.
+    if(red_clear&&!yellow_clear&&committed<std::size_t(maximum_macros))
+     polished_incumbent=polish();
+    continue;
+   }
    const auto &events=motion.at("yellowEvents");
    const auto transfers=std::count_if(events.begin(),events.end(),[](const auto &event){
     return event.at("freeTransferLowerBound")==true;
@@ -1182,8 +1196,9 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
       scope.suffix_limit=limit;
      }
      json macro_settings=settings;
-     macro_settings["congestion"]=false;
-     macro_settings["beamWidth"]=std::max(settings.value("beamWidth",12),cluster.mode=="yellow"&&align?32:24);
+     macro_settings["congestion"]=(cluster.mode=="red"&&!align);
+     macro_settings["beamWidth"]=cluster.mode=="red"&&!align?8:
+       std::max(settings.value("beamWidth",12),cluster.mode=="yellow"&&align?32:24);
      const double remaining=std::chrono::duration<double>(deadline-std::chrono::steady_clock::now()).count();
      if(remaining<std::max(3.,longest_window_seconds*1.5))break;
      // If the span cap leaves the target crossing a seam, use the native

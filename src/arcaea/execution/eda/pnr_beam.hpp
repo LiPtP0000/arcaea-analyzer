@@ -42,6 +42,12 @@ struct HiddenHoldCover {
   bool failed=false;
   bool verified=false;
 };
+struct HoldTail {
+  std::size_t hold=0;
+  std::vector<std::size_t> ticks;
+  double earliest=0,end=0;
+  Point point{};
+};
 struct State {
   std::array<std::optional<Contact>,finger_count> active;
   std::shared_ptr<const Trace> trace;
@@ -62,6 +68,7 @@ struct State {
   std::size_t replay_identity_class=0;
   std::shared_ptr<const TimelineReplayState> replay_checkpoint,entry_checkpoint;
   std::vector<HiddenHoldCover> hidden_holds;
+  std::vector<HoldTail> hold_tails;
   json adopted_templates=json::array();
   std::size_t dye_history=0;
   bool used_dwell=false;

@@ -350,6 +350,33 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     if(proof.contains("continuousSources")&&!proof.at("continuousSources").empty()){
       bool holds=true;for(const auto &id:proof.at("continuousSources"))for(const auto &o:s.objects)if(o.id==id&&o.kind!="hold")holds=false;
       if(holds)proof["family"]="hold-only-locks";
+      if(proof.at("kind")=="ergonomic-sustained-overlap"&&proof.at("minimumDistinctFingers")==4){
+        std::vector<std::size_t> hold_indices;
+        for(const auto &id:proof.at("continuousSources"))for(std::size_t oi=0;oi<s.objects.size();++oi)
+          if(s.objects[oi].id==id&&s.objects[oi].kind=="hold")hold_indices.push_back(oi);
+        if(hold_indices.size()==4){
+          const double lo=proof.at("startMs"),hi=proof.at("endMs");
+          bool separate=true;
+          for(std::size_t i=0;i<hold_indices.size()&&separate;++i)
+            for(std::size_t j=0;j<i&&separate;++j)
+              if(!ergonomic_separate(s,s.objects[hold_indices[i]],s.objects[hold_indices[j]],lo,hi))separate=false;
+          const double min_span=judgment::definition("techniques").at("ergonomicSustainedOverlap").at("minimumSpanMs");
+          int arc_tracks=0;
+          if(separate){
+            // Matches drc_oracle::shared_four_hold_middles: both index fingers
+            // must also earn >= minimumSpanMs of arc ticks inside [lo, hi].
+            for(auto ai:s.arc_objects){const auto &ao=s.objects[ai];if(ao.auxiliary)continue;
+              double first=std::numeric_limits<double>::infinity(),last=-first;
+              for(auto ti:ao.ticks){const double t=s.ticks[ti].time;if(t>=lo-eps&&t<=hi+eps){first=std::min(first,t);last=std::max(last,t);}}
+              if(last-first>=min_span-eps)++arc_tracks;
+            }
+          }
+          if(separate&&arc_tracks>=2)for(auto oi:hold_indices){
+            result.shared_middle_hold_sources.insert(oi);
+            result.shared_middle_hold_windows[oi].push_back({lo,hi});
+          }
+        }
+      }
     }
     result.certificates.push_back(std::move(proof));
   };

@@ -41,9 +41,7 @@ json stage_snapshot(const Source &source,const json &plan,const json &motion){
     {"yellowLineClear",motion.at("yellowLineClear")}};
 }
 
-} // namespace
-
-json run_eda_flow(const Source &s,const json &settings,Clock::time_point started){
+json run_eda_attempt(const Source &s,const json &settings,Clock::time_point started){
   NominalAcceptanceScope acceptance;
   MotionFrame motion_frame(s);
   SolveToolScope tools(s,settings);
@@ -113,6 +111,12 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
                     !snapshots.at("motion").at("yellowLineClear").get<bool>())){
     result=macro_replace_layout(s,result,settings,window_search.get());
     snapshots["macroReplacement"]=stage_snapshot(s,result,review_route_motion(result));
+    if(!draft_only&&snapshots.at("macroReplacement").at("redLineClear")==true&&
+       snapshots.at("macroReplacement").at("yellowLineClear")==false){
+      result=refine_trajectory(s,result,{{"workScale",scale},{"strength","deep"}});
+      result["fingerPolicy"]=finger_policy(s,result,necessity);
+      snapshots["macroReplacement"]=stage_snapshot(s,result,review_route_motion(result));
+    }
     snapshots["motion"]=snapshots.at("macroReplacement");
   }
   const double motion=draft_only?0.:seconds_since(motion_started);
@@ -163,6 +167,32 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   result["measurements"]=demands(s,result);
   if(layout_detail::work_progress)
     std::cerr<<json{{"format","execution-flow-timing/1"},{"stageSeconds",result.at("stageSeconds")}}.dump()<<'\n';
+  return result;
+}
+
+} // namespace
+
+json run_eda_flow(const Source &s,const json &settings,Clock::time_point started){
+  auto result=run_eda_attempt(s,settings,started);
+  if(!settings.value("preservePassingRoutes",false)||settings.value("nativeDraftOnly",false))return result;
+  auto summarize=[](const json &plan,const char *profile){
+    return json{{"profile",profile},{"softwareAccepted",plan.at("softwareAccepted")},
+      {"flowStages",plan.at("flowStages")},{"stageSeconds",plan.at("stageSeconds")},
+      {"workBudget",plan.at("workBudget")}};
+  };
+  auto attempts=json::array({summarize(result,"mapped-release")});
+  const char *selected="mapped-release";
+  if(!result.at("softwareAccepted").get<bool>()){
+    auto alternative=settings;
+    alternative["_arcDwellUsesSourceEnd"]=true;
+    auto candidate=run_eda_attempt(s,alternative,Clock::now());
+    attempts.push_back(summarize(candidate,"source-end"));
+    if(candidate.at("softwareAccepted").get<bool>()){
+      selected="source-end";
+      result=std::move(candidate);
+    }
+  }
+  result["routePreservation"]={{"selectedProfile",selected},{"attempts",std::move(attempts)}};
   return result;
 }
 

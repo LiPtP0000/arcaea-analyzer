@@ -256,6 +256,7 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     if(necessity.control_locks[i].value("generationBinding",true))
       for(const auto &id:necessity.control_locks[i].at("sources"))source_locks[source_lookup.at(id)]=int(i);
   down_quotas.resize(s.objects.size());
+  continuous_quotas.resize(s.objects.size());
   const double grant_padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
   for(const auto &proof:necessity.certificates){
     if(proof.value("requiresExplicitInvocation",false)||proof.at("basis")=="optional")continue;
@@ -264,6 +265,11 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
                          proof.at("extraBeyondTwo").get<std::size_t>(),proof.at("basis")=="ergonomic"};
     for(const auto &id:proof.value("downSources",json::array()))
       down_quotas.at(source_lookup.at(id)).push_back(span);
+    const auto &continuous=proof.at("kind")=="ergonomic-concurrent-occupancy"
+        ?proof.value("holdActivationSources",json::array())
+        :proof.value("continuousSources",json::array());
+    for(const auto &id:continuous)
+      continuous_quotas.at(source_lookup.at(id)).push_back(span);
   }
   tool_bindings.resize(s.objects.size());
   for(const auto &row:design->tools()){

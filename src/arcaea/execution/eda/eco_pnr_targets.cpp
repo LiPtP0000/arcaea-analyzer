@@ -159,7 +159,8 @@ void enqueue_scope_targets(const judgment::Source &source,std::vector<EcoTarget>
    begin=std::min(begin,it->second[0]);end=std::max(end,it->second[1]);
   }
   const auto &uncovered=episode.at("uncoveredSources");
-  if(uncovered.size()==1&&active_holds.count(uncovered.front())&&episode.at("holdActivationSources").empty()){
+  const auto &activations=episode.at("holdActivationSources");
+  if(uncovered.size()==1&&active_holds.count(uncovered.front())&&std::all_of(activations.begin(),activations.end(),[&](const auto &src){return src==uncovered.front();})){
    const std::string hold=uncovered.front();
    const auto found=std::find_if(source.hold_objects.begin(),source.hold_objects.end(),[&](auto oi){return source.objects[oi].id==hold;});
    if(found!=source.hold_objects.end()){

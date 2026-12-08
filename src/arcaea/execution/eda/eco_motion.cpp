@@ -232,7 +232,7 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
   if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")||event.at("contacts").size()!=1)continue;
   const auto &id=event.at("contacts").front();
   const auto route=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
-  if(route==contacts.end()||!base_finger(*route))continue;
+  if(route==contacts.end())continue;
   const double begin=event.at("startMs"),end=event.at("endMs"),duration=end-begin;
   const auto &path=route->at("path");
   if(duration<=0.||path.size()<3)continue;
@@ -244,6 +244,7 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
   auto &knots=updated.at("path");
   double write_begin=begin,write_end=end;
   const judgment::Point from=entry->at("point"),to=exit->at("point");
+  bool interior_spike=false;
   if(entry==path.begin()&&duration>=phase&&
      std::all_of(exit,path.end(),[&](const auto &k){return k.at("point")==exit->at("point");})){
    // Contract a straight contact approach while keeping its clock and
@@ -262,6 +263,14 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
     k["point"]=point;
    }
    write_end=route->at("endMs");
+  }else if(duration<phase&&std::next(entry)<exit){
+   // Straighten an interior short-duration spike knot between two valid poses.
+   interior_spike=true;
+   const std::size_t i0=std::size_t(entry-path.begin()),i1=std::size_t(exit-path.begin());
+   for(std::size_t i=i0+1;i<i1;++i){
+    const double x=(knots[i].at("timeMs").get<double>()-begin)/duration;
+    knots[i]["point"]=judgment::Point{from[0]+x*(to[0]-from[0]),from[1]+x*(to[1]-from[1])};
+   }
   }else if(duration<phase&&entry!=path.begin()){
    // Borrow time from the preceding segment when that segment can still
    // reach its endpoint at the same motion limit. Keep both original poses.
@@ -280,13 +289,13 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
    const double clock=hit.at("timeMs");
    if(clock<write_begin||clock>write_end)continue;
    const auto obj=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==hit.at("source");});
-   if(obj==source.objects.end()||obj->kind!="arc"||(entry==path.begin()&&obj->arc.curve!="s")||
+   if(obj==source.objects.end()||(!interior_spike&&obj->kind!="arc")||(entry==path.begin()&&obj->arc.curve!="s")||
       !source.accepts(*obj,route_edits::path_at(updated,clock),clock)){
     inside_native_support=false;
     break;
    }
   }
-  if(inside_native_support&&accept(std::move(candidate),std::vector<EcoWindow>{{id,route->at("finger"),write_begin,write_end}}))
+  if(inside_native_support&&accept(std::move(candidate),std::vector<EcoWindow>{{id,route->at("finger"),write_begin,write_end,base_finger(*route)?EditPermission::PhysicalEdit:EditPermission::PathOnly}}))
    return true;
  }
  return false;
@@ -618,9 +627,16 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   // 2. Try trimming idle tail of before and/or idle head of after.
   const double b_start=before.at("startMs"),b_end=before.at("endMs");
   const double a_start=after.at("startMs"),a_end=after.at("endMs");
-  const double b_trim=std::min(b_end,std::max(b_start+step,last_duty(before)+step));
+  const double b_trim_base=std::min(b_end,std::max(b_start+step,last_duty(before)+step));
   const double a_trim=std::max(a_start,std::min(a_end-step,first_duty(after)-step));
-  if(b_trim<b_end-1.||a_trim>a_start+1.){
+  std::vector<double> b_trims{b_trim_base};
+  if(audit.contains("dye"))for(const auto &d:audit.at("dye")){
+    if(d.value("kind",std::string())=="group-protection"){
+      const double t=d.at("timeMs").get<double>()+step;
+      if(t>b_trim_base+1.&&t<b_end-1.)b_trims.push_back(t);
+    }
+  }
+  for(double b_trim:b_trims)if(b_trim<b_end-1.||a_trim>a_start+1.){
    auto candidate=seed;
    std::vector<EcoWindow> write;
    if(b_trim<b_end-1.){
@@ -943,6 +959,11 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
   }
   if(directed){
    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         propose_base_speed_repair(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-base-speed-repair");
+         }))
+    motion=review_route_motion(result);
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_hold_air_entry(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-hold-air-entry");

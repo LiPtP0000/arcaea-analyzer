@@ -69,6 +69,9 @@ void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const
 void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &oracle,
                                const json &layout,const EcoTarget &target,double first,double last,double limit,const EndSink &accept);
 
+void continue_thumb_pair(const judgment::Source &,const json &,const EcoTarget &,
+                         double maximum_span,const ProposalSink &);
+
 void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,const EcoTarget &target,
                             double first,double last,const ProposalSink &accept);
 
