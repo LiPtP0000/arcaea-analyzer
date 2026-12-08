@@ -16,6 +16,32 @@ void eco_closure_regressions(bool components_only){
  judgment::Source s(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(1000,4);"));auto design=elaborate(s);
  auto contact=[](const char *id,const char *finger,double down,double x){return json{{"id",id},{"finger",finger},{"sources",json::array()},{"pressSource",nullptr},{"startMs",down},{"endMs",down+10},{"path",json::array({{{"timeMs",down},{"point",{x,0}}},{{"timeMs",down+10},{"point",{x,0}}}})}};};
  json plan={{"format","execution-plan/2"},{"contacts",json::array({contact("left","L.index",0,s.target(s.objects[0],0)[0]),contact("right","R.index",1000,s.target(s.objects[1],1000)[0])})}};
+ {
+  judgment::Source arc_source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,0.4,0.4,s,1,1,0,none,false);"));
+  json empty={{"format","execution-plan/2"},{"contacts",json::array()}};
+  empty["report"]=DrcOracle(arc_source).assess(empty);
+  const auto &arc=arc_source.objects.at(arc_source.arc_objects.at(0));
+  require(eco_pnr_detail::visit_open_arc_window(arc_source,arc,empty,100.,200.,[&](json candidate){
+   return signoff(arc_source,candidate).value("passed",false);
+  }),"An open Arc window must admit an actual base-finger visit in both views");
+ }
+ {
+  judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,1200,1);"));
+  const auto &hold=source.objects.at(source.hold_objects.at(0));
+  auto carrier=contact("hold","L.index",hold.time,hold.point[0]);
+  const double cut=(hold.time+hold.end)/2.;
+  carrier["endMs"]=cut;
+  carrier["path"].back()["timeMs"]=cut;
+  json seed={{"format","execution-plan/2"},{"contacts",{carrier}}};
+  seed["report"]=DrcOracle(source).assess(seed);
+  require(seed.at("report").at("coverage")<1.,"Truncated Hold fixture must lose a native tick");
+  require(eco_pnr_detail::extend_witnessed_hold(source,hold,seed,hold.time,hold.end,[&](json candidate){
+   return signoff(source,candidate).value("passed",false);
+  }),"An uninterrupted witnessed Hold tail must reach dual Signoff");
+  seed["contacts"].push_back(contact("next-duty","L.index",cut,hold.point[0]));
+  require(!eco_pnr_detail::extend_witnessed_hold(source,hold,seed,hold.time,hold.end,[](json){return true;}),
+    "A Hold extension must respect the next physical occupation");
+ }
  std::vector<EcoWindow> write{{"left","L.index",0,10},{"right","R.index",1000,1010}};
  auto cone=derive_eco_cone(design,plan,write);
  require(cone.components.size()==2,"Independent opposite-hand input duties must remain separate");

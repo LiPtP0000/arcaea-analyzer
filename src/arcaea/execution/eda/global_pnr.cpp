@@ -249,6 +249,57 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
     return rows;
   };
   auto baseline=run(!recovery&&mode==1?1:0);
+  if(settings.value("_localPortfolio",!settings.value("preservePassingRoutes",false))){
+    // Compare independent beams from the same entry and keep the incumbent
+    // on ties. A closed deficit inherited from the last phrase cannot be
+    // fixed by repeating every clean phrase that follows.
+    const auto rank=[](const PhraseAlternative &row){
+      const auto &search=row.layout.physical_layout.at("search");
+      return std::tuple{!search.value("generationCompleted",false),
+        search.value("retainedJudgmentsMissedAtExit",std::size_t(0)),row.missed,row.errors};
+    };
+    const auto entry=domain.entries.empty()?nullptr:domain.entries.front();
+    bool retry=baseline.empty();
+    if(!retry){
+      const auto &best=baseline.front();
+      const auto history=std::dynamic_pointer_cast<const NotesContinuation>(best.continuation);
+      retry=!best.layout.physical_layout.at("search").value("generationCompleted",false)||
+        (history&&(!entry||!std::includes(entry->missed_duties.begin(),entry->missed_duties.end(),
+          history->missed_duties.begin(),history->missed_duties.end())||
+          !std::includes(entry->defects.begin(),entry->defects.end(),history->defects.begin(),history->defects.end()))&&
+          (best.missed||best.errors));
+    }
+    if(retry)for(int variant:{0,1,2}){
+      if(optional_work_exhausted()||budget.states>=budget.maximum_states)break;
+      local["_arcDwellUsesSourceEnd"]=variant==1?settings.value("_arcDwellUsesSourceEnd",false):
+        !settings.value("_arcDwellUsesSourceEnd",false);
+      local["_replayContinuousQuota"]=mode==1&&variant==1;
+      local["_multiMotionFirst"]=mode==1&&variant==2;
+      auto other=run(!recovery&&mode==1?1:0);
+      if(other.empty())continue;
+      if(baseline.empty())baseline=std::move(other);
+      else {
+        // Carry both physical exits across the seam. Two equal prefix
+        // scores can have different occupied fingers or protection tokens.
+        const auto capacity=std::max(baseline.size(),other.size());
+        PhraseFrontier merged;
+        for(std::size_t i=0;i<capacity;++i){
+          for(auto *pool:{&baseline,&other})if(i<pool->size())merged.push_back(std::move(pool->at(i)));
+        }
+        std::stable_sort(merged.begin(),merged.end(),[&](const auto &a,const auto &b){return rank(a)<rank(b);});
+        baseline.clear();
+        for(auto &row:merged){
+          if(std::none_of(baseline.begin(),baseline.end(),[&](const auto &prior){
+            return prior.layout.physical_layout.at("contacts")==row.layout.physical_layout.at("contacts");
+          }))baseline.push_back(std::move(row));
+          if(baseline.size()>=capacity)break;
+        }
+      }
+      if(baseline.front().complete&&!baseline.front().errors&&!baseline.front().missed)break;
+    }
+    local=settings;
+    local["prefixCheckpoints"]=settings.value("phrasePrefixCheckpoints",1);
+  }
   if(!recovery)return baseline;
   const auto entry=domain.entries.empty()?std::shared_ptr<const NotesContinuation>{}:domain.entries.front();
   const auto native_ready=[](const auto &row){return row.errors==0&&row.boundary.value("closedMissingObligations",0)==0;};
@@ -730,6 +781,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   std::map<std::string,std::size_t> lost_sources;
   struct LocalExit {
     std::size_t defects;
+    unsigned dye_mismatches;
     json layout;
     std::set<std::string> auxiliary;
   };
@@ -744,6 +796,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
   };
   const double horizon=end+margin_ms();
   const auto baseline_local=replay_local(reference,horizon);
+  const bool compare_seam=macro_red&&settings.value("_localPortfolio",false);
+  const auto expected_seam=compare_seam?replay_state_view(baseline_local.checkpoint):json();
   auto count_local_defects=[&](const TimelineReplayResult &replay){
     const auto facts=replay_prefix_facts(preparation.timeline,replay,reference_begin,horizon);
     auto defects=facts.errors-facts.fixed_errors;
@@ -767,7 +821,8 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
       std::vector<const TimelineHit *> lost_hits;
       for(const auto &hit:old.hits){
         const auto &tick=s.ticks[hit.tick];
-        if(hit.time>=reference_begin&&hit.time<=end&&tick.end<horizon&&!next.completed[hit.tick]){
+        if(hit.time>=reference_begin&&hit.time<=end&&tick.end<horizon&&!next.completed[hit.tick]&&
+           old_hits.count(tick.id)){
           lost_hits.push_back(&hit);
           lost_contacts.insert(old.contacts[hit.contact].id);
         }
@@ -790,10 +845,24 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
                 episode.at("startMs")<original.at("endMs");
             };
             if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &episode){
-              return overlaps(episode)&&(!outside_target(episode)||occupied_ids.count(episode.at("id")));
+              return overlaps(episode)&&(occupied_ids.count(episode.at("id"))||
+                (!settings.value("_localPortfolio",false)&&!outside_target(episode)));
             }))continue;
+            json pieces=json::array();
+            for(const auto &episode:contacts)if(overlaps(episode)&&!outside_target(episode)){
+              const double down=episode.at("startMs"),up=episode.at("endMs");
+              const double lo=original.at("startMs"),hi=original.at("endMs");
+              if(down<lo)pieces.push_back(route_edits::clip_contact(episode,down,lo));
+              if(up>hi){
+                auto suffix=route_edits::clip_contact(episode,hi,up);
+                suffix["pressSource"]=nullptr;
+                suffix["id"]=episode.at("id").get<std::string>()+"/after/"+original.at("id").get<std::string>();
+                pieces.push_back(std::move(suffix));
+              }
+            }
             contacts.erase(std::remove_if(contacts.begin(),contacts.end(),overlaps),contacts.end());
             contacts.push_back(original);
+            for(auto &piece:pieces)contacts.push_back(std::move(piece));
             restored=true;
           }
           if(restored){
@@ -814,15 +883,15 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
         }
         return;
       }
-      const auto missing=[&](const auto &rows,const auto &seen){
+      const auto missing=[&](const auto &rows,const auto &required,const auto &seen){
         return std::any_of(rows.begin(),rows.end(),[&](const auto &row){
           const auto &object=s.objects[row.source];
           const double close=object.kind=="hold"?object.end:s.ticks[object.ticks.front()].end;
-          return row.time>=reference_begin&&row.time<=end&&close<horizon&&!seen(row.source);
+          return row.time>=reference_begin&&row.time<=end&&close<horizon&&required.count(object.id)&&!seen(row.source);
         });
       };
-      if(missing(old.downs,[&](std::size_t source){return next.consumed[source];})||
-         missing(old.hold_activations,[&](std::size_t source){return replay_hold_started(replay.checkpoint,source);})){
+      if(missing(old.downs,old_inputs,[&](std::size_t source){return next.consumed[source];})||
+         missing(old.hold_activations,old_holds,[&](std::size_t source){return replay_hold_started(replay.checkpoint,source);})){
         ++rejected["lost-down-or-hold-activation"];return;
       }
     }
@@ -836,11 +905,43 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     if(std::any_of(local_exits.begin(),local_exits.end(),[&](const auto &exit){
       return exit.layout.at("contacts")==candidate.at("contacts");
     }))return;
-    local_exits.push_back({defects,std::move(candidate),std::move(auxiliary)});
+    unsigned dye_mismatches=0;
+    if(compare_seam&&baseline_local.checkpoint&&replay.checkpoint){
+      const auto seam=replay_state_view(replay.checkpoint);
+      const auto holders=[](const json &state){
+        std::map<int,std::string> result;
+        for(const auto &row:state.at("activeContacts"))if(row.at("color").get<int>()>=0)
+          result.emplace(row.at("color"),row.at("finger"));
+        return result;
+      };
+      dye_mismatches+=holders(expected_seam)!=holders(seam);
+      for(const auto &cool:seam.at("cooldowns")){
+        const auto &old=expected_seam.at("cooldowns");
+        dye_mismatches+=std::none_of(old.begin(),old.end(),[&](const auto &row){
+          return row.at("color")==cool.at("color")&&row.at("expiresAtMs")>=cool.at("expiresAtMs");
+        });
+      }
+      for(const auto &token:expected_seam.at("protectionTokens")){
+        const auto &tokens=seam.at("protectionTokens");
+        dye_mismatches+=std::find(tokens.begin(),tokens.end(),token)==tokens.end();
+      }
+    }
+    local_exits.push_back({defects,dye_mismatches,std::move(candidate),std::move(auxiliary)});
+  };
+  std::map<std::pair<double,std::string>,std::size_t> packet_order;
+  if(settings.value("_localPortfolio",false))for(const auto &contact:reference.at("contacts"))
+    packet_order.emplace(std::make_pair(contact.at("startMs").get<double>(),contact.at("finger").get<std::string>()),packet_order.size());
+  auto before_down=[&](const json &a,const json &b){
+    if(a.at("startMs")!=b.at("startMs")||packet_order.empty())return a.at("startMs")<b.at("startMs");
+    const auto priority=[&](const json &c){
+      auto found=packet_order.find({c.at("startMs"),c.at("finger")});
+      return found==packet_order.end()?packet_order.size():found->second;
+    };
+    return priority(a)<priority(b);
   };
   auto evaluate=[&](json candidate,double write_end,const std::set<std::string> &proposed_auxiliary,bool restitched){
     auto &contacts=candidate["contacts"];
-    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
+    std::stable_sort(contacts.begin(),contacts.end(),before_down);
     auto report=assess(candidate);
     const auto &audit=report.at("timelineAudit");
     if(evidence){
@@ -994,7 +1095,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
        (!scope||!scope->admission_layout||contacts==reference.at("contacts"))){
       ++rejected["no-editable-contact"];continue;
     }
-    std::stable_sort(contacts.begin(),contacts.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
+    std::stable_sort(contacts.begin(),contacts.end(),before_down);
     prescreen(prescreen,std::move(candidate),std::move(new_auxiliary),true);
   }
   if(motion_mode){
@@ -1011,7 +1112,7 @@ std::vector<json> replan_pnr_window(const PhraseSearchContext &context,const jso
     for(const auto &row:order)sorted.push_back(std::move(local_exits[std::get<4>(row)]));
     local_exits=std::move(sorted);
   }else{
-    std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return a.defects<b.defects;});
+    std::stable_sort(local_exits.begin(),local_exits.end(),[](const auto &a,const auto &b){return std::tie(a.defects,a.dye_mismatches)<std::tie(b.defects,b.dye_mismatches);});
   }
   const std::size_t max_full_checks=macro_red?local_exits.size():motion_mode?8u:3u;
   std::size_t full_checks=0;

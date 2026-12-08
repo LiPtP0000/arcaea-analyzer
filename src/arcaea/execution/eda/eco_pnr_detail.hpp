@@ -24,6 +24,8 @@ struct HoldVisitRoute {
 };
 
 using ProposalSink = std::function<bool(json)>;
+bool contract_motion_witness(const judgment::Source &source,const json &layout,const json &motion,const ProposalSink &accept);
+
 using EndSink = std::function<bool(json, double)>;
 using SpanSink = std::function<bool(json, double, double)>;
 
@@ -56,12 +58,17 @@ json advance_required_entry(const judgment::Source &s,const json &plan,const Eco
 void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object &arc,
                                 const json &layout,const EcoTarget &defect,double first,double last,const ProposalSink &accept);
 
+bool visit_open_arc_window(const judgment::Source &,const judgment::Object &,const json &,double,double,const ProposalSink &);
 void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
-                                  const json &layout,double first,double last,double maximum_span,const SpanSink &accept);
+                                  const json &layout,double first,double last,double maximum_span,const SpanSink &accept,bool portfolio=false);
+
+bool avoid_hold_acquisition(const judgment::Source &source,const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
+
+bool bridge_same_finger_release(const judgment::Source &source,const json &layout,double first,double last,const ProposalSink &accept);
 
 void prevent_causal_tail_acquisition(const judgment::Source &source,const json &layout,
                                       const EcoTarget &target,double first,double last,double limit,
-                                      const ProposalSink &accept,const EndSink &accept_pair);
+                                      const ProposalSink &accept,const EndSink &accept_pair,bool portfolio=false);
 
 void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
                               double first,double last,const ProposalSink &accept);
@@ -96,7 +103,7 @@ void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::
                                  double span_limit,const ProposalSink &accept);
 
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
-                                 double first,double last,const ProposalSink &accept);
+                                 double first,double last,const ProposalSink &accept,bool retain_suffix=false);
 
 std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &source,const judgment::Object *hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,
@@ -105,6 +112,7 @@ std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &sour
 void cover_activated_hold_gap(const judgment::Source &source,const judgment::Object &hold,
                               const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept);
 
+bool repair_hold_arc_visits(const judgment::Source &,const json &,double maximum_span,const ProposalSink &,const json *motion=nullptr);
 void cover_missing_arc(const judgment::Source &source,const judgment::Object &arc,
                                const json &layout,double first,double last,const ProposalSink &accept);
 
@@ -129,6 +137,10 @@ std::set<double> unauthorized_arc_tail_clocks(const judgment::Source &s,const js
 void separate_auxiliary_down(const judgment::Source &s,const json &layout,const json &policy,
                              const EcoTarget &target,double first,double last,const ProposalSink &accept);
 
+bool extend_witnessed_hold(const judgment::Source &,const judgment::Object &,const json &layout,
+                           double first,double last,const ProposalSink &);
+void repair_scope_edge(const judgment::Source &,const json &layout,const json &policy,
+                       const EcoTarget &,double first,double last,const ProposalSink &);
 void transfer_unauthorized_hold(const judgment::Source &s,const json &layout,const json &policy,
                                 const EcoTarget &target,double first,double last,const ProposalSink &accept);
 

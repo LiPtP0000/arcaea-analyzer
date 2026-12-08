@@ -223,6 +223,55 @@ void propose_crossing_arc_motion(const DesignSpec &design,const json &seed,const
 }
 
 template<class Accept>
+bool simplify_motion_region(const json &seed,const json &motion,Accept accept){
+ const auto &contacts=seed.at("contacts");
+ const auto &hits=seed.at("report").at("judgmentHits");
+ const double phase=motion.at("phaseMs");
+ for(const auto &region:motion.at("yellowRegions"))for(const auto &id:region.at("contacts")){
+  const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+  if(it==contacts.end()||!base_finger(*it))continue;
+  const double start=it->at("startMs"),end=it->at("endMs");
+  const double begin=region.at("startMs"),finish=region.at("endMs");
+  const auto &path=it->at("path");
+  if(path.size()<2)continue;
+  const auto offer=[&](json route){
+   auto next=seed;
+   next["contacts"][it-contacts.begin()]=std::move(route);
+   return accept(std::move(next),std::vector<EcoWindow>{{id,it->at("finger"),start,end}});
+  };
+  std::set<double> anchors{start,end};
+  double last_hit=start;
+  for(const auto &h:hits)if(h.at("contact")==id){
+   const double t=h.at("timeMs");anchors.insert(t);last_hit=std::max(last_hit,t);
+  }
+  for(const auto &k:path){
+   const double t=k.at("timeMs");
+   if(t<begin-6*phase||t>finish+6*phase)anchors.insert(t);
+  }
+  auto simplified=*it;simplified["path"]=json::array();
+  for(double t:anchors)route_edits::push_knot(simplified["path"],t,route_edits::path_at(*it,t));
+  if(offer(std::move(simplified)))return true;
+  for(double radius:{phase,2*phase,4*phase,6*phase}){
+   auto smoothed=*it;
+   for(auto &k:smoothed["path"]){
+    const double t=k.at("timeMs");
+    if(t<begin-radius||t>finish+radius)continue;
+    judgment::Point mean{};
+    for(int j=-2;j<=2;++j){
+     const auto value=route_edits::path_at(*it,std::clamp(t+j*radius/2,start,end));
+     for(int axis=0;axis<2;++axis)mean[axis]+=value[axis]/5.;
+    }
+    k["point"]=mean;
+   }
+   if(offer(std::move(smoothed)))return true;
+  }
+  const double release=last_hit+judgment::definition("judgment").at("dye").at("replayStepMs").get<double>();
+  if(last_hit>start&&release<end&&offer(release_contact_prefix(*it,release)))return true;
+ }
+ return false;
+}
+
+template<class Accept>
 bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const json &motion,Accept accept){
  const auto &source=design.source();
  const auto &contacts=seed.at("contacts"),&hits=seed.at("report").at("judgmentHits");
@@ -353,6 +402,86 @@ bool propose_speed_repair_using_idle_time(const DesignSpec &design,const json &s
   }
   route.erase("sourceWindowExclusive");
   if(accept(std::move(candidate),std::vector<EcoWindow>{{track->at("id"),track->at("finger"),write_begin,end}}))return true;
+ }
+ return false;
+}
+
+// A two-contact clock adjustment can merely pass a speed violation to the
+// next air transfer. Fit the consecutive real downs together, anchoring the
+// exterior down clocks and landing poses.
+bool retime_discrete_run(const judgment::Source &s,const json &layout,const json &motion,const ProposalSink &accept){
+ const auto &contacts=layout.at("contacts"),&report=layout.at("report");
+ struct Down {std::size_t index;const judgment::Object *object;};
+ std::map<std::string,const judgment::Object *> objects,inputs;
+ for(const auto &o:s.objects)objects.emplace(o.id,&o);
+ for(const auto &h:report.at("timelineAudit").at("physicalInputConsumptions"))
+  if(h.at("targetJudgmentHit"))inputs.emplace(h.at("contact"),objects.at(h.at("source")));
+ for(const auto &h:report.at("judgmentHits")){
+  auto it=inputs.find(h.at("contact"));
+  if(it!=inputs.end()&&it->second->id!=h.at("source"))inputs.erase(it);
+ }
+ for(const auto &h:report.at("timelineAudit").at("holdActivations"))inputs.erase(h.at("contact"));
+ const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+ const double gap=judgment::definition("judgment").at("parameters").at("earlyLostMs");
+ for(const auto &finger:{"L.index","R.index"}){
+  std::set<std::string> affected;
+  for(const auto &e:motion.at("yellowEvents"))if(e.at("freeTransferLowerBound")&&e.at("finger")==finger)
+   for(const auto &id:e.at("contacts"))affected.insert(id);
+  if(affected.empty())continue;
+  std::vector<Down> sequence;
+  for(std::size_t i=0;i<contacts.size();++i)if(contacts[i].at("finger")==finger){
+   auto it=inputs.find(contacts[i].at("id"));
+   sequence.push_back({i,it==inputs.end()?nullptr:it->second});
+  }
+  std::sort(sequence.begin(),sequence.end(),[&](auto a,auto b){return contacts[a.index].at("startMs")<contacts[b.index].at("startMs");});
+  for(std::size_t first=0;first<sequence.size();){
+   auto last=first++;
+   if(!sequence[last].object)continue;
+   while(first<sequence.size()&&sequence[first].object&&
+    contacts[sequence[first].index].at("startMs").get<double>()-contacts[sequence[first-1].index].at("endMs").get<double>()<gap)++first;
+   const auto n=first-last;
+   if(n<3||n>64||std::none_of(sequence.begin()+last,sequence.begin()+first,[&](auto d){return affected.count(contacts[d.index].at("id"));}))continue;
+   std::vector<pnr_detail::WindowNode> boxes(n);
+   std::vector<double> lo(n),hi(n);
+   bool feasible=true;
+   for(std::size_t i=0;i<n;++i){
+    auto [index,o]=sequence[last+i];const auto &c=contacts[index];
+    const double down=c.at("startMs");
+    boxes[i].point=c.at("path").front().at("point");
+    feasible&=pnr_detail::source_box(s,*o,down,0.,boxes[i],false);
+    const auto ws=s.windows(s.ticks[o->ticks.front()]);
+    auto w=std::find_if(ws.begin(),ws.end(),[&](const auto &v){return v[0]<=down&&down<=v[1];});
+    if(w==ws.end()){feasible=false;break;}
+    lo[i]=(*w)[0];hi[i]=(*w)[1];
+    if(i==0||i+1==n)lo[i]=hi[i]=down;
+   }
+   if(!feasible)continue;
+   for(int pass=0;pass<16;++pass)for(std::size_t i=1;i+1<n;++i)for(int axis:{0,1}){
+    auto &b=boxes[i];const double mid=(boxes[i-1].point[axis]+boxes[i+1].point[axis])/2.;
+    b.point[axis]=std::clamp(mid,b.low[axis],b.high[axis]);
+   }
+   const double threshold=motion.at("peakSpeedThreshold").get<double>()/1000.;
+   for(double ratio:{.9,.92,.96,.995}){
+    auto latest=hi;std::vector<double> travel(n-1);
+    for(std::size_t i=n-1;i>0;--i){
+     travel[i-1]=step+layout_detail::distance(boxes[i].point,boxes[i-1].point)/(threshold*ratio);
+     latest[i-1]=std::min(latest[i-1],latest[i]-travel[i-1]);
+    }
+    bool fits=true;
+    for(std::size_t i=0;i<n;++i)if(lo[i]>latest[i])fits=false;
+    if(!fits)continue;
+    auto candidate=layout;
+    double down=lo.front();
+    for(std::size_t i=0;i<n;++i){
+     const auto [index,o]=sequence[last+i];auto &c=candidate["contacts"][index];
+     down=std::max(i?down+travel[i-1]:lo[i],std::clamp(o->time,lo[i],latest[i]));
+     c["startMs"]=down;c["endMs"]=down+step;c["path"]=json::array();
+     route_edits::push_knot(c["path"],down,boxes[i].point);
+     route_edits::push_knot(c["path"],down+step,boxes[i].point);
+    }
+    if(accept(std::move(candidate)))return true;
+   }
+  }
  }
  return false;
 }
@@ -564,7 +693,7 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   std::vector<std::size_t> pair;
   for(const auto &id:ids){
    const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
-   if(it!=contacts.end()&&base_finger(*it))pair.push_back(std::size_t(it-contacts.begin()));
+   if(it!=contacts.end())pair.push_back(std::size_t(it-contacts.begin()));
   }
   if(pair.size()==1){
    const auto &c=contacts.at(pair[0]);
@@ -584,7 +713,7 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   const auto &before=contacts.at(pair[0]),&after=contacts.at(pair[1]);
   const auto finger=before.at("finger").template get<std::string>();
   if(finger!=after.at("finger"))continue;
-  const std::string other=finger=="L.index"?"R.index":"L.index";
+  const std::string other=base_finger(before)?(finger=="L.index"?"R.index":"L.index"):finger.substr(0,1)+".index";
   // 1. Try swapping either contact to the opposite base finger if free
   //    (or if an adjacent contact on the opposite finger ends within 25ms).
   for(std::size_t idx:{pair[0],pair[1]}){
@@ -680,6 +809,42 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   };
   const auto *ob=find_discrete(before);
   const auto *oa=find_discrete(after);
+  // Exchange the receiving pulse and the next pulse on the other index.
+  // Their predecessor can move earlier to make room for the new approach.
+  if(oa&&base_finger(before)&&event.at("kind")=="peak-speed"){
+   std::size_t prior=contacts.size(),next=contacts.size();
+   for(std::size_t i=0;i<contacts.size();++i){
+    const auto &c=contacts[i];
+    if(c.at("finger")!=other)continue;
+    if(c.at("endMs")<=a_start&&(prior==contacts.size()||c.at("endMs")>contacts[prior].at("endMs")))prior=i;
+    if(c.at("startMs")>=a_end&&(next==contacts.size()||c.at("startMs")<contacts[next].at("startMs")))next=i;
+   }
+   if(prior<contacts.size()&&next<contacts.size()){
+    const auto *pred=find_discrete(contacts[prior]),*succ=find_discrete(contacts[next]);
+    if(pred&&succ){
+     auto window=[&](const judgment::Object &obj,double down)->std::optional<judgment::Interval>{
+      for(const auto &w:source.windows(source.ticks.at(obj.ticks.front())))
+       if(w[0]<=down&&down<=w[1])return w;
+      return std::nullopt;
+     };
+     auto pw=window(*pred,contacts[prior].at("startMs")),aw=window(*oa,a_start),nw=window(*succ,contacts[next].at("startMs"));
+     if(pw&&aw&&nw)for(double t:{(*nw)[0],((*nw)[0]+succ->time)/2, succ->time}){
+      auto candidate=seed;
+      std::vector<EcoWindow> write;
+      auto move=[&](std::size_t i,const std::string &dest,double down){
+       auto &c=candidate["contacts"][i];
+       const double a=c.at("startMs"),b=c.at("endMs"),delta=down-a;
+       write.push_back({c.at("id"),c.at("finger"),a,b});
+       write.push_back({c.at("id"),dest,down,b+delta});
+       c["finger"]=dest;c["startMs"]=down;c["endMs"]=b+delta;
+       for(auto &k:c["path"])k["timeMs"]=k.at("timeMs").get<double>()+delta;
+      };
+      move(prior,other,(*pw)[0]);move(pair[1],other,(*aw)[1]);move(next,finger,t);
+      if(accept(std::move(candidate),std::move(write)))return true;
+     }
+    }
+   }
+  }
   if(ob||oa){
    double shift_b=0.,shift_a=0.;
    if(ob){
@@ -826,6 +991,68 @@ bool propose_hold_air_entry(const DesignSpec &design,const json &seed,const json
 }
 }
 
+bool eco_pnr_detail::contract_motion_witness(const judgment::Source &s,const json &layout,const json &motion,
+                                            const ProposalSink &accept){
+ const auto &contacts=layout.at("contacts"),&report=layout.at("report"),&audit=report.at("timelineAudit");
+ std::map<std::string,const judgment::Object *> objects;
+ for(const auto &o:s.objects)objects.emplace(o.id,&o);
+ std::set<std::tuple<std::string,double,double>> visited;
+ for(const auto &event:motion.at("yellowEvents")){
+  repair_checkpoint();
+  const double first=event.at("witnessStartMs"),last=event.at("witnessEndMs");
+  const std::string finger=event.at("finger");
+  if(!visited.emplace(finger,first,last).second)continue;
+  const double phase=motion.at("phaseMs"),ratio=event.at("ratio");
+  for(double shoulder:{std::max(phase,last-first),4.*std::max(phase,last-first)}){
+   const auto weight=[&](double t){return std::clamp(1.-std::max({0.,first-t,t-last})/shoulder,0.,1.);};
+   std::map<std::string,std::size_t> active;
+   for(std::size_t i=0;i<contacts.size();++i)if(contacts[i].at("finger")==finger&&
+      contacts[i].at("startMs")<last+shoulder&&contacts[i].at("endMs")>first-shoulder)
+    active.emplace(contacts[i].at("id"),i);
+   if(active.empty())continue;
+   const auto &first_contact=contacts[active.begin()->second];
+   const auto seed=route_edits::path_at(first_contact,(first+last)/2.);
+   for(double gain:{1.-.98/ratio,1.-.8/ratio}){
+    pnr_detail::WindowNode anchor;
+    for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations")})
+     for(const auto &row:*rows){
+      const auto carrier=active.find(row.at("contact"));
+      if(carrier==active.end())continue;
+      const double t=row.at("timeMs"),beta=gain*weight(t);
+      if(beta<=route_edits::kEps)continue;
+      const auto obj=objects.find(row.at("source"));
+      pnr_detail::WindowNode box;
+      if(obj==objects.end()||!pnr_detail::source_box(s,*obj->second,t,0.,box,false))continue;
+      const auto old=route_edits::path_at(contacts[carrier->second],t);
+      for(int axis:{0,1}){
+       anchor.low[axis]=std::max(anchor.low[axis],(box.low[axis]-(1.-beta)*old[axis])/beta);
+       anchor.high[axis]=std::min(anchor.high[axis],(box.high[axis]-(1.-beta)*old[axis])/beta);
+      }
+     }
+    if(anchor.low[0]>anchor.high[0]||anchor.low[1]>anchor.high[1])continue;
+    auto center=seed;
+    for(int axis:{0,1})center[axis]=std::clamp(seed[axis],anchor.low[axis],anchor.high[axis]);
+    auto proposal=layout;
+    for(const auto &[id,i]:active){
+     const auto &c=contacts[i];
+     std::set<double> knots;
+     for(const auto &k:c.at("path"))knots.insert(k.at("timeMs").get<double>());
+     for(double t:{first-shoulder,first,last,last+shoulder})if(t>c.at("startMs")&&t<c.at("endMs"))knots.insert(t);
+     json path=json::array();
+     for(double t:knots){
+      auto point=route_edits::path_at(c,t);
+      for(int axis:{0,1})point[axis]+=gain*weight(t)*(center[axis]-point[axis]);
+      route_edits::push_knot(path,t,point);
+     }
+     proposal["contacts"][i]["path"]=std::move(path);
+    }
+    if(accept(std::move(proposal)))return true;
+   }
+  }
+ }
+ return false;
+}
+
 json refine_layout_seed(const judgment::Source &s,const json &input,const json &options){
  const auto replay_begin=work_usage.replayChecks;
  MotionFrame frame(s);auto result=input;DrcOracle oracle(s);result["report"]=oracle.assess(result);
@@ -876,7 +1103,23 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     committed_transactions+=applied.committed;result=std::move(applied.layout);changed=true;
     return true;
   };
+  auto fit_observed_runs=[&]{
+   const auto admit_run=[&](json proposal){
+    std::vector<EcoWindow> write;
+    for(std::size_t i=0;i<result.at("contacts").size();++i){
+     const auto &old=result.at("contacts")[i],&updated=proposal.at("contacts")[i];
+     if(old!=updated)write.push_back({old.at("id"),old.at("finger"),
+       std::min(old.at("startMs").get<double>(),updated.at("startMs").get<double>()),
+       std::max(old.at("endMs").get<double>(),updated.at("endMs").get<double>())});
+    }
+    return submit(std::move(proposal),std::move(write),"native-duty-window-fit");
+   };
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         (repair_hold_arc_visits(s,result,10000.,admit_run,&motion)||retime_discrete_run(s,result,motion,admit_run)))
+    motion=review_route_motion(result);
+  };
   if(directed){
+   fit_observed_runs();
    propose_hold_tail_release_for_motion(design,result,initial_scope,motion,[&](json candidate,std::vector<EcoWindow> write){
     const bool accepted=submit(std::move(candidate),std::move(write),"macro-hold-tail-release-to-base");
     if(accepted&&changed)
@@ -889,6 +1132,11 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
      return submit(std::move(candidate),std::move(write),"macro-crossing-arc-native-band");
     });
    motion=review_route_motion(result);
+   while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
+         simplify_motion_region(result,motion,[&](json candidate,std::vector<EcoWindow> write){
+          return submit(std::move(candidate),std::move(write),"native-region-trajectory-simplification");
+         }))
+    motion=review_route_motion(result);
    while(!motion.at("yellowLineClear").get<bool>()&&budget.states<budget.maximum_states&&
          propose_base_speed_repair(design,result,motion,[&](json candidate,std::vector<EcoWindow> write){
           return submit(std::move(candidate),std::move(write),"native-base-speed-repair");
@@ -996,6 +1244,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
           return submit(std::move(candidate),std::move(write),"native-discrete-air-transfer");
          },true))
     motion=review_route_motion(result);
+   fit_observed_runs();
   }
  }catch(const RepairDeadlineReached &){completed=false;return finish("work-budget-exhausted");}
  return finish(changed?"partial-refinement":"no-clearing-local-candidate");

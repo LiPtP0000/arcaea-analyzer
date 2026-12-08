@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <tuple>
 
 namespace arcaea::schedule::eda {
 namespace {
@@ -41,7 +42,7 @@ json stage_snapshot(const Source &source,const json &plan,const json &motion){
     {"yellowLineClear",motion.at("yellowLineClear")}};
 }
 
-json run_eda_attempt(const Source &s,const json &settings,Clock::time_point started){
+json run_eda_attempt(const Source &s,const json &settings,Clock::time_point started,const json *alternate_contacts=nullptr,const json *seed=nullptr){
   NominalAcceptanceScope acceptance;
   MotionFrame motion_frame(s);
   SolveToolScope tools(s,settings);
@@ -77,18 +78,39 @@ json run_eda_attempt(const Source &s,const json &settings,Clock::time_point star
   json draft;
   Clock::time_point draft_ready;
   std::shared_ptr<const PhraseSearchContext> window_search;
-  auto result=run_global_pnr(design,settings,mode,&draft,&draft_ready,&window_search);
+  json result;
+  if(seed){
+    draft=seed->at("nativeInitialDraft");
+    for(const auto *key:{"format","timeOriginMs","generation","inputProfile","contacts","report","fingerPolicy","search","supplement","techniqueInvocations","legalityEco","sourceDemandRetention"})
+      if(seed->contains(key))result[key]=seed->at(key);
+    draft_ready=started;
+  }else result=run_global_pnr(design,settings,mode,&draft,&draft_ready,&window_search);
   const double generation=std::chrono::duration<double>(draft_ready-started).count();
   result["search"]["firstStrategy"]=strategy;
   draft["search"]["firstStrategy"]=strategy;
-  draft["seconds"]=generation;
+  if(!seed)draft["seconds"]=generation;
   const auto search=result.at("search");
   if(settings.contains("supplement"))result["supplement"]=settings.at("supplement");
 
   const bool draft_only=settings.value("nativeDraftOnly",false);
-  json snapshots={{"draft",stage_snapshot(s,result,draft.at("motion"))}};
+  json snapshots={{"draft",seed?seed->at("flowStages").at("draft"):stage_snapshot(s,result,draft.at("motion"))}};
   snapshots["legality"]=snapshots.at("draft");
-  if(!draft_only&&snapshots.at("draft").at("redLineClear")==false){
+  if(seed)snapshots["legality"]=seed->at("flowStages").at("motion");
+  if(!seed&&!draft_only&&snapshots.at("draft").at("redLineClear")==false){
+    const auto &issues=result.at("report").at("issues");
+    if(settings.value("_localPortfolio",false)&&snapshots.at("draft").at("yellowLineClear")==true&&
+       std::any_of(issues.begin(),issues.end(),[](const auto &issue){return issue.at("rule")=="E006";})&&
+       !result.at("report").at("timelineAudit").at("holdActivations").empty()){
+      // A physically present carrier can receive no native credit while a
+      // stationary Hold owns its color. Jointly replay the poses before
+      // Legality removes an auxiliary episode with no witnessed duties.
+      auto coupling=settings;
+      coupling["_draftAcquisitionOnly"]=true;
+      coupling["_directedOnly"]=true;
+      coupling["maximumMacroReplacements"]=4;
+      result=macro_replace_layout(s,result,coupling,window_search.get());
+      result["draftAcquisitionRepair"]=result.at("macroReplacement");
+    }
     result=legalize_layout_seed(s,result,settings,window_search.get());
     if(result.at("fingerPolicy").at("registeredRequirementScope").at("outsideSupportedProfile"))
       result=preserve_unsupported_six_packet_inputs(s,result,necessity);
@@ -109,7 +131,7 @@ json run_eda_attempt(const Source &s,const json &settings,Clock::time_point star
   }
   if(!draft_only&&(!snapshots.at("motion").at("redLineClear").get<bool>()||
                     !snapshots.at("motion").at("yellowLineClear").get<bool>())){
-    result=macro_replace_layout(s,result,settings,window_search.get());
+    result=macro_replace_layout(s,result,settings,window_search.get(),alternate_contacts);
     snapshots["macroReplacement"]=stage_snapshot(s,result,review_route_motion(result));
     if(!draft_only&&snapshots.at("macroReplacement").at("redLineClear")==true&&
        snapshots.at("macroReplacement").at("yellowLineClear")==false){
@@ -182,13 +204,41 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   };
   auto attempts=json::array({summarize(result,"mapped-release")});
   const char *selected="mapped-release";
-  if(!result.at("softwareAccepted").get<bool>()){
+  const auto rank=[&](const json &plan){
+    const auto &report=plan.at("report");
+    const auto missing=s.ticks.size()-report.at("judgmentHits").size();
+    const auto &scenarios=plan.at("signoff").at("scenarios");
+    const auto yellow=scenarios.empty()?review_route_motion(plan).at("yellowRegionCount").get<std::size_t>():
+      scenarios.front().at("motion").at("yellowRegionCount").get<std::size_t>();
+    return std::tuple{!plan.at("softwareAccepted").get<bool>(),
+      !plan.at("flowStages").at("motion").at("redLineClear").get<bool>(),
+      layout_constraint_errors(report)+missing,!plan.at("fingerPolicy").at("fingerScopeSupported").get<bool>(),
+      yellow};
+  };
+  bool selected_source_end=false;
+  bool first_portfolio_release=false;
+  bool previous_improved=false;
+  for(const char *profile:{"source-end","incumbent-causal-repair","local-portfolio",
+                          "portfolio-causal-repair","alternate-release-portfolio","alternate-causal-repair"}){
+    if(result.at("softwareAccepted").get<bool>())break;
+    const std::string_view name(profile);
+    const bool initial=name=="source-end";
+    const bool resumed=name=="incumbent-causal-repair"||name=="portfolio-causal-repair"||name=="alternate-causal-repair";
+    if(resumed&&name!="incumbent-causal-repair"&&!previous_improved)continue;
+    if(name=="local-portfolio")first_portfolio_release=selected_source_end;
     auto alternative=settings;
-    alternative["_arcDwellUsesSourceEnd"]=true;
-    auto candidate=run_eda_attempt(s,alternative,Clock::now());
-    attempts.push_back(summarize(candidate,"source-end"));
-    if(candidate.at("softwareAccepted").get<bool>()){
-      selected="source-end";
+    const bool use_source_end=initial||(name=="alternate-release-portfolio"?!first_portfolio_release:selected_source_end);
+    alternative["_arcDwellUsesSourceEnd"]=use_source_end;
+    alternative["_localPortfolio"]=!initial;
+    alternative["_multiMotionFirst"]=!initial;
+    alternative["_replayContinuousQuota"]=!initial;
+    alternative["_directedOnly"]=resumed;
+    auto candidate=run_eda_attempt(s,alternative,Clock::now(),!initial&&!resumed?&result.at("contacts"):nullptr,resumed?&result:nullptr);
+    attempts.push_back(summarize(candidate,profile));
+    previous_improved=rank(candidate)<rank(result);
+    if(previous_improved){
+      selected=profile;
+      selected_source_end=use_source_end;
       result=std::move(candidate);
     }
   }

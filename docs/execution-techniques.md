@@ -493,6 +493,46 @@ clock. The summary keeps unfinished and failed charts in the original
 denominator. Each worker and its native subprocess inherit the worker's fixed
 CPU assignment and thread limits.
 
+With `preservePassingRoutes`, the mapped-release search stops on dual nominal
+acceptance. A failed run also tries source-end Arc dwell. If both fail, the better live layout gets a directed repair pass. A further
+search prioritizes motion inside multifinger regions and sends continuous
+quota proposals through native prefix Scope checks. A phrase with new missed
+duties or defects can retry from its actual entry, changing release placement,
+continuous preclipping and acquisition priority. Each profile receives its
+own bounded work allowance. Among complete plans the driver prefers acceptance,
+then red clearance, fewer rule violations plus ambiguities and missing ticks,
+supported finger scope, and fewer yellow regions. Ties retain the incumbent.
+If the first local portfolio is still unresolved, its other Arc release policy
+can run with the same physical admission checks. An improved portfolio seed
+gets a bounded directed repair before further search. The attempt records
+include each profile's work and stage timings.
+
+During the local portfolio search, Legality ECO bounds replay spending per target and
+expansion. A reduction below the best remaining defect count replenishes
+part of the stage allowance, up to one additional stage or 1024 replays,
+whichever is smaller. A quota violation records its earliest observed clock
+so ECO can try a prefix release or an index handoff. An uncovered Arc tick
+can also use an idle index inside its native contact window. Macro search can
+exchange a whole group of episodes with a route generated earlier in this
+solve when both routes have idle boundaries. Both nominal views replay the
+suffix before the macro commits. For a quota drop inside an active Hold the
+directed pass can keep the original thumb until the edge, then fit the
+remaining native tick windows between an index finger's existing duties.
+It can also move a stationary Hold contact within its permitted box to share
+an Arc. Full Scope is rebuilt on the resulting physical contacts. For a
+proximity release followed by acquisition, the router can join two episodes
+on the same finger and move reentry into the exclusive part of the correct
+color box. A motion ECO can transfer a duty to an idle eligible finger or
+contract a local path within the intersected constraints from its native hits.
+The committed layout must preserve the duties in both nominal replays.
+
+A base index carrying a Hold can visit disconnected short Arcs by fitting
+one path through their native contact windows and its credited Hold ticks.
+The fit also preserves observed downs and Hold activations. Motion ECO can
+retime a run of discrete downs together or simplify a continuous path around
+a yellow region using its credited hit clocks. Release, smoothing and timing
+candidates use the same physical replay and Scope checks as other ECO edits.
+
 For ECO development, run `python3 -m arcaea.execution.eco_replay_runner` with
 `--baseline` pointing to a completed corpus run. The default cohort is the
 failed formal charts with at most five reported issues. Run with `--capture`

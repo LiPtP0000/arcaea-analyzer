@@ -435,7 +435,12 @@ EcoCommitResult commit_eco_components(const DesignSpec &design,const json &basel
    bool auxiliary_edit=false,all_auxiliary_edits_granted=true;
    for(const auto &[id,windows]:authorized)if(old.count(id)&&candidate.count(id)&&old.at(id)->at("finger")!="L.index"&&old.at(id)->at("finger")!="R.index"&&*old.at(id)!=*candidate.at(id)){
     auxiliary_edit=true;const auto &a=*old.at(id),&b=*candidate.at(id);
-    all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&w.finger==b.at("finger")&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
+    // Moving the unchanged episode onto a base finger only relinquishes
+    // auxiliary occupancy. The original full write grant still applies.
+    auto reassigned=a;
+    reassigned["finger"]=b.at("finger");
+    const bool to_base=pnr_detail::base(b)&&reassigned==b;
+    all_auxiliary_edits_granted&=std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w.permission==EditPermission::PhysicalEdit&&w.finger==a.at("finger")&&(to_base||w.finger==b.at("finger"))&&w.begin<=std::min(a.at("startMs").get<double>(),b.at("startMs").get<double>())&&w.end>=std::max(a.at("endMs").get<double>(),b.at("endMs").get<double>());});
    }
    auto policy=assess_finger_scope(design.source(),next,design.finger_grants(),after,arc_hand_violations(design.source(),next,after));
    std::set<std::string> mutable_extras,resolved_unauthorized,path_only;

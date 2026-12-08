@@ -637,24 +637,25 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       return limit?limit:permitted_carries.empty()?common_limit:0;
     };
     entry_limit=limit_at(start);bool within_quota=entry_extras<=std::size_t(entry_limit);
+    double first_excess=within_quota?INFINITY:start;
     std::size_t peak_extras=entry_extras,peak_auxiliary=auxiliary_at(start+eps);
     for(const auto &[t,count]:extra_activity){(void)count;
       if(t<start)continue;if(t>=c.end)break;
-      const auto active=active_at(t+eps);peak_extras=std::max(peak_extras,active);peak_auxiliary=std::max(peak_auxiliary,auxiliary_at(t+eps));within_quota&=active<=std::size_t(limit_at(t));
+      const auto active=active_at(t+eps);peak_extras=std::max(peak_extras,active);peak_auxiliary=std::max(peak_auxiliary,auxiliary_at(t+eps));if(active>std::size_t(limit_at(t))){within_quota=false;first_excess=std::min(first_excess,t);}
     }
     // Quotas can decrease while all contacts remain down. Inspect those
     // certificate edges too, not only the clocks of new contact entries.
     for(const auto *proof:quota_proofs){
       double t=proof->at("endMs").get<double>()+judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4+2*eps;
       if(t<=start||t>=c.end)continue;
-      within_quota&=active_at(t)<=std::size_t(limit_at(t));
+      if(active_at(t)>std::size_t(limit_at(t))){within_quota=false;first_excess=std::min(first_excess,t);}
     }
     bool certified=!unique.empty()&&covered.size()==unique.size()&&within_quota;all=all&&certified;
     std::set<std::string> uncovered;
     if(output)std::set_difference(unique.begin(),unique.end(),covered.begin(),covered.end(),std::inserter(uncovered,uncovered.end()));
     if(output)episodes.push_back({{"contact",c.id},{"finger",name},{"sources",sources},{"certificates",evidence},
       {"holdActivationSources",hold_activations[cid]},
-      {"quotaCertificates",quota_evidence_ids},
+      {"quotaCertificates",quota_evidence_ids},{"firstQuotaExcessMs",std::isfinite(first_excess)?json(first_excess):json(nullptr)},
       {"admissionSources",unique},{"uncoveredSources",uncovered},{"incidentalContinuousSources",incidental},{"carrierAcquisitionSources",carrier_roots},
       {"necessaryCarrierSourceEndMs",std::isfinite(necessary_carrier_end)?json(necessary_carrier_end):json(nullptr)},
       {"extraLimitAtEntry",entry_limit},{"activeExtraFingersAtEntry",auxiliary_at(start+eps)},{"peakActiveExtraFingers",peak_auxiliary},

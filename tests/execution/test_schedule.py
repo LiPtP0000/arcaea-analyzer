@@ -289,10 +289,13 @@ class ScheduleRulesTest(unittest.TestCase):
             text=chart(f'arc(200,1000,{x(.3)},{x(.3)},s,0,0,{int(mirrored)},none,false);'
                        f'arc(200,400,{x(.3)},{x(.3)},s,0,0,{1^int(mirrored)},none,false);'
                        f'arc(400,1000,{x(.3)},{x(1)},s,0,0,{1^int(mirrored)},none,false);')
-            stationary=contact(0,'L.index' if mirrored else 'R.index',180,1020,[x(.3),1/8.5])
-            moving=contact(1,'R.index' if mirrored else 'L.index',180,1020,[x(.3),1/8.5],
-                           path=[dict(timeMs=t,point=[x(.3+.7*max(0,min(1,(t-400)/600))),1/8.5]) for t in (180,200,400,1000,1020)])
+            # Execution paths use the first playable note as time origin.
+            origin=200
+            stationary=contact(0,'L.index' if mirrored else 'R.index',180-origin,1020-origin,[x(.3),1/8.5])
+            moving=contact(1,'R.index' if mirrored else 'L.index',180-origin,1020-origin,[x(.3),1/8.5],
+                           path=[dict(timeMs=t-origin,point=[x(.3+.7*max(0,min(1,(t-400)/600))),1/8.5]) for t in (180,200,400,1000,1020)])
             r=replay(text,[stationary,moving])
+            self.assertEqual(r['coverage'],1.)
             violations=[e for e in r['issues'] if e['rule']=='E007']
             self.assertTrue(violations)
             self.assertTrue(all(e['startMs']>400 for e in violations))

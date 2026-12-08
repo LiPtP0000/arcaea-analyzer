@@ -308,6 +308,8 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
   const auto &design=*preparation.design;
 
   const auto &macro_graph=*preparation.graph->whole_note_actions;
+  const bool replay_quota=settings.value("_replayContinuousQuota",false);
+  const bool motion_first=settings.value("_multiMotionFirst",false);
   const bool dwell_uses_source_end=settings.value("_arcDwellUsesSourceEnd",false);
   std::set<std::size_t> owned(note_domain->phrase->notes.begin(),note_domain->phrase->notes.end());
   std::set<std::size_t> local_context=owned;
@@ -927,7 +929,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     // Competing auxiliary routes can still survive and improve native replay.
     if(prefer_base&&uses_auxiliary(a)!=uses_auxiliary(b))return !uses_auxiliary(a);
     if(a.unsafe_lifts!=b.unsafe_lifts)return a.unsafe_lifts<b.unsafe_lifts;
-    if(a.acquisition_risk!=b.acquisition_risk)return a.acquisition_risk<b.acquisition_risk;
+    if(!motion_first&&a.acquisition_risk!=b.acquisition_risk)return a.acquisition_risk<b.acquisition_risk;
     if(in_multi_region){
       // Continuous travel outranks digit economy inside certified windows.
       auto motion=[](const State &v){return proposal_scalar_key(v.speed_excess);};
@@ -950,6 +952,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
       };
       auto x=posture(a),y=posture(b);if(x!=y)return x<y;
     }
+    if(motion_first&&a.acquisition_risk!=b.acquisition_risk)return a.acquisition_risk<b.acquisition_risk;
     const bool a_fast=proposal_scalar_key(a.speed_excess)>0,b_fast=proposal_scalar_key(b.speed_excess)>0;
     if(a_fast!=b_fast)return !a_fast;
     if(a.wrong_hand_touches!=b.wrong_hand_touches)return a.wrong_hand_touches<b.wrong_hand_touches;
@@ -1203,7 +1206,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         }
       }
       if(c.owner!=6&&c.owner!=7&&!middle_allowed&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))return false;
-      if(s.objects[oi].kind=="hold"){
+      if(!replay_quota&&s.objects[oi].kind=="hold"){
         if(!necessity.necessary_extra_sources.count(oi)&&!sustained_ergonomic_source[oi]){
           if(auto cw=concurrent_hold_windows.find(oi);cw!=concurrent_hold_windows.end()){
             bool in_window=false;
@@ -1214,12 +1217,12 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         if(c.owner!=6&&c.owner!=7&&!middle_allowed&&necessity.necessary_extra_sources.count(oi)&&
            std::isfinite(necessary_source_end[oi])&&c.end>necessary_source_end[oi]+12.+eps)return false;
       }
-      if(!c.press&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()){
+      if(!replay_quota&&!c.press&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()){
         if(continuous_limit_at(oi,c.owner,c.start+eps,0)<1)return false;
       }
       quota=std::min(*quota,*allowed);
     }}
-    if(c.owner>=2||state.trace||std::any_of(state.active.begin()+2,state.active.end(),[](const auto &p){return bool(p);})){
+    if(!replay_quota&&(c.owner>=2||state.trace||std::any_of(state.active.begin()+2,state.active.end(),[](const auto &p){return bool(p);}))){
       auto active_beyond_base_at=[&](double t){
         std::array<bool,finger_count> on{};
         if(c.owner>=0)on[c.owner]=true;
@@ -1915,7 +1918,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
               if(source_lock[previous]==source_lock[oi])other_owner=true;
           if(other_owner)continue;
         }
-        if(o.kind=="arc"&&f>=2){
+        if(!replay_quota&&o.kind=="arc"&&f>=2){
           bool base_owns_predecessor=false;
           for(int bf=0;bf<2;++bf)if(state.active[bf]&&arc_hand_allowed(o,owners[bf]))
             for(auto prev_oi:state.active[bf]->objects){
@@ -1943,7 +1946,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             for(auto trace=state.trace;trace&&trace->max_end>a;trace=trace->previous)if(trace->contact.start<=a&&trace->contact.end>a)active.insert(trace->contact.owner);
             const auto limit=carrier_only?*inherited:necessity.extra_limit.at(oi);
             const auto local_limit=discrete(o)?down_limit_at(oi,f,a,limit):
-              (f>=2&&!carrier_only&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()?continuous_limit_at(oi,f,a,0):limit);
+              (!replay_quota&&f>=2&&!carrier_only&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()?continuous_limit_at(oi,f,a,0):limit);
             if(preparation.tool_fingers[oi]<0&&contacts_beyond_base(active.size())>local_limit)continue;
           }
           Contact c;c.owner=f;c.start=a;c.end=discrete(o)?a+8:std::max(a,std::min(last_end,required+margin_ms()+1));
@@ -1991,7 +1994,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           // the viable parent of a later real down/Hold continuation.
           if(placement.dwell&&!stable(s,c))continue;
           State candidate=state;candidate.used_dwell|=placement.dwell;
-          if(o.kind=="hold"&&f>=2&&!hide_hold&&c.objects.size()==1&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()){
+          if(!replay_quota&&o.kind=="hold"&&f>=2&&!hide_hold&&c.objects.size()==1&&preparation.tool_fingers[oi]<0&&!preparation.continuous_quotas.at(oi).empty()){
             const auto segs=continuous_segments_for(oi,f);
             bool clipped=false;
             for(const auto &w:segs)if(c.start>=w[0]-eps&&c.start<=w[1]+eps){
@@ -2193,9 +2196,17 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
             // A connected same-color Arc is a continuation of the same real
             // control episode, even when the earlier last tick was already hit.
             if(o.kind=="arc") {
+              // A co-carried Hold can keep the finger down across a gap
+              // between separate same-color Arcs. Its up clock does not
+              // define the end of the preceding Arc duty.
+              const bool hold_bridge=replay_quota&&std::any_of(old.objects.begin(),old.objects.end(),
+                [&](auto index){return s.objects[index].kind=="hold";})&&
+                std::none_of(old.objects.begin(),old.objects.end(),[&](auto index){
+                  return s.objects[index].kind=="arc"&&s.objects[index].end>a;
+                });
               bool continuation=false;
               for(auto previous:old.objects)if(s.objects[previous].kind=="arc"&&s.objects[previous].arc.color==o.arc.color&&
-                (std::find(o.predecessors.begin(),o.predecessors.end(),previous)!=o.predecessors.end()||old.end<=a))continuation=true;
+                (std::find(o.predecessors.begin(),o.predecessors.end(),previous)!=o.predecessors.end()||old.end<=a||hold_bridge))continuation=true;
               if(continuation) {
                 auto joined=old;joined.end=std::max(old.end,c.end);for(auto source:c.objects)if(std::find(joined.objects.begin(),joined.objects.end(),source)==joined.objects.end())joined.objects.push_back(source);
                 joined.ticks.insert(joined.ticks.end(),c.ticks.begin(),c.ticks.end());joined.stationary=old.stationary&&c.stationary&&old.point==c.point;
