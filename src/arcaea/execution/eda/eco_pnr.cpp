@@ -738,9 +738,29 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     return ep.at("status")=="two-index-search-unresolved";
    });
    const auto red=layout_constraint_errors(plan.at("report"))+s.ticks.size()-plan.at("report").at("judgmentHits").size();
-   return std::max(queue.size(),red+std::size_t(failures));
+   return std::max(queue.size(),red+std::size_t(failures))+
+     std::size_t(!plan.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>());
   }
   return std::max(queue.size(),layout_constraint_errors(plan.at("report")));
+ };
+ const auto fit_hold_span=[&](const json &seed,const ProposalSink &accept){
+  const auto &contacts=seed.at("contacts");
+  for(const auto &activation:seed.at("report").at("timelineAudit").at("holdActivations")){
+   const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &row){return row.at("id")==activation.at("contact");});
+   if(c==contacts.end()||base_finger(*c))continue;
+   const auto pose=c->at("path").front().at("point").get<judgment::Point>();
+   if(std::any_of(c->at("path").begin(),c->at("path").end(),[&](const auto &k){return k.at("point")!=pose;}))continue;
+   const auto hold=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==activation.at("source");});
+   pnr_detail::WindowNode box;
+   if(hold==s.objects.end()||!pnr_detail::source_box(s,*hold,activation.at("timeMs"),0.,box,false))continue;
+   for(double x:{box.low[0],box.high[0],hold->point[0]}){
+    if(x==pose[0])continue;
+    auto proposal=seed;
+    for(auto &k:proposal["contacts"][c-contacts.begin()]["path"])k["point"][0]=x;
+    if(grant_detail::same_hand_geometry(proposal)&&accept(std::move(proposal)))return true;
+   }
+  }
+  return false;
  };
  auto motion_quality=[](const json &m){
   const auto &p=m.at("route").at("peakSpeed");
@@ -1194,6 +1214,8 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    const bool portfolio=settings.value("_localPortfolio",false);
    if(portfolio&&!settings.value("_draftAcquisitionOnly",false)){
     const auto seed=result;
+    if(!seed.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&
+       fit_hold_span(seed,[&](json candidate){return commit(std::move(candidate),"hold-position-within-same-hand-span");}))return true;
     if(repair_hold_arc_visits(s,seed,maximum_span,[&](json candidate){
      return commit(std::move(candidate),"hold-and-arc-visits");
     }))return true;
@@ -1243,7 +1265,13 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     }
     if(portfolio&&target.kind=="E001"&&object!=source.objects.end()){
      if(extend_witnessed_hold(source,*object,seed,first,last,submit)||
-        visit_open_arc_window(source,*object,seed,first,last,submit))return true;
+        visit_open_arc_window(source,*object,seed,first,last,[&](json candidate){
+         // A new index visit and the adjacent Hold pose must be replayed
+         // together if the index crosses the stationary finger's span.
+         if(seed.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&
+            !grant_detail::same_hand_geometry(candidate)&&fit_hold_span(candidate,submit))return true;
+         return submit(std::move(candidate));
+        }))return true;
     }
     if(portfolio&&object!=source.objects.end()&&(target.kind=="missing-down"||target.kind=="missing-hold-activation")){
      if(object->kind=="hold")activate_hold_from_idle_gap(source,*object,seed,first,last,submit);

@@ -227,6 +227,25 @@ bool simplify_motion_region(const json &seed,const json &motion,Accept accept){
  const auto &contacts=seed.at("contacts");
  const auto &hits=seed.at("report").at("judgmentHits");
  const double phase=motion.at("phaseMs");
+ // Keep the lift clock when releasing earlier would start a dye cooldown.
+ // A scored carrier can use its remaining down time to approach the next touch.
+ for(const auto &event:motion.at("yellowEvents")){
+  if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound")||event.at("contacts").size()!=2)continue;
+  const auto find=[&](const json &id){return std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});};
+  auto a=find(event.at("contacts")[0]),b=find(event.at("contacts")[1]);
+  if(a==contacts.end()||b==contacts.end())continue;
+  if(a->at("startMs")>b->at("startMs"))std::swap(a,b);
+  if(!base_finger(*a)||a->at("finger")!=b->at("finger"))continue;
+  double leave=a->at("startMs");const double up=a->at("endMs");
+  for(const auto &hit:hits)if(hit.at("contact")==a->at("id"))leave=std::max(leave,hit.at("timeMs").get<double>());
+  const auto origin=route_edits::path_at(*a,leave),goal=b->at("path").front().at("point").template get<judgment::Point>();
+  if(up<=leave||layout_detail::distance(origin,goal)>motion.at("peakSpeedThreshold").get<double>()*(up-leave)/1000.)continue;
+  auto candidate=seed;
+  auto &path=candidate["contacts"][a-contacts.begin()]["path"];
+  path.erase(std::remove_if(path.begin(),path.end(),[&](const auto &k){return k.at("timeMs")>=leave;}),path.end());
+  route_edits::push_knot(path,leave,origin);route_edits::push_knot(path,up,goal);
+  if(accept(std::move(candidate),std::vector<EcoWindow>{{a->at("id"),a->at("finger"),leave,up}}))return true;
+ }
  for(const auto &region:motion.at("yellowRegions"))for(const auto &id:region.at("contacts")){
   const auto it=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
   if(it==contacts.end()||!base_finger(*it))continue;
@@ -293,6 +312,17 @@ bool propose_base_speed_repair(const DesignSpec &design,const json &seed,const j
   auto &knots=updated.at("path");
   double write_begin=begin,write_end=end;
   const judgment::Point from=entry->at("point"),to=exit->at("point");
+  // Borrow the stationary lead-in before an excessive speed segment.
+  // Both original endpoint poses and the physical down clock are retained.
+  auto plateau=entry;
+  while(plateau!=path.begin()&&std::prev(plateau)->at("point")==entry->at("point"))--plateau;
+  if(plateau!=entry&&layout_detail::distance(plateau->at("point"),to)<=
+     speed*(end-plateau->at("timeMs").template get<double>())/1000.){
+   auto earlier=seed;
+   auto &route_path=earlier["contacts"][route-contacts.begin()]["path"];
+   route_path.erase(route_path.begin()+(plateau-path.begin())+1,route_path.begin()+(exit-path.begin()));
+   if(accept(std::move(earlier),std::vector<EcoWindow>{{id,route->at("finger"),plateau->at("timeMs"),end}}))return true;
+  }
   bool interior_spike=false;
   if(entry==path.begin()&&duration>=phase&&
      std::all_of(exit,path.end(),[&](const auto &k){return k.at("point")==exit->at("point");})){
@@ -714,26 +744,6 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   const auto finger=before.at("finger").template get<std::string>();
   if(finger!=after.at("finger"))continue;
   const std::string other=base_finger(before)?(finger=="L.index"?"R.index":"L.index"):finger.substr(0,1)+".index";
-  // A continuous judgment may still be scored later inside its AFF window.
-  // Use the measured speed deficit to move the boundary, then replay all
-  // activations, score ticks and dye ownership at the new clocks.
-  if(kind=="peak-speed"){
-   const double up=before.at("endMs"),down=after.at("startMs");
-   const double missing=(down-up)*(event.at("ratio").template get<double>()-1.);
-   if(missing>0.)for(bool delay:{true,false}){
-    if(delay&&!after.at("pressSource").is_null())continue;
-    const auto &c=delay?after:before;
-    for(double margin:{1.15,1.6}){
-     const double lo=c.at("startMs").template get<double>()+(delay?missing*margin:0.);
-     const double hi=c.at("endMs").template get<double>()-(delay?0.:missing*margin);
-     if(hi-lo<step)continue;
-     auto candidate=seed;
-     candidate["contacts"][pair[delay?1:0]]=route_edits::clip_contact(c,lo,hi);
-     std::vector<EcoWindow> write{{c.at("id"),finger,c.at("startMs"),c.at("endMs")}};
-     if(accept(std::move(candidate),std::move(write)))return true;
-    }
-   }
-  }
   // 1. Try swapping either contact to the opposite base finger if free
   //    (or if an adjacent contact on the opposite finger ends within 25ms).
   for(std::size_t idx:{pair[0],pair[1]}){
@@ -770,6 +780,26 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
       std::vector<EcoWindow> write{{c.at("id"),finger,a,b},{c.at("id"),other,a,b+shift}};
       if(accept(std::move(candidate),std::move(write)))return true;
      }
+    }
+   }
+  }
+  // A continuous judgment may still be scored later inside its AFF window.
+  // Use the measured speed deficit to move the boundary, then replay all
+  // activations, score ticks and dye ownership at the new clocks.
+  if(kind=="peak-speed"){
+   const double up=before.at("endMs"),down=after.at("startMs");
+   const double missing=(down-up)*(event.at("ratio").template get<double>()-1.);
+   if(missing>0.)for(bool delay:{true,false}){
+    if(delay&&!after.at("pressSource").is_null())continue;
+    const auto &c=delay?after:before;
+    for(double margin:{1.15,1.6}){
+     const double lo=c.at("startMs").template get<double>()+(delay?missing*margin:0.);
+     const double hi=c.at("endMs").template get<double>()-(delay?0.:missing*margin);
+     if(hi-lo<step)continue;
+     auto candidate=seed;
+     candidate["contacts"][pair[delay?1:0]]=route_edits::clip_contact(c,lo,hi);
+     std::vector<EcoWindow> write{{c.at("id"),finger,c.at("startMs"),c.at("endMs")}};
+     if(accept(std::move(candidate),std::move(write)))return true;
     }
    }
   }
