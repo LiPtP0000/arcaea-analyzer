@@ -211,6 +211,39 @@ bool visit_open_arc_window(const judgment::Source &s,const judgment::Object &arc
  return false;
 }
 
+// If an Arc ends at the same clock at which an opposite index takes its
+// color, leave that frame unoccupied. Resume on the next frame and carry
+// into the following continuous episode without a second release.
+bool avoid_terminal_acquisition(const judgment::Source &s,const json &layout,
+                                const judgment::Object &arc,const ProposalSink &accept){
+ const auto &contacts=layout.at("contacts"),&dye=layout.at("report").at("timelineAudit").at("dye");
+ const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+ const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+ for(const auto &e:dye){
+  const double clock=e.at("timeMs");
+  if(e.at("kind")!="acquire"||e.at("color")!=int(arc.arc.color)||clock>arc.time||arc.time-clock>cooldown)continue;
+  const auto ending=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==e.at("source");});
+  if(ending==s.objects.end()||std::abs(ending->end-clock)>step)continue;
+  const auto old=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==e.at("contact");});
+  if(old==contacts.end()||!base_finger(*old)||arc_hand_allowed(arc,old->at("finger"))||
+     old->at("startMs")>=clock-step||old->at("endMs")<=clock+step)continue;
+  auto next=contacts.end();
+  for(auto it=contacts.begin();it!=contacts.end();++it)if(it->at("finger")==old->at("finger")&&
+      it->at("startMs")>=old->at("endMs")&&(next==contacts.end()||it->at("startMs")<next->at("startMs")))next=it;
+  if(next==contacts.end()||!next->at("pressSource").is_null()||next->at("startMs")>=arc.time)continue;
+  auto proposal=layout;
+  proposal["contacts"][old-contacts.begin()]=route_edits::clip_contact(*old,old->at("startMs"),clock-step);
+  auto tail=route_edits::clip_contact(*old,clock+step,old->at("endMs"));
+  auto &joined=proposal["contacts"][next-contacts.begin()];
+  joined["startMs"]=clock+step;
+  for(const auto &k:next->at("path"))tail["path"].push_back(k);
+  joined["path"]=std::move(tail["path"]);
+  for(const auto &id:old->at("sources"))if(std::find(joined["sources"].begin(),joined["sources"].end(),id)==joined["sources"].end())joined["sources"].push_back(id);
+  if(accept(std::move(proposal)))return true;
+ }
+ return false;
+}
+
 void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
                                   const json &layout,double first,double last,double maximum_span,const SpanSink &accept,bool portfolio){
  if(arc.kind!="arc"||arc.auxiliary)return;

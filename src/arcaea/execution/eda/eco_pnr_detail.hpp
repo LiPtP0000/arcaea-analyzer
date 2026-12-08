@@ -59,6 +59,7 @@ void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object
                                 const json &layout,const EcoTarget &defect,double first,double last,const ProposalSink &accept);
 
 bool visit_open_arc_window(const judgment::Source &,const judgment::Object &,const json &,double,double,const ProposalSink &);
+bool avoid_terminal_acquisition(const judgment::Source &,const json &,const judgment::Object &,const ProposalSink &);
 void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
                                   const json &layout,double first,double last,double maximum_span,const SpanSink &accept,bool portfolio=false);
 
