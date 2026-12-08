@@ -780,6 +780,8 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    const auto &prior=nominal.at("scenarios").at(i);
    auto [scope,fingers,coverage,downs,holds,defects]=red_quality(view);
    auto [old_scope,old_fingers,old_coverage,old_downs,old_holds,old_defects]=red_quality(prior);
+   if(prior.at("scope").at("sameHandGeometryCompliant")==true&&
+      view.at("scope").at("sameHandGeometryCompliant")==false)return false;
    if((old_scope&&!scope)||(old_fingers&&!fingers)||coverage<old_coverage||downs<old_downs||
       holds>old_holds||defects>old_defects) return false;
    const auto &old_native=prior.at("native"),&native=view.at("native");

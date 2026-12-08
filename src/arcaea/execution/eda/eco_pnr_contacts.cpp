@@ -1537,6 +1537,63 @@ bool extend_witnessed_hold(const judgment::Source &s,const judgment::Object &hol
  return false;
 }
 
+// After a quota drop, the same-hand index may already be down on an Arc.
+// Give the released Hold a short visit between two actual duties of the
+// index. Keep those endpoints fixed, including dye and physical input clocks.
+static std::optional<json> receive_hold_ticks(const judgment::Source &source,const judgment::Object &hold,
+ const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,double step){
+ const double lo=std::max(first,base.at("startMs").get<double>());
+ const double hi=std::min(last,base.at("endMs").get<double>());
+ if(hi<=lo||visits.empty())return {};
+ std::set<double> anchors{lo,hi};
+ const auto &audit=report.at("timelineAudit");
+ for(const auto *rows:{&report.at("judgmentHits"),&audit.at("physicalInputConsumptions"),&audit.at("holdActivations"),&audit.at("dye")})
+  for(const auto &row:*rows)if(row.value("contact",std::string())==base.at("id")){
+   const double t=row.at("timeMs");if(lo<t&&t<hi)anchors.insert(t);
+  }
+ auto receiver=base;
+ double previous=lo;
+ for(const auto &visit:visits){
+  const auto &tick=*visit.first;
+  double best_speed=route_peak_speed_trigger()/1000.;
+  double begin=0.,arrival=0.,end=0.;
+  judgment::Point selected{};
+  for(const auto &window:source.windows(tick)){
+   auto left=std::prev(anchors.upper_bound(std::clamp(std::max(previous,window[0]),lo,hi)));
+   for(auto right=std::next(left);right!=anchors.end()&&*left<window[1];++left,++right){
+    const double earliest=std::max({previous+step,*left+step,window[0]});
+    const double latest=std::min(*right-2*step,window[1]-step);
+    if(earliest>latest)continue;
+    const auto from=route_edits::path_at(receiver,*left),to=route_edits::path_at(receiver,*right);
+    for(double fraction:{.15,.35,.5,.65,.85}){
+     const double t=earliest+fraction*(latest-earliest);
+     pnr_detail::WindowNode box;
+     if(!pnr_detail::source_box(source,hold,t,0.,box,false))continue;
+     auto pose=route_edits::path_at(base,t);
+     for(int axis:{0,1})pose[axis]=std::clamp(pose[axis],box.low[axis],box.high[axis]);
+     const double speed=std::max(layout_detail::distance(from,pose)/(t-*left),
+                                 layout_detail::distance(pose,to)/(*right-t-step));
+     if(speed<best_speed){
+      best_speed=speed;begin=*left;arrival=t;end=*right;selected=pose;
+     }
+    }
+   }
+  }
+  if(begin==end)return {};
+  json path=json::array();
+  for(const auto &k:receiver.at("path"))if(k.at("timeMs")<begin)path.push_back(k);
+  route_edits::push_knot(path,begin,route_edits::path_at(receiver,begin));
+  route_edits::push_knot(path,arrival,selected);
+  route_edits::push_knot(path,arrival+step,selected);
+  route_edits::push_knot(path,end,route_edits::path_at(receiver,end));
+  for(const auto &k:receiver.at("path"))if(k.at("timeMs")>end)path.push_back(k);
+  receiver["path"]=std::move(path);
+  anchors.insert(arrival);anchors.insert(arrival+step);
+  previous=arrival+step;
+ }
+ return receiver;
+}
+
 void repair_scope_edge(const judgment::Source &s,const json &layout,const json &policy,
                        const EcoTarget &target,double first,double last,const ProposalSink &accept){
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
@@ -1728,6 +1785,13 @@ void repair_scope_edge(const judgment::Source &s,const json &layout,const json &
        }
       }
       if(!base_finger(base)||base.at("startMs")>=visits.front().first->end||base.at("endMs")<=visits.back().first->time)continue;
+      if(episode.value("firstQuotaExcessMs",json(nullptr)).is_number()&&
+         base.at("finger").get_ref<const std::string &>().front()==it->at("finger").get_ref<const std::string &>().front()){
+       if(auto receiver=receive_hold_ticks(s,*hold,report,base,visits,cut,last,quantum)){
+        auto proposal=trimmed;proposal["contacts"][i]=std::move(*receiver);
+        if(accept(std::move(proposal)))return;
+       }
+      }
       for(double rate:{1.,2.}){
        repair_checkpoint();
        auto route=fit_continuous_visits(s,&*hold,report,base,visits,cut-quantum,std::min(last,visits.back().first->end),

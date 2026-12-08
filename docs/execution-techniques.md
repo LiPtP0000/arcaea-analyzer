@@ -518,6 +518,10 @@ solve when both routes have idle boundaries. Both nominal views replay the
 suffix before the macro commits. For a quota drop inside an active Hold the
 directed pass can keep the original thumb until the edge, then fit the
 remaining native tick windows between an index finger's existing duties.
+A same-hand index can receive those ticks while already tracking an Arc.
+The router fits each visit between observed hit, input, activation and dye
+clocks, then replays the whole layout. Macro admission preserves each view's
+existing same-hand geometry even when other quota violations remain open.
 It can also move a stationary Hold contact within its permitted box to share
 an Arc. Full Scope is rebuilt on the resulting physical contacts. For a
 proximity release followed by acquisition, the router can join two episodes
