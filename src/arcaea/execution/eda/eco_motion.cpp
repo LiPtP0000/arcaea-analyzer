@@ -714,6 +714,26 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
   const auto finger=before.at("finger").template get<std::string>();
   if(finger!=after.at("finger"))continue;
   const std::string other=base_finger(before)?(finger=="L.index"?"R.index":"L.index"):finger.substr(0,1)+".index";
+  // A continuous judgment may still be scored later inside its AFF window.
+  // Use the measured speed deficit to move the boundary, then replay all
+  // activations, score ticks and dye ownership at the new clocks.
+  if(kind=="peak-speed"){
+   const double up=before.at("endMs"),down=after.at("startMs");
+   const double missing=(down-up)*(event.at("ratio").template get<double>()-1.);
+   if(missing>0.)for(bool delay:{true,false}){
+    if(delay&&!after.at("pressSource").is_null())continue;
+    const auto &c=delay?after:before;
+    for(double margin:{1.15,1.6}){
+     const double lo=c.at("startMs").template get<double>()+(delay?missing*margin:0.);
+     const double hi=c.at("endMs").template get<double>()-(delay?0.:missing*margin);
+     if(hi-lo<step)continue;
+     auto candidate=seed;
+     candidate["contacts"][pair[delay?1:0]]=route_edits::clip_contact(c,lo,hi);
+     std::vector<EcoWindow> write{{c.at("id"),finger,c.at("startMs"),c.at("endMs")}};
+     if(accept(std::move(candidate),std::move(write)))return true;
+    }
+   }
+  }
   // 1. Try swapping either contact to the opposite base finger if free
   //    (or if an adjacent contact on the opposite finger ends within 25ms).
   for(std::size_t idx:{pair[0],pair[1]}){

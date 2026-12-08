@@ -1198,6 +1198,23 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
      return commit(std::move(candidate),"hold-and-arc-visits");
     }))return true;
    }
+   // A dye cascade groups several source judgments under a single earlier
+   // owner. Use the individual failed Arc clocks for geometric proposals.
+   if(portfolio&&settings.value("_directedOnly",false)&&!settings.value("_draftAcquisitionOnly",false)){
+    std::set<std::string> examined;
+    const auto seed=result;
+    for(const auto &issue:seed.at("report").at("issues")){
+     if(issue.at("rule")!="E006"&&issue.at("rule")!="E001")continue;
+     const std::string id=issue.at("sources").front();
+     if(!examined.insert(id).second)continue;
+     const auto arc=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});
+     if(arc==s.objects.end()||arc->kind!="arc"||arc->auxiliary)continue;
+     const auto submit=[&](json candidate){return commit(std::move(candidate),"arc-visit-and-color-reentry");};
+     if(avoid_terminal_acquisition(s,seed,*arc,submit))return true;
+     cover_missing_arc(s,*arc,seed,issue.at("startMs").get<double>()-400.,issue.at("endMs").get<double>()+400.,submit);
+     if(committed&&result.at("contacts")!=seed.at("contacts"))return true;
+    }
+   }
    if(portfolio)enqueue_scope_targets(s,queue,result,result.at("fingerPolicy"),maximum_span);
    for(const auto &target:queue){
     checkpoint();

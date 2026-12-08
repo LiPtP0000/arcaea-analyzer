@@ -787,6 +787,31 @@ void cover_missing_arc(const judgment::Source &source,const judgment::Object &ar
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
  const double speed=route_peak_speed_trigger()/1000.;
  const double turn_speed=speed*judgment::definition("execution").at("motionReview").at("reversalSpeedRatio").get<double>();
+ // After the last scored Hold tick an existing color owner can depart
+ // once and follow the Arc across multiple still-open tick windows.
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &c=contacts[i];
+  if(!base_finger(c)||!arc_hand_allowed(arc,c.at("finger")))continue;
+  const double finish=std::min(c.at("endMs").get<double>(),arc.end);
+  if(finish<=arc.time||finish>last)continue;
+  double leave=-INFINITY;
+  for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c.at("id")&&
+     h.at("timeMs")>=arc.time&&h.at("timeMs")<finish&&h.at("source")!=arc.id)
+   leave=std::max(leave,h.at("timeMs").get<double>());
+  if(!std::isfinite(leave)||leave<first)continue;
+  for(double fraction:{0.4,0.6,0.8}){
+   const double arrive=leave+(finish-leave)*fraction;
+   const auto origin=route_edits::path_at(c,leave);
+   json path=json::array();
+   for(const auto &k:c.at("path"))if(k.at("timeMs")<leave)path.push_back(k);
+   route_edits::push_knot(path,leave,origin);
+   route_edits::push_knot(path,arrive,source.target(arc,arrive));
+   route_edits::push_knot(path,finish,source.target(arc,finish));
+   for(const auto &k:c.at("path"))if(k.at("timeMs")>finish)path.push_back(k);
+   auto candidate=layout;candidate["contacts"][i]["path"]=std::move(path);
+   if(accept(std::move(candidate)))return;
+  }
+ }
  for(auto oi:source.hold_objects){
   const auto &hold=source.objects[oi];
   if(hold.end<arc.time||hold.time>arc.end||hold.time>last||hold.end<first||
