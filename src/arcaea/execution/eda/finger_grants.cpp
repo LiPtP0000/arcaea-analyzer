@@ -1,6 +1,7 @@
 #include "arcaea/execution/timeline.hpp"
 #include "arcaea/execution/eda/techfile.hpp"
 #include "arcaea/execution/eda/finger_grants.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/invocations.hpp"
@@ -202,13 +203,26 @@ std::vector<std::vector<std::size_t>> shiki_cells(const judgment::Source &s,cons
 // Every path is piecewise affine. Axis bounds and outward order therefore
 // need only the union of motion knots and the relevant index calendar edges.
 bool pair_geometry(const std::string &f,const judgment::Point &a,
-    const std::string &g,const judgment::Point &b,bool index_active){
+    const std::string &g,const judgment::Point &b,bool index_active,bool thumb_arc){
   if(f[0]!=g[0])return true;
   if(f==g)return false;
   constexpr double lane=.5;
   static const double sky=[](){const auto &geometry=judgment::definition("judgment").at("geometry");
     return (geometry.at("affYOffset").get<double>()+geometry.at("affYScale").get<double>())/geometry.at("analyzerUnitScale").get<double>();}();
+  static const double vertical_allowance=sky*judgment::definition("execution").at("profile")
+    .value("maximumVerticalInversionFloorSkyFraction",0.);
+  static const double arc_allowance=sky*judgment::definition("execution").at("profile")
+    .value("maximumThumbArcVerticalInversionFloorSkyFraction",vertical_allowance/sky);
   const auto u=f.substr(2),v=g.substr(2);
+  const auto vertical_rank=[](const std::string &digit){
+    if(digit=="thumb")return 0;
+    if(digit=="index")return 1;
+    if(digit=="middle")return 2;
+    return 3;
+  };
+  const bool a_lower=vertical_rank(u)<vertical_rank(v);
+  const double allowance=thumb_arc&&(u=="thumb"||v=="thumb")?arc_allowance:vertical_allowance;
+  if((a_lower?a[1]-b[1]:b[1]-a[1])>allowance+eps)return false;
   const double dx=std::abs(a[0]-b[0]),dy=std::abs(a[1]-b[1]);
   auto outside=[&](double outer,double inner){return f[0]=='L'?outer<=inner+eps:outer>=inner-eps;};
   if(u=="ring"||v=="ring"){
@@ -227,11 +241,29 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
   return ((u=="thumb"&&v=="middle")||(u=="middle"&&v=="thumb"))&&
     (index_active||(dx<=3*lane+eps&&dy<=2*sky+eps));
 }
-bool same_hand_geometry(const std::vector<TimelineContact> &contacts){
+bool pair_geometry(const std::string &f,const judgment::Point &a,
+    const std::string &g,const judgment::Point &b,bool index_active){
+  return pair_geometry(f,a,g,b,index_active,false);
+}
+bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgment::Source *source){
   std::vector<const TimelineContact*> ordered;std::map<char,std::vector<const TimelineContact*>> indices;
+  std::map<std::string_view,const judgment::Object*> arcs;
+  std::map<const TimelineContact*,std::vector<judgment::Interval>> thumb_arcs;
   for(const auto &c:contacts){
     auto f=c.finger;
     if(c.path.empty()||f.size()<3)return false;
+    if(f=="L.thumb"||f=="R.thumb"){
+      const double limit=thumb_contact_height_limit();
+      if(c.path.front().point[1]>=limit)return false;
+      if(source&&thumb_arcs.empty())
+        for(const auto &o:source->objects)if(thumb_carrier_arc(o))arcs.emplace(o.id,&o);
+      auto &spans=thumb_arcs[&c];
+      for(const auto &id:c.sources)if(auto it=arcs.find(id);it!=arcs.end()){
+        const auto &o=*it->second;
+        if(std::max(c.start,o.time)<std::min(c.end,o.end))spans.push_back({o.time,o.end});
+      }
+      if(spans.empty()&&std::any_of(c.path.begin(),c.path.end(),[&](const auto &k){return k.point[1]>=limit;}))return false;
+    }
     ordered.push_back(&c);if(f.substr(2)=="index")indices[f[0]].push_back(&c);
   }
   std::stable_sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->start<b->start;});
@@ -245,10 +277,15 @@ bool same_hand_geometry(const std::vector<TimelineContact> &contacts){
     std::vector<double> times{lo,hi};for(const auto *c:{&left,&right})for(const auto &k:c->path){double t=k.time;if(t>lo&&t<hi)times.push_back(t);}
     const bool independent=(f.substr(2)=="thumb"&&g.substr(2)=="middle")||(f.substr(2)=="middle"&&g.substr(2)=="thumb");
     if(independent)for(const auto *c:indices[f[0]])for(double t:{c->start,c->end}){if(t>lo&&t<hi)times.push_back(t);}
+    const auto carrier=thumb_arcs.find(f.substr(2)=="thumb"?&left:&right);
+    if(carrier!=thumb_arcs.end())for(const auto &span:carrier->second)
+      for(double t:span)if(t>lo&&t<hi)times.push_back(t);
     std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
     for(std::size_t k=1;k<times.size();++k){double mid=times[k-1]+(times[k]-times[k-1])/2;
       bool index_active=false;if(independent)for(const auto *c:indices[f[0]])if(c->start<=mid&&c->end>mid){index_active=true;break;}
-      for(double t:{times[k-1],times[k]})if(!pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active))return false;
+      const bool thumb_arc=carrier!=thumb_arcs.end()&&std::any_of(carrier->second.begin(),carrier->second.end(),
+        [&](const auto &span){return span[0]<=mid&&mid<span[1];});
+      for(double t:{times[k-1],times[k]})if(!pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active,thumb_arc))return false;
     }
   }
   return true;
@@ -271,7 +308,9 @@ static std::vector<TimelineContact> geometry_contacts(const json &plan,bool bind
   }
   return result;
 }
+bool same_hand_geometry(const std::vector<TimelineContact> &contacts){return same_hand_geometry(contacts,nullptr);}
 bool same_hand_geometry(const json &plan){return same_hand_geometry(geometry_contacts(plan,false));}
+bool same_hand_geometry(const json &plan,const judgment::Source *source){return same_hand_geometry(geometry_contacts(plan,true),source);}
 void dual_arc_certificates(const judgment::Source &s,Necessity &result){
   json special=json::array();
   for(const auto &proof:result.certificates){
@@ -712,6 +751,72 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
     a=b+1;
   }
 
+  // Isolated taps between two same-side packets do not change which
+  // fingers may play each chord. Compare the alternating chord anchors
+  // separately and limit the auxiliary grant to their named ground downs.
+  const auto outer_chord=[&](std::size_t i)->int{
+    if(packets[i].notes.size()!=2)return -1;
+    const auto v=ordered(packets[i]);
+    const auto &tap=s.objects[v[0]],&sky=s.objects[v[1]];
+    if(tap.kind!="tap"||sky.kind!="sky"||std::abs(tap.time-sky.time)>2.||
+       std::abs(tap.point[0]-sky.point[0])>.5+eps)return -1;
+    if(sky.point[0]<0.&&tap.point[0]<.5)return 0;
+    if(sky.point[0]>1.&&tap.point[0]>.5)return 1;
+    return -1;
+  };
+  for(std::size_t i=0;i<packets.size();){
+    if(outer_chord(i)<0){++i;continue;}
+    std::vector<std::size_t> run{i};
+    bool intervening_taps=false;
+    for(std::size_t j=i+1;j<packets.size();++j){
+      const auto p=run.back();
+      if(j-p>3||packets[j].t-packets[p].t>240.)break;
+      if(packets[j].notes.size()==1&&s.objects[packets[j].notes.front()].kind=="tap")continue;
+      if(outer_chord(j)<0||outer_chord(j)==outer_chord(p))break;
+      intervening_taps|=j-p>1;
+      run.push_back(j);
+    }
+    i=run.back()+1;
+    if(!intervening_taps||run.size()<4)continue;
+    std::array<double,2> two{};
+    json contacts=json::array(),ids=json::array();
+    std::vector<std::size_t> ground_downs;
+    double coordination=0.;
+    for(std::size_t k=0;k<run.size();++k){
+      const auto v=ordered(packets[run[k]]);
+      const std::string side=outer_chord(run[k])==0?"L":"R";
+      contacts.push_back(ergonomic_contact(s,v[0],side+".thumb"));
+      contacts.push_back(ergonomic_contact(s,v[1],side+".index"));
+      ids.push_back(s.objects[v[0]].id);ground_downs.push_back(v[0]);
+      const auto p=s.objects[v[0]].point,q=s.objects[v[1]].point;
+      coordination+=cost.at("extraPressCost").get<double>()*(std::pow(p[0]-q[0],2)+std::pow(p[1]-q[1],2));
+      if(!k){
+        for(int role:{0,1})for(int hand:{0,1}){
+          const double x=s.objects[v[hand^role]].point[0];
+          two[role]+=1.+cost.at("entryReachWeight").get<double>()*std::pow(std::max(0.,(hand==0?1.:-1.)*(x-.5)),2);
+        }
+        continue;
+      }
+      const auto u=ordered(packets[run[k-1]]);
+      std::array<double,2> next{1e99,1e99};
+      for(int role:{0,1})for(int old:{0,1}){
+        double score=two[old];
+        for(int hand:{0,1})score+=edge(s.objects[u[hand^old]],s.objects[v[hand^role]],hand);
+        next[role]=std::min(next[role],score);
+      }
+      two=next;
+    }
+    const double two_index=std::min(two[0],two[1]);
+    const double paired=demands(s,json{{"contacts",contacts}}).at("cost").at("total").get<double>()+coordination;
+    if(paired<=.65*two_index)
+      emit({{"kind","ergonomic-chord-alternation"},{"minimumDistinctFingers",4},
+        {"spanMs",{packets[run.front()].t,packets[run.back()].t+8.}},
+        {"sources",ids},{"continuousSources",json::array()},{"downSources",ids},
+        {"supportMethod","outer-chord-anchors-with-ground-bridges"},{"twoIndexCost",two_index},
+        {"ergonomicCost",paired},{"sameHandSpanCoordinationCost",coordination},
+        {"costReductionRatio",1.-paired/two_index},{"candidateContacts",contacts}},ground_downs);
+  }
+
   // E3 compares the globally optimal two-index schedule on each maximal
   // single-note run. Ties prefer fewer redlines, so ordinary triangles cannot
   // acquire a certificate merely because one optimal labelling crosses.
@@ -1134,8 +1239,11 @@ bool same_hand_techniques_compliant(const judgment::Source &s,const json &plan){
   return same_hand_techniques_compliant(s,geometry_contacts(plan,true));
 }
 bool same_hand_pair_geometry_compliant(const std::string &f,const judgment::Point &a,
+    const std::string &g,const judgment::Point &b,bool index_active,bool thumb_arc){return pair_geometry(f,a,g,b,index_active,thumb_arc);}
+bool same_hand_pair_geometry_compliant(const std::string &f,const judgment::Point &a,
     const std::string &g,const judgment::Point &b,bool index_active){return pair_geometry(f,a,g,b,index_active);}
 bool same_hand_geometry_compliant(const json &plan){return same_hand_geometry(plan);}
+bool same_hand_geometry_compliant(const json &plan,const judgment::Source *source){return same_hand_geometry(plan,source);}
 
 }
 

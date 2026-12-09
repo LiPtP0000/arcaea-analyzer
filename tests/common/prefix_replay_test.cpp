@@ -277,7 +277,7 @@ void prefix_replay_regressions(){
     arc(0,200,0,0,1,1,0,false);arc(0,200,1,1,1,1,1,false);
     arc(700,1000,0,.5,1,0,0,false);arc(700,1000,1,.5,1,0,1,false);
     text+="arc(1000,1000,.5,.5,s,1,1,3,none,true)[arctap(1000)];";
-    arc(1500,2200,0,0,1,1,0,false);arc(1500,2200,1,1,1,1,1,false);
+    arc(1500,2200,.25,.25,0,0,0,false);arc(1500,2200,.75,.75,0,0,1,false);
     text+="hold(1500,2200,"+std::to_string(mirrored?4:1)+");hold(1500,2200,"+std::to_string(mirrored?1:4)+");";
     auto chart=execution::prepare(parse_aff(text));const auto &s=*chart.judgments;
     auto object=[&](const char *kind,double time,double px)->const judgment::Object&{
@@ -286,7 +286,7 @@ void prefix_replay_regressions(){
     };
     json contacts=json::array();
     for(int hand:{0,1}){
-      const auto &head=object("arc",0,hand),&tail=object("arc",700,hand),&future=object("arc",1500,hand),&hold=object("hold",1500,hand?1.25:-.25);
+      const auto &head=object("arc",0,hand),&tail=object("arc",700,hand),&future=object("arc",1500,hand?.75:.25),&hold=object("hold",1500,hand?1.25:-.25);
       json path=json::array({json{{"timeMs",0.},{"point",s.target(head,0)}},json{{"timeMs",200.},{"point",s.target(head,200)}}});
       double tail_credit=700;for(auto ti:tail.ticks)tail_credit=std::max(tail_credit,s.ticks[ti].time);
       const double followed=std::min(900.,tail_credit+40);
@@ -298,7 +298,8 @@ void prefix_replay_regressions(){
       contacts.push_back({{"id",name(hand,"index-old")},{"finger",name(hand,"index")},{"startMs",0.},{"endMs",1000.},{"pressSource",nullptr},{"sources",json::array({head.id,tail.id})},{"path",path}});
       double last=1500;for(auto ti:future.ticks)last=std::max(last,s.ticks[ti].time);double end=std::min(2199.,last+40.);
       contacts.push_back({{"id",name(hand,"thumb-future")},{"finger",name(hand,"thumb")},{"startMs",1500.},{"endMs",end},{"pressSource",nullptr},{"sources",json::array({future.id})},{"path",json::array({json{{"timeMs",1500.},{"point",future.point}},json{{"timeMs",end},{"point",future.point}}})}});
-      contacts.push_back({{"id",name(hand,"index-hold")},{"finger",name(hand,"index")},{"startMs",1500.},{"endMs",2200.},{"pressSource",nullptr},{"sources",json::array({hold.id})},{"path",json::array({json{{"timeMs",1500.},{"point",hold.point}},json{{"timeMs",2200.},{"point",hold.point}}})}});
+      const judgment::Point hold_point{hold.point[0],future.point[1]};
+      contacts.push_back({{"id",name(hand,"index-hold")},{"finger",name(hand,"index")},{"startMs",1500.},{"endMs",2200.},{"pressSource",nullptr},{"sources",json::array({hold.id})},{"path",json::array({json{{"timeMs",1500.},{"point",hold_point}},json{{"timeMs",2200.},{"point",hold_point}}})}});
     }
     json before={{"format","execution-plan/2"},{"contacts",contacts}};before["report"]=schedule::check(s,before);
     require(before.at("report").at("issues").size()==1&&before.at("report").at("issues")[0].at("rule")=="E001","Terminal down fixture has exactly the missing sky input");

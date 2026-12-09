@@ -763,17 +763,18 @@ void joint_planner_regressions(){
   // A Source-certified thumb keeps its identity and duties when a natively
   // released shared head already permits the later continuous entry.
   for(bool mirror:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,449,.5,.1,s,1,1,0,none,false);arc(200,449,.5,.7,s,1,1,1,none,false);arc(449,1000,.1,-.2,s,1,1,0,none,false);arc(449,1000,.7,.9,s,1,1,1,none,false);hold(0,1000,4);");
+    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,449,.5,.1,s,0,0,0,none,false);arc(200,449,.5,.7,s,0,0,1,none,false);arc(449,1000,.1,-.2,s,0,0,0,none,false);arc(449,1000,.7,.74,s,0,0,1,none,false);hold(0,1000,4);");
     if(mirror)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
       e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();
     }else if(e["kind"]=="hold")e["lane"]=1;}
     auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x){return knot(t,mirror?1-x:x);};
+    const double height=100/850.;
+    auto k=[&](double t,double x){return json{{"timeMs",t},{"point",{mirror?1-x:x,height}}};};
     auto wrong=fixture_contact("wrong",mirror?"R.index":"L.index",0,1000,{k(0,.5),k(200,.5),k(449,.1),k(1000,-.2)});
-    auto thumb=fixture_contact("thumb",mirror?"L.thumb":"R.thumb",324.5,1000,{k(324.5,.6),k(449,.7),k(1000,.9)});
+    auto thumb=fixture_contact("thumb",mirror?"L.thumb":"R.thumb",324.5,1000,{k(324.5,.6),k(449,.7),k(1000,.74)});
     json floor;
     for(const auto &o:source.objects){if(o.kind=="arc")(schedule::arc_hand_allowed(o,wrong.at("finger"))?wrong:thumb)["sources"].push_back(o.id);
-      else if(o.kind=="hold"){floor=contact("floor",mirror?"L.index":"R.index",0,1000,o.point,o.point);floor["pressSource"]=nullptr;floor["sources"]={o.id};}}
+      else if(o.kind=="hold"){const judgment::Point p{o.point[0],height};floor=contact("floor",mirror?"L.index":"R.index",0,1000,p,p);floor["pressSource"]=nullptr;floor["sources"]={o.id};}}
     auto input=plan({wrong,floor,thumb});input["report"]=schedule::check(source,input);
     auto necessity=schedule::finger_necessity(source);auto initial_policy=schedule::finger_policy(source,input,necessity);
     require(initial_policy.at("fingerScopeSupported")&&initial_policy.at("sameHandGeometryCompliant"),"Late thumb fixture has an independent Source certificate and legal hand geometry");

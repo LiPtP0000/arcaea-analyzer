@@ -28,7 +28,8 @@
   ],
   "model": [
     "tests/model/test_active.py",
-    "tests/model/test_independent.py"
+    "tests/model/test_independent.py",
+    "tests/model/test_selected_plan.py"
   ],
   "research": [
     "tests/execution/test_hand_standard.py",

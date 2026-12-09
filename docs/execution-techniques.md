@@ -30,6 +30,13 @@ consume the two sky downs. The carry ends within its paired Arc. It adds no
 down or quota and cannot authorize extra simultaneous contacts after the
 existing chord window closes.
 
+The chord-alternation ergonomic check also covers a run of at least four
+alternating pairs at the outer lanes when one or two isolated taps separate
+successive pairs. It compares the two-index and same-hand costs at the
+paired inputs. Thumb eligibility applies to the paired ground downs named
+in the evidence. The route search includes the intervening taps and uses
+dual-view replay to verify every original input and the resulting hand poses.
+
 `includeRobustnessDiagnostics: true` in native solve settings or the native
 signoff request enables the former multicorner checks under
 `robustnessDiagnostics`. Their original parameters are retained for comparison;
@@ -506,6 +513,28 @@ If the first local portfolio is still unresolved, its other Arc release policy
 can run with the same physical admission checks. An improved portfolio seed
 gets a bounded directed repair before further search. The attempt records
 include each profile's work and stage timings.
+
+The native geometry limit allows a lower-ranked digit to sit up to 0.35
+floor-to-sky distances above any simultaneously touching higher-ranked digit
+of the same hand. The order is thumb, index, middle, ring. The bound applies
+to each pair across the entire overlap. Beam posture scoring favors smaller
+inversions and penalizes crossed discrete packets.
+Every thumb contact must start below game-plane `y=0.50`, including
+fresh Arc entries. The same contact may later rise above the threshold
+when it consumes a scored Arc duty on independent replay. During its credited Arc source span, the
+thumb's inversion allowance is 0.50 floor-to-sky distances. Other overlaps
+use the usual 0.35 allowance.
+
+A red-clear layout with residual motion defects first receives a bounded
+directed pass for local duty transfer, timing and path changes. Deep
+trajectory refinement and macro window search are available after that pass.
+A resumed layout with up to three residual judge or replay defects gets a
+small legality window allowance before broader portfolio search. Each
+repair still uses the complete original and mirrored timelines for signoff.
+The plan records directed, deep and macro timings separately.
+`routePreservation.totalStageSeconds` and `routePreservation.totalWork` sum
+all attempted profiles. The top-level `stageSeconds` and `workBudget` describe
+the selected profile.
 
 During the local portfolio search, Legality ECO bounds replay spending per target and
 expansion. A reduction below the best remaining defect count replenishes

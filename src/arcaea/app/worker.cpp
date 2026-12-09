@@ -2,6 +2,7 @@
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/phrase_macros.hpp"
 #include "arcaea/execution/eda/flow_driver.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/aff/parse.hpp"
@@ -25,6 +26,7 @@
 #include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/route_windows.hpp"
 #include "arcaea/execution/timeline.hpp"
+#include <cstdlib>
 #include <iostream>
 using namespace arcaea;
 int main(int argc,char **argv) {
@@ -64,6 +66,11 @@ int main(int argc,char **argv) {
     if(command=="signoff"||command=="invoke"||command=="solve"||command=="check"||command=="repair"||command=="window-replan"||command=="macro-replace"||command=="roles"||command=="complete"||command=="alternatives"||command=="handoffs"||command=="entries"||command=="legalize"||command=="optimize"||command=="recover-inputs"||command=="route-windows"||command=="boundary-state"||command=="refine") {
       auto chart=execution::prepare(parsed);schedule::MotionFrame motion_frame(*chart.judgments);json plan;
       const json request=argc>=4?read_json(argv[3]):json::object();
+      std::string status_file=request.value("statusFile",std::string());
+      if(status_file.empty()){if(const char *env=std::getenv("ARCAEA_STATUS_FILE"))status_file=env;}
+      schedule::eda::LiveTelemetryScope telemetry_scope(status_file);
+      if(schedule::eda::live_telemetry_enabled())
+        schedule::eda::live_set_stage("prepare","初始化求解","解析AFF","已加载谱面判定源，准备搜索约束");
       std::optional<schedule::NominalAcceptanceScope> nominal_acceptance;
       if(!(command=="check"&&request.value("diagnosticRobustness",false)))nominal_acceptance.emplace();
       const auto scale=request.value("workScale",1u);
@@ -137,6 +144,9 @@ int main(int argc,char **argv) {
         if(!plan.contains("boundaryTimeMs"))throw std::invalid_argument("Boundary observation requires boundaryTimeMs in normalized plan milliseconds");
         plan["boundaryObservation"]=schedule::observe_execution_boundary(*chart.judgments,plan,plan.at("boundaryTimeMs"));
       }
+      if(schedule::eda::live_telemetry_enabled())
+        schedule::eda::live_set_stage("serialize","写出结果","序列化JSON",
+          plan.value("softwareAccepted",false)?"双视图终审 PASS，正在写出完整方案":"求解结束，正在写出方案与诊断");
       plan["timeOriginMs"]=chart.time_origin;std::cout<<plan.dump()<<'\n';return 0;
     }
     if(command=="judgment") {

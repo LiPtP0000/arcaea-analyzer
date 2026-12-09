@@ -4,6 +4,7 @@
   "evidence": "research/hand-pose/calibration.json",
   "device": {"diagonalInches": 11, "orientation": "landscape", "posture": "flat"},
   "fingerPriority": ["index", "thumb", "middle", "ring"],
+  "verticalOrder": ["thumb", "index", "middle", "ring"],
   "prioritySemantics": "Strict among independently checked stable candidates; do not trade a lower-priority finger for reduced work alone.",
   "coordinates": {
     "floorLaneSpacing": 0.5,
@@ -20,7 +21,6 @@
     "twoArcControllersPlusMiddleGround": "excluded",
     "lowerThumbArcPlusIndexMiddleGroundChord": "excluded",
     "lowerThumbArcPlusUpperIndexMiddleSkyChord": "routine",
-    "thumbVerticalRole": "prefer-lower-not-a-universal-hard-gate",
     "threeGroundChordWithIndexMiddleRing": "outside-confirmed-scope",
     "evidenceQuestions": [12, 13, 23, 24]
   },

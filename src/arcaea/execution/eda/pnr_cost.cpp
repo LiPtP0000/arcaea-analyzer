@@ -13,8 +13,10 @@ constexpr double eps=1e-7;
 double cost_parameter(const std::string &key){return judgment::definition("execution").at("cost").at(key);}
 std::array<double,finger_count> initial_clocks(){std::array<double,finger_count> result;result.fill(-1e9);return result;}
 double entry_reach(int owner,Point point){
-  double beyond=(owner%2==0?1.:-1.)*(point[0]-cost_parameter("handMidlineX"));
-  return cost_parameter("entryReachWeight")*std::pow(std::max(0.,beyond),2.);
+  static const double midline=cost_parameter("handMidlineX");
+  static const double weight=cost_parameter("entryReachWeight");
+  double beyond=(owner%2==0?1.:-1.)*(point[0]-midline);
+  return weight*std::pow(std::max(0.,beyond),2.);
 }
 json measure_demands(const Source &s,const json &plan,bool detailed) {
   MotionFrame motion_frame(s);

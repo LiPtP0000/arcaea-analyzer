@@ -5,6 +5,7 @@
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -19,9 +20,6 @@
 #include <functional>
 
 namespace arcaea::schedule {
-// Internal proposal prefilter; whole-plan geometry resolves index calendars.
-bool same_hand_pair_geometry_compliant(const std::string &,const judgment::Point &,
-    const std::string &,const judgment::Point &,bool);
 namespace {
 using judgment::Point;
 constexpr double eps=1e-7;
@@ -213,7 +211,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
             while(std::any_of(candidate.at("contacts").begin(),candidate.at("contacts").end(),[&](const json &c){return c.at("id")==id;}))id+="-next";
             candidate["contacts"].push_back({{"id",id},{"finger",f},{"startMs",t},{"endMs",end},{"pressSource",o.id},{"sources",{o.id}},
               {"method","uncovered-index-source-window"},{"path",{{{"timeMs",t},{"point",point}},{{"timeMs",end},{"point",point}}}}});
-            if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,best,candidate))continue;
+            if(!same_hand_geometry_compliant(candidate,&s)||!same_hand_techniques_compliant(s,candidate)||!continuous_red_repair_admitted(s,best,candidate))continue;
             ++base_window_checks;candidate["report"]=check(s,candidate);
             auto now=hit_ids(candidate.at("report")),old=hit_ids(best.at("report"));
             if(now.size()<=old.size()||!std::includes(now.begin(),now.end(),old.begin(),old.end())||!preserves_inputs_and_constraints(best.at("report"),candidate.at("report"))||candidate.at("report").at("physicalContactPeak").get<int>()>best.at("report").at("physicalContactPeak").get<int>())continue;
@@ -329,7 +327,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
           json contacts=additions;std::set<const json*> included;
           for(const auto &row:overlaps)for(const auto *c:row)if(included.insert(c).second)contacts.push_back(*c);
           json scope={{"contacts",contacts}};
-          if(!same_hand_geometry_compliant(scope)||!same_hand_techniques_compliant(s,scope))return;
+          if(!same_hand_geometry_compliant(scope,&s)||!same_hand_techniques_compliant(s,scope))return;
           std::array<int,3> priority{};for(const auto &c:additions){auto f=c.at("finger").get<std::string>().substr(2);if(f=="ring")++priority[0];else if(f=="middle")++priority[1];else if(f=="thumb")++priority[2];}
           if(priority<best_priority||(priority==best_priority&&cost<best_cost)){chosen=additions;best_cost=cost;best_priority=priority;}return;
         }
@@ -345,6 +343,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
             (f.substr(2)!="thumb"&&necessity.thumb_only_extra_sources.count(oi)&&!necessity.necessary_extra_sources.count(oi))))continue;
           for(int placement=0;placement<(o.kind=="tap"?3:9);++placement){
             auto point=placement_point(o,placement);
+            if(f.substr(2)=="thumb"&&point[1]>=eda::thumb_contact_height_limit())continue;
             if(!s.accepts(o,point,down))continue;
             bool valid=true;int active=1;
             auto compatible=[&](const json &c){
@@ -355,9 +354,14 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
               if(c.at("startMs").get<double>()<=down&&c.at("endMs").get<double>()>down)++active;
               if(g[0]!=f[0]||(!extra&&g.substr(2)=="index"))return;
               // Defer the independent thumb-middle fallback until the complete
-              // assignment knows whether an index is active. All calibrated
-              // pairs can already be pruned with the same shared predicate.
-              auto within=[&](double t){return same_hand_pair_geometry_compliant(f,point,g,at(c,t),true);};
+              // assignment knows whether an index is active. The full
+              // layout also checks the exact credited Arc interval.
+              const auto &duties=c.at("sources");
+              const bool thumb_arc=g.substr(2)=="thumb"&&std::any_of(s.objects.begin(),s.objects.end(),[&](const auto &arc){
+                return eda::thumb_carrier_arc(arc)&&std::max(lo,arc.time)<std::min(hi,arc.end)&&
+                       std::find(duties.begin(),duties.end(),arc.id)!=duties.end();
+              });
+              auto within=[&](double t){return same_hand_pair_geometry_compliant(f,point,g,at(c,t),true,thumb_arc);};
               if(!within(lo)||!within(hi))valid=false;
               for(const auto &k:c.at("path")){double t=k.at("timeMs");if(t>lo&&t<hi&&!within(t))valid=false;}
             };
@@ -697,7 +701,7 @@ json complete_necessary_packets(const judgment::Source &s,const json &input,cons
           d.at("startMs").get<double>()<c.at("endMs").get<double>()-eps&&d.at("endMs").get<double>()>c.at("startMs").get<double>()+eps){constructed=false;break;}
         if(!constructed)break;
       }
-      if(constructed&&(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate)))constructed=false;
+      if(constructed&&(!same_hand_geometry_compliant(candidate,&s)||!same_hand_techniques_compliant(s,candidate)))constructed=false;
       if(!constructed){entry["calendarRejected"]=entry.value("calendarRejected",0)+1;continue;}
       replay(s,candidate);const auto &report=candidate.at("report");auto now=hit_ids(report),risks=fragile(report),hard=structural(report);
       auto dyes=dye_failures(report),ambiguous=ambiguities(report);std::set<std::string> sources;

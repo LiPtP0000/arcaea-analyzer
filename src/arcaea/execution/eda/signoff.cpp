@@ -1,6 +1,7 @@
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/corner_suite.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/eda/layout_dependencies.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/invocations.hpp"
@@ -12,6 +13,15 @@
 namespace arcaea::schedule::eda {
 namespace {
 using Responsibility=std::map<std::string,std::string>;
+void restore_observed_downs(json &physical,const json &observed){
+ std::map<std::string_view,const json*> sources;
+ for(const auto &event:observed.at("physicalInputConsumptions"))
+  sources[event.at("contact").get_ref<const std::string &>()]=&event.at("source");
+ for(auto &contact:physical["contacts"]){
+  auto source=sources.find(contact.at("id").get_ref<const std::string &>());
+  if(source!=sources.end())contact["pressSource"]=*source->second;
+ }
+}
 bool finite_layout(const json &p){
  if(p.value("format",std::string())!="execution-plan/2"||!p.at("contacts").is_array())return false;
  for(const auto &c:p.at("contacts")){
@@ -27,7 +37,7 @@ json assess_corner(const DesignSpec &design,const json &plan,const Responsibilit
  // from an independent physical replay before asking the unchanged DRC to
  // validate it; omitted/forged labels neither lose nor create actual downs.
  SupportTrace support(design.source(),plan);auto physical=plan;const auto &observed=support.native_report();
- for(const auto &e:observed.at("physicalInputConsumptions"))for(auto &c:physical["contacts"])if(c.at("id")==e.at("contact"))c["pressSource"]=e.at("source");
+ restore_observed_downs(physical,observed);
  auto native=oracle.assess(physical);auto motion=review_route_motion(physical);
  const auto &ta_cfg=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");const double radius=ta_cfg.at("radiusFraction"),threshold=ta_cfg.at("minimumStability");
  json unsupported=json::array();double minimum=1;
@@ -96,12 +106,15 @@ json signoff(const judgment::Source &source,const json &input,const json &option
   auto reflected=elaborate(*reflection.source,explicit_tool_request(validated_technique_invocations(*reflection.source,mirror)));
   bool passed=true;
   for(int view=0;view<2;++view){
+   if(live_telemetry_enabled()){
+    live_report_move(view?"镜像":"原谱",view?"mirror":"original",
+      view?"正在独立全谱物理回放镜像视图":"正在独立全谱物理回放原谱视图",true);
+   }
    const auto &d=view?reflected:design;auto physical=view?mirror:plan;
    MotionFrame frame(d.source());OuterNominalReplay nominal_only;
    DrcOracle oracle(d.source());SupportTrace support(d.source(),physical);
    // Every claimed down label is reconstructed from actual consumption.
-   for(const auto &event:support.native_report().at("physicalInputConsumptions"))
-    for(auto &c:physical["contacts"])if(c.at("id")==event.at("contact"))c["pressSource"]=event.at("source");
+   restore_observed_downs(physical,support.native_report());
    auto native=oracle.assess(physical),motion=review_route_motion(physical);
    json responsibility={{"violations",arc_hand_violations(d.source(),physical,native)},
      {"actualEvents",actual_arc_hand_events(d.source(),physical,native)},{"freshNativeEvidence",true}};

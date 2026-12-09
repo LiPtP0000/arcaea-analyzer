@@ -50,7 +50,8 @@ def summarize(cid,plan,seconds):
     complete=s.get('generationCompleted',False)
     refined=t.get('completed',False) and t.get('status') in ('early-accept','refined','unchanged','refined-budget-exhausted','budget-exhausted')
     stages=plan.get('generation',{}).get('motionStages',[])
-    stage_seconds=plan.get('stageSeconds',plan.get('generation',{}).get('stageSeconds'))
+    stage_seconds=plan.get('routePreservation',{}).get(
+        'totalStageSeconds',plan.get('stageSeconds',plan.get('generation',{}).get('stageSeconds')))
     signed=plan.get('signoff',{})
     views=signed.get('views',{})
     return dict(id=cid,via='fresh-aff-solve',redLineClear=is_clean(plan),yellowLineClear=motion_clear(plan),yellowRegions=m.get('yellowRegionCount'),yellowKinds=dict(Counter(x['kind'] for x in m.get('yellowEvents',[]))),motionStages=stages,nativeInitialDraft=plan.get('nativeInitialDraft'),stageSeconds=stage_seconds,e007Subtypes=dict(Counter(x.get('subtype','unspecified') for x in r.get('issues',[]) if x['rule']=='E007')),valid=is_clean(plan),generationCompleted=complete,initialSearchCompleted=complete,

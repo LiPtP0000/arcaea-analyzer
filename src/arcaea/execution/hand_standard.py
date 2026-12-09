@@ -15,6 +15,8 @@ from pathlib import Path
 
 from arcaea.execution.hand_pose import _number, _point, _key
 
+VERTICAL_ORDER = ('thumb', 'index', 'middle', 'ring')
+
 
 def _finger(name):
     if not isinstance(name, str) or name.count('.') != 1:
@@ -39,6 +41,8 @@ class HandStandard:
             raise ValueError('Invalid hand standard format')
         if data['fingerPriority'] != ['index', 'thumb', 'middle', 'ring']:
             raise ValueError('Hand standard requires the declared strict finger priority')
+        if tuple(data.get('verticalOrder', VERTICAL_ORDER)) != VERTICAL_ORDER:
+            raise ValueError('Hand standard requires thumb, index, middle, ring vertical order')
         coordinate = data['coordinates']
         lane = _number(coordinate['floorLaneSpacing'], 'lane spacing', 0)
         sky = ((_number(geometry['affYOffset'], 'AFF y offset')+
@@ -46,6 +50,13 @@ class HandStandard:
                _number(geometry['analyzerUnitScale'], 'analyzer scale', 1e-15)-coordinate['floorY'])
         if lane <= 0 or sky <= 0:
             raise ValueError('Coordinate reference distances must be positive')
+        data['maximumVerticalInversionFloorSkyFraction'] = _number(
+            data.get('maximumVerticalInversionFloorSkyFraction', 0), 'vertical inversion fraction', 0)
+        if 'maximumThumbArcVerticalInversionFloorSkyFraction' in data:
+            key = 'maximumThumbArcVerticalInversionFloorSkyFraction'
+            data[key] = _number(data[key], 'thumb Arc vertical inversion fraction', 0)
+        if 'thumbContactHeightExclusive' in data:
+            data['thumbContactHeightExclusive'] = _number(data['thumbContactHeightExclusive'], 'thumb height ceiling')
         for pair in data['pairs'].values():
             for key in ('horizontalLaneIntervals', 'verticalFloorSkyDistances'):
                 if _number(pair[key], key, 0) <= 0:raise ValueError('Pair spans must be positive')
@@ -58,7 +69,7 @@ class HandStandard:
             raise ValueError('Routine and unstable task-specific rates must be ordered')
         return cls(data, lane, sky, _number(coordinate['tolerance'], 'tolerance', 0))
 
-    def pair(self, first, second, a, b):
+    def pair(self, first, second, a, b, *, thumb_arc=False):
         """One same-hand observation; bounds are axis-specific, not a circle."""
         hand, f = _finger(first); other_hand, g = _finger(second)
         a, b = _point(a, first), _point(b, second)
@@ -66,10 +77,18 @@ class HandStandard:
         if f == g:return dict(status='excluded', issues=['same-finger-overlap'], unknown=[], exposure=0.)
         names = sorted((f, g), key=self.data['fingerPriority'].index)
         name = '-'.join(names); rule = self.data['pairs'].get(name)
-        if rule is None:return dict(status='unassessed', issues=[], unknown=[name], exposure=0.)
+        lower, upper, low_point, high_point = (f, g, a, b) if VERTICAL_ORDER.index(f) < VERTICAL_ORDER.index(g) else (g, f, b, a)
+        issues = []
+        fraction = self.data['maximumVerticalInversionFloorSkyFraction']
+        if thumb_arc and lower == 'thumb':
+            fraction = self.data.get('maximumThumbArcVerticalInversionFloorSkyFraction', fraction)
+        allowance = self.sky*fraction
+        if low_point[1]-high_point[1] > allowance+self.tolerance:
+            issues.append(f'{lower}-above-{upper}')
+        if rule is None:
+            return dict(status='excluded' if issues else 'unassessed', issues=issues, unknown=[name], exposure=0.)
         x = abs(a[0]-b[0])/(self.lane*rule['horizontalLaneIntervals'])
         y = abs(a[1]-b[1])/(self.sky*rule['verticalFloorSkyDistances'])
-        issues = []
         if x > 1+self.tolerance:issues.append('horizontal-span')
         if y > 1+self.tolerance:issues.append('vertical-span')
         if rule['horizontalOrder'] == 'middle-outside-index':
@@ -83,7 +102,11 @@ class HandStandard:
 
     def points(self, points):
         issues, unknown, high = [], [], False
-        for finger, point in points.items():_finger(finger);_point(point, finger)
+        for finger, point in points.items():
+            _, digit = _finger(finger)
+            _, height = _point(point, finger)
+            if digit == 'thumb' and height >= self.data.get('thumbContactHeightExclusive', math.inf):
+                issues.append(dict(rule='thumb-contact-height', fingers=[finger]))
         for a, b in itertools.combinations(sorted(points), 2):
             row = self.pair(a, b, points[a], points[b]); high |= row['status'] == 'high-cost'
             issues.extend(dict(rule=r, fingers=[a, b]) for r in row['issues'])
@@ -99,10 +122,17 @@ class HandStandard:
 
 def load_standard(path=None, geometry=None):
     from arcaea.common.paths import ROOT
+    from arcaea.app.pipeline import rule_definitions
+    definitions = rule_definitions()
     if geometry is None:
-        from arcaea.app.pipeline import rule_definitions
-        geometry = rule_definitions()['judgment.json']['geometry']
-    return HandStandard.from_dict(json.loads(Path(path or ROOT/'config/hand-standard.json').read_text()), geometry)
+        geometry = definitions['judgment.json']['geometry']
+    data = json.loads(Path(path or ROOT/'config/hand-standard.json').read_text())
+    profile = definitions['execution.json']['profile']
+    for key in ('maximumVerticalInversionFloorSkyFraction',
+                'maximumThumbArcVerticalInversionFloorSkyFraction', 'thumbContactHeightExclusive'):
+        if key in profile:
+            data.setdefault(key, profile[key])
+    return HandStandard.from_dict(data, geometry)
 
 
 def _contacts(plan):
@@ -169,10 +199,28 @@ def assess_plan(source, plan, standard=None):
         raise ValueError('Actual native replay evidence is required')
     if not all(k in report['timelineAudit'] for k in ('dye', 'physicalInputConsumptions')):
         raise ValueError('Actual dye and physical input ledgers are required')
-    issues, unknown, techniques, role_warnings = [], [], [], []
+    issues, unknown, techniques = [], [], []
     exposure = twist = 0.; pair_checks = point_checks = 0
     ordered = sorted(contacts.values(), key=lambda c:(c['lo'], c['hi'], c['raw']['finger'], c['raw']['id']))
+    thumb_height = standard.data.get('thumbContactHeightExclusive')
+    objects = {o['id']:o for o in source['objects']}
+    thumb_arcs = defaultdict(set)
+    for hit in report['judgmentHits']:
+        obj = objects[hit['source']]
+        if obj['kind']=='arc' and not obj['auxiliary'] and contacts[hit['contact']]['raw']['finger'].endswith('.thumb'):
+            thumb_arcs[hit['contact']].add((obj['timeMs'],obj['endMs']))
+    presses = report['timelineAudit']['physicalInputConsumptions']
     for i, a in enumerate(ordered):
+        id_a = a['raw']['id']
+        if thumb_height is not None and a['raw']['finger'].endswith('.thumb'):
+            points = a['path'][:1] if thumb_arcs[id_a] else a['path']
+            if point_checks+len(points) > standard.data['limits']['maximumPointChecks']:
+                return dict(status='work-limit',stable=False,issues=issues,unknown=unknown,
+                            pairChecks=pair_checks,pointChecks=point_checks)
+            point_checks += len(points)
+            violation = next((time for time, point in points if point[1] >= thumb_height), None)
+            if violation is not None:
+                issues.append(dict(rule='thumb-contact-height',contact=a['raw']['id'],timeMs=violation))
         for b in ordered[i+1:]:
             if b['lo'] >= a['hi']:break
             if a['raw']['finger'][0] != b['raw']['finger'][0]:continue
@@ -180,7 +228,9 @@ def assess_plan(source, plan, standard=None):
             if pair_checks > standard.data['limits']['maximumPairChecks']:
                 return dict(status='work-limit', stable=False, issues=[], unknown=[], pairChecks=pair_checks-1)
             lo, hi = max(a['lo'], b['lo']), min(a['hi'], b['hi'])
-            times = sorted({lo, hi, *[t for c in (a,b) for t in c['times'] if lo < t < hi]})
+            spans = thumb_arcs.get(id_a, set()) | thumb_arcs.get(b['raw']['id'], set())
+            times = sorted({lo, hi, *(t for c in (a,b) for t in c['times'] if lo < t < hi),
+                            *(t for span in spans for t in span if lo < t < hi)})
             if point_checks+len(times)>standard.data['limits']['maximumPointChecks']:
                 return dict(status='work-limit', stable=False, issues=issues, unknown=unknown,
                             pairChecks=pair_checks,pointChecks=point_checks)
@@ -199,16 +249,17 @@ def assess_plan(source, plan, standard=None):
                 return dict(status='work-limit',stable=False,issues=issues,unknown=unknown,
                             pairChecks=pair_checks,pointChecks=point_checks-len(times))
             pair_issues, pair_unknown = set(), set()
-            upper_thumb = False
-            for time in times:
+            arc_segments = [any(begin <= (t+u)/2 < end for begin,end in spans)
+                            for t,u in zip(times,times[1:])]
+            for k,time in enumerate(times):
                 pa, pb = _at(a, time), _at(b, time)
-                row = standard.pair(a['raw']['finger'], b['raw']['finger'], pa, pb)
+                thumb_arc = all(arc_segments[max(0,k-1):k+1])
+                row = standard.pair(a['raw']['finger'], b['raw']['finger'], pa, pb, thumb_arc=thumb_arc)
                 pair_issues.update(row['issues']); pair_unknown.update(row['unknown'])
                 exposure = max(exposure, row['exposure'])
                 if {a['raw']['finger'].split('.')[1],b['raw']['finger'].split('.')[1]} == {'index','thumb'}:
                     # Orient consistently by finger identity and hand reflection.
                     index, thumb = (pa,pb) if a['raw']['finger'].endswith('.index') else (pb,pa)
-                    upper_thumb |= thumb[1] > index[1]+standard.tolerance
                     vector = ((index[0]-thumb[0])*(1 if a['raw']['finger'][0]=='L' else -1), index[1]-thumb[1])
                     if math.hypot(*vector) <= standard.tolerance:
                         previous = None
@@ -218,7 +269,6 @@ def assess_plan(source, plan, standard=None):
                                                     previous[0]*vector[0]+previous[1]*vector[1]))
                         previous = vector
             pair_ids = sorted([a['raw']['id'],b['raw']['id']])
-            if upper_thumb:role_warnings.append(dict(kind='thumb-above-index',contacts=pair_ids,startMs=lo,endMs=hi))
             issues.extend(dict(rule=r, contacts=pair_ids, startMs=lo, endMs=hi) for r in sorted(pair_issues))
             for pair in sorted(pair_unknown):
                 if pair == 'thumb-middle':
@@ -231,8 +281,7 @@ def assess_plan(source, plan, standard=None):
     def controllers(time, hand):
         return [contacts[c] for c, intervals in arc_intervals.items() if contacts[c]['raw']['finger'][0]==hand
                 and any(lo <= time < hi for lo,hi in intervals)]
-    objects = {o['id']:o for o in source['objects']}
-    presses = report['timelineAudit']['physicalInputConsumptions']; chords = defaultdict(list)
+    chords = defaultdict(list)
     for press in presses:
         if press['contact'] not in contacts or press['source'] not in objects:raise ValueError('Invalid actual input ledger')
         c = contacts[press['contact']]; obj = objects[press['source']]; hand, finger = _finger(c['raw']['finger'])
@@ -270,7 +319,6 @@ def assess_plan(source, plan, standard=None):
                 status='excluded' if issues else 'unassessed' if unknown else 'high-cost' if exposure>=1-standard.tolerance else 'native-fallback' if fallback else 'routine',
                 stable=not issues and not unknown, issues=issues, unknown=unknown, techniques=techniques,
                 nativeGeometryFallbacks=fallback,calibrationComplete=not fallback,
-                rolePreferenceWarnings=role_warnings,
                 fingerPriorityKey=priority, pairChecks=pair_checks,pointChecks=point_checks,
                 combinedSpanExposure=exposure, indexThumbTwistRadians=twist,
                 anchoredRateObservations=rate_observations,
@@ -327,13 +375,13 @@ def select_candidate(source, candidates, standard=None):
             # fallback. Unfitted continuous exposure/twist signals must not
             # silently outweigh the existing work objective on ordinary poses.
             key=(*row['fingerPriorityKey'],int(row['status']=='high-cost'),work,
-                 len(row['rolePreferenceWarnings']),row['combinedSpanExposure'],row['indexThumbTwistRadians'],name)
+                 row['combinedSpanExposure'],row['indexThumbTwistRadians'],name)
             eligible.append((key,name,plan,row))
     winner=min(eligible,key=lambda x:x[0]) if eligible else None
     return dict(format='hand-standard-selection/1',report=dict(status='valid' if winner else 'unresolved'),
                 selected=winner[1] if winner else None,plan=deepcopy(winner[2]) if winner else None,
                 candidates=assessed,selectionOrder=['native acceptance','hand-standard stability','strict finger priority',
-                                                  'explicit high-cost diagonal tier','native work','vertical finger-role tie break',
+                                                  'explicit high-cost diagonal tier','native work',
                                                   'combined span and relative twist tie breaks','candidate label'],
                 officialScoreModified=False)
 

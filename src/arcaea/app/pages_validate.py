@@ -67,6 +67,12 @@ def validate_execution(item):
                    for key in ('softwareAccepted', 'yellowLineClear'))
         record = dict(provenance, executionSource=provenance['source'])
         assert provenance['status'] == execution_status(record), 'Execution status contradicts provenance'
+    if analysis := item.get('executionAnalysis'):
+        assert item['executionStatus'] == 'accepted'
+        contributions = analysis['contributions']
+        assert len(contributions) == 8
+        assert all(value >= -1e-8 for value in contributions.values())
+        assert abs(analysis['base'] + sum(contributions.values()) - analysis['estimate']) < 1e-8
 
 
 def validate(directory=ROOT / 'public/pages-data', expected_count=None):
@@ -117,10 +123,13 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
         if 'executionProvenance' in point and cid in provenance:
             assert {key: point[key] for key in EXECUTION_FIELDS} == execution_fields(provenance[cid]), cid
         legacy_point = {key: value for key, value in point.items() if key not in EXECUTION_FIELDS}
-        assert legacy_point == public_value(snapshot.point(cid)), cid
+        selected_point = public_value(snapshot.point(cid))
+        assert legacy_point == {key: value for key, value in selected_point.items()
+                                if key not in EXECUTION_FIELDS}, cid
         assert all(trace.get(key) == value for key, value in legacy_point.items() if key != 'previews'), cid
         for mode, preview in point.get('previews', {}).items():
             witness = trace['previews'][mode]
+            validate_execution(preview)
             assert all(witness.get(key) == value for key, value in preview.items()), (cid, mode)
             assert abs(scalar(preview['features'], model) - preview['estimate']) < 1e-6
             assert preview['quality']['usable'] and witness['allSegments']

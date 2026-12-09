@@ -4,6 +4,8 @@ import argparse
 import gzip
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 
@@ -50,10 +52,108 @@ def result_output(result, args):
     return 1 if report.get('status') in ('unresolved','unsupported') or report.get('timelineAudit',{}).get('ambiguities') or result.get('issues') or result.get('explanationStatus')=='unresolved' or result.get('fingerPolicy',{}).get('status')=='two-index-search-unresolved' else 0
 
 
+def clear_runs(runs_dir):
+    try:
+        runs_stat = runs_dir.lstat()
+    except FileNotFoundError:
+        print('No run directories to clear.')
+        return 0
+    if not stat.S_ISDIR(runs_stat.st_mode):
+        raise ValueError(f'Expected a real runs directory at {runs_dir}')
+
+    with os.scandir(runs_dir) as entries:
+        directories = {}
+        for entry in sorted(entries, key=lambda entry: entry.name):
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                directories[str(len(directories) + 1)] = (entry.name, info)
+    if not directories:
+        print('No run directories to clear.')
+        return 0
+
+    print(f'Run directories in {runs_dir}')
+    for number, (name, _) in directories.items():
+        print(f'  {number}. {name!r}')
+
+    try:
+        selection = input('Select numbers separated by spaces or commas (Enter to cancel): ')
+        numbers = list(dict.fromkeys(selection.replace(',', ' ').split()))
+        if not numbers:
+            print('Cancelled.')
+            return 0
+        if any(number not in directories for number in numbers):
+            raise ValueError('Select only the directory numbers shown above.')
+        selected = [directories[number] for number in numbers]
+        print('Directories to permanently delete, including their contents:')
+        for name, _ in selected:
+            print(f'  {name!r}')
+        if input('Type yes to confirm: ').strip().lower() != 'yes':
+            print('Cancelled.')
+            return 0
+    except EOFError:
+        print('\nCancelled.')
+        return 0
+    except KeyboardInterrupt:
+        print('\nCancelled.')
+        return 130
+
+    failed = False
+    for name, info in selected:
+        path = runs_dir / name
+        if not os.path.samestat(runs_stat, runs_dir.lstat()):
+            raise ValueError(f'Runs directory changed after listing: {runs_dir}')
+        try:
+            if not os.path.samestat(info, path.lstat()):
+                raise ValueError('Directory changed after listing.')
+            shutil.rmtree(path)
+        except (OSError, ValueError) as error:
+            print(f'Could not delete {name!r}: {error}', file=sys.stderr)
+            failed = True
+        else:
+            print(f'Deleted {name!r}.')
+    return 2 if failed else 0
+
+
+def _add_solve_all_arguments(q, *, include_supplement: bool = True):
+    from arcaea.execution.corpus_runner import supplement_binding
+    q.add_argument('--all', action='store_true', help='自动求解全库全部谱面（含正常谱与异象谱，共 732 张）。')
+    q.add_argument('--max_cores', '--max-cores', dest='max_cores', type=int, default=None,
+                   help='分配给求解器的最大 CPU 核数（每核绑定单线程原生求解进程）。')
+    q.add_argument('--manifest', type=Path, help='指定谱面清单 JSON（默认使用 data/corpus.json）。')
+    q.add_argument('--resume', type=Path, help='断点续跑已有的全库求解目录。')
+    q.add_argument('--rerun-failed', action='store_true', help='配合 --resume 使用：仅重跑上次未通过（FAIL/异常）的谱面，保留其余已通过结果。')
+    q.add_argument('--rerun-chart', action='append', default=[], metavar='CHART_ID',
+                   help='配合 --resume 使用：仅重跑指定谱面 ID（可多次传入），保留其余已完成结果。')
+    if include_supplement:
+        q.add_argument('--supplement', '--chart-supplement', dest='supplements', action='append',
+                       type=supplement_binding, default=[], metavar='CHART_ID=FILE',
+                       help='为指定谱面挂载显式 tools（格式 CHART_ID=FILE，可多次传入；会覆盖默认挂载）。')
+    else:
+        q.add_argument('--chart-supplement', dest='supplements', action='append',
+                       type=supplement_binding, default=[], metavar='CHART_ID=FILE',
+                       help='全库模式下为指定谱面挂载显式 tools（格式 CHART_ID=FILE，可多次传入）。')
+    q.add_argument('--no-default-supplements', action='store_true',
+                   help='禁用自动挂载 config/execution-supplements/*.json 中的全部 tools。')
+    q.add_argument('--chart-id', action='append', default=[], help='仅求解指定谱面 ID（可多次传入，支持 __anomaly 后缀）。')
+    q.add_argument('--limit', type=int, default=0, help='仅求解前 N 张谱面（0 表示全部）。')
+    q.add_argument('--refresh', type=float, default=2.0, help='实时中文仪表盘刷新间隔秒数（默认 2.0 秒）。')
+    q.add_argument('--no-anomaly', action='store_true', help='跳过异象谱自动展开（仅按原始 728 谱面清单求解）。')
+    q.add_argument('--no-preserve-passing-routes', action='store_true', help='关闭路线保留多候选回退，仅跑主路线。')
+    q.add_argument('--plain', action='store_true', help='以逐帧追加方式输出仪表盘，不清屏。')
+
+
 def parser():
     p = argparse.ArgumentParser(prog='analyzer', description='AFF judgment, joint execution, independent demands and model research.')
     p.add_argument('--config', type=Path, help='Use an explicit application/profile configuration.')
-    commands = p.add_subparsers(dest='command', required=True)
+    _add_solve_all_arguments(p)
+    p.add_argument('--output', '--out', dest='output', type=Path, help='全库求解输出目录（默认自动创建 runs/solve-all-<时间戳>）。')
+    p.add_argument('--beam-width', type=int, default=None)
+    p.add_argument('--work-scale', type=int, choices=range(1, 17), default=None)
+    p.add_argument('--timeout', type=int, default=0)
+    commands = p.add_subparsers(dest='command', required=False)
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
@@ -101,8 +201,8 @@ def parser():
                 q.add_argument('--strength',choices=('small','normal','deep'),default='normal')
             if stage=='execution' and action=='boundary-state':
                 q.add_argument('--time-ms',type=float,required=True,help='Observe an existing full-clock event in normalized ExecutionPlan milliseconds.')
-            q.add_argument('--file', type=Path, required=True); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
-            q.add_argument('--output', type=Path); q.add_argument('--timeout', type=int, default=0)
+            q.add_argument('--file', type=Path, required=not (stage=='execution' and action=='solve')); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
+            q.add_argument('--output', '--out', dest='output', type=Path); q.add_argument('--timeout', type=int, default=0)
             q.add_argument('--beam-width', type=int, default=12)
             if stage=='execution' and action=='hand-standard':
                 q.add_argument('--standard-profile',type=Path,default=ROOT/'config/hand-standard.json',
@@ -113,6 +213,7 @@ def parser():
                 q.add_argument('--supplement',type=Path,help='Chart-local JSON supplement containing explicitly scoped tools.')
                 q.add_argument('--compare-two-index',action='store_true',help='After an AFF-required segmented solve, replay an index-only comparison draft using remaining work.')
                 q.add_argument('--diagnostic-timings',action='store_true',help='Write native stage timings to stderr without changing the plan.')
+                _add_solve_all_arguments(q, include_supplement=False)
     q = commands.add_parser('run', help='Run the serial, resumable phase pipeline; no implicit fit or deployment.')
     source = q.add_mutually_exclusive_group()
     source.add_argument('--file', type=Path, action='append'); source.add_argument('--corpus', type=Path); source.add_argument('--manifest', type=Path)
@@ -121,6 +222,8 @@ def parser():
     q.add_argument('--stages', nargs='+', choices=('judgment','execution','demands'))
     q.add_argument('--fresh', action='store_true')
     q.add_argument('--workers', type=int, choices=(1,2,3), default=1, help='Bounded native chart workers (default: 1).')
+    commands.add_parser('clear', help='Select and permanently delete directories under runs/.',
+                        description='Select direct subdirectories of runs/ by number, then confirm permanent deletion.')
     q = commands.add_parser('build', help='Build the native engine and checks with clang++ (default: 2 jobs).')
     q.add_argument('--directory', type=Path, default=ROOT/'build/current')
     q.add_argument('--compiler', type=Path, default=Path('clang++'), help='Clang C++ compiler executable or path.')
@@ -154,6 +257,11 @@ def main():
     try:
         if getattr(args,'beam_width',None) is not None and args.beam_width not in range(1,65): p.error('--beam-width must be between 1 and 64.')
         if getattr(args,'timeout',1) < 0 or getattr(args,'limit',0) < 0: p.error('Timeout and limit must be nonnegative; zero timeout waits for completion.')
+        if args.command is None:
+            if getattr(args,'all',False) or getattr(args,'resume',None):
+                from arcaea.app.solve_all import run_cli as solve_all_run
+                return solve_all_run(args)
+            p.error('A subcommand or --all is required.')
         if args.command=='rules': return rules(args)
         if args.command=='a-study':
             from arcaea.model.independent import main as independent_main
@@ -162,6 +270,7 @@ def main():
             from arcaea.model.independent_refine import main as refinement_main
             return refinement_main(args)
         if args.command=='run': return run(args)
+        if args.command=='clear': return clear_runs(ROOT/'runs')
         if args.command in ('judgment','execution','demands'):
             if args.command=='execution' and args.action=='coordination-trace':
                 from arcaea.model.coordination_trace import main as coordination_trace
@@ -192,6 +301,12 @@ def main():
                 plan=native('check',args.file,plan=load(args.plan),timeout=args.timeout)
                 value=explain(source,plan,plan['report'],rule_definitions()['techniques.json'])
             elif args.command=='execution':
+                if args.action=='solve' and (getattr(args,'all',False) or getattr(args,'resume',None)):
+                    if args.file: p.error('--file cannot be combined with --all or --resume.')
+                    from arcaea.app.solve_all import run_cli as solve_all_run
+                    return solve_all_run(args)
+                if args.action=='solve' and not args.file:
+                    p.error('the following arguments are required: --file (or pass --all)')
                 prepared_plan=load(args.plan) if args.plan else None
                 if prepared_plan is not None:prepared_plan["workScale"]=args.work_scale
                 if args.action=='invoke':prepared_plan['techniqueInvocations']=load(args.invocations)
@@ -199,7 +314,9 @@ def main():
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
                 solve_settings=None
                 if args.action=='solve':
-                    solve_settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,diagnosticTimings=args.diagnostic_timings)
+                    solve_settings=dict(beamWidth=args.beam_width,workScale=args.work_scale,
+                                        diagnosticTimings=args.diagnostic_timings,
+                                        preservePassingRoutes=not args.no_preserve_passing_routes)
                     if args.compare_two_index:solve_settings['compareTwoIndex']=True
                     if args.supplement:solve_settings['supplement']=load(args.supplement)
                 value = native(args.action if args.action in ('identify','invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
@@ -241,6 +358,9 @@ def main():
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
         print(f'Analyzer error: {error}', file=sys.stderr); return 2
     except KeyboardInterrupt:
+        if args.command == 'clear':
+            print('\nCleanup interrupted. Some selected files may already have been deleted.', file=sys.stderr)
+            return 130
         print('Analyzer interrupted; the owned active worker was stopped.', file=sys.stderr); return 130
 
 

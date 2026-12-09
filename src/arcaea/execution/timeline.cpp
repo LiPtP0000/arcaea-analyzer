@@ -34,6 +34,15 @@ struct Input {
 };
 bool discrete(const judgment::Object &o){return o.kind=="tap"||o.kind=="sky";}
 
+void insert_active(std::vector<std::size_t> &active,std::size_t index){
+  const auto where=std::lower_bound(active.begin(),active.end(),index);
+  if(where==active.end()||*where!=index)active.insert(where,index);
+}
+void erase_active(std::vector<std::size_t> &active,std::size_t index){
+  const auto where=std::lower_bound(active.begin(),active.end(),index);
+  if(where!=active.end()&&*where==index)active.erase(where);
+}
+
 // A packet contains actual simultaneous downs, not planned source hints.
 // Within one (nominal time, kind) priority class, solve the rectangular
 // assignment problem: maximum consumption, then minimum squared box distance.
@@ -152,7 +161,7 @@ struct TimelineReplayState {
   std::vector<TimelineContact> contacts;
   TimelineLedger ledger;
   std::vector<bool> done,consumed,hold_started,spatial_seen;
-  std::set<std::size_t> active_objects,active_inputs,pending;
+  std::vector<std::size_t> active_objects,active_inputs,pending;
   std::map<int,int> owner;
   std::map<int,double> cooling;
   std::map<int,bool> protection;
@@ -357,7 +366,7 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
   const auto &ticks=context.tick_order;
   const auto ending_limit=context.endings.upper_bound(finish);
   std::vector<bool> done(s.ticks.size()),consumed(s.objects.size()),spatial_seen(s.ticks.size());
-  std::set<std::size_t> active_objects,active_inputs,pending;
+  std::vector<std::size_t> active_objects,active_inputs,pending;
   std::map<int,int> owner;std::map<int,double> cooling;std::map<int,bool> protection;
   std::map<int,std::size_t> protection_origin;
   std::size_t pi=0,ti=0,ci=0,ei=0;auto ending=context.endings.lower_bound(begin);
@@ -374,10 +383,26 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
   std::set<int> released;
   std::vector<std::size_t> arcs;
   std::map<int,std::vector<int>> eligible;
-  std::vector<int> choices;
+  std::vector<int> choices,downs,available;
+  std::vector<std::size_t> discrete_candidates;
+  // Each input starts once in a replay, so down-local state can be indexed
+  // by its stable input number throughout the sweep.
+  const auto no_assignment=std::numeric_limits<std::size_t>::max();
+  std::vector<double> hold_priority(inputs.size(),std::numeric_limits<double>::infinity());
+  std::vector<std::size_t> assignments(inputs.size(),no_assignment);
+  std::vector<bool> blocked(inputs.size(),false);
   std::vector<std::size_t> ordered_arcs, acquisition_packet;
   std::vector<std::vector<int>> acquisition_candidates(s.objects.size());
   std::size_t discrete_cursor=0;
+  const std::array<std::string,2> required_hands={required_arc_hand(0),required_arc_hand(1)};
+  const auto hand_matches=[&](int color,int index){
+    const auto &finger=inputs[index].contact.finger;
+    const auto matches=[&](const std::string &required){
+      return required.empty()||(!finger.empty()&&finger[0]==required[0]);
+    };
+    if(color==0||color==1)return matches(required_hands[color]);
+    return matches(required_arc_hand(color));
+  };
   double time=begin;
   double processed=-std::numeric_limits<double>::infinity();std::size_t steps=0;
   bool initial_geometry=true;
@@ -408,7 +433,11 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
       return regions[object];
     };
     bool geometry_changed=initial_geometry;initial_geometry=false;
-    while(pi<presence.size()&&presence[pi].time<=time+eps){auto p=presence[pi++];geometry_changed=true;if(p.delta>0)active_objects.insert(p.object);else active_objects.erase(p.object);}
+    while(pi<presence.size()&&presence[pi].time<=time+eps){
+      auto p=presence[pi++];geometry_changed=true;
+      if(p.delta>0)insert_active(active_objects,p.object);
+      else erase_active(active_objects,p.object);
+    }
     // Release ownership before new downs; cooldown is global per color.
     for(auto it=active_inputs.begin();it!=active_inputs.end();){
       int index=int(*it);auto &input=inputs[index];if(input.end>time+eps){++it;continue;}
@@ -439,51 +468,55 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
     // Only an actual down in the Hold box activates it. Once activated, its
     // remaining ticks may be covered by existing contacts or another hand.
     for(auto index:active_inputs)positions[index]=inputs[index].at(time);
-    std::vector<int> downs;
-    std::map<int,double> hold_priority;
+    downs.clear();
     while(ci<inputs.size()&&inputs[ci].start<=time+eps){
-      int index=int(ci++);auto &input=inputs[index];active_inputs.insert(index);positions[index]=input.at(time);
+      int index=int(ci++);auto &input=inputs[index];active_inputs.push_back(index);positions[index]=input.at(time);
       downs.push_back(index);
       for(auto oi:active_objects){const auto &o=s.objects[oi];
         if(o.kind!="hold"||hold_started[oi]||!region(oi).contains(positions[index]))continue;
-        auto found=hold_priority.find(index);
-        if(found==hold_priority.end()||o.time<found->second)hold_priority[index]=o.time;
+        hold_priority[index]=std::min(hold_priority[index],o.time);
         hold_started[oi]=true;
         ledger.hold_activations.push_back({oi,index,time});
       }
     }
-    std::map<int,std::size_t> assignments;
     if(!downs.empty()){
       while(discrete_cursor<s.discrete_order.size()){
         auto oi=s.discrete_order[discrete_cursor];
         if(!consumed[oi]&&time<=s.objects[oi].time+context.late_window)break;
         ++discrete_cursor;
       }
-      std::vector<std::size_t> candidates;
+      auto &candidates=discrete_candidates;
+      candidates.clear();
       for(auto it=s.discrete_order.begin()+discrete_cursor;it!=s.discrete_order.end();++it){auto oi=*it;const auto &o=s.objects[oi];
         if(o.time>time+context.early_lost)break;
         if(!consumed[oi]&&time<=o.time+context.late_window)candidates.push_back(oi);
       }
-      std::set<int> blocked;
       for(std::size_t a=0;a<candidates.size();){
         std::size_t b=a+1;const auto &first=s.objects[candidates[a]];
         while(b<candidates.size()&&s.objects[candidates[b]].time==first.time&&s.objects[candidates[b]].kind==first.kind)++b;
-        std::vector<int> available;
-        for(int index:downs)if(!assignments.count(index)&&!blocked.count(index)){
+        available.clear();
+        for(int index:downs)if(assignments[index]==no_assignment&&!blocked[index]){
           bool accepts=false;for(auto j=a;j<b;++j)if(context.discrete_regions[candidates[j]].contains(positions[index])){accepts=true;break;}
           if(!accepts)continue;
-          if(first.kind=="sky"&&hold_priority.count(index)&&hold_priority[index]<=first.time){blocked.insert(index);continue;}
+          if(first.kind=="sky"&&hold_priority[index]<=first.time){blocked[index]=true;continue;}
           available.push_back(index);
         }
-        auto selected=match_discrete(context,inputs,positions,available,{candidates.begin()+a,candidates.begin()+b});
-        for(std::size_t j=0;j<available.size();++j)if(selected[j]>=0)assignments[available[j]]=std::size_t(selected[j]);
+        // For a normal-sized box, an eligible singleton always costs less
+        // than the unmatched column. Keep the scaled cost for tiny boxes
+        // where geometry and grid tolerances can dominate the normalized cost.
+        if(available.size()==1&&b==a+1&&context.discrete_regions[candidates[a]].radius_x>2*eps)
+          assignments[available.front()]=candidates[a];
+        else if(!available.empty()){
+          auto selected=match_discrete(context,inputs,positions,available,{candidates.begin()+a,candidates.begin()+b});
+          for(std::size_t j=0;j<available.size();++j)if(selected[j]>=0)assignments[available[j]]=std::size_t(selected[j]);
+        }
         a=b;
       }
     }
-    for(int index:downs){auto &input=inputs[index];auto selected=assignments.find(index);
-      if(selected!=assignments.end()){const auto &o=s.objects[selected->second];consumed[selected->second]=true;
+    for(int index:downs){auto &input=inputs[index];const auto selected=assignments[index];
+      if(selected!=no_assignment){const auto &o=s.objects[selected];consumed[selected]=true;
         bool target_hit=std::abs(time-o.time)<=context.big_pure+eps;
-        ledger.physical.push_back({selected->second,index,time,target_hit});
+        ledger.physical.push_back({selected,index,time,target_hit});
         if(!target_hit)emit("J006","Consumed discrete object outside the target big-Pure window",time,time,{o.id});
         else add_hit(o.ticks.front(),index,time);
         if(input.contact.press!=o.id)emit("J007","Actual input consumption differs from the planned source",time,time,{o.id,input.contact.id});
@@ -492,22 +525,17 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
     // Prefer a free touch on the Arc's required hand; fall back to oldest
     // touch within the same hand-match tier. A later gray release starts a new
     // acquisition episode even for the same contacts/colors.
-    const std::string hand0=required_arc_hand(0),hand1=required_arc_hand(1);
-    auto hand_matches=[&](int color,int index){
-      const std::string &req=color==0?hand0:color==1?hand1:required_arc_hand(color);
-      if(req.empty())return true;
-      const auto &f=inputs[index].contact.finger;
-      return !f.empty()&&f[0]==req[0];
-    };
     std::set<std::tuple<int,int,int>> ambiguous_owners;
     std::set<std::pair<int,int>> ambiguous_colors;
     if(geometry_changed){ordered_arcs=arcs;std::stable_sort(ordered_arcs.begin(),ordered_arcs.end(),[&](auto a,auto b){return s.objects[a].time<s.objects[b].time;});}
     for(auto &[color,list]:eligible)list.clear();
+    bool has_eligible_touch=false;
     for(auto oi:ordered_arcs){const auto &o=s.objects[oi];if(o.auxiliary)continue;int color=int(o.arc.color);
       if(released.count(color)||owner.count(color)||cooling[color]>time+eps)continue;
       auto &list=eligible[color];for(auto index:active_inputs)if(inputs[index].color<0&&region(oi).contains(positions[index])&&std::find(list.begin(),list.end(),int(index))==list.end())list.push_back(int(index));
+      has_eligible_touch|=!list.empty();
     }
-    for(std::size_t first=0;first<ordered_arcs.size();){
+    for(std::size_t first=0;has_eligible_touch&&first<ordered_arcs.size();){
       std::size_t last=first+1;double onset=s.objects[ordered_arcs[first]].time;
       while(last<ordered_arcs.size()&&s.objects[ordered_arcs[last]].time==onset)++last;
       std::size_t audit_last=last;
@@ -555,7 +583,10 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
         actual.push_back({*original->at(index),positions[index],inputs[index].color});
       observer->on_frame({time,s,actual,hold_started,done,released,cooling,protection});
     }
-    while(ti<ticks.size()&&s.ticks[ticks[ti]].time<=time+eps){if(!discrete(s.objects[s.ticks[ticks[ti]].object]))pending.insert(ticks[ti]);++ti;}
+    while(ti<ticks.size()&&s.ticks[ticks[ti]].time<=time+eps){
+      if(!discrete(s.objects[s.ticks[ticks[ti]].object]))insert_active(pending,ticks[ti]);
+      ++ti;
+    }
     for(auto it=pending.begin();it!=pending.end();){
       auto tick=*it;const auto &t=s.ticks[tick];const auto &o=s.objects[t.object];
       if(t.end<time-eps){it=pending.erase(it);continue;}
@@ -582,7 +613,7 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
       for(std::size_t index=0;index<inputs.size();++index){const auto &input=inputs[index];const auto &c=*original->at(index);std::string finger=input.contact.finger;
         if(input.start<=time+eps&&(!last_down.count(finger)||last_down[finger]->start<input.start))last_down[finger]=&input;
         if(input.end<=time+eps&&(!last_release.count(finger)||last_release[finger]->end<input.end))last_release[finger]=&input;
-        if(active_inputs.count(index)){
+        if(std::binary_search(active_inputs.begin(),active_inputs.end(),index)){
           json remaining=json::array({{{"timeMs",time},{"point",input.at(time)}}});
           for(const auto &k:c.at("path"))if(k.at("timeMs").get<double>()>time)remaining.push_back(k);
           active.push_back({{"contact",c.at("id")},{"finger",finger},{"point",input.at(time)},{"startMs",input.start},{"endMs",input.end},
@@ -603,7 +634,7 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
       json completed=json::array(),unfinished=json::array(),physical=json::array(),holds=json::array(),spatial=json::array(),geometry=json::array();
       for(std::size_t i=0;i<s.ticks.size();++i){const auto &t=s.ticks[i];if(done[i])completed.push_back(t.id);
         else unfinished.push_back({{"judgment",t.id},{"source",s.objects[t.object].id},{"nominalMs",t.time},{"deadlineMs",t.end},
-          {"contactWindows",s.windows(t)},{"pending",pending.count(i)>0},{"expired",t.end<time-eps}});
+          {"contactWindows",s.windows(t)},{"pending",std::binary_search(pending.begin(),pending.end(),i)},{"expired",t.end<time-eps}});
         if(spatial_seen[i])spatial.push_back(t.id);
       }
       for(std::size_t i=0;i<s.objects.size();++i){if(consumed[i])physical.push_back(s.objects[i].id);if(hold_started[i])holds.push_back(s.objects[i].id);}
@@ -667,7 +698,14 @@ json run_timeline(const TimelineContext &context,const std::vector<TimelineConta
 }
 json replay_timeline(const judgment::Source &s,const std::vector<const json*> &contacts,
                      std::optional<double> through_ms,bool capture_boundary_state){
-  return run_timeline(TimelineContext(s),native_contacts(contacts),through_ms,capture_boundary_state,{},nullptr,nullptr,{},&contacts);
+  return replay_timeline(TimelineContext(s),contacts,through_ms,capture_boundary_state);
+}
+json replay_timeline(const TimelineContext &context,const std::vector<const json*> &contacts,
+                     std::optional<double> through_ms,bool capture_boundary_state){
+  return run_timeline(context,native_contacts(contacts),through_ms,capture_boundary_state,{},nullptr,nullptr,{},&contacts);
+}
+json replay_timeline(const TimelineContext &context,const std::vector<TimelineContact> &contacts){
+  return run_timeline(context,contacts,std::nullopt,false,{},nullptr,nullptr,{});
 }
 json replay_timeline_observed(const judgment::Source &s,const std::vector<const json*> &contacts,
                               TimelineObserver &observer,std::optional<double> through_ms){

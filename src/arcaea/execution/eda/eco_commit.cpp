@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/corner_suite.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
@@ -276,7 +277,7 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   }
   if(strict_eco&&!local_roles){
     local_roles=old.contacts!=p.at("contacts")&&local_roles_scoped(s,old.contacts,p.at("contacts"),necessity)&&
-      checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p)&&same_hand_techniques_compliant(s,p);
+      checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p,&s)&&same_hand_techniques_compliant(s,p);
   }
   // Shortening already existing auxiliary episodes adds no occupancy or
   // geometry. Their unchanged physical prefixes remain subject to the same
@@ -288,7 +289,7 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
       if(!extras.contains(it.key())){release_only=false;break;}
       if(extras.at(it.key())!=it.value()){changed=true;release_only&=unchanged_prefix_release(it.value(),extras.at(it.key()));}
     }
-    local_roles=release_only&&changed&&checked_policy().value("accepted",false)&&checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p)&&same_hand_techniques_compliant(s,p);
+    local_roles=release_only&&changed&&checked_policy().value("accepted",false)&&checked_policy().value("fingerScopeSupported",false)&&same_hand_geometry_compliant(p,&s)&&same_hand_techniques_compliant(s,p);
   }
   if(!old.extra_ids.empty()&&!local_roles){
     json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
@@ -379,19 +380,36 @@ bool frozen_exterior(const json &old,const json &next,const std::vector<EcoWindo
 }
 json EcoCommitCache::assess(const DesignSpec &design,const json &plan){
  if(design_!=&design)throw std::invalid_argument("ECO ledger cache belongs to another immutable design");
- json key={{"format",plan.at("format")},{"nominalReplay",outer_nominal_replay},{"contacts",json::array()}};
- for(const auto &contact:plan.at("contacts"))
-  key["contacts"].push_back(timeline_contact_to_json(timeline_contact_from_json(contact)));
  // Invocation evidence affects full DRC and declarations are part of its
  // input audit. Contact order is retained for equal-clock replay.
- for(const char *field:{"techniqueInvocations","supplement"})
-  if(plan.contains(field))key[field]=plan.at(field);
- const auto hit=std::find_if(reports_.begin(),reports_.end(),[&](const auto &entry){return entry.key==key;});
+ constexpr std::array<const char *,2> declarations{"techniqueInvocations","supplement"};
+ constexpr std::array<const char *,7> physical_fields{"id","finger","startMs","endMs","pressSource","sources","path"};
+ const auto same_field=[](const json &a,const json &b,const char *field){
+  const auto left=a.find(field),right=b.find(field);
+  if(left==a.end()||right==b.end())return left==a.end()&&right==b.end();
+  return *left==*right;
+ };
+ const auto &contacts=plan.at("contacts");
+ const auto hit=std::find_if(reports_.begin(),reports_.end(),[&](const auto &entry){
+  if(entry.key.at("format")!=plan.at("format")||entry.key.at("nominalReplay")!=outer_nominal_replay||
+     !std::all_of(declarations.begin(),declarations.end(),[&](const char *f){return same_field(plan,entry.key,f);}))return false;
+  const auto &saved=entry.key.at("contacts");
+  return std::equal(contacts.begin(),contacts.end(),saved.begin(),saved.end(),[&](const auto &a,const auto &b){
+   return std::all_of(physical_fields.begin(),physical_fields.end(),[&](const char *f){return same_field(a,b,f);});
+  });
+ });
  if(hit!=reports_.end()){
   reports_.splice(reports_.begin(),reports_,hit);
   return reports_.front().report;
  }
- auto report=DrcOracle(design.source()).assess(plan);
+ auto report=oracle_.assess(plan);
+ json key={{"format",plan.at("format")},{"nominalReplay",outer_nominal_replay},{"contacts",json::array()}};
+ for(const char *field:declarations)if(plan.contains(field))key[field]=plan.at(field);
+ for(const auto &contact:contacts){
+  json physical=json::object();
+  for(const char *field:physical_fields)if(contact.contains(field))physical[field]=contact.at(field);
+  key["contacts"].push_back(std::move(physical));
+ }
  reports_.push_front({std::move(key),report});
  if(reports_.size()>8)reports_.pop_back();
  return report;

@@ -78,7 +78,7 @@ void region_macro_regressions(){
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,178,4);(0,1);(0,2);(0,3);(0,4);"
       "timing(1000,1335,4);hold(1000,5046,1);hold(1000,5046,4);timing(1001,178,4);"
       "arc(1001,1002,-.63,-.63,s,1.61,1.61,0,none,true)[arctap(1001)];"
-      "arc(1001,1002,.5,.5,s,1.61,1.61,0,none,true)[arctap(1001)];"
+      "arc(1001,1002,.5,.5,s,.65,.65,0,none,true)[arctap(1001)];"
       "arc(1001,1002,1.63,1.63,s,1.61,1.61,0,none,true)[arctap(1001)];"
       "arc(1001,5046,-.63,.5,so,1.61,1,0,none,false);"
       "arc(1001,5046,1.63,.5,so,1.61,1,1,none,false);");
@@ -95,7 +95,7 @@ void region_macro_regressions(){
       if(o.kind!="tap"&&o.kind!="sky"&&o.kind!="hold")continue;
       double down=o.time,up=down+8;const double x=o.point[0];std::string finger;
       if(o.kind=="tap")finger=x<0?"L.thumb":x<.5?"L.index":x<1?"R.index":"R.thumb";
-      if(o.kind=="sky")finger=x<0?"L.thumb":x>.99?"R.index":"L.index";
+      if(o.kind=="sky")finger=x<0?"L.ring":x>.99?"R.index":"L.index";
       if(o.kind=="hold"){down+=10;up=o.end;finger=x<.5?"R.index":"L.index";}
       auto c=make({{down,o.point},{up,o.point}});c["finger"]=finger;c["id"]="seed-"+o.id;
       c["sources"]={o.id};if(o.kind!="hold")c["pressSource"]=o.id;seed["contacts"].push_back(c);
@@ -131,7 +131,9 @@ void region_macro_regressions(){
     for(const auto &o:s.objects)if(o.kind=="tap"||o.kind=="sky"){
       auto down=make({{o.time,o.point},{o.time+8,o.point}});
       down["id"]="press-"+o.id;down["pressSource"]=o.id;down["sources"]={o.id};
-      down["finger"]=o.kind=="sky"?(mirrored?"R.thumb":"L.thumb"):(o.point[0]<.5?"L.middle":"R.middle");
+      const std::string sky_hand=mirrored?"R":"L";
+      const std::string hand=o.point[0]<.5?"L":"R";
+      down["finger"]=o.kind=="sky"?sky_hand+".middle":hand+(hand==sky_hand?".thumb":".middle");
       contacts.push_back(down);
     }
     for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||o.successors.empty())continue;
@@ -639,19 +641,20 @@ void region_macro_regressions(){
   // rejects a fourth physical contact; their quota spans are never bridged.
   for(bool flip:{false,true})for(bool tail_supported:{false,true}){
     schedule::WorkOperation operation;
-    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);hold(0,1000,2);hold(300,600,3);arc(0,300,.2,.2,s,1,1,0,none,false);arc(300,1000,.2,.2,s,1,1,0,none,false);arc(0,1000,.8,.8,s,1,1,1,none,false);";
+    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);hold(0,1000,2);hold(300,600,3);arc(0,300,-.25,-.25,s,0,0,0,none,false);arc(300,1000,-.25,-.25,s,0,0,0,none,false);arc(0,1000,1.25,1.25,s,0,0,1,none,false);";
     aff+=tail_supported?"hold(600,1000,3);":"hold(750,1000,3);";auto parsed=parse_aff(aff);
     if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
       if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}}
     auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto reflect=[&](Point p){if(flip)p[0]=1-p[0];return p;};
-    auto blue=make({{-24,reflect({.2,y})},{1024,reflect({.2,y})}});blue["id"]="adjacent-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
-    auto red=make({{-24,reflect({.8,y})},{1024,reflect({.8,y})}});red["id"]="adjacent-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";
+    const double height=100/850.;
+    auto blue=make({{-24,reflect({-.25,height})},{1024,reflect({-.25,height})}});blue["id"]="adjacent-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
+    auto red=make({{-24,reflect({1.25,height})},{1024,reflect({1.25,height})}});red["id"]="adjacent-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";
     for(const auto &o:s.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,blue["finger"])?blue:red)["sources"].push_back(o.id);
-    auto first=make({{20,reflect({.25,0})},{1024,reflect({.25,0})}});first["id"]="adjacent-first-hold";first["finger"]=flip?"R.index":"L.index";
-    auto middle=make({{320,reflect({.75,0})},{624,reflect({.75,0})}});middle["id"]="adjacent-middle-hold";middle["finger"]=flip?"L.index":"R.index";
-    auto tail=make({{tail_supported?644.:770.,reflect({.75,0})},{1024,reflect({.75,0})}});tail["id"]="adjacent-tail-hold";tail["finger"]=flip?"L.index":"R.index";
+    auto first=make({{20,reflect({.25,height})},{1024,reflect({.25,height})}});first["id"]="adjacent-first-hold";first["finger"]=flip?"R.index":"L.index";
+    auto middle=make({{320,reflect({.75,height})},{624,reflect({.75,height})}});middle["id"]="adjacent-middle-hold";middle["finger"]=flip?"L.index":"R.index";
+    auto tail=make({{tail_supported?644.:770.,reflect({.75,height})},{1024,reflect({.75,height})}});tail["id"]="adjacent-tail-hold";tail["finger"]=flip?"L.index":"R.index";
     auto input=plan(blue);for(const auto &c:{red,first,middle,tail})input["contacts"].push_back(c);input["report"]=schedule::check(s,input);
-    if(!tail_supported){auto gap=make({{644,reflect({.75,0})},{724,reflect({.75,0})}});gap["id"]="unsupported-quota-gap";gap["finger"]=tail["finger"];input["contacts"].push_back(gap);input["report"]=schedule::check(s,input);}
+    if(!tail_supported){auto gap=make({{644,reflect({.75,height})},{724,reflect({.75,height})}});gap["id"]="unsupported-quota-gap";gap["finger"]=tail["finger"];input["contacts"].push_back(gap);input["report"]=schedule::check(s,input);}
     auto policy=schedule::finger_policy(s,input,schedule::finger_necessity(s));
     require(input.at("report").at("coverage")==1.&&input.at("report").at("physicalContactPeak")==4,"Adjacent Source quota fixture really scores its obligations with a four-contact tail");
     require(policy.at("fingerScopeSupported").get<bool>()==tail_supported,"Actual Source-bound adjacent quota witnesses cover their own spans, while an unsupported fourth-contact tail remains rejected in both orientations");
@@ -661,8 +664,8 @@ void region_macro_regressions(){
   // their calendar, and an unrelated or unproved carrier is not borrowed.
   for(bool flip:{false,true})for(int mode=0;mode<5;++mode){
     schedule::WorkOperation operation;
-    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);(-100,2);arc(0,1200,.1,.1,s,1,1,0,none,false);arc(0,600,.9,.9,s,1,1,1,none,false);";
-    aff+=mode==1?"arc(600,1200,.6,.5,s,1,1,1,none,false);":mode==4?"arc(600,900,.9,.7,s,1,1,1,none,false);arc(900,1200,.7,.5,s,1,1,1,none,false);":"arc(600,1200,.9,.5,s,1,1,1,none,false);";
+    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);(-100,2);arc(0,1200,-.3,-.3,s,0,0,0,none,false);arc(0,600,1.7,1.7,s,0,0,1,none,false);";
+    aff+=mode==1?"arc(600,1200,1.4,1.3,s,0,0,1,none,false);":mode==4?"arc(600,900,1.7,1.5,s,0,0,1,none,false);arc(900,1200,1.5,1.3,s,0,0,1,none,false);":"arc(600,1200,1.7,1.3,s,0,0,1,none,false);";
     if(mode!=3)aff+="hold(0,1200,2);hold(0,1200,3);";if(mode==2)aff+="(900,3);";
     auto parsed=parse_aff(aff);if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
       if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
@@ -670,9 +673,10 @@ void region_macro_regressions(){
     const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap"&&o.time==-100;});
     const auto &root=*std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.kind=="arc"&&o.end==600;});
     auto opening=make({{-100,tap.point},{-92,tap.point}});opening["id"]="retained-opening";opening["finger"]=flip?"R.index":"L.index";opening["sources"]={tap.id};opening["pressSource"]=tap.id;
-    auto left=make({{20,reflect({.25,0})},{1224,reflect({.25,0})}});left["id"]="fixed-left-hold";left["finger"]=flip?"R.index":"L.index";
-    auto right=make({{20,reflect({.75,0})},{1224,reflect({.75,0})}});right["id"]="fixed-right-hold";right["finger"]=flip?"L.index":"R.index";
-    auto blue=make({{-24,reflect({.1,y})},{1224,reflect({.1,y})}});blue["id"]="fixed-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
+    const double height=root.point[1];
+    auto left=make({{20,reflect({.25,height})},{1224,reflect({.25,height})}});left["id"]="fixed-left-hold";left["finger"]=flip?"R.index":"L.index";
+    auto right=make({{20,reflect({.75,height})},{1224,reflect({.75,height})}});right["id"]="fixed-right-hold";right["finger"]=flip?"L.index":"R.index";
+    auto blue=make({{-24,reflect({-.3,height})},{1224,reflect({-.3,height})}});blue["id"]="fixed-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
     for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,blue["finger"]))blue["sources"].push_back(o.id);
     auto red=make({{-24,root.point},{600,root.point}});red["id"]="real-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";red["sources"]={root.id};
     auto seed=plan(opening);for(const auto &c:{left,right,blue,red})seed["contacts"].push_back(c);

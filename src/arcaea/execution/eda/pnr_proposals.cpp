@@ -1,6 +1,7 @@
 #include "arcaea/execution/eda/pnr_proposals.hpp"
 #include "arcaea/execution/eda/pnr_beam.hpp"
 #include "arcaea/execution/eda/pnr_cost.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/motion.hpp"
@@ -10,6 +11,11 @@
 #include <cmath>
 
 namespace arcaea::schedule::eda::global_detail {
+double auxiliary_posture(int finger,Point p){
+  if(finger<2)return 0;
+  const double outside=finger%2?.25-p[0]:p[0]-.75;
+  return 8*std::max(0.,outside)+(finger>=6&&p[1]>=.50?3+4*(p[1]-.50):0);
+}
 using namespace eda::layout_detail;
 double judgment_parameter(const std::string &key){return judgment::definition("judgment").at("parameters").at(key);}
 // Rule decks are immutable in a native worker, including custom color maps.
@@ -194,6 +200,7 @@ std::size_t incidental_wrong_hand_touches(const PnrContext &context,const Contac
 std::vector<double> route_times(const Source &s,const Contact &c){
   std::vector<double> times{c.start,c.end};
   auto add=[&](double t){if(t>c.start&&t<c.end)times.push_back(t);};
+  if(c.frozen_route)add(c.frozen_through);
   if(!c.stationary){
     if(c.press)add(c.start+8);add(entry_time(s,c));
     for(double t=c.start+20;t<c.end;t+=20){schedule_checkpoint();times.push_back(t);}
@@ -239,10 +246,28 @@ bool discrete_carry_clear(const Source &s,const Contact &old,const Contact &next
   return true;
 }
 bool valid(const Source &s,const Contact &c) {
+  if(c.start>c.end||c.owner<0||c.owner>=int(finger_count))return false;
   if(c.frozen_route){
     if(c.start!=c.frozen_route->start||c.end<c.frozen_through)return false;
     const double old_end=c.frozen_route->end;
     if(old_end<=c.frozen_at&&c.end!=old_end)return false;
+  }
+  if(c.owner/2==3){
+    const double limit=thumb_contact_height_limit();
+    if(at(s,c,c.start)[1]>=limit)return false;
+    const bool carrier=std::any_of(c.objects.begin(),c.objects.end(),[&](auto oi){
+      const auto &o=s.objects[oi];
+      return thumb_carrier_arc(o)&&std::max(c.start,o.time)<std::min(c.end,o.end);
+    });
+    if(!carrier){
+      if(at(s,c,c.end)[1]>=limit)return false;
+      if(c.frozen_route)for(const auto &k:c.frozen_route->path){
+        if(k.time>c.frozen_through)break;
+        if(k.point[1]>=limit)return false;
+      }
+      if(!c.stationary)for(double t:route_times(s,c))
+        if(at(s,c,t)[1]>=limit)return false;
+    }
   }
   if(c.offset!=Point{}){
     // Later beam expansions cannot turn a rigid normal-curve alternative
@@ -254,7 +279,6 @@ bool valid(const Source &s,const Contact &c) {
     if(c.stationary&&moving_arc(s,c))return false;
   }
   for(auto oi:c.objects)if(!solve_tool_contact_allowed(s.objects[oi],owners[c.owner],c.start,c.end))return false;
-  if(c.start>c.end||c.owner<0||c.owner>=int(finger_count))return false;
   if(c.press) {
     auto &o=s.objects[*c.press];if(std::abs(c.start-o.time)>judgment_parameter("bigPureMs")+eps||!s.accepts(o,at(s,c,c.start),c.start))return false;
   }
@@ -456,16 +480,32 @@ bool same_hand_span_ok(const Source &s,const State &state,const Contact &c,int f
   auto present=[&](int owner,double t){bool found=false;peers([&](const Contact &v){if(v.owner==owner&&v.start<=t&&v.end>t)found=true;});return found;};
   bool ok=true;
   peers([&](const Contact &other){
+    if(!ok)return;
     int g=other.owner;double lo=std::max(c.start,other.start),hi=std::min(c.end,other.end);if(lo>=hi)return;
     std::vector<double> times{lo,hi};
     for(const auto *v:{&c,&other})for(double t:route_times(s,*v))if(t>lo&&t<hi)times.push_back(t);
-    if((f/2==3&&g/2==1)||(f/2==1&&g/2==3))peers([&](const Contact &v){
+    const auto *thumb=f/2==3?&c:g/2==3?&other:nullptr;
+    std::vector<judgment::Interval> thumb_arcs;
+    if(thumb)for(auto oi:thumb->objects){
+      const auto &o=s.objects[oi];
+      if(!thumb_carrier_arc(o)||std::max(lo,o.time)>=std::min(hi,o.end))continue;
+      thumb_arcs.push_back({o.time,o.end});
+      for(double t:{o.time,o.end})if(t>lo&&t<hi)times.push_back(t);
+    }
+    const bool thumb_middle=(f/2==3&&g/2==1)||(f/2==1&&g/2==3);
+    if(thumb_middle)peers([&](const Contact &v){
       if(v.owner<2)for(double t:{v.start,v.end})if(t>lo&&t<hi)times.push_back(t);
     });
     std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
     for(std::size_t i=1;i<times.size();++i){
-      const bool index_active=present(f%2,(times[i-1]+times[i])/2);
-      for(double t:{times[i-1],times[i]})if(!same_hand_pair_geometry_compliant(owners[f],at(s,c,t),owners[g],at(s,other,t),index_active))ok=false;
+      const double mid=(times[i-1]+times[i])/2;
+      const bool index_active=thumb_middle&&present(f%2,mid);
+      const bool thumb_arc=std::any_of(thumb_arcs.begin(),thumb_arcs.end(),
+        [&](const auto &span){return span[0]<=mid&&mid<span[1];});
+      for(double t:{times[i-1],times[i]})if(!same_hand_pair_geometry_compliant(owners[f],at(s,c,t),owners[g],at(s,other,t),index_active,thumb_arc)){
+        ok=false;
+        return;
+      }
     }
   });
   if(!ok)return false;

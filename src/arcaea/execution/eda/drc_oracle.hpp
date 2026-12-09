@@ -2,6 +2,7 @@
 #include "arcaea/execution/eda/techfile.hpp"
 #include "arcaea/execution/eda/finger_grants.hpp"
 #include "arcaea/execution/eda/support_witness.hpp"
+#include <unordered_map>
 
 namespace arcaea::schedule::eda {
 struct PrefixFingerScope {bool supported=true,geometry_compliant=true;};
@@ -40,14 +41,22 @@ public:
   json assess(const json &plan) const;
   NativeObservation observe(const std::vector<const json*> &) const;
 private:
+  struct ParsedContact {
+    json physical;
+    TimelineContact native;
+  };
   NativeDesignView design_;
   TechfileView techfile_;
+  mutable std::optional<TimelineContext> timeline_;
+  mutable std::unordered_map<std::string_view,std::size_t> source_index_;
+  mutable std::unordered_map<std::string,ParsedContact> parsed_contacts_;
 };
 }
 
 namespace arcaea::schedule::eda::hand_detail {
 using HandLedger=std::map<std::string,std::size_t>;
 json arc_hand_observations(const judgment::Source &,const json &,const json &,bool deduplicate=false,bool apply_exemptions=true);
+json encode_arc_hand_events(const json &observations);
 HandLedger hand_ledger(const json &);
 bool ledger_contains(const HandLedger &,const HandLedger &);
 }

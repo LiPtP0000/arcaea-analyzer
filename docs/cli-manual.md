@@ -58,6 +58,10 @@ PY
 
 WSL 编译、批处理、回归前，先读本机 `/home/liptp/skills/wsl-runtime-guard/SKILL.md`，检查内存、swap、cgroup 和磁盘；从单任务开始。批处理建议 `--workers 1`。原生工作进程有独立进程组、超时和 128 MiB 单文件限制。
 
+### 清理运行目录
+
+运行 `./analyzer clear`，输入 `runs/` 下一级目录的编号。可以一次选多个，用空格或逗号分隔，例如 `1,3 5`。核对待删除的目录后输入 `yes`，命令会永久删除所选目录及其内容，包括其中受 Git 跟踪的文件。直接按回车可以取消。`runs/` 直属的普通文件和符号链接不会列入选项。
+
 ## 3 对一张 AFF 求 B 手序
 
 可先运行 `./analyzer execution identify --file chart.aff --output constraints.json`，
@@ -131,7 +135,7 @@ analyzer_work='runs/manual-example'
 
 `check` 会从实际触点重新计算，不能靠输入 JSON 自带的“成功”、命中列表或低成本声明通过。`report.status=valid` 说明给定时刻和路径的重放符合当前规则；还应看手指使用规则、精度风险、解释完整性。它不证明打法最省力或符合所有玩家习惯。
 
-`solve` 可设置 `--beam-width 1..64`、`--timeout`；默认值分别为 12、180 秒。扩大 beam 不保证找到全局最优。用 `--diagnostic-timings` 将各阶段耗时写到 stderr。
+`solve` 可设置 `--beam-width 1..64`、`--timeout`，默认分别为 12 和 0（无外部超时）。单谱和批量默认启用路线保留，可用 `--no-preserve-passing-routes` 只跑主路线。用 `--diagnostic-timings` 将阶段耗时写到 stderr。输出中的 `routePreservation` 包含逐路线及合计耗时。
 
 原生时间通常相对 `timeOriginMs` 归一化；换回 AFF 原时间要加上这个偏移。`boundary-state --time-ms` 接收归一化执行时间，不能直接填视频秒数。
 

@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/local_roles.hpp"
@@ -116,7 +117,7 @@ std::optional<json> recover_ground_entry_carrier(const judgment::Source &s,const
             if(peer==contacts.end())continue;
             retime(*peer,-shift);retime(pulse,shift);
           }
-          if(!same_hand_geometry(proposal)||!same_hand_techniques_compliant(s,proposal))continue;
+          if(!same_hand_geometry(proposal,&s)||!same_hand_techniques_compliant(s,proposal))continue;
           repair_checkpoint();++checks;auto r=check(s,proposal);
           if(!replay_repair_progress(before,r,{}))continue;
           std::multiset<std::string> rows;
@@ -187,7 +188,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     const auto old=best;
     auto oldhits=ledger(old.at("report"),"judgmentHits","judgment");
     auto admissible=[&](json &p){
-      if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p))return false;
+      if(!same_hand_geometry(p,&s)||!same_hand_techniques_compliant(s,p))return false;
       p["report"]=check(s,p);++local_checks;
       auto hits=ledger(p.at("report"),"judgmentHits","judgment");
       if(hits.size()<=oldhits.size()||!std::includes(hits.begin(),hits.end(),oldhits.begin(),oldhits.end())||
@@ -516,7 +517,7 @@ json certified_arc_carriers(const judgment::Source &s,const json &input,const Ne
     const auto &old=best.at("report");auto oldhits=ledger(old,"judgmentHits","judgment"),oldrisks=risks(old);
     auto oldinputs=ledger(old.at("timelineAudit"),"physicalInputConsumptions","source");
     std::string rejection;
-    auto admit=[&](json &p){if(p.is_null()){rejection="mixed-carrier-calendar";return false;}if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-calendar-or-span";return false;}p["report"]=check(s,p);const auto &r=p.at("report");auto hits=ledger(r,"judgmentHits","judgment"),inputs=ledger(r.at("timelineAudit"),"physicalInputConsumptions","source"),risk=risks(r);
+    auto admit=[&](json &p){if(p.is_null()){rejection="mixed-carrier-calendar";return false;}if(!same_hand_geometry(p,&s)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-calendar-or-span";return false;}p["report"]=check(s,p);const auto &r=p.at("report");auto hits=ledger(r,"judgmentHits","judgment"),inputs=ledger(r.at("timelineAudit"),"physicalInputConsumptions","source"),risk=risks(r);
       p["fingerPolicy"]=finger_policy(s,p,necessity);
       std::set<std::string> old_constraints;
       for(const auto &e:old.at("issues"))if(e.at("rule")!="E001")old_constraints.insert(json{e.at("rule"),e.at("sources"),e.at("reason")}.dump());
@@ -666,7 +667,7 @@ static json complete_certified_holds(const judgment::Source &s,const json &input
         p["contacts"].push_back(c);return p;};
       std::string rejection;std::set<std::string> nominal;
       auto admissible=[&](json &p){if(p.is_null()){rejection="no-free-activation-window";return false;}
-        if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry";return false;}
+        if(!same_hand_geometry(p,&s)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry";return false;}
         p["report"]=check(s,p);const auto &r=p.at("report");auto h=hits(r),in=inputs(r),c=constraints(r),w=risks(r);
         if(!std::includes(h.begin(),h.end(),old_hits.begin(),old_hits.end())||!std::includes(h.begin(),h.end(),nominal.begin(),nominal.end())){rejection="judgment-ledger";return false;}
         if(!std::includes(in.begin(),in.end(),old_inputs.begin(),old_inputs.end())||input_rows(r)!=old_input_rows||!std::includes(old_constraints.begin(),old_constraints.end(),c.begin(),c.end())||!std::includes(old_risks.begin(),old_risks.end(),w.begin(),w.end())||r.at("issues").size()>=best.at("report").at("issues").size()){rejection="replay-ledger";return false;}
@@ -774,9 +775,19 @@ static json shared_hold_openings(const judgment::Source &s,const json &input,con
         for(double t:times){repair_checkpoint();auto q=point(t);if(!q)return {};path.push_back({{"timeMs",t},{"point",*q}});}
         if(tails[hand]){const auto &future=*tails[hand];path.push_back({{"timeMs",restore},{"point",route_edits::path_at(future,restore)}});for(const auto &k:future.at("path"))if(k.at("timeMs").get<double>()>restore)path.push_back(k);tail=future.at("endMs");for(const auto &id:future.at("sources"))if(std::find(sources.begin(),sources.end(),id)==sources.end())sources.push_back(id);}
         contacts.push_back({{"id",fresh_id("shared-hold-index-"+s.objects[inner[hand]].id)},{"finger",prefix+".index"},{"startMs",down},{"endMs",tail},{"pressSource",nullptr},{"sources",sources},{"path",path},{"method","source-shared-hold-opening"}});
-        auto ground=[&](std::size_t oi,const std::string &digit,double a,double b){auto q=s.objects[oi].point;contacts.push_back({{"id",fresh_id("shared-hold-"+digit+"-"+s.objects[oi].id)},{"finger",prefix+"."+digit},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",{s.objects[oi].id}},{"path",json::array({json{{"timeMs",a},{"point",q}},json{{"timeMs",b},{"point",q}}})},{"method","source-shared-hold-opening"}});};
-        ground(inner[hand],"thumb",begin+phase+down_shift,head-4*phase+transfer_shift);
-        ground(outer[hand],"middle",head+phase+down_shift,finish);
+        const double outer_down=head+phase+down_shift;
+        const auto &outer_hold=s.objects[outer[hand]];
+        auto outer_point=outer_hold.point;
+        outer_point[1]=std::max({outer_point[1],route_edits::path_at(contacts.back(),outer_down)[1],
+          route_edits::path_at(contacts.back(),finish)[1]});
+        for(const auto &k:path){
+          const double t=k.at("timeMs");
+          if(t>outer_down&&t<finish)outer_point[1]=std::max(outer_point[1],k.at("point")[1].get<double>());
+        }
+        if(!s.accepts(outer_hold,outer_point,outer_down))return {};
+        auto ground=[&](std::size_t oi,const std::string &digit,double a,double b,judgment::Point q){contacts.push_back({{"id",fresh_id("shared-hold-"+digit+"-"+s.objects[oi].id)},{"finger",prefix+"."+digit},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",{s.objects[oi].id}},{"path",json::array({json{{"timeMs",a},{"point",q}},json{{"timeMs",b},{"point",q}}})},{"method","source-shared-hold-opening"}});};
+        ground(inner[hand],"thumb",begin+phase+down_shift,head-4*phase+transfer_shift,s.objects[inner[hand]].point);
+        ground(outer[hand],"middle",outer_down,finish,outer_point);
       }out["contacts"]=std::move(contacts);return out;
     };
     std::set<std::string> oldhits;for(const auto &h:old.at("report").at("judgmentHits"))oldhits.insert(h.at("judgment"));
@@ -784,7 +795,7 @@ static json shared_hold_openings(const judgment::Source &s,const json &input,con
     const auto old_inputs=input_rows(old.at("report"));
     std::string rejection;
     auto admissible=[&](json &p,const std::set<std::string> *nominal){
-      if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry-or-technique";return false;}p["report"]=check(s,p);const auto &r=p.at("report");std::set<std::string> hits;for(const auto &h:r.at("judgmentHits"))hits.insert(h.at("judgment"));
+      if(!same_hand_geometry(p,&s)||!same_hand_techniques_compliant(s,p)){rejection="same-hand-geometry-or-technique";return false;}p["report"]=check(s,p);const auto &r=p.at("report");std::set<std::string> hits;for(const auto &h:r.at("judgmentHits"))hits.insert(h.at("judgment"));
       if(hits.size()<=oldhits.size()||!std::includes(hits.begin(),hits.end(),oldhits.begin(),oldhits.end())||(nominal&&!std::includes(hits.begin(),hits.end(),nominal->begin(),nominal->end()))){rejection="judgment-ledger";return false;}
       if(!replay_repair_progress(old.at("report"),r,hits)){rejection="replay-events";return false;}
       if(r.at("physicalContactPeak").get<int>()>old.at("report").at("physicalContactPeak").get<int>()){rejection="physical-peak";return false;}
@@ -936,7 +947,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
           candidate["contacts"].push_back(contact);
           auto oldhits=hitset(best.at("report")),oldfail=failures(best.at("report")),oldrisks=risks(best.at("report"));
           std::set<std::string> oldinputs;for(const auto &v:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))oldinputs.insert(v.at("source"));
-          auto admissible=[&](json &p){if(!same_hand_geometry(p)||!same_hand_techniques_compliant(s,p))return false;p["report"]=check(s,p);const auto &r=p.at("report");
+          auto admissible=[&](json &p){if(!same_hand_geometry(p,&s)||!same_hand_techniques_compliant(s,p))return false;p["report"]=check(s,p);const auto &r=p.at("report");
             auto h=hitset(r),f=failures(r),w=risks(r);std::set<std::string> inputs;for(const auto &v:r.at("timelineAudit").at("physicalInputConsumptions"))inputs.insert(v.at("source"));
             if(r.at("physicalContactPeak").get<int>()>5||!std::includes(h.begin(),h.end(),oldhits.begin(),oldhits.end())||!std::includes(oldfail.begin(),oldfail.end(),f.begin(),f.end())||!std::includes(oldrisks.begin(),oldrisks.end(),w.begin(),w.end())||!std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end()))return false;
             if(hold_down){auto warnings=[](const json &report){json rows=json::array();for(const auto &e:report.at("warnings"))if(e.at("rule")=="T002"||e.at("rule")=="T003")rows.push_back(e);return stable_event_rows(rows);};
@@ -976,7 +987,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
       if(reflected)for(auto &f:fingers)f[0]=f[0]=='L'?'R':'L';
       std::vector<std::string> owners,trial;json routes=json::array();double minimum_cost=std::numeric_limits<double>::infinity();
       std::function<void(std::size_t,double)> match=[&](std::size_t k,double cost){
-        if(k==objects.size()){if(cost<minimum_cost-eps&&same_hand_geometry(json{{"contacts",routes}})){minimum_cost=cost;owners=trial;}return;}
+        if(k==objects.size()){if(cost<minimum_cost-eps&&same_hand_geometry(json{{"contacts",routes}},&s)){minimum_cost=cost;owners=trial;}return;}
         for(const auto &f:fingers){if(std::find(trial.begin(),trial.end(),f)!=trial.end()||!arc_candidate_span(s,s.objects[objects[k]],f,s.objects[objects[k]].time,s.objects[objects[k]].end))continue;
           auto c=ergonomic_contact(s,objects[k],f);double extra=f.substr(2)=="index"?0.:1.;
           if(s.objects[objects[k]].kind=="arc"&&extra)extra+=1.;
@@ -992,7 +1003,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
         const auto oldhits=hitset(best.at("report")),oldfail=failures(best.at("report")),oldrisks=risks(best.at("report"));
         std::set<std::string> oldinputs;for(const auto &v:best.at("report").at("timelineAudit").at("physicalInputConsumptions"))oldinputs.insert(v.at("source"));
         auto valid=[&](json &q){
-          if(!same_hand_geometry(q)||!same_hand_techniques_compliant(s,q))return false;
+          if(!same_hand_geometry(q,&s)||!same_hand_techniques_compliant(s,q))return false;
           q["report"]=check(s,q);const auto &r=q.at("report");auto h=hitset(r),f=failures(r),w=risks(r);
           std::set<std::string> inputs;for(const auto &v:r.at("timelineAudit").at("physicalInputConsumptions"))inputs.insert(v.at("source"));
           if(!std::includes(h.begin(),h.end(),oldhits.begin(),oldhits.end())||!std::includes(oldfail.begin(),oldfail.end(),f.begin(),f.end())||!std::includes(oldrisks.begin(),oldrisks.end(),w.begin(),w.end())||!std::includes(inputs.begin(),inputs.end(),oldinputs.begin(),oldinputs.end()))return false;
@@ -1207,7 +1218,7 @@ json apply_ergonomic_candidates(const judgment::Source &s,const json &input,cons
     }
     if(blocked){audit.push_back({{"certificateId",proof.at("id")},{"status","mixed-or-existing-extra-contact-preserved"}});continue;}
     for(const auto &c:additions)retained.push_back(c);candidate["contacts"]=retained;
-    if(!same_hand_geometry(candidate)||!same_hand_techniques_compliant(s,candidate)){
+    if(!same_hand_geometry(candidate,&s)||!same_hand_techniques_compliant(s,candidate)){
       audit.push_back({{"certificateId",proof.at("id")},{"usedInPlan",false},{"rejection","same-hand-calendar-or-span"},
         {"phaseVariants",json::array({json{{"endpointShiftMs",0},{"passed",false}}})}});continue;
     }

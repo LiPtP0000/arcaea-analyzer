@@ -140,6 +140,39 @@ void drc_oracle_regressions(){
     require(carried.at("coverage")==1.&&carried.at("issues").empty()&&scope.at("fingerScopeSupported")==true,
             "Both certified ground contacts must carry their paired Arcs through native replay");
   }
+  {
+    using namespace schedule::eda;
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "(100,1);arc(100,101,-.25,-.25,s,1,1,0,none,true)[arctap(100)];(182,3);"
+      "(265,4);arc(265,266,1.25,1.25,s,1,1,0,none,true)[arctap(265)];(348,2);"
+      "(431,1);arc(431,432,-.25,-.25,s,1,1,0,none,true)[arctap(431)];(514,3);"
+      "(598,4);arc(598,599,1.25,1.25,s,1,1,0,none,true)[arctap(598)];(680,2);"
+      "(763,1);arc(763,764,-.25,-.25,s,1,1,0,none,true)[arctap(763)];"));
+    const auto grants=derive_finger_grants(source);
+    const auto proof=std::find_if(grants.certificates.begin(),grants.certificates.end(),[](const auto &p){
+      return p.value("supportMethod",std::string())=="outer-chord-anchors-with-ground-bridges";
+    });
+    require(proof!=grants.certificates.end(),"Intervening single taps must keep the alternating outer-chord evidence");
+    require(proof->at("downSources").size()==5,"The ergonomic grant must name just the paired ground downs");
+    json contacts=json::array();
+    for(auto i:source.discrete_order){
+      const auto &o=source.objects[i];
+      const bool chord_ground=o.kind=="tap"&&(o.point[0]<0.||o.point[0]>1.);
+      const auto &eligible=proof->at("downSources");
+      require((std::find(eligible.begin(),eligible.end(),o.id)!=eligible.end())==chord_ground,
+              "The isolated bridge tap and high sky down must stay outside the thumb grant");
+      const auto finger=std::string(o.point[0]<.5?"L.":"R.")+(chord_ground?"thumb":"index");
+      const double end=o.time+8.;
+      contacts.push_back({{"id",o.id},{"finger",finger},{"startMs",o.time},{"endMs",end},
+        {"pressSource",o.id},{"sources",{o.id}},
+        {"path",{{{"timeMs",o.time},{"point",o.point}},{{"timeMs",end},{"point",o.point}}}}});
+    }
+    const json plan={{"format","execution-plan/2"},{"contacts",contacts}};
+    const auto replay=DrcOracle(source).assess(plan);
+    const auto scope=assess_finger_scope(source,plan,grants,replay,json::array());
+    require(replay.at("issues").empty()&&scope.at("accepted")==true,
+            "The outer-chord ground downs must replay on the same-side thumbs within scope");
+  }
   for(const auto &notes:{"(0,1);", "hold(0,1000,1);",
       "arc(0,1000,.5,.5,s,1,1,0,none,false);",
       "arc(0,1000,.4,.4,s,1,1,0,none,false);arc(0,1000,.6,.6,s,1,1,1,none,false);",

@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include <stdexcept>
@@ -662,7 +663,7 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       {"activeContactsBeyondTwoAtEntry",entry_extras},{"peakContactsBeyondTwo",peak_extras},
       {"status",certified?(std::any_of(invoked.begin(),invoked.end(),[&](const json &p){return evidence_ids.count(p.at("id"));})?"optional-technique-certified":"necessary-chord-certified"):"two-index-search-unresolved"}});
   }
-  const bool geometry_compliant=!has_extras||(same_hand_geometry(layout)&&same_hand_techniques_compliant(s,layout));
+  const bool geometry_compliant=!has_extras||(same_hand_geometry(layout,&s)&&same_hand_techniques_compliant(s,layout));
   const bool ergonomic_extras=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[&](const json &proof){return proof.value("basis","")=="ergonomic"&&applied.count(proof.at("id"));});
   if(ergonomic_extras)all=all&&geometry_compliant;
   bool legal=native_valid&&hand_violations.empty()&&geometry_compliant;
@@ -734,7 +735,8 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     {"judgmentSemantics",judgment::version}};
   return scope;
 }
-static void bind_scope_evidence(std::vector<TimelineContact> &contacts,const ScopeEvidence &evidence){
+static void bind_scope_evidence(std::vector<TimelineContact> &contacts,const ScopeEvidence &evidence,
+                                bool prefix=false){
   std::map<std::string,TimelineContact*> by_id;
   for(auto &c:contacts){c.sources.clear();c.press.reset();by_id[c.id]=&c;}
   auto bind=[&](const std::string &id,const std::string &source,bool down){
@@ -745,6 +747,14 @@ static void bind_scope_evidence(std::vector<TimelineContact> &contacts,const Sco
   };
   for(const auto &hit:evidence.hits)bind(hit.contact,hit.source,false);
   for(const auto &down:evidence.downs)bind(down.contact,down.source,true);
+  // A prefix can end between real color acquisition and the first scored
+  // tick. The nominal whole-chart check still requires a scored Arc hit.
+  if(prefix)for(const auto &event:evidence.dye){
+    if(event.kind!="acquire"||event.source.empty())continue;
+    const auto it=by_id.find(event.contact);
+    if(it!=by_id.end()&&(it->second->finger=="L.thumb"||it->second->finger=="R.thumb"))
+      bind(event.contact,event.source,false);
+  }
 }
 
 PrefixFingerScope assess_prefix_finger_scope(const judgment::Source &s,const Necessity &grants,
@@ -782,7 +792,7 @@ PrefixFingerScope assess_prefix_finger_scope(const judgment::Source &s,const Nec
   for(const auto &e:ledger.dye)if(e.time<horizon)
     evidence.dye.push_back({e.kind,e.source?s.objects[*e.source].id:std::string(),
       e.contact>=0?ledger.contacts[e.contact].id:std::string(),e.color,e.time});
-  bind_scope_evidence(contacts,evidence);
+  bind_scope_evidence(contacts,evidence,true);
   return assess_scope(s,contacts,grants,evidence,invoked,false,json(),nullptr,nullptr);
 }
 json assess_finger_scope(const judgment::Source &s,const json &input,const Necessity &necessity,const json &report,const json &hand_violations){
@@ -839,16 +849,26 @@ json DrcOracle::assess(const json &plan) const {
   MotionFrame motion_frame(s);
   repair_checkpoint();++work_usage.replayChecks;
   if(work_progress&&work_usage.replayChecks%128==0)std::cerr<<json{{"stage","work-progress"},{"replayChecks",work_usage.replayChecks},{"probeChecks",work_usage.probeChecks}}.dump()<<'\n';
-  json issues=json::array(),hits=json::array(),warnings=json::array();
+  json issues=json::array(),warnings=json::array();
   auto emit=[&](std::string rule,std::string reason,double start,double end,json sources=json::array()) {
     issues.push_back({{"rule",rule},{"reason",reason},{"startMs",std::min(start,end)},{"endMs",std::max(start,end)},{"sources",sources}});
   };
   if(plan.value("format","")!="execution-plan/2")throw std::invalid_argument("Unsupported execution plan format");
   const auto &cs=plan.at("contacts");std::vector<const json*> ordered;
-  std::map<std::string,const json*> contact_by_id;
-  std::set<std::string> contact_ids;
+  std::unordered_map<std::string_view,const json*> contact_by_id;
+  contact_by_id.reserve(cs.size());
+  if(parsed_contacts_.size()>2*cs.size())parsed_contacts_.clear();
   for(const auto &c:cs) {
-    if(!contact_ids.insert(c.at("id").get<std::string>()).second){emit("E002","Duplicate contact identity",0,0,{c.at("id")});continue;}
+    const auto &id=c.at("id").get_ref<const std::string &>();
+    auto [entry,unique]=contact_by_id.emplace(id,nullptr);
+    if(!unique){emit("E002","Duplicate contact identity",0,0,{c.at("id")});continue;}
+    if(outer_nominal_replay){
+      const auto cached=parsed_contacts_.find(id);
+      if(cached!=parsed_contacts_.end()&&cached->second.physical==c){
+        ordered.push_back(&c);entry->second=&c;
+        continue;
+      }
+    }
     if(finger(c.value("finger",""))<0){emit("E002","Unknown physical finger",0,0);continue;}
     double a=c.at("startMs"),b=c.at("endMs");const auto &path=c.at("path");
     bool bad=path.empty()||b<=a;
@@ -859,27 +879,45 @@ json DrcOracle::assess(const json &plan) const {
     // one instantaneous jump into individually tiny steps cannot hide it.
     std::size_t same_time=0;for(std::size_t i=1;i<path.size();++i){if(path[i].at("timeMs")!=path[same_time].at("timeMs"))same_time=i;else if(distance(path[same_time].at("point").get<Point>(),path[i].at("point").get<Point>())>eps)bad=true;}
     if(bad){emit("E003","Invalid or displaced zero-time path",a,b,{c.at("id")});continue;}
+    if(outer_nominal_replay)parsed_contacts_.insert_or_assign(id,ParsedContact{c,timeline_contact_from_json(c)});
     ordered.push_back(&c);
-    contact_by_id.emplace(c.at("id").get<std::string>(),&c);
+    entry->second=&c;
   }
   std::sort(ordered.begin(),ordered.end(),[](auto a,auto b){return a->at("startMs").template get<double>()<b->at("startMs").template get<double>();});
   std::optional<SupportTrace> responsibility_support;
   if(!outer_nominal_replay&&ordered.size()==cs.size())responsibility_support.emplace(s,plan);
-  auto timeline=responsibility_support?responsibility_support->native_report():replay_timeline(s,ordered);
-  hits=timeline.at("judgmentHits");
-  for(const auto &issue:timeline.at("issues"))issues.push_back(issue);
-  for(const auto &v:arc_hand_violations(s,plan,{{"judgmentHits",hits},{"timelineAudit",timeline}})){
+  auto replay=[&]{
+    if(responsibility_support)return responsibility_support->native_report();
+    if(!timeline_)timeline_.emplace(s);
+    if(!outer_nominal_replay)return replay_timeline(*timeline_,ordered);
+    std::vector<TimelineContact> current;
+    current.reserve(ordered.size());
+    for(const auto *contact:ordered)
+      current.push_back(parsed_contacts_.at(contact->at("id").get_ref<const std::string &>()).native);
+    return replay_timeline(*timeline_,current);
+  };
+  auto timeline=replay();
+  json report=json::object();
+  report["judgmentHits"]=std::move(timeline.at("judgmentHits"));
+  for(auto &issue:timeline.at("issues"))issues.push_back(std::move(issue));
+  timeline.erase("judgmentHits");
+  timeline.erase("issues");
+  report["timelineAudit"]=std::move(timeline);
+  const auto &hits=report.at("judgmentHits");
+  const auto hand_violations=arc_hand_violations(s,plan,report);
+  for(const auto &v:hand_violations){
     auto sources=json::array();if(!v.at("source").is_null())sources.push_back(v.at("source"));sources.push_back(v.at("contact"));
     emit("E007","Arc color requires hand "+v.at("requiredHand").get<std::string>()+" but actual finger is "+v.at("finger").get<std::string>(),v.at("timeMs"),v.at("timeMs"),sources);
     issues.back()["subtype"]="wrong-hand-judgment";issues.back()["color"]=v.at("color");issues.back()["actualFinger"]=v.at("finger");issues.back()["requiredHand"]=v.at("requiredHand");
   }
-  timeline.erase("judgmentHits");timeline.erase("issues");
   std::map<std::size_t,std::pair<int,double>> discrete_owners;
-  std::map<std::string,std::size_t> source_index;
-  for(std::size_t i=0;i<s.objects.size();++i)source_index[s.objects[i].id]=i;
+  if(source_index_.empty()){
+    source_index_.reserve(s.objects.size());
+    for(std::size_t i=0;i<s.objects.size();++i)source_index_[s.objects[i].id]=i;
+  }
   for(const auto &h:hits) {
-    auto oi=source_index.at(h.at("source"));if(!discrete(s.objects[oi]))continue;
-    const auto c=contact_by_id.at(h.at("contact"));
+    auto oi=source_index_.at(h.at("source").get_ref<const std::string &>());if(!discrete(s.objects[oi]))continue;
+    const auto c=contact_by_id.at(h.at("contact").get_ref<const std::string &>());
     discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};
   }
   std::vector<std::pair<double,int>> edges;
@@ -929,7 +967,7 @@ json DrcOracle::assess(const json &plan) const {
   for(auto &h:hits) {
     auto ti=tick_by_id.at(h.at("judgment").get<std::string>());
     const auto &o=s.objects[ti->object];
-    const auto *c=contact_by_id.at(h.at("contact"));
+    const auto *c=contact_by_id.at(h.at("contact").get_ref<const std::string &>());
     double t=h.at("timeMs");bool robust=true;
     // A later state-eligible supporter may discharge a margin defect only
     // after it passes the exact same six native probes. Retain a successful
@@ -966,11 +1004,14 @@ json DrcOracle::assess(const json &plan) const {
   }
   }
   std::size_t count=hits.size();bool unsupported=!s.issues.empty();
-  json report={{"format","rule-report/2"},{"status",unsupported?"unsupported":issues.empty()?"valid":"unresolved"},
-    {"issues",issues},{"warnings",warnings},{"sourceIssues",s.issues},{"judgmentHits",hits},
-    {"coverage",s.ticks.empty()?1.:double(count)/s.ticks.size()},{"physicalContactPeak",peak},
-    {"counts",{{"error",issues.size()},{"risk",fragile}}},{"judgmentSemantics",judgment::version},{"executionSemantics",version},{"timelineAudit",timeline}};
-  report["arcHandActualEvents"]=actual_arc_hand_events(s,plan,report);
+  report.update({{"format","rule-report/2"},{"status",unsupported?"unsupported":issues.empty()?"valid":"unresolved"},
+    {"sourceIssues",s.issues},{"coverage",s.ticks.empty()?1.:double(count)/s.ticks.size()},
+    {"physicalContactPeak",peak},{"counts",{{"error",issues.size()},{"risk",fragile}}},
+    {"judgmentSemantics",judgment::version},{"executionSemantics",version}});
+  report["issues"]=std::move(issues);
+  report["warnings"]=std::move(warnings);
+  report["arcHandActualEvents"]=hand_violations.empty()?hand_detail::encode_arc_hand_events(hand_violations):
+    actual_arc_hand_events(s,plan,report);
   if(plan.contains("techniqueInvocations")||plan.contains("supplement"))report["arcHandExemptions"]=arc_hand_exemption_audit(s,plan,report);
   return report;
 }
@@ -982,22 +1023,33 @@ namespace arcaea::schedule {
 namespace eda::hand_detail {
 json arc_hand_observations(const judgment::Source &s,const json &plan,const json &report,bool deduplicate,bool apply_exemptions){
   const auto invocations=witnessed_technique_invocations(s,plan,report);
-  std::map<std::string,std::string> fingers;for(const auto &c:plan.at("contacts"))fingers[c.at("id")]=c.at("finger");
-  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
+  std::unordered_map<std::string_view,std::string_view> fingers;
+  fingers.reserve(plan.at("contacts").size());
+  for(const auto &c:plan.at("contacts"))
+    fingers[c.at("id").get_ref<const std::string &>()]=c.at("finger").get_ref<const std::string &>();
+  std::unordered_map<std::string_view,const judgment::Object*> objects;
+  objects.reserve(s.objects.size());
+  for(const auto &o:s.objects)objects[o.id]=&o;
+  const std::array<std::string,2> required{required_arc_hand(0),required_arc_hand(1)};
   json out=json::array();std::set<std::pair<std::string,int>> seen;
-  auto observe=[&](const std::string &id,int color,double time,const json &source,const char *kind,const json &tick){
-    auto hand=required_arc_hand(color);auto f=fingers.find(id);if(hand.empty()||f==fingers.end()||f->second.substr(0,1)==hand||(apply_exemptions&&invoked_arc_hand(invocations,source,f->second,time))||(deduplicate&&!seen.emplace(id,color).second))return;
-    out.push_back({{"contact",id},{"finger",f->second},{"color",color},{"requiredHand",hand},{"timeMs",time},{"source",source},{"evidence",kind}});
-    if(!deduplicate&&!tick.is_null())out.back()["judgment"]=tick;
-  };
   // Acquisition remains in the native dye ledger. E007 attributes earned
   // colored judgments, while the timeline still enforces ownership and cooldown.
   if(report.contains("judgmentHits"))for(const auto &h:report.at("judgmentHits")){
-    auto o=objects.find(h.at("source"));if(o!=objects.end()&&o->second->kind=="arc"){
-      auto f=fingers.find(h.at("contact"));
-      if(f!=fingers.end()&&arc_hand_allowed_at(*o->second,f->second,h.value("nativeColorReleased",false)))continue;
-      observe(h.at("contact"),int(o->second->arc.color),h.at("timeMs"),h.at("source"),"actual-arc-judgment",h.at("judgment"));
-    }
+    const auto &source=h.at("source").get_ref<const std::string &>();
+    const auto o=objects.find(source);
+    if(o==objects.end()||o->second->kind!="arc"||h.value("nativeColorReleased",false))continue;
+    const auto &id=h.at("contact").get_ref<const std::string &>();
+    const auto f=fingers.find(id);
+    if(f==fingers.end())continue;
+    const int color=int(o->second->arc.color);
+    const auto hand=(color==0||color==1)?required[color]:required_arc_hand(color);
+    if(hand.empty()||f->second.substr(0,1)==hand)continue;
+    const double time=h.at("timeMs");
+    if((apply_exemptions&&!invocations.empty()&&invoked_arc_hand(invocations,h.at("source"),std::string(f->second),time))||
+       (deduplicate&&!seen.emplace(id,color).second))continue;
+    out.push_back({{"contact",id},{"finger",f->second},{"color",color},{"requiredHand",hand},{"timeMs",time},
+      {"source",source},{"evidence","actual-arc-judgment"}});
+    if(!deduplicate&&!h.at("judgment").is_null())out.back()["judgment"]=h.at("judgment");
   }
   return out;
 }
@@ -1006,6 +1058,12 @@ HandLedger hand_ledger(const json &observations){
 }
 bool ledger_contains(const HandLedger &before,const HandLedger &after){
   for(const auto &[key,count]:after){auto i=before.find(key);if(i==before.end()||i->second<count)return false;}return true;
+}
+json encode_arc_hand_events(const json &observations){
+  json ledger=json::object();
+  for(const auto &[key,count]:hand_ledger(observations))ledger[key]=count;
+  return {{"count",observations.size()},{"ledger",std::move(ledger)},
+    {"identity","Source-keyed consumed colored judgments; clocks excluded"}};
 }
 }
 using namespace eda::hand_detail;
@@ -1025,9 +1083,7 @@ json arc_hand_exemption_audit(const judgment::Source &s,const json &plan,const j
 }
 std::size_t actual_arc_hand_event_count(const judgment::Source &s,const json &plan,const json &report){return arc_hand_observations(s,plan,report).size();}
 json actual_arc_hand_events(const judgment::Source &s,const json &plan,const json &report){
-  auto observations=arc_hand_observations(s,plan,report);json ledger=json::object();
-  for(const auto &[key,count]:hand_ledger(observations))ledger[key]=count;
-  return {{"count",observations.size()},{"ledger",ledger},{"identity","Source-keyed consumed colored judgments; clocks excluded"}};
+  return encode_arc_hand_events(arc_hand_observations(s,plan,report));
 }
 bool preserves_actual_arc_hand_events(const judgment::Source &s,const json &before,const json &old,const json &after,const json &next){
   return ledger_contains(hand_ledger(arc_hand_observations(s,before,old)),hand_ledger(arc_hand_observations(s,after,next)));

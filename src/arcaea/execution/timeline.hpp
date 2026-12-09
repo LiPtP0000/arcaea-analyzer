@@ -141,6 +141,9 @@ std::shared_ptr<const TimelineReplayState> rebind_replay_state(
 // declarations provide explanatory preference only, never dye ownership.
 json replay_timeline(const judgment::Source &,const std::vector<const json*> &,
                      std::optional<double> through_ms=std::nullopt,bool capture_boundary_state=false);
+json replay_timeline(const TimelineContext &,const std::vector<const json*> &,
+                     std::optional<double> through_ms=std::nullopt,bool capture_boundary_state=false);
+json replay_timeline(const TimelineContext &,const std::vector<TimelineContact> &);
 json replay_timeline_observed(const judgment::Source &,const std::vector<const json*> &,
                               TimelineObserver &,std::optional<double> through_ms=std::nullopt);
 json observe_execution_boundary(const judgment::Source &,const json &,double normalized_time_ms);

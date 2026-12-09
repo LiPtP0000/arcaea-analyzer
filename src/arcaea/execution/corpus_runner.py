@@ -196,7 +196,7 @@ def _stop_chart(process, work):
 
 
 def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
-               chart_timeout_seconds=0.0, function=None, **options):
+               chart_timeout_seconds=0.0, function=None, on_tick=None, **options):
     """Bound dispatch with a parent-side wall-clock watchdog per isolated chart."""
     if not math.isfinite(chart_timeout_seconds) or chart_timeout_seconds < 0:
         raise ValueError('chart_timeout_seconds must be finite and nonnegative')
@@ -262,6 +262,8 @@ def run_charts(items, out, *, jobs=1, threads_per_job=1, fail_fast=False,
                     _stop_chart(process, work); receiver.close()
                     slots.append(cpus)
             if active:
+                if on_tick is not None:
+                    on_tick()
                 time.sleep(.005)
     finally:
         for process, receiver, _, work, _ in active.values():
@@ -344,7 +346,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         if not all(type(timings.get(key)) in (int, float) and
                    math.isfinite(timings[key]) and timings[key] >= 0 for key in required):
             raise ValueError('Engine did not report the four directly timed flow stages')
-        recorded_work = {key: value for key, value in plan.get('workBudget', {}).items()
+        work_budget = plan.get('routePreservation', {}).get('totalWork', plan.get('workBudget', {}))
+        recorded_work = {key: value for key, value in work_budget.items()
                          if key in ('probeChecks', 'replayChecks', 'checkpoints')}
         plan['recordedWork'] = recorded_work
         stage = 'savePlan'

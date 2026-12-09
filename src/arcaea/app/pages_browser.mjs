@@ -143,6 +143,13 @@ async function checkTimeline(page,id,viewport){
  }
  await graph.press('Escape');
 }
+async function checkExecutionEstimate(page,analysis){
+ const estimate=page.locator('#execution-estimate');
+ assert.equal(await estimate.isVisible(),Boolean(analysis));
+ if(!analysis)return;
+ assert.equal(await estimate.textContent(),`按最新手序重算 ${analysis.estimate.toFixed(3)}`);
+ assert.equal(await estimate.getAttribute('title'),analysis.modelVersion);
+}
 async function checkChartPreview(page, viewport) {
  const id='arcanaeden:beyond';
  const expected=JSON.parse(gunzipSync(await fs.readFile('dist/pages/pages-data/chart-preview/normal/arcanaeden--beyond.json.gz')));
@@ -370,6 +377,7 @@ try{
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.estimate)<0.00051);
+  await checkExecutionEstimate(page,expected.executionAnalysis);
   assert.equal(await page.locator('#terms, #s-trend, #sort-by-contrib, #show-zero').count(),0,'Debug UI must be removed');
   assert((await page.locator('#json-link').getAttribute('href')).includes('/pages-data/predict/'));
   assert((await page.locator('#trace-link').getAttribute('href')).endsWith('.json.gz'));
@@ -387,6 +395,7 @@ try{
   await page.locator('#designant-anomaly').click();
   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&document.getElementById('trace-status').textContent.includes('峰值位置'));
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.anomaly.estimate)<.00051);
+  await checkExecutionEstimate(page,expected.previews.anomaly.executionAnalysis);
   assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
   assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
   assert(!(await page.locator('#official').textContent()).includes('差值'));
@@ -399,6 +408,7 @@ try{
   await page.locator('#designant-normal').click();
   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='normal');
   assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.normal.estimate)<.00051);
+  await checkExecutionEstimate(page,expected.previews.normal.executionAnalysis);
   if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond'))
    await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-normal.png')});
   await page.goto(base+'?chart='+encodeURIComponent(id)+'&mode=anomaly');

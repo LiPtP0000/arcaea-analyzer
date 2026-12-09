@@ -236,3 +236,37 @@ def measure(source,plan,text,record,local,spec,parameters=None):
     return dict(version=VERSION,parameters=p,packets=packets,ergonomicEpisodes=[dict(spanMs=e['spanMs'],hardBlocks=e['hardBlocks'],riskFlags=e['riskFlags'],contactCount=len(e['contacts'])) for e in ergonomic_episodes],curves=curves,known=masks,features=features,localizedHard=hi,localizedRisks=ri,
         availability={v:dict(cleanCertificates=len(by_variant[v]),totalCertificates=len(necessary_certificates),adoptedErgonomicEpisodes=len(ergonomic_episodes),allCertifiedEpisodesObserved=bool(necessary_certificates) and len(by_variant[v])==len(necessary_certificates)) for v in VARIANTS},
         aggregate=aggregate,scope='Conditional intensity of registered Source-certified episodes and adopted ergonomic multi-finger episodes; missing other hand demands and unmodeled necessity families remain unresolved')
+
+
+def same_hand_arc_control(source, plan, minimum_ms, sample_ms, speed_reference):
+    """Measure same-hand overlap of distinct, scored Arc targets and fingers."""
+    from arcaea.demands.multi_geometry import paired_arc_motion
+
+    arcs = {o['id']: o for o in source['objects']
+            if o['kind'] == 'arc' and o.get('judgmentCount', 0) > 0 and not o.get('auxiliary')}
+    owners = defaultdict(set)
+    for hit in plan['report']['judgmentHits']:
+        if hit['source'] in arcs:
+            owners[hit['contact']].add(hit['source'])
+
+    spans = []
+    for c in plan['contacts']:
+        for sid in sorted(owners[c['id']]):
+            obj = arcs[sid]
+            start = max(c['startMs'], obj['timeMs'])
+            end = min(c['endMs'], obj['endMs'])
+            if end - start >= minimum_ms:
+                spans.append((start, end, sid, c))
+    spans.sort(key=lambda span: span[0])
+    seconds = motion = 0.
+    active = []
+    for start, end, sid, c in spans:
+        active = [span for span in active if span[1] - start >= minimum_ms]
+        for _, other_end, other_sid, d in active:
+            stop = min(end, other_end)
+            if (c['finger'][0] == d['finger'][0] and c['finger'] != d['finger']
+                    and sid != other_sid and arcs[sid]['geometry']['color'] != arcs[other_sid]['geometry']['color']):
+                seconds += (stop - start) / 1000
+                motion += paired_arc_motion(c, d, start, stop, sample_ms, speed_reference)
+        active.append((start, end, sid, c))
+    return seconds, motion

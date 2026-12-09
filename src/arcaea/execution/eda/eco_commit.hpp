@@ -1,4 +1,5 @@
 #pragma once
+#include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
 #include <list>
 namespace arcaea::schedule::eda::eco_detail {
@@ -35,13 +36,14 @@ struct Reflection;
 // Only this cache's native oracle can populate the ledger.
 class EcoCommitCache {
  const DesignSpec *design_;
+ DrcOracle oracle_;
  struct Entry {json key,report;};
  std::list<Entry> reports_;
  std::shared_ptr<const Reflection> reflection_;
  std::shared_ptr<const DesignSpec> mirror_design_;
  friend EcoCommitResult commit_eco_components(const DesignSpec &,const json &,const json &,const EcoCone &,EcoCommitCache *,const EcoLegalityTarget *);
 public:
- explicit EcoCommitCache(const DesignSpec &design):design_(&design){}
+ explicit EcoCommitCache(const DesignSpec &design):design_(&design),oracle_(design.source()){}
  json assess(const DesignSpec &,const json &);
 };
 EcoCommitResult commit_eco_components(const DesignSpec &,const json &baseline,

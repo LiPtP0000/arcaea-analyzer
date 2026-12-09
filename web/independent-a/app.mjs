@@ -447,6 +447,14 @@ async function formulas(){
  const params=Array.isArray(catalog.parameters)&&catalog.parameters.length?catalog.parameters:modelParametersFromBundle(model);
  for(const p of params){const tr=node('tr');for(const value of [names[p.key]||p.key,f(p.scale,6),f(p.fallback,6),f(p.knot,6),f(p.lowSlope,6),f(p.upperSlope,6),p.expectation?'AFF 条件期望':'训练总体回退'])tr.append(node('td',value));$('parameters').append(tr);}
  for(const item of catalog.aspects||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('formula-cards').append(card);}
+ const execution=catalog.executionAnalysis;
+ for(const item of [...(execution?.relation.filter(row=>row.id==='final-map'||row.id.startsWith('selected-plan-'))||[]),
+                    ...(execution?.parameters ? execution.aspects : [])]){
+  const card=node('section',undefined,'fcard');card.id=`f-execution-${item.id}`;
+  card.append(node('h2',item.title),node('p',execution.modelVersion,'muted'));
+  for(const text of item.equations||[])card.append(equation(text));
+  card.append(node('p',item.note));$('formula-cards').append(card);
+ }
  $('formula-page').dataset.ready='true';
 }
 
@@ -847,6 +855,11 @@ function renderTerms(){
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
   $('estimate').textContent=f(result.estimate,3);
+  const executionEstimate=$('execution-estimate');
+  const executionAnalysis=result.executionAnalysis;
+  executionEstimate.hidden=!Number.isFinite(executionAnalysis?.estimate);
+  executionEstimate.textContent=executionEstimate.hidden?'':`按最新手序重算 ${f(executionAnalysis.estimate,3)}`;
+  executionEstimate.title=executionEstimate.hidden?'':executionAnalysis.modelVersion;
   if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
   else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);

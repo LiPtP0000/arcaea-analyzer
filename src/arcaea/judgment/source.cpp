@@ -249,6 +249,10 @@ std::size_t Source::proximity_context(const std::vector<std::size_t> &arcs) cons
 }
 const std::vector<int> &Source::replay_releases(std::size_t context,double time) const {
   auto &cache=proximity_contexts.at(context);
+  if(cache.arcs.size()<2){
+    static const std::vector<int> empty;
+    return empty;
+  }
   auto found=cache.releases.find(time);if(found!=cache.releases.end())return found->second;
   // Exact time and exact active source set are keys. Replay presence endpoint
   // rounding can depend on its range, so time alone is insufficient here.

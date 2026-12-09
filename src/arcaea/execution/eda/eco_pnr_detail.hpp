@@ -1,7 +1,9 @@
 #pragma once
 
 #include "arcaea/execution/eda/eco_pnr.hpp"
+#include <chrono>
 #include <functional>
+#include <map>
 
 namespace arcaea::schedule::eda {
 class DrcOracle;
@@ -60,6 +62,15 @@ void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object
 
 bool visit_open_arc_window(const judgment::Source &,const judgment::Object &,const json &,double,double,const ProposalSink &);
 bool avoid_terminal_acquisition(const judgment::Source &,const json &,const judgment::Object &,const ProposalSink &);
+bool claim_arc_before_short_down(const judgment::Source &,const json &,const judgment::Object &,
+                                 double maximum_span,const ProposalSink &);
+bool carry_sky_down_into_arc(const judgment::Source &,const json &,const judgment::Object &,
+                             double maximum_span,const ProposalSink &);
+bool reconnect_certified_arc_owner(const judgment::Source &,const json &,double maximum_span,const ProposalSink &);
+bool extend_arc_after_hold(const judgment::Source &,const json &,const judgment::Object &,
+                           double maximum_span,const ProposalSink &);
+bool carry_dye_past_discrete_downs(const judgment::Source &,const json &,const judgment::Object &,
+                                  double maximum_span,const ProposalSink &);
 void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
                                   const json &layout,double first,double last,double maximum_span,const SpanSink &accept,bool portfolio=false);
 
@@ -73,6 +84,8 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
 
 void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
                               double first,double last,const ProposalSink &accept);
+bool carry_ground_down_into_cooled_arc(const judgment::Source &,const json &,
+                                      double maximum_span,const ProposalSink &);
 
 void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &oracle,
                                const json &layout,const EcoTarget &target,double first,double last,double limit,const EndSink &accept);
@@ -87,6 +100,16 @@ void ambiguity_placements(const judgment::Source &source,const json &plan,const 
                           double write_limit,const EndSink &accept,bool sustained_only=false);
 
 json offload_rolled_down(const json &plan,const EcoTarget &defect);
+bool reassign_rolled_pulse(const judgment::Source &,const json &,const EcoTarget &,
+                           double first,double last,const ProposalSink &);
+bool reassign_high_thumb_down(const judgment::Source &,const json &,const ProposalSink &);
+bool fit_scoped_sky_thumb(const judgment::Source &,const judgment::Object &,const json &,const ProposalSink &);
+bool hand_over_aux_arc_at_index_down(const judgment::Source &,const json &,double first,double last,const ProposalSink &);
+bool separate_hold_and_arc(const judgment::Source &,const json &,const json &motion,const ProposalSink &);
+bool retime_discrete_run(const judgment::Source &,const json &,const json &motion,const ProposalSink &);
+bool reroute_crossed_pulse_run(const judgment::Source &,const json &contacts,double first,double last,
+                               const std::map<std::string,int> &thumb_grants,
+                               std::chrono::steady_clock::time_point deadline,const ProposalSink &);
 
 double last_observed_duty(const json &report,const json &contact);
 
@@ -104,7 +127,8 @@ void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::
                                  double span_limit,const ProposalSink &accept);
 
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
-                                 double first,double last,const ProposalSink &accept,bool retain_suffix=false);
+                                 double first,double last,const ProposalSink &accept,bool retain_suffix=false,
+                                 std::string_view required_finger={});
 
 std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &source,const judgment::Object *hold,
  const json &report,const json &base,const std::vector<HoldVisit> &visits,double first,double last,

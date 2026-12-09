@@ -56,6 +56,8 @@ struct State {
   std::array<std::optional<Finalized>,finger_count> finalized;
   double closed_work=0,physical_work=0;
   double closed_speed_excess=0,speed_excess=0;
+  double closed_posture=0,posture=0;
+  mutable std::optional<double> index_thumb_order;
   double cost=0;int unsafe_lifts=0;int unresolved=0;std::vector<std::size_t> missing;
   std::size_t prefix_errors=0;
   std::size_t fixed_prefix_errors=0;
@@ -125,6 +127,7 @@ struct WorkCache {
   std::vector<double> topology_events;
   std::size_t next_causal_id=1,next_topology_id=1;
   bool state_aware=false,joint=false,diverse_beam=false;
+  bool rank_posture=false;
   std::vector<std::vector<std::size_t>> coupled_peers;
   bool mirror;
   const PnrContext &preparation;

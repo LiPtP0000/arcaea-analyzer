@@ -108,8 +108,8 @@ class TechniqueInvocationTest(unittest.TestCase):
                'arc(345,689,1.25,.75,si,0,0,0,none,false);'
                'arc(345,689,1.25,.75,si,1,1,1,none,false)[arctap(345)];'
                'arc(690,1724,.75,.75,s,0,0,0,none,false);'
-               'arc(1725,2414,.75,1,sisi,0,1,0,none,false);'
-               'arc(2415,2760,1,.75,soso,1,0,0,none,false);'
+               'arc(1725,2414,.75,1,sisi,0,.7,0,none,false);'
+               'arc(2415,2760,1,.75,soso,.7,0,0,none,false);'
                'arc(690,1034,.75,.75,s,1,1,1,none,false);'
                'arc(1035,1379,.75,.25,si,1,1,1,none,false);'
                'arc(1379,1724,.25,.25,soso,1,0,1,none,false);'
@@ -182,17 +182,17 @@ class TechniqueInvocationTest(unittest.TestCase):
         self.assertEqual(checked['fingerPolicy']['status'],'two-index-witness')
         self.assertTrue(checked['executionQualityMeasurements']['motionReview']['yellowLineClear'])
 
-    def fixture(self, hand='L', wide=False):
+    def fixture(self, hand='L', wide=False, height=.7):
         x, y = (-.25, 1.25) if wide else (.15, .75)
-        text = chart(f'arc(0,1000,{x},{x},s,1,1,0,none,false);'
-                     f'arc(0,1000,{y},{y},s,1,1,1,none,false);')
+        text = chart(f'arc(0,1000,{x},{x},s,{height},{height},0,none,false);'
+                     f'arc(0,1000,{y},{y},s,{height},{height},1,none,false);')
         source = engine('judgment', text)
-        ids = [o['id'] for o in source['objects'] if o['kind'] == 'arc']
-        cs = [contact(0, 'L.index', -20, 1020, [x, 5.5/8.5]),
-              contact(1, 'R.index', -20, 1020, [y, 5.5/8.5])]
+        blue, red = [o for o in source['objects'] if o['kind'] == 'arc']
+        cs = [contact(0, 'L.index', -20, 1020, blue['point']),
+              contact(1, 'R.index', -20, 1020, red['point'])]
         invocation = dict(id='local-dual', technique='single-hand-dual-arc', startMs=-20, endMs=1020,
-                          bindings=[dict(source=ids[0], finger=hand+'.index'),
-                                    dict(source=ids[1], finger=hand+'.thumb')])
+                          bindings=[dict(source=blue['id'], finger=hand+'.index'),
+                                    dict(source=red['id'], finger=hand+'.thumb')])
         return text, dict(format='execution-plan/2', contacts=cs, techniqueInvocations=[invocation])
 
     def test_invoke_preserves_paths_and_replays_both_hand_choices(self):
@@ -235,9 +235,9 @@ class TechniqueInvocationTest(unittest.TestCase):
                     p['contacts'][1]['finger'] = 'L.middle'
                 else:
                     # An unlisted red Source is never covered by the named red binding.
-                    extra = 'arc(1200,1600,.75,.75,s,1,1,1,none,false);'
+                    extra = 'arc(1200,1600,.75,.75,s,.7,.7,1,none,false);'
                     t = text + extra
-                    p['contacts'].append(contact(2,'L.thumb',1180,1620,[.75,5.5/8.5]))
+                    p['contacts'].append(contact(2,'L.thumb',1180,1620,p['contacts'][1]['path'][0]['point']))
                     p['techniqueInvocations'][0]['endMs'] = 1700
                 checked = engine('check', t if change=='source' else text, plan=p)
                 self.assertTrue(any(e['rule']=='E007' for e in checked['report']['issues']))
@@ -268,6 +268,35 @@ class TechniqueInvocationTest(unittest.TestCase):
         self.assertTrue(any(e['rule']=='E001' for e in checked['report']['issues']))
         self.assertEqual(checked['report']['arcHandExemptions']['otherRulesExempted'], False)
 
+    def test_tool_requires_a_low_thumb_entry_even_without_a_discrete_input(self):
+        text, plan = self.fixture(height=1)
+        high = engine('invoke', text, plan=plan)
+        self.assertEqual(high['report']['coverage'], 1)
+        self.assertFalse(high['fingerPolicy']['sameHandGeometryCompliant'])
+        signed = engine('signoff', text, plan=high)['signoff']
+        self.assertEqual([s['passed'] for s in signed['scenarios']], [False, False])
+        carried = copy.deepcopy(plan)
+        path = carried['contacts'][1]['path']
+        path.insert(1, dict(timeMs=40, point=path[0]['point'].copy()))
+        path[0]['point'][1] = .48
+        sustained = engine('invoke', text, plan=carried)
+        self.assertEqual(sustained['report']['coverage'], 1)
+        self.assertTrue(sustained['fingerPolicy']['sameHandGeometryCompliant'])
+        text = text.replace('1,none,false);', '1,none,false)[arctap(0)];')
+        objects = engine('judgment',text)['objects']
+        sky = next(o for o in objects if o['kind']=='sky')
+        for color,binding in enumerate(plan['techniqueInvocations'][0]['bindings']):
+            binding['source'] = next(o['id'] for o in objects if o['kind']=='arc' and
+                                     not o['auxiliary'] and o['geometry']['color']==color)
+        thumb = plan['contacts'][1]
+        thumb.update(startMs=0,pressSource=sky['id'])
+        thumb['path'][0]['timeMs']=0
+        invoked = engine('invoke', text, plan=plan)
+        self.assertEqual(invoked['report']['coverage'], 1)
+        self.assertFalse(invoked['fingerPolicy']['sameHandGeometryCompliant'])
+        signed = engine('signoff', text, plan=invoked)['signoff']
+        self.assertEqual([s['passed'] for s in signed['scenarios']], [False, False])
+
     def test_invalid_contracts_and_crossing_episodes_fail_closed(self):
         text, plan = self.fixture()
         for field, value in [('endMs',-21), ('technique','set_false_path'), ('bindings',[])]:
@@ -297,9 +326,9 @@ class TechniqueInvocationTest(unittest.TestCase):
     def test_connected_sources_and_optional_explanation(self):
         from arcaea.execution.explain import explain
         text, plan = self.fixture()
-        text = chart('arc(0,500,.15,.15,s,1,1,0,none,false);'
-                     'arc(500,1000,.15,.15,s,1,1,0,none,false);'
-                     'arc(0,1000,.75,.75,s,1,1,1,none,false);')
+        text = chart('arc(0,500,.15,.15,s,.7,.7,0,none,false);'
+                     'arc(500,1000,.15,.15,s,.7,.7,0,none,false);'
+                     'arc(0,1000,.75,.75,s,.7,.7,1,none,false);')
         source = engine('judgment', text)
         blue = [o['id'] for o in source['objects'] if o['geometry']['color']==0]
         red = [o['id'] for o in source['objects'] if o['geometry']['color']==1]

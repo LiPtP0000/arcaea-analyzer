@@ -1,9 +1,13 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
+#include "arcaea/execution/eda/sky_hand_polish.hpp"
+#include <array>
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/flow_driver.hpp"
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
@@ -181,6 +185,12 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      json event={{"defect",defect.kind},{"source",defect.source},{"startMs",first},{"endMs",last},
        {"beamWidth",local_settings.at("beamWidth")},{"mechanism",window_search_pass?"window-pnr":"directed"},
        {"accepted",false}};
+     if(live_telemetry_enabled()){
+      const std::string sub=window_search_pass?"窗口重排(扩窗"+std::to_string(expansion)+")":"定向修补(扩窗"+std::to_string(expansion)+")";
+      const std::string cand=live_defect_label(defect.kind)+(defect.source.empty()?"":" "+defect.source);
+      live_report_move(sub,cand,"正在排查"+cand+" (束宽="+std::to_string(local_settings.at("beamWidth").get<int>())+")",
+        false,std::make_pair(first,last),int(defects.size()),-1);
+     }
      struct DeferredRepair {
       EcoCommitResult transaction;
       json event;
@@ -188,6 +198,7 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
      };
      std::optional<DeferredRepair> deferred;
      auto apply_transaction=[&](EcoCommitResult transaction){
+      const std::string delta=live_telemetry_enabled()?describe_layout_delta(result,transaction.layout):std::string();
       result=std::move(transaction.layout);
       policy=assess_finger_scope(design.source(),result,design.finger_grants(),result.at("report"),
         arc_hand_violations(design.source(),result,result.at("report")));
@@ -195,6 +206,11 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       event["accepted"]=changed=true;
       event["suffixVerifiedByFreshReplay"]=true;
       event.erase("reason");
+      if(live_telemetry_enabled()){
+       const std::string cand=live_defect_label(defect.kind)+(defect.source.empty()?"":" "+defect.source);
+       live_report_move(window_search_pass?"窗口重排":"定向修补",cand,
+         "✓ "+delta,true,std::make_pair(first,last),int(targets().size()),-1,true);
+      }
       if(!repair_work_exhausted())clean_empty_auxiliary();
      };
      auto apply_deferred=[&]{
@@ -217,6 +233,11 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
       auto cone=legality_cone(design,result,proposal,first,last,policy,grants,target.unauthorized_episodes);
       if(!cone){event["reason"]="unchanged-or-unauthorized-window-route";return;}
       event.erase("reason");
+      if(live_telemetry_enabled()){
+       const std::string delta=describe_layout_delta(result,proposal);
+       const std::string cand=live_defect_label(defect.kind)+(defect.source.empty()?"":" "+defect.source);
+       live_report_move(window_search_pass?"窗口重排":"定向修补",cand,"尝试: "+delta,false,std::make_pair(first,last));
+      }
       auto transaction=commit_eco_components(design,result,proposal,*cone,&ledger,&expected);
       event["components"]=std::move(transaction.components);
       if(!transaction.committed)return;
@@ -677,7 +698,23 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
  auto deadline=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(
    std::chrono::duration<double>(maximum_seconds));
  const auto replay_begin=work_usage.replayChecks;
- auto result=input;
+ const bool directed_motion=settings.value("_directedMotionFirst",false);
+ // Earlier stage audits can be much larger than the physical layout. Keep
+ // them out of trial layouts and restore the newest committed audit on exit.
+ const std::array<std::string_view,4> audit_fields={
+   "trajectoryRefinement","edaEco","directedMotionRepair","draftAcquisitionRepair"};
+ const auto is_prior_audit=[&](std::string_view key){
+   return std::find(audit_fields.begin(),audit_fields.end(),key)!=audit_fields.end();
+ };
+ json result=json::object(),committed_audits=json::object();
+ for(const auto &[key,value]:input.items())if(!is_prior_audit(key)&&key!="macroReplacement")result[key]=value;
+ const auto restore_audits=[&]{
+  for(const auto key:audit_fields){
+   const std::string name(key);
+   if(committed_audits.contains(name))result[name]=std::move(committed_audits.at(name));
+   else if(input.contains(name))result[name]=input.at(name);
+  }
+ };
  std::shared_ptr<const DesignSpec> owned_design;
  if(!shared_window_search)owned_design=std::make_shared<const DesignSpec>(elaborate(s,explicit_tool_request(validated_technique_invocations(s,input))));
  const auto &design=shared_window_search?window_search_design(*shared_window_search):*owned_design;
@@ -700,8 +737,13 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
  const bool started_red=!red_clear;
  bool yellow_clear=motion.at("yellowLineClear").get<bool>();
  if(red_clear&&yellow_clear){
+  if(settings.value("preferUncrossedSkyEntries",false)){
+   result["signoff"]=signoff(s,result,settings);
+   polish_crossed_sky_entries(s,result,settings);
+  }
   result["macroReplacement"]={{"method","post-eco-macro-pnr/1"},{"status","already-clear"},
     {"committedMacros",0},{"attempts",json::array()},{"replayChecks",0}};
+  restore_audits();
   return result;
  }
  // Independent bounded work pool for post-ECO macro replacement so earlier
@@ -709,7 +751,14 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
  struct ScopedMacroBudget {
   WorkLimits prev_limits=work_limits;
   std::size_t prev_repair_end=repair_work_end;
-  ScopedMacroBudget(bool isolate){
+  ScopedMacroBudget(bool isolate,bool directed){
+   if(directed){
+    work_limits.replayChecks=work_usage.replayChecks+64;
+    work_limits.probeChecks=work_usage.probeChecks+8*1024*1024;
+    work_limits.checkpoints=work_usage.checkpoints+8*1024*1024;
+    repair_work_end=work_limits.replayChecks;
+    return;
+   }
    if(!isolate)return;
    work_limits.replayChecks=std::max(work_limits.replayChecks,work_usage.replayChecks+2048);
    work_limits.probeChecks=std::max(work_limits.probeChecks,work_usage.probeChecks+std::size_t(32)*1024*1024);
@@ -720,7 +769,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    work_limits=prev_limits;
    repair_work_end=prev_repair_end;
   }
- } macro_budget(work_limits.probeChecks>=1024&&work_limits.replayChecks>=64);
+ } macro_budget(work_limits.probeChecks>=1024&&work_limits.replayChecks>=64,directed_motion);
  const double maximum_span=std::clamp(settings.value("maximumMacroSpanMs",10000.),1000.,15000.);
  const int maximum_macros=std::clamp(settings.value("maximumMacroReplacements",settings.value("_localPortfolio",false)?32:8),0,32);
  const int scale=std::clamp(settings.value("workScale",1),1,16);
@@ -757,7 +806,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     if(x==pose[0])continue;
     auto proposal=seed;
     for(auto &k:proposal["contacts"][c-contacts.begin()]["path"])k["point"][0]=x;
-    if(grant_detail::same_hand_geometry(proposal)&&accept(std::move(proposal)))return true;
+    if(grant_detail::same_hand_geometry(proposal,&s)&&accept(std::move(proposal)))return true;
    }
   }
   return false;
@@ -903,16 +952,38 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    if(marginal_chord&&marginal_chords>=1)return false;
    if(pm.at("invalidRouteConditions")>motion.at("invalidRouteConditions")||
       pm.at("route").at("untimedDisplacements")>motion.at("route").at("untimedDisplacements"))return false;
+   if(live_telemetry_enabled()){
+    const std::string op_label=live_operation_label(operation);
+    live_report_move(op_label,op_label,
+      "验证候选: "+describe_layout_delta(result,proposal),false,std::nullopt,
+      int(defect_count(result)),int(motion.at("yellowRegionCount").get<std::size_t>()));
+   }
    evaluate(proposal);
    const bool clean=layout_red_clear(s,proposal);
    if(red_clear?!clean:defect_count(proposal)>=defect_count(result))return false;
    if(!admit(proposal,clean,red_clear))return false;
+   const std::string delta=live_telemetry_enabled()?describe_layout_delta(result,proposal):std::string();
+   const int prev_yellow=int(motion.at("yellowRegionCount").get<std::size_t>());
+   for(const auto key:audit_fields){
+    const auto audit=proposal.find(std::string(key));
+    if(audit==proposal.end())continue;
+    committed_audits[audit.key()]=std::move(audit.value());
+    proposal.erase(audit);
+   }
    result=std::move(proposal);
    motion=std::move(pm);
    red_clear=clean;
    yellow_clear=motion.at("yellowLineClear").get<bool>();
    ++committed;
    marginal_chords=marginal_chord?marginal_chords+1:0;
+   if(live_telemetry_enabled()){
+    const int next_yellow=int(motion.at("yellowRegionCount").get<std::size_t>());
+    const int next_defects=int(defect_count(result));
+    const std::string op_label=live_operation_label(operation);
+    live_report_move(op_label,op_label,
+      "✓ "+delta+" (黄区 "+std::to_string(prev_yellow)+"→"+std::to_string(next_yellow)+
+      ", 缺陷="+std::to_string(next_defects)+")",true,std::nullopt,next_defects,next_yellow,true);
+   }
    json record={{"operation",operation},{"accepted",true},{"redLineClear",red_clear},
     {"yellowLineClear",yellow_clear},{"yellowRegionCount",motion.at("yellowRegionCount")},
     {"remainingDefects",defect_count(result)}};
@@ -961,6 +1032,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    return false;
   };
   auto polish=[&]{
+   if(directed_motion)return false;
    checkpoint();
    const double remaining=std::chrono::duration<double>(deadline-std::chrono::steady_clock::now()).count();
    if(remaining<3.)return false;
@@ -1043,20 +1115,131 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    }
    return false;
   };
+  auto relocate_discrete_landing=[&]{
+   const auto &contacts=result.at("contacts");
+   const auto &source=design.source();
+   std::set<std::string> tried;
+   for(const auto &event:motion.at("yellowEvents")){
+    if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound").get<bool>()||
+       event.at("contacts").size()!=2)continue;
+    for(const auto &id:event.at("contacts")){
+     if(!tried.insert(id).second)continue;
+     const auto landing=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+     if(landing==contacts.end()||!base_finger(*landing)||!landing->at("pressSource").is_string()||
+        landing->at("sources").size()!=1||
+        landing->at("endMs").get<double>()-landing->at("startMs").get<double>()>24.)continue;
+     const auto note=std::find_if(source.discrete_order.begin(),source.discrete_order.end(),[&](auto i){
+      return source.objects[i].id==landing->at("pressSource");
+     });
+     if(note==source.discrete_order.end())continue;
+     const auto &object=source.objects[*note];
+     const char *other=landing->at("finger")=="L.index"?"R.index":"L.index";
+     auto seed=result;
+     auto &episodes=seed.at("contacts");
+     episodes.erase(episodes.begin()+(landing-contacts.begin()));
+     bool applied=false;
+     recover_down_between_duties(source,object,seed,object.time-maximum_span/2.,object.time+maximum_span/2.,
+      [&](json candidate){return applied=commit(std::move(candidate),"motion-discrete-continuation");},true,other);
+     if(applied)return true;
+    }
+   }
+   return false;
+  };
+  auto separate_sky_and_hold=[&]{
+   const auto &contacts=result.at("contacts"),&report=result.at("report");
+   const auto &source=design.source();
+   std::set<std::string> tried;
+   for(const auto &event:motion.at("yellowEvents")){
+    const auto &ids=event.at("contacts");
+    if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")==true||ids.size()!=1||
+       !tried.insert(ids.front()).second)continue;
+    const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &row){return row.at("id")==ids.front();});
+    if(c==contacts.end()||!base_finger(*c)||!c->at("pressSource").is_string())continue;
+    const auto sky=std::find_if(source.discrete_order.begin(),source.discrete_order.end(),[&](auto i){
+     return source.objects[i].kind=="sky"&&source.objects[i].id==c->at("pressSource");
+    });
+    if(sky==source.discrete_order.end()||!design.finger_grants().eligible_extra_sources.count(*sky))continue;
+    const auto &note=source.objects[*sky];
+    double first_hold=c->at("endMs");
+    bool other_duty=false;
+    for(const auto &h:report.at("judgmentHits"))if(h.at("contact")==c->at("id")&&h.at("source")!=note.id){
+     const auto hold=std::find_if(source.hold_objects.begin(),source.hold_objects.end(),[&](auto i){
+      return source.objects[i].id==h.at("source");
+     });
+     if(hold==source.hold_objects.end())other_duty=true;
+     else first_hold=std::min(first_hold,h.at("timeMs").get<double>());
+    }
+    if(other_duty||first_hold<=c->at("startMs").get<double>()||first_hold>=c->at("endMs").get<double>())continue;
+    const auto &audit=report.at("timelineAudit");
+    if(std::any_of(audit.at("holdActivations").begin(),audit.at("holdActivations").end(),[&](const auto &h){
+     return h.at("contact")==c->at("id")&&h.at("timeMs")<first_hold;
+    }))continue;
+    auto seed=result;
+    auto &tail=seed["contacts"][c-contacts.begin()];
+    tail=route_edits::clip_contact(*c,first_hold,c->at("endMs"));
+    tail["pressSource"]=nullptr;
+    auto &sources=tail["sources"];
+    sources.erase(std::remove(sources.begin(),sources.end(),json(note.id)),sources.end());
+    if(fit_scoped_sky_thumb(source,note,seed,[&](json candidate){
+     return commit(std::move(candidate),"separate-sky-down-and-hold-tail");
+    }))return true;
+   }
+   return false;
+  };
+  auto separate_held_control=[&]{
+   const auto seed=result;
+   return separate_hold_and_arc(s,seed,motion,[&](json candidate){
+    return commit(std::move(candidate),"separate-hold-and-arc-controls");
+   });
+  };
   auto shorten_free_transfer=[&]{
    const auto &contacts=result.at("contacts");
    for(const auto &event:motion.at("yellowEvents")){
     checkpoint();
-    if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound").get<bool>())continue;
-    const double from_clock=event.at("witnessStartMs"),to_clock=event.at("witnessEndMs");
-    const auto from=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
-     return c.at("finger")==event.at("finger")&&c.at("endMs")==from_clock;
-    });
-    const auto to=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
-     return c.at("finger")==event.at("finger")&&c.at("startMs")==to_clock;
-    });
+    const auto &ids=event.at("contacts");
+    if(event.at("kind")!="peak-speed"||!event.at("freeTransferLowerBound").get<bool>()||ids.size()!=2)continue;
+    auto find=[&](const json &id){
+     return std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    };
+    auto from=find(ids[0]),to=find(ids[1]);
     if(from==contacts.end()||to==contacts.end()||!base_finger(*from))continue;
+    if(from->at("startMs")>to->at("startMs"))std::swap(from,to);
+    if(from->at("finger")!=to->at("finger")||from->at("endMs")>=to->at("startMs"))continue;
+    const double from_clock=from->at("endMs"),to_clock=to->at("startMs");
     const auto a=route_edits::path_at(*from,from_clock),b=route_edits::path_at(*to,to_clock);
+    // The motion witness describes a sampled interval surrounding the gap.
+    // The named contacts supply its actual release and landing clocks.
+    if(to->at("pressSource").is_string()&&to->at("sources").size()==1&&
+       to->at("endMs").get<double>()-to_clock<=24.){
+     const auto &report=result.at("report");
+     const auto &source=design.source();
+     const auto o=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &note){
+      return note.id==to->at("pressSource")&&(note.kind=="tap"||note.kind=="sky");
+     });
+     const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
+     const double release=last_observed_duty(report,*from)+step;
+     if(o!=source.objects.end()&&release>from->at("startMs").get<double>()&&release<from_clock){
+      const auto tail=route_edits::path_at(*from,release);
+      const double duration=std::min(8.,to->at("endMs").get<double>()-to_clock);
+      for(const auto &window:source.windows(source.ticks[o->ticks.front()])){
+       double down=window[1];
+       for(const auto &next:contacts)if(&next!=&*to&&next.at("finger")==to->at("finger")&&next.at("startMs")>to_clock)
+        down=std::min(down,next.at("startMs").get<double>()-duration-step);
+       if(down<window[0]||down<to_clock||down<=release)continue;
+       const auto box=source.region(*o,down);
+       auto point=b;
+       point[0]=std::clamp(tail[0],box.center[0]-box.radius_x+.002,box.center[0]+box.radius_x-.002);
+       if(o->kind=="sky")point[1]=std::max(box.center[1]-box.radius_y+.002,std::min(b[1],tail[1]));
+       if(!box.contains(point)||screen_speed_excess(tail,release,point,down,route_peak_speed_trigger())>route_edits::kEps)continue;
+       auto candidate=result;
+       candidate["contacts"][from-contacts.begin()]=release_contact_prefix(*from,release);
+       auto &landing=candidate["contacts"][to-contacts.begin()];
+       landing["startMs"]=down;landing["endMs"]=down+duration;
+       landing["path"]={json{{"timeMs",down},{"point",point}},json{{"timeMs",down+duration},{"point",point}}};
+       if(commit(std::move(candidate),"motion-release-and-land"))return true;
+      }
+     }
+    }
     for(const double ratio:{.15,.30,.45})for(const bool entry:{true,false}){
      const auto pos=entry?to:from;
      const auto origin=entry?b:a,target=entry?a:b;
@@ -1212,8 +1395,48 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
   auto repair_cause=[&]{
    auto queue=legality_defects(design.source(),result.at("report"));
    const bool portfolio=settings.value("_localPortfolio",false);
+   if(!settings.value("_draftAcquisitionOnly",false)&&
+      !result.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()){
+    const auto seed=result;
+    if(reassign_high_thumb_down(s,seed,[&](json candidate){
+     return commit(std::move(candidate),"high-sky-down-finger-reassignment");
+    }))return true;
+   }
+   if(!settings.value("_draftAcquisitionOnly",false)&&
+      carry_ground_down_into_cooled_arc(s,result,maximum_span,[&](json candidate){
+       return commit(std::move(candidate),"ground-down-arc-carry");
+      }))return true;
+   if(!settings.value("_draftAcquisitionOnly",false)){
+    std::set<std::string> examined;
+    const auto seed=result;
+    for(const auto &issue:seed.at("report").at("issues")){
+     if(issue.at("rule")!="E001"&&issue.at("rule")!="E006")continue;
+     const std::string id=issue.at("sources").front();
+     if(!examined.insert(id).second)continue;
+     const auto arc=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==id;});
+     if(arc==s.objects.end())continue;
+     if(extend_arc_after_hold(s,seed,*arc,maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"continue-colored-hold-into-arc");
+     }))return true;
+     if(claim_arc_before_short_down(s,seed,*arc,maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"arc-entry-before-short-down");
+     }))return true;
+     if(carry_sky_down_into_arc(s,seed,*arc,maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"sky-down-continues-into-arc");
+     }))return true;
+     for(auto i:arc->predecessors)if(carry_sky_down_into_arc(s,seed,s.objects[i],maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"sky-down-continues-into-arc-chain");
+     }))return true;
+     if(carry_dye_past_discrete_downs(s,seed,*arc,maximum_span,[&](json candidate){
+      return commit(std::move(candidate),"carry-arc-and-reassign-downs");
+     }))return true;
+    }
+   }
    if(portfolio&&!settings.value("_draftAcquisitionOnly",false)){
     const auto seed=result;
+    if(reconnect_certified_arc_owner(s,seed,maximum_span,[&](json candidate){
+     return commit(std::move(candidate),"reconnect-certified-arc-owner");
+    }))return true;
     if(!seed.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&
        fit_hold_span(seed,[&](json candidate){return commit(std::move(candidate),"hold-position-within-same-hand-span");}))return true;
     if(repair_hold_arc_visits(s,seed,maximum_span,[&](json candidate){
@@ -1259,6 +1482,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
         avoid_hold_acquisition(source,seed,target,first,last,submit))return true;
      continue;
     }
+    if(target.kind=="T001"&&reassign_rolled_pulse(source,seed,target,first,limit,submit))return true;
     if(portfolio&&target.kind=="finger-authorization"){
      repair_scope_edge(source,seed,seed.at("fingerPolicy"),target,first,last,submit);
      if(result.at("contacts")!=seed.at("contacts"))return true;
@@ -1269,7 +1493,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
          // A new index visit and the adjacent Hold pose must be replayed
          // together if the index crosses the stationary finger's span.
          if(seed.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()&&
-            !grant_detail::same_hand_geometry(candidate)&&fit_hold_span(candidate,submit))return true;
+            !grant_detail::same_hand_geometry(candidate,&s)&&fit_hold_span(candidate,submit))return true;
          return submit(std::move(candidate));
         }))return true;
     }
@@ -1281,20 +1505,41 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
       if(result.at("contacts")!=seed.at("contacts"))return true;
       const auto oi=std::size_t(object-source.objects.begin());
       if(design.finger_grants().eligible_extra_sources.count(oi)){
+       if(fit_scoped_sky_thumb(s,*object,seed,[&](json candidate){
+        if(commit(candidate,"fit-low-sky-thumb-with-active-arc"))return true;
+        return hand_over_aux_arc_at_index_down(s,candidate,object->time-1500.,object->time,
+         [&](json handover){return commit(std::move(handover),"fit-sky-thumb-and-transfer-arc-owner");});
+       }))return true;
        const double q=judgment::definition("judgment").at("dye").at("replayStepMs");
-       for(const auto *finger:{"L.thumb","R.thumb"})for(const auto &window:source.windows(source.ticks[object->ticks.front()])){
+       const auto &digits=judgment::definition("execution").at("profile").at("extraFingers");
+       for(const auto &name:digits)for(const auto &window:source.windows(source.ticks[object->ticks.front()])){
+        const auto &finger=name.get_ref<const std::string &>();
+        const bool thumb=finger=="L.thumb"||finger=="R.thumb";
+        if(!thumb&&object->kind!="sky")continue;
         for(double down:{object->time,window[0]+q,window[1]-q}){
          if(down<first||down+q>last||std::any_of(seed.at("contacts").begin(),seed.at("contacts").end(),[&](const auto &c){
           return c.at("finger")==finger&&c.at("startMs")<down+q&&c.at("endMs")>down;
          }))continue;
          const auto id="scoped-down/"+object->id;
          if(std::any_of(seed.at("contacts").begin(),seed.at("contacts").end(),[&](const auto &c){return c.at("id")==id;}))continue;
-         auto proposal=seed;
-         const auto pose=source.target(*object,down);
-         proposal["contacts"].push_back({{"finger",finger},{"id",id},{"startMs",down},{"endMs",down+q},
-          {"pressSource",object->id},{"sources",{object->id}},{"method","scope-witnessed-down"},
-          {"path",json::array({json{{"timeMs",down},{"point",pose}},json{{"timeMs",down+q},{"point",pose}}})}});
-         if(submit(std::move(proposal)))return true;
+         auto pose=source.target(*object,down);
+         const auto box=source.region(*object,down);
+         if(thumb&&object->kind=="sky"){
+          pose[1]=std::max(box.center[1]-box.radius_y+.01,std::min(pose[1],.38));
+          if(pose[1]>=thumb_contact_height_limit())continue;
+         }
+         auto reached=pose;
+         reached[0]=std::clamp(finger.front()=='L'?.25:.75,
+           box.center[0]-box.radius_x+.01,box.center[0]+box.radius_x-.01);
+         for(const auto &point:{reached,pose}){
+          if(!box.contains(point))continue;
+          auto proposal=seed;
+          proposal["contacts"].push_back({{"finger",finger},{"id",id},{"startMs",down},{"endMs",down+q},
+           {"pressSource",object->id},{"sources",{object->id}},{"method","scope-witnessed-down"},
+           {"path",json::array({json{{"timeMs",down},{"point",point}},json{{"timeMs",down+q},{"point",point}}})}});
+          if(submit(std::move(proposal)))return true;
+          if(reached==pose)break;
+         }
         }
        }
       }
@@ -1330,6 +1575,8 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
       reset_opposite_dye_before_arc(source,*object,seed,first,last,maximum_span,
         [&](json candidate,double,double){return submit(std::move(candidate));},settings.value("_localPortfolio",false));
      }
+    }else if(target.kind=="E007"){
+     transfer_arc_acquisition(source,seed,target,first,last,submit);
     }else if(target.kind=="E001"&&object!=source.objects.end()&&object->kind=="hold"){
      cover_activated_hold_gap(source,*object,seed,target,first,last,submit);
     }
@@ -1356,7 +1603,9 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    });
    const bool multiple_transfers=motion.at("yellowRegionCount").get<std::size_t>()>1&&
      std::size_t(transfers)>events.size()/2;
-   if(red_clear&&(tried>0||multiple_transfers)&&(retime_motion_duty()||smooth_motion_knot()||shorten_free_transfer()))continue;
+   if(red_clear&&(directed_motion||tried>0||multiple_transfers)&&
+      (separate_sky_and_hold()||separate_held_control()||retime_motion_duty()||
+       smooth_motion_knot()||shorten_free_transfer()))continue;
    if(red_clear&&multiple_transfers&&!polished_incumbent){
     polished_incumbent=true;
     if(polish())continue;
@@ -1365,17 +1614,24 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     if(red_clear&&!polished_incumbent&&polish()){polished_incumbent=true;continue;}
     break;
    }
-   if(red_clear&&settings.value("_localPortfolio",false)&&transfer_motion_duty())continue;
+   if(red_clear&&settings.value("_localPortfolio",false)&&
+      (relocate_discrete_landing()||transfer_motion_duty()))continue;
    if(red_clear&&settings.value("_localPortfolio",false)&&
       contract_motion_witness(s,result,motion,[&](json p){return commit(std::move(p),"constrained-motion-contraction");}))continue;
    if(settings.value("_directedOnly",false))break;
    std::set<std::tuple<double,double,std::string>> seen_windows;
    auto clusters=collect_clusters();
    if(clusters.empty())break;
+   if(!red_clear&&settings.value("_localPortfolio",false))
+    std::stable_sort(clusters.begin(),clusters.end(),[](const auto &a,const auto &b){
+     return a.end-a.begin<b.end-b.begin;
+    });
    bool improved_round=false;
-   for(const auto &cluster:clusters){
+   // Give each fault cluster a narrow search before spending the remaining
+   // replay budget on wider windows around the first one.
+   for(const auto &[padding,align]:{std::pair{400.,false},{400.,true},{1000.,true},{1800.,true}}){
     if(tried>=maximum_macros||(red_clear&&yellow_clear))break;
-    for(const auto &[padding,align]:{std::pair{400.,false},{400.,true},{1000.,true},{1800.,true}}){
+    for(const auto &cluster:clusters){
      if(tried>=maximum_macros)break;
      checkpoint();
      const auto &policy=result.at("fingerPolicy");
@@ -1467,6 +1723,12 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
      }
      json window_evidence;
      const auto window_started=std::chrono::steady_clock::now();
+     if(live_telemetry_enabled()){
+      live_report_move(cluster.mode=="red"?"红线宏窗PnR":"黄区宏窗PnR",
+        "局部窗口重排(束宽="+std::to_string(macro_settings.at("beamWidth").get<int>())+")",
+        "重搜"+live_defect_label(scope.target_kind)+"窗口 ("+std::to_string(scope.editable_contact_ids.size())+"个可写部件)",
+        false,std::make_pair(first,last),int(defect_count(result)),int(motion.at("yellowRegionCount").get<std::size_t>()));
+     }
      auto proposals=replan_pnr_window(*shared_window_search,split?split->first:result,first,last,macro_settings,
        &scope,&window_evidence,&ledger);
      const auto window_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-window_started).count();
@@ -1488,7 +1750,9 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     }
     if(improved_round)break;
    }
-   if(red_clear&&!improved_round&&(retime_motion_duty()||smooth_motion_knot()||shorten_free_transfer()))continue;
+   if(red_clear&&!improved_round&&
+      (separate_sky_and_hold()||separate_held_control()||retime_motion_duty()||
+       smooth_motion_knot()||shorten_free_transfer()))continue;
    if(red_clear&&!yellow_clear&&committed<std::size_t(maximum_macros)&&
       (improved_round||!polished_incumbent)){
     improved_round=polish()||improved_round;
@@ -1509,6 +1773,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    {"stopReason",both_clear?"all-clear":stop_reason},{"attempts",std::move(attempts)},
    {"replayChecks",work_usage.replayChecks-replay_begin},
    {"elapsedSeconds",std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()}};
+ restore_audits();
  return result;
 }
 

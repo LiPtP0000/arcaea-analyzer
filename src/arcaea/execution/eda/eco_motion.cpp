@@ -3,6 +3,7 @@
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/flow_driver.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
@@ -436,6 +437,198 @@ bool propose_speed_repair_using_idle_time(const DesignSpec &design,const json &s
  return false;
 }
 
+} // namespace
+namespace eco_pnr_detail {
+bool reroute_crossed_pulse_run(const judgment::Source &s,const json &contacts,double first,double last,
+                              const std::map<std::string,int> &thumb_grants,
+                              std::chrono::steady_clock::time_point deadline,const ProposalSink &accept){
+ const std::array<std::string,4> fingers{"L.index","R.index","L.thumb","R.thumb"};
+ const double pure=judgment::definition("judgment").at("parameters").at("bigPureMs");
+ const double speed=route_peak_speed_trigger()/1000.;
+ struct Pulse {std::size_t row;const judgment::Object *note;double duration;};
+ struct Pose {double time;judgment::Point point;};
+ struct Landing {Pulse pulse;int hand;double time;judgment::Point point;double cost;};
+ struct Route {std::array<Pose,4> ends;double cost;std::vector<Landing> landings;};
+ std::map<std::string_view,const judgment::Object*> notes;
+ for(auto i:s.discrete_order)notes.emplace(s.objects[i].id,&s.objects[i]);
+ std::vector<Pulse> pulses;
+ std::array<Pose,4> before{},after{};
+ for(int hand=0;hand<4;++hand){
+  before[hand]={first-500.,{hand%2==0?.25:.75,0.}};
+  after[hand]={last+500.,{hand%2==0?.25:.75,0.}};
+ }
+ std::array<std::vector<judgment::Interval>,4> occupied;
+ for(std::size_t i=0;i<contacts.size();++i){
+  const auto &c=contacts[i];
+  const auto f=std::find(fingers.begin(),fingers.end(),c.at("finger"));
+  if(f==fingers.end()||(thumb_grants.empty()&&std::distance(fingers.begin(),f)>=2))continue;
+  const auto hand=std::size_t(f-fingers.begin());
+  const double start=c.at("startMs"),end=c.at("endMs");
+  if(c.at("pressSource").is_string()&&c.at("sources").size()==1&&end>start&&end-start<=24.){
+   const auto n=notes.find(c.at("pressSource").get_ref<const std::string &>());
+   if(n!=notes.end()&&n->second->time>=first&&n->second->time<=last&&
+      (hand<2||thumb_grants.count(n->second->id))){
+    pulses.push_back({i,n->second,std::min(8.,end-start)});
+    continue;
+   }
+  }
+  if(end<=first+pure&&end>before[hand].time)before[hand]={end,route_edits::path_at(c,end)};
+  else if(start>=last-pure&&start<after[hand].time)after[hand]={start,route_edits::path_at(c,start)};
+  else if(start<last-pure&&end>first+pure){
+   if(hand<2)return false;
+   occupied[hand].push_back({start,end});
+  }
+ }
+ if(pulses.size()<5||pulses.size()>52)return false;
+ std::stable_sort(pulses.begin(),pulses.end(),[](const auto &a,const auto &b){
+  return std::tie(a.note->time,a.row)<std::tie(b.note->time,b.row);
+ });
+ std::vector<std::vector<Pulse>> packets;
+ for(auto p:pulses){
+  if(packets.empty()||p.note->time-packets.back().front().note->time>2.)packets.emplace_back();
+  if(packets.back().size()==2)return false;
+  packets.back().push_back(p);
+ }
+ const auto extreme_hand=[](const judgment::Object &o){
+  return o.kind=="sky"?(o.point[0]<0.?0:o.point[0]>1.?1:-1):-1;
+ };
+ std::vector<Route> beam{{before,0.,{}}};
+ for(std::size_t i=0;i<packets.size();++i){
+  if(std::chrono::steady_clock::now()>=deadline)return false;
+  const auto &packet=packets[i];
+  std::array<const judgment::Object*,2> next_sky{};
+  for(std::size_t j=i+1;j<packets.size()&&(!next_sky[0]||!next_sky[1]);++j)
+   for(auto p:packets[j]){
+    const int hand=extreme_hand(*p.note);
+    if(hand>=0&&!next_sky[hand])next_sky[hand]=p.note;
+   }
+  const auto options=[&](Pulse pulse,int hand,Pose previous){
+   std::vector<Landing> result;
+   const auto &o=*pulse.note;
+   const int near=extreme_hand(o);
+   if(near>=0&&hand!=near)return result;
+   const bool sky=o.kind=="sky";
+   const bool thumb=hand>=2;
+   const double home=hand%2==0?.25:.75;
+   const auto box=s.region(o,o.time);
+   const double lo=box.center[0]-box.radius_x+.009,hi=box.center[0]+box.radius_x-.009;
+   if(lo>hi)return result;
+   const double bottom=box.center[1]-box.radius_y+.009;
+   const double top=box.center[1]+box.radius_y-.009;
+   const std::set<double> xs{box.center[0],lo,hi,std::clamp(home,lo,hi),std::clamp(previous.point[0],lo,hi)};
+   const auto ys=sky?std::set<double>{bottom,std::clamp(previous.point[1],bottom,top),box.center[1]}:
+                     std::set<double>{0.,.15,.285,.325};
+   std::set<double> times;
+   for(double fraction:{-.96,-.64,-.32,0.,.32,.64,.96})times.insert(o.time+fraction*pure);
+   const double old_time=contacts[pulse.row].at("startMs");
+   if(std::abs(old_time-o.time)<=pure)times.insert(old_time);
+   for(double t:times)for(double x:xs)for(double y:ys){
+    const auto point=judgment::Point{x,y};
+    const double idle=t-previous.time,exit=after[hand].time-t-pulse.duration;
+    const double incoming=layout_detail::distance(previous.point,point);
+    if(idle<=0.||exit<=0.||incoming>idle*speed*1.065||
+       layout_detail::distance(point,after[hand].point)>exit*speed*1.065||!box.contains(point))continue;
+    if(thumb&&std::any_of(occupied[hand].begin(),occupied[hand].end(),[&](const auto &span){
+     return span[0]<t+pulse.duration&&span[1]>t;
+    }))continue;
+    const double reach_weight=thumb_grants.empty()?.014:.10;
+    double cost=1000.*std::pow(incoming/idle,2)+.00025*std::abs(t-o.time)+reach_weight*std::abs(x-home);
+    if(!thumb_grants.empty())cost+=.08*std::max(0.,std::abs(previous.point[0]-x)-.85);
+    if(!sky)cost+=.018*std::abs(y);
+    if(thumb)cost+=.032+.2*std::abs(y);
+    if(const auto *next=thumb?nullptr:next_sky[hand]){
+     const auto target=s.region(*next,next->time);
+     const auto nearest=judgment::Point{std::clamp(x,target.center[0]-target.radius_x,target.center[0]+target.radius_x),
+                                         std::max(y,target.center[1]-target.radius_y)};
+     const double available=next->time+pure-t-pulse.duration;
+     if(available<=0.)continue;
+     cost+=250.*std::pow(layout_detail::distance(point,nearest)/available,2);
+    }
+    result.push_back({pulse,hand,t,point,cost});
+   }
+   const auto compare=[](const auto &a,const auto &b){return a.cost<b.cost;};
+   if(result.size()>12){
+    std::partial_sort(result.begin(),result.begin()+12,result.end(),compare);
+    result.resize(12);
+   }else std::sort(result.begin(),result.end(),compare);
+   return result;
+  };
+  struct Choice {double cost;std::size_t route;std::array<Landing,2> lands;};
+  std::vector<Choice> choices;
+  std::vector<std::array<int,2>> assignments{{0,1},{1,0}};
+  if(packet.size()==2){
+   for(int low:{0,1}){
+    const auto grant=thumb_grants.find(packet[low].note->id);
+    const int peer=extreme_hand(*packet[1-low].note);
+    if(grant==thumb_grants.end()||grant->second!=peer)continue;
+    assignments.push_back(low==0?std::array<int,2>{peer+2,peer}:std::array<int,2>{peer,peer+2});
+   }
+  }
+  for(std::size_t j=0;j<beam.size();++j)for(const auto &[first_hand,second_hand]:assignments){
+   const auto &base=beam[j];
+   const auto other=packet.size()==2?options(packet.back(),second_hand,base.ends[second_hand]):
+                                      std::vector<Landing>{};
+   for(const auto &a:options(packet.front(),first_hand,base.ends[first_hand])){
+    if(packet.size()==1)choices.push_back({base.cost+a.cost,j,{a,{}}});
+    else for(const auto &b:other)
+     choices.push_back({base.cost+a.cost+b.cost,j,{a,b}});
+   }
+  }
+  std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.cost<b.cost;});
+  std::vector<Route> next;
+  std::set<std::array<double,12>> reached;
+  for(const auto &choice:choices){
+   auto ends=beam[choice.route].ends;
+   for(std::size_t k=0;k<packet.size();++k){
+    const auto &a=choice.lands[k];ends[a.hand]={a.time+a.pulse.duration,a.point};
+   }
+   std::array<double,12> key{};
+   for(std::size_t j=0;j<ends.size();++j){
+    key[3*j]=ends[j].time;key[3*j+1]=ends[j].point[0];key[3*j+2]=ends[j].point[1];
+   }
+   if(!reached.insert(key).second)continue;
+   auto route=beam[choice.route];
+   route.ends=ends;route.cost=choice.cost;
+   route.landings.insert(route.landings.end(),choice.lands.begin(),choice.lands.begin()+packet.size());
+   next.push_back(std::move(route));
+   if(next.size()>=180)break;
+  }
+  if(next.empty())return false;
+  beam=std::move(next);
+ }
+ for(std::size_t i=0;i<std::min<std::size_t>(5,beam.size());++i){
+  if(std::chrono::steady_clock::now()>=deadline)return false;
+  auto route=beam[i].landings;
+  std::stable_sort(route.begin(),route.end(),[](const auto &a,const auto &b){return a.time<b.time;});
+  // The search keeps a small transfer margin so a nearby Pure-window
+  // clock remains available. Fit the actual route against the hard limit.
+  for(int pass=0;pass<2;++pass){
+   std::array<Landing*,4> previous{};
+   for(auto &a:route){
+    if(auto *p=previous[a.hand]){
+     const double needed=layout_detail::distance(a.point,p->point)/(speed*(1.-1e-7));
+     const double slack=a.time-p->time-p->pulse.duration;
+     if(needed>slack){
+      const double earlier=std::min(needed-slack,p->time-(p->pulse.note->time-pure));
+      p->time-=earlier;
+      a.time+=std::min(needed-slack-earlier,a.pulse.note->time+pure-a.time);
+     }
+    }
+    previous[a.hand]=&a;
+   }
+  }
+  auto result=contacts;
+  for(const auto &a:route){
+   auto &c=result[a.pulse.row];
+   const double end=a.time+a.pulse.duration;
+   c["finger"]=fingers[a.hand];c["startMs"]=a.time;c["endMs"]=end;
+   c["path"]={json{{"timeMs",a.time},{"point",a.point}},json{{"timeMs",end},{"point",a.point}}};
+  }
+  if(accept(std::move(result)))return true;
+ }
+ return false;
+}
+
 // A two-contact clock adjustment can merely pass a speed violation to the
 // next air transfer. Fit the consecutive real downs together, anchoring the
 // exterior down clocks and landing poses.
@@ -515,7 +708,9 @@ bool retime_discrete_run(const judgment::Source &s,const json &layout,const json
  }
  return false;
 }
+} // namespace eco_pnr_detail
 
+namespace {
 template<class Accept>
 bool propose_discrete_air_transfer(const DesignSpec &design,const json &seed,const json &motion,Accept accept,
                                    bool include_continuous=false){
@@ -1105,7 +1300,11 @@ bool eco_pnr_detail::contract_motion_witness(const judgment::Source &s,const jso
 
 json refine_layout_seed(const judgment::Source &s,const json &input,const json &options){
  const auto replay_begin=work_usage.replayChecks;
- MotionFrame frame(s);auto result=input;DrcOracle oracle(s);result["report"]=oracle.assess(result);
+ MotionFrame frame(s);
+ json result=json::object();
+ for(const auto &[key,value]:input.items())
+  if(key!="trajectoryRefinement"&&key!="edaEco")result[key]=value;
+ DrcOracle oracle(s);result["report"]=oracle.assess(result);
  const auto &settings=judgment::definition("execution").at("search").at("trajectoryRelaxation");
  const auto strength=options.value("strength",std::string("normal"));
  if(!settings.at("budgets").contains(strength))throw std::invalid_argument("Unknown trajectory refinement strength");
@@ -1144,6 +1343,13 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     if(measured.at("yellowRegionCount")>motion.at("yellowRegionCount")||
        (measured.at("yellowRegionCount")==motion.at("yellowRegionCount")&&
         measured.at("yellowEvents").size()>=motion.at("yellowEvents").size()))return false;
+    const std::string delta=live_telemetry_enabled()?describe_layout_delta(result,candidate):std::string();
+    const int before_yellow=int(motion.at("yellowRegionCount").get<std::size_t>());
+    const int after_yellow=int(measured.at("yellowRegionCount").get<std::size_t>());
+    if(live_telemetry_enabled()){
+      const std::string op_label=live_operation_label(operation);
+      live_report_move(op_label,op_label,"尝试: "+delta,false,std::nullopt,0,before_yellow);
+    }
     auto cone=derive_eco_cone(design,result,write,0.,true);
     auto applied=commit_eco_components(design,result,candidate,cone,&ledger);
     cones.push_back(cone.describe());
@@ -1151,6 +1357,12 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
       {"components",applied.components}});
     if(!applied.committed)return false;
     committed_transactions+=applied.committed;result=std::move(applied.layout);changed=true;
+    if(live_telemetry_enabled()){
+      const std::string op_label=live_operation_label(operation);
+      live_report_move(op_label,op_label,
+        "✓ "+delta+" (黄区 "+std::to_string(before_yellow)+"→"+std::to_string(after_yellow)+")",
+        true,std::nullopt,0,after_yellow,true);
+    }
     return true;
   };
   auto fit_observed_runs=[&]{

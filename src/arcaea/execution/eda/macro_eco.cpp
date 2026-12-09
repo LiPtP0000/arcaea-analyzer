@@ -5,6 +5,7 @@
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/route_edits.hpp"
@@ -14,9 +15,54 @@
 #include <tuple>
 #include <limits>
 #include <cstdlib>
+#include <cstdint>
 #include <iostream>
+#include <unordered_map>
 namespace arcaea::schedule::eda {
 namespace {
+// Keep the contact order used by native replay, but retain only one copy of
+// each distinct physical contact across the macro's proposals.
+class ProposalHistory {
+ using ContactId=std::uint32_t;
+ struct OriginalContact {const json *contact;ContactId id;};
+ std::unordered_map<std::string_view,OriginalContact> original_;
+ std::unordered_map<std::string,ContactId> variants_;
+ std::set<std::pair<std::string,std::vector<ContactId>>> seen_;
+ ContactId next_id_=0;
+
+ ContactId contact_id(const json &contact){
+  const auto &name=contact.at("id").get_ref<const std::string &>();
+  auto original=original_.find(name);
+  if(original!=original_.end()){
+   const auto &before=*original->second.contact;
+   if(before.at("finger")==contact.at("finger")&&before.at("startMs")==contact.at("startMs")&&
+      before.at("endMs")==contact.at("endMs")&&before.at("path")==contact.at("path"))
+    return original->second.id;
+  }
+  auto key=json::array({name,contact.at("finger"),contact.at("startMs"),contact.at("endMs"),contact.at("path")}).dump();
+  auto [entry,inserted]=variants_.try_emplace(std::move(key),next_id_);
+  if(inserted)++next_id_;
+  return entry->second;
+ }
+
+public:
+ explicit ProposalHistory(const json &layout){
+  for(const auto &contact:layout.at("contacts"))
+   original_.emplace(contact.at("id").get_ref<const std::string &>(),OriginalContact{&contact,next_id_++});
+ }
+ bool insert(const json &layout){
+  auto header=json::array({layout.value("format",std::string())});
+  if(layout.contains("techniqueInvocations"))
+   header.push_back({"techniqueInvocations",layout.at("techniqueInvocations")});
+  else if(layout.contains("supplement"))
+   header.push_back({"supplement",layout.at("supplement")});
+  std::vector<ContactId> contacts;
+  contacts.reserve(layout.at("contacts").size());
+  for(const auto &contact:layout.at("contacts"))contacts.push_back(contact_id(contact));
+  return seen_.emplace(header.dump(),std::move(contacts)).second;
+ }
+};
+
 std::set<std::string> hit_ids(const json &r){std::set<std::string> out;for(const auto &h:r.at("judgmentHits"))out.insert(h.at("judgment"));return out;}
 auto motion_key(const json &motion){
  auto number=[](const json &v){return v.is_number()?v.get<double>():std::numeric_limits<double>::infinity();};
@@ -121,7 +167,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   return pnr_detail::window_recipe(std::forward<decltype(args)>(args)...);
  };
  std::string active_contact;
- std::set<std::string> seen_proposals;
+ ProposalHistory seen_proposals(input.physical_layout);
  json acquisition_replay;
  std::size_t proposal_end=budget.maximum_states;
  auto try_candidate=[&](json candidate,const std::string &operation,std::optional<HandoffMode> handoff=std::nullopt,
@@ -130,24 +176,32 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   // native ledger even when subsequent optional work exhausts its share.
   if(native_limit&&work_usage.replayChecks-native_begin>=native_limit)throw NativeReplayBudget{};
   if(budget.states>=proposal_end)return;
-  if(!seen_proposals.insert(physical_layout(candidate).dump()).second)return;
+  if(!seen_proposals.insert(candidate))return;
   if(!allow_topology){const auto &before=result.seed.physical_layout.at("contacts");bool same=before.size()==candidate.at("contacts").size();
    for(const auto &c:candidate.at("contacts")){auto old=std::find_if(before.begin(),before.end(),[&](const json &v){return v.at("id")==c.at("id");});same&=old!=before.end()&&old->at("finger")==c.at("finger")&&old->at("startMs")==c.at("startMs")&&old->at("endMs")==c.at("endMs");}
    if(!same){result.attempts.push_back({{"operation",operation},{"admitted",false},{"reason","ECO-topology-budget-exhausted"}});return;}
   }
   if(!budget.spend())return;repair_checkpoint();
   TraceWork trace(trace_work,operation.c_str());
+  const std::string delta=live_telemetry_enabled()?describe_layout_delta(result.seed.physical_layout,candidate):std::string();
+  if(live_telemetry_enabled()){
+   const std::string op_label=live_operation_label(operation);
+   live_report_move(op_label,op_label,"尝试: "+delta,false,std::nullopt,
+     int(std::get<0>(reference_quality)),int(std::get<3>(reference_quality)));
+  }
   // With an already nominal-clean seed, a motion candidate that cannot
   // improve the physical objective cannot become useful after replay. Screen
   // it before rebuilding the entire native ledger; this grants no admission.
+  std::optional<decltype(motion_key(reference_motion))> candidate_motion;
   if(nominal_acceptance_only&&std::get<0>(reference_quality)==0&&std::get<1>(reference_quality)==0){
-   auto motion=review_route_motion(candidate);
-   if((require_region_reduction&&motion.at("yellowRegionCount").get<std::size_t>()>=std::get<3>(reference_quality))||
-      motion_key(motion)>=std::tuple{std::get<3>(reference_quality),std::get<4>(reference_quality),std::get<5>(reference_quality)}){
+   candidate_motion=motion_key(review_route_motion(candidate));
+   if((require_region_reduction&&std::get<0>(*candidate_motion)>=std::get<3>(reference_quality))||
+      *candidate_motion>=std::tuple{std::get<3>(reference_quality),std::get<4>(reference_quality),std::get<5>(reference_quality)}){
     result.attempts.push_back({{"operation",operation},{"admitted",false},{"reason","physical-proposal-no-progress"},{"nativeReplayRequiredForAdmission",true}});return;
    }
   }
-  auto report=[&]{TraceWork trace(trace_work,"producer-native-replay");return oracle.assess(candidate);}();auto old=result.seed.drc_assessment;
+  auto report=[&]{TraceWork trace(trace_work,"producer-native-replay");return oracle.assess(candidate);}();
+  const auto &old=result.seed.drc_assessment;
   if(operation=="macro-responsibility-split-and-fit")acquisition_replay=report;
   auto old_hits=hit_ids(old),new_hits=hit_ids(report);auto old_events=stable_rule_events(old),new_events=stable_rule_events(report);
   bool preserve=std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end())&&std::includes(old_events.begin(),old_events.end(),new_events.begin(),new_events.end());
@@ -155,7 +209,13 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
   preserve&=input_duties(old)==input_duties(report);
   auto policy=[&]{TraceWork trace(trace_work,"producer-native-scope");return assess_finger_scope(s,candidate,design.finger_grants(),report,arc_hand_violations(s,candidate,report));}();
   std::optional<decltype(reference_quality)> candidate_quality;
-  if(preserve&&policy.value("fingerScopeSupported",false))candidate_quality=quality(s,candidate,report);
+  if(preserve&&policy.value("fingerScopeSupported",false)){
+   if(candidate_motion){
+    const auto [yellow,peak,demand]=*candidate_motion;
+    candidate_quality=std::tuple{report.at("issues").size()+report.at("timelineAudit").at("ambiguities").size(),
+      s.ticks.size()-report.at("judgmentHits").size(),std::size_t(0),yellow,peak,demand};
+   }else candidate_quality=quality(s,candidate,report);
+  }
   bool admitted=candidate_quality&&*candidate_quality<reference_quality;
   json reason;if(admitted)admitted=refinement_touch_area_admitted(s,result.seed.physical_layout,old,candidate,report,&reason);
   result.attempts.push_back({{"operation",operation},{"candidateEligible",admitted},{"admitted",false},{"issues",report.at("issues")},{"ambiguities",report.at("timelineAudit").at("ambiguities")},{"taWitness",reason}});
@@ -170,9 +230,17 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
    auto committed=[&]{TraceWork trace(trace_work,"independent-commit");return commit_eco_components(design,result.seed.physical_layout,candidate,authorized,&commit_cache);}();admitted=committed.committed>0;result.attempts.back()["components"]=committed.components;result.attempts.back()["admitted"]=admitted;if(!admitted)return;candidate=std::move(committed.layout);report=candidate.at("report"); // Fresh ledger owned by the commit authority.
    json committed_motion;auto committed_quality=quality(s,candidate,report,&committed_motion);
    if(!(committed_quality<reference_quality)){result.attempts.back()["admitted"]=false;result.attempts.back()["reason"]="no-progress-in-authorized-components";return;}
+   const int prev_yellow=int(std::get<3>(reference_quality));
    reference_quality=committed_quality;
    reference_motion=committed_motion;
    result.committed_components+=committed.committed;candidate["report"]=report;result.seed.physical_layout=std::move(candidate);result.seed.drc_assessment=std::move(report);result.seed.violations=result.seed.drc_assessment.at("issues");result.improved=true;
+   if(live_telemetry_enabled()){
+    const int next_yellow=int(std::get<3>(committed_quality));
+    const std::string op_label=live_operation_label(operation);
+    live_report_move(op_label,op_label,
+      "✓ "+delta+" (黄区 "+std::to_string(prev_yellow)+"→"+std::to_string(next_yellow)+")",
+      true,std::nullopt,int(std::get<0>(committed_quality)),next_yellow,true);
+   }
    // This engine clears nominal defects. Absolute corners remain the
    // independent Signoff authority; unused nominal work cannot certify them.
    if(std::get<0>(committed_quality)==0&&std::get<1>(committed_quality)==0&&std::get<2>(committed_quality)==0&&std::get<3>(committed_quality)==0)throw NominalClear{};
@@ -715,13 +783,20 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
        for(const auto &k:original.at("path"))if(k.at("timeMs").get<double>()>witnessed){auto shifted=k;shifted["timeMs"]=k.at("timeMs").get<double>()+anchor-witnessed;replacement["path"].push_back(std::move(shifted));}
        double peak=assess_air_transfer(design,{window.finger,point,target,start+dwell,anchor}).speed;
        if(previous){const auto &prior=released?*released:*previous;peak=std::max(peak,assess_air_transfer(design,{window.finger,prior.at("path").back().at("point"),point,prior.at("endMs"),start}).speed);}
-       auto candidate=result.seed.physical_layout;candidate["contacts"][index]=std::move(replacement);
-       if(released)for(auto &c:candidate["contacts"])if(c.at("id")==released->at("id"))c=*released;
-       choices.push_back({peak,std::move(candidate)});
+       choices.push_back({peak,std::move(replacement)});
       }
      }
      std::stable_sort(choices.begin(),choices.end(),[](const auto &a,const auto &b){return a.first<b.first;});
-     for(auto &choice:choices){if(budget.states>=proposal_end)break;try_candidate(std::move(choice.second),"macro-down-and-continuous-tail-clock");}
+     if(!choices.empty()){
+      const auto base=result.seed.physical_layout;
+      for(auto &choice:choices){
+       if(budget.states>=proposal_end)break;
+       auto candidate=base;
+       candidate["contacts"][index]=std::move(choice.second);
+       if(released)for(auto &c:candidate["contacts"])if(c.at("id")==released->at("id"))c=*released;
+       try_candidate(std::move(candidate),"macro-down-and-continuous-tail-clock");
+      }
+     }
     }
    }
   }

@@ -1,5 +1,6 @@
 #include "arcaea/execution/eda/phrase_macros.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/live_telemetry.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -70,6 +71,13 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     const auto entries=frontier.size();
     PhraseFrontier next;
     bool attempted_template=false,admitted_template=false;
+    if(live_telemetry_enabled()){
+      const std::string msg="乐句 "+std::to_string(phrase.id+1)+"/"+std::to_string(partition.macros.size())+
+        " ("+std::to_string(phrase.bars)+"小节, "+std::to_string(phrase.notes.size())+"音符, 入口="+
+        std::to_string(std::max<std::size_t>(entries,1))+")";
+      live_set_phrase(phrase.id+1,partition.macros.size(),phrase.notes.size(),phrase.begin,phrase.end,
+        (templates_enabled&&phrase.reuse&&templates.count(phrase.reuse->source))?"乐句模板复用":"乐句束搜索",msg);
+    }
     if(templates_enabled&&phrase.reuse){
       const auto it=templates.find(phrase.reuse->source);
       if(it!=templates.end()){

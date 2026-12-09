@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "signoff_cases.hpp"
 #include "eco_closure_cases.hpp"
 #include "action_synthesis_cases.hpp"
@@ -314,6 +315,48 @@ static void thumb_identity_regressions() {
   check(schedule::physical_finger_id("L.thumb")!=schedule::physical_finger_id("L.index"),"Thumb and same-hand index retain distinct physical identities");
   check(schedule::physical_finger_id("R.thumb")%2==schedule::physical_finger_id("R.index")%2,"Thumb keeps actual hand parity");
   for(const std::string side:{"L","R"}){
+    const double x=side=="L"?.25:.75;
+    auto track=[&](const char *digit,double height){
+      return json{{"finger",side+"."+digit},{"startMs",0},{"endMs",100},
+        {"path",{{{"timeMs",0},{"point",{x,height}}},{{"timeMs",100},{"point",{x,height}}}}}};
+    };
+    auto isolated=json{{"contacts",{track("thumb",.49)}}};
+    check(schedule::same_hand_geometry_compliant(isolated),"An isolated thumb below the ceiling is admissible");
+    auto &isolated_path=isolated["contacts"][0]["path"];
+    isolated_path.insert(isolated_path.begin()+1,json{{"timeMs",50},{"point",{x,.5}}});
+    check(!schedule::same_hand_geometry_compliant(isolated),"A thumb cannot reach the height ceiling even mid-contact and alone");
+    isolated["contacts"][0]["finger"]=side+".index";
+    check(schedule::same_hand_geometry_compliant(isolated),"The absolute height ceiling applies only to thumbs");
+    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,1,1,0,none,false);"));
+    const auto &arc_source=*arc_fixture.judgments;
+    auto carrier=track("thumb",550/850.);
+    carrier["sources"]={arc_source.objects.front().id};
+    auto arc_overlap=json{{"contacts",{carrier,track("index",.51*550/850)}}};
+    check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A high Arc start is forbidden even without a discrete press");
+    arc_overlap["contacts"][0]["path"][0]["point"][1]=.49;
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A continuous thumb Arc can use its own vertical allowance");
+    arc_overlap["contacts"][1]=track("index",.49*550/850);
+    check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A half-sky inversion remains the continuous thumb Arc limit");
+    arc_overlap["contacts"][1]=track("index",.51*550/850);
+    arc_overlap["contacts"][0]["pressSource"]="fresh-input";
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a high Arc");
+    auto roles=json{{"contacts",{track("index",.25),track("thumb",.25)}}};
+    check(schedule::same_hand_geometry_compliant(roles),"A thumb level with its same-hand index is admissible");
+    auto &thumb_path=roles["contacts"][1]["path"];
+    const double allowance=.35*550/850;
+    thumb_path.insert(thumb_path.begin()+1,json{{"timeMs",50},{"point",{x,.25+allowance}}});
+    check(schedule::same_hand_geometry_compliant(roles),"A thumb at the vertical allowance is admissible");
+    thumb_path[1]["point"][1]=.25+allowance+.001;
+    check(!schedule::same_hand_geometry_compliant(roles),"The vertical allowance is enforced at interior path knots");
+    const std::array<const char *,4> digits{"thumb","index","middle","ring"};
+    for(std::size_t i=0;i<digits.size();++i)for(std::size_t j=i+1;j<digits.size();++j){
+      const json ordered={{"contacts",{track(digits[i],.25),track(digits[j],.4)}}};
+      const json tolerated={{"contacts",{track(digits[j],.25),track(digits[i],.25+allowance-.001)}}};
+      const json inverted={{"contacts",{track(digits[j],.25),track(digits[i],.25+allowance+.001)}}};
+      check(schedule::same_hand_geometry_compliant(ordered),"Each ordered digit pair is admissible");
+      check(schedule::same_hand_geometry_compliant(tolerated),"Every digit pair shares the vertical allowance");
+      check(!schedule::same_hand_geometry_compliant(inverted),"The vertical allowance cannot accumulate across intermediate digits");
+    }
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);(1000,"+std::string(side=="L"?"2":"3")+");(1000,4);");
     auto prepared=execution::prepare(parsed);json contacts=json::array();
     for(const auto &o:prepared.judgments->objects){

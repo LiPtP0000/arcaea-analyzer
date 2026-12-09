@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/entries.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
@@ -324,7 +325,7 @@ json repair_arc_hand_controls(const judgment::Source &s,const json &input){
         auto reject=[&](const char *why){auto &n=rejected[std::string(method)+":"+why];n=n.is_number()?n.get<int>()+1:1;return false;};
         if(!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("transition-motion");
         auto motion=measure_route_motion(candidate);const auto &peak=motion.at("peakSpeed");if(peak.is_null()||peak.get<double>()>peak_limit+1e-7||(preserve_peak&&!old_peak.is_null()&&peak.get<double>()>old_peak.get<double>()+1e-7))return reject("route-motion");
-        if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
+        if(!same_hand_geometry_compliant(candidate,&s)||!same_hand_techniques_compliant(s,candidate))return reject("same-hand-geometry");
         auto r=check(s,candidate);auto after_observations=violations(candidate,r);if(!preserves(candidate,r,best,best.at("report"))||after_observations.size()>=before_observations.size())return reject("replay-ledgers");
         if(exact_inputs){auto rows=[](const json &r){std::multiset<std::string> out;for(const auto &e:r.at("timelineAudit").at("physicalInputConsumptions"))out.insert(e.dump());return out;};if(rows(r)!=rows(best.at("report")))return reject("physical-input-rows");}
         if(preserve_yellow&&review_route_motion(candidate).at("yellowRegionCount").get<int>()>review_route_motion(best).at("yellowRegionCount").get<int>())return reject("yellow-motion");
@@ -955,7 +956,7 @@ json repair_incidental_gray_margins(const judgment::Source &s,const json &input)
           auto reject=[&](const char *why){auto &v=rejections[std::string(method)+":"+why];v=v.is_number()?v.get<int>()+1:1;return false;};
           auto old_motion=measure_route_motion(best),motion=measure_route_motion(candidate);
           if(motion.at("peakSpeed").is_null()||(!old_motion.at("peakSpeed").is_null()&&motion.at("peakSpeed").get<double>()>old_motion.at("peakSpeed").get<double>()+1e-7)||!review_repair_admission(s,best,candidate).at("admitted").get<bool>())return reject("motion");
-          if(!same_hand_geometry_compliant(candidate)||!same_hand_techniques_compliant(s,candidate))return reject("geometry");
+          if(!same_hand_geometry_compliant(candidate,&s)||!same_hand_techniques_compliant(s,candidate))return reject("geometry");
           auto r=check(s,candidate);const auto &old=best.at("report");
           if(protected_up&&std::none_of(r.at("timelineAudit").at("dye").begin(),r.at("timelineAudit").at("dye").end(),[&](const json &e){return e.at("kind")=="protected-up"&&e.at("contact")==protected_up->at("contact")&&std::abs(e.at("timeMs").get<double>()-protected_up->at("timeMs").get<double>())<=1e-7;}))return reject("unprotected-up");
           if(!refinement_nominal_clean(r)||!includes(hit_ids(r),hit_ids(old))||physical(r)!=physical(old)||!preserves_actual_arc_hand_events(s,best,old,candidate,r)||r.at("physicalContactPeak").get<int>()>old.at("physicalContactPeak").get<int>()){
