@@ -6,6 +6,8 @@
 #include "arcaea/execution/solver_profile.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/motion_frame.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -200,6 +202,15 @@ std::vector<std::vector<std::size_t>> shiki_cells(const judgment::Source &s,cons
     result.shiki_macro_cells.push_back({{"sources",ids},{"spanMs",{lo,hi}},{"inset",1.-judgment::definition("techniques").at("margin").at("spatialRadiusFraction").get<double>()}});}
   return cells;
 }
+bool ring_grant(const json &proof,char hand) {
+  if(proof.value("basis","")!="necessary")return false;
+  const int minimum=proof.at("minimumDistinctFingers");
+  if(minimum>=5)return true;
+  if(minimum!=4)return false;
+  const auto sides=proof.find("fourDownRingHand");
+  return sides!=proof.end()&&*sides==std::string(1,hand);
+}
+
 // Every path is piecewise affine. Axis bounds and outward order therefore
 // need only the union of motion knots and the relevant index calendar edges.
 bool pair_geometry(const std::string &f,const judgment::Point &a,
@@ -221,7 +232,8 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
     return 3;
   };
   const bool a_lower=vertical_rank(u)<vertical_rank(v);
-  const double allowance=thumb_arc&&(u=="thumb"||v=="thumb")?arc_allowance:vertical_allowance;
+  const bool thumb_index=(u=="thumb"&&v=="index")||(v=="thumb"&&u=="index");
+  const double allowance=thumb_arc&&thumb_index?arc_allowance:vertical_allowance;
   if((a_lower?a[1]-b[1]:b[1]-a[1])>allowance+eps)return false;
   const double dx=std::abs(a[0]-b[0]),dy=std::abs(a[1]-b[1]);
   auto outside=[&](double outer,double inner){return f[0]=='L'?outer<=inner+eps:outer>=inner-eps;};
@@ -245,24 +257,79 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
     const std::string &g,const judgment::Point &b,bool index_active){
   return pair_geometry(f,a,g,b,index_active,false);
 }
-bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgment::Source *source){
+bool index_transfer_unreachable(const judgment::Source &s,const judgment::Object &down,
+    judgment::Point endpoint,double endpoint_ms,double down_ms,double idle_ms) {
+  const auto region=s.region(down,down_ms);
+  const auto p=screen_motion_point(endpoint,endpoint_ms);
+  const auto center=screen_motion_point(region.center,down_ms);
+  const auto upper=screen_motion_point({region.center[0]+region.radius_x,region.center[1]+region.radius_y},down_ms);
+  const double dx=std::max(0.,std::abs(p[0]-center[0])-(upper[0]-center[0]));
+  const double dy=region.strict_ground?std::max(0.,p[1]-screen_motion_point({0.,(1+4.5*.4)/8.5},down_ms)[1]):
+    std::max({0.,center[1]-(upper[1]-center[1])-p[1],
+      region.clamp_low_sky&&region.center[1]+region.radius_y>=5.5/8.5?-INFINITY:p[1]-upper[1]});
+  return compat::hypot(dx,dy)>route_peak_speed_trigger()*std::max(0.,idle_ms)/1000.+eps;
+}
+
+bool auxiliary_span_within_reach(const TimelineContact &contact,std::vector<judgment::Interval> exceptions){
+  const char hand=contact.finger[0];
+  if(std::none_of(contact.path.begin(),contact.path.end(),[&](const auto &knot){
+    return auxiliary_far_cross(hand,knot.point);
+  }))return true;
+  for(const auto &knot:contact.path)
+    if(auxiliary_far_cross(hand,knot.point)&&std::none_of(exceptions.begin(),exceptions.end(),[&](const auto &span){
+      return span[0]<=knot.time&&knot.time<=span[1];
+    }))return false;
+  std::sort(exceptions.begin(),exceptions.end());
+  double covered=contact.start;
+  for(auto span:exceptions){
+    if(span[0]>contact.end)break;
+    if(span[0]>covered&&(auxiliary_far_cross(hand,timeline_contact_point(contact,covered))||
+       auxiliary_far_cross(hand,timeline_contact_point(contact,span[0]))))return false;
+    covered=std::max(covered,span[1]);
+  }
+  return covered>=contact.end||!auxiliary_far_cross(hand,timeline_contact_point(contact,covered));
+}
+
+bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgment::Source *source,const json &invoked,
+    GeometryDefects *defects){
+  bool compliant=true;
+  const auto report_defect=[&](const TimelineContact &a,const TimelineContact *b=nullptr){
+    compliant=false;
+    if(defects){
+      if(b)defects->emplace(std::min(a.id,b->id),std::max(a.id,b->id));
+      else defects->emplace(a.id,a.id);
+    }
+    return defects==nullptr;
+  };
   std::vector<const TimelineContact*> ordered;std::map<char,std::vector<const TimelineContact*>> indices;
   std::map<std::string_view,const judgment::Object*> arcs;
-  std::map<const TimelineContact*,std::vector<judgment::Interval>> thumb_arcs;
+  std::map<const TimelineContact*,std::vector<const judgment::Object*>> arc_duties;
+  std::map<const TimelineContact*,std::vector<judgment::Interval>> reach_exceptions;
+  if(source)for(const auto &o:source->objects)if(thumb_carrier_arc(o))arcs.emplace(o.id,&o);
   for(const auto &c:contacts){
     auto f=c.finger;
-    if(c.path.empty()||f.size()<3)return false;
+    if(c.path.empty()||f.size()<3){if(report_defect(c))return false;continue;}
+    auto &duties=arc_duties[&c];
+    for(const auto &id:c.sources)if(auto it=arcs.find(id);it!=arcs.end()){
+      const auto *o=it->second;
+      if(std::max(c.start,o->time)<std::min(c.end,o->end))duties.push_back(o);
+    }
+    if(f.substr(2)!="index"){
+      for(const auto *o:duties)if(solve_tool_finger(*o)==f&&solve_tool_contact_allowed(*o,f,c.start,c.end))
+        reach_exceptions[&c].push_back({c.start,c.end});
+      for(const auto &proof:invoked)for(const auto &binding:proof.at("bindings")){
+        if(binding.at("finger")!=f)continue;
+        const auto ids=invocation_sources(binding);
+        if(std::any_of(duties.begin(),duties.end(),[&](const auto *o){
+          return std::find(ids.begin(),ids.end(),json(o->id))!=ids.end();
+        }))reach_exceptions[&c].push_back({proof.at("startMs"),proof.at("endMs")});
+      }
+    }
     if(f=="L.thumb"||f=="R.thumb"){
       const double limit=thumb_contact_height_limit();
-      if(c.path.front().point[1]>=limit)return false;
-      if(source&&thumb_arcs.empty())
-        for(const auto &o:source->objects)if(thumb_carrier_arc(o))arcs.emplace(o.id,&o);
-      auto &spans=thumb_arcs[&c];
-      for(const auto &id:c.sources)if(auto it=arcs.find(id);it!=arcs.end()){
-        const auto &o=*it->second;
-        if(std::max(c.start,o.time)<std::min(c.end,o.end))spans.push_back({o.time,o.end});
-      }
-      if(spans.empty()&&std::any_of(c.path.begin(),c.path.end(),[&](const auto &k){return k.point[1]>=limit;}))return false;
+      if((c.path.front().point[1]>=limit||
+          (duties.empty()&&std::any_of(c.path.begin(),c.path.end(),[&](const auto &k){return k.point[1]>=limit;})))&&
+         report_defect(c))return false;
     }
     ordered.push_back(&c);if(f.substr(2)=="index")indices[f[0]].push_back(&c);
   }
@@ -273,22 +340,41 @@ bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgm
     if(lo>=left.end)break;
     if(lo>=hi)continue;
     auto f=left.finger,g=right.finger;if(f[0]!=g[0])continue;
-    if(f==g)return false;
+    if(f==g){if(report_defect(left,&right))return false;continue;}
     std::vector<double> times{lo,hi};for(const auto *c:{&left,&right})for(const auto &k:c->path){double t=k.time;if(t>lo&&t<hi)times.push_back(t);}
     const bool independent=(f.substr(2)=="thumb"&&g.substr(2)=="middle")||(f.substr(2)=="middle"&&g.substr(2)=="thumb");
     if(independent)for(const auto *c:indices[f[0]])for(double t:{c->start,c->end}){if(t>lo&&t<hi)times.push_back(t);}
-    const auto carrier=thumb_arcs.find(f.substr(2)=="thumb"?&left:&right);
-    if(carrier!=thumb_arcs.end())for(const auto &span:carrier->second)
-      for(double t:span)if(t>lo&&t<hi)times.push_back(t);
+    std::vector<judgment::Interval> weaves;
+    if(source&&(f.substr(2)=="thumb"||g.substr(2)=="thumb")){
+      const auto &thumb=f.substr(2)=="thumb"?left:right;
+      const bool moving=thumb.path.size()>=2&&std::any_of(thumb.path.begin()+1,thumb.path.end(),
+        [&](const auto &k){return std::abs(k.point[0]-thumb.path.front().point[0])>eps||
+          std::abs(k.point[1]-thumb.path.front().point[1])>eps;});
+      if(moving)for(const auto *a:arc_duties.at(&thumb)){
+        if(std::max(a->time,lo)>=std::min(a->end,hi))continue;
+        const judgment::Interval span{std::max(a->time,lo),std::min(a->end,hi)};
+        reach_exceptions[&thumb].push_back(span);
+        weaves.push_back(span);
+        for(double t:span)if(t>lo&&t<hi)times.push_back(t);
+      }
+    }
     std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
     for(std::size_t k=1;k<times.size();++k){double mid=times[k-1]+(times[k]-times[k-1])/2;
       bool index_active=false;if(independent)for(const auto *c:indices[f[0]])if(c->start<=mid&&c->end>mid){index_active=true;break;}
-      const bool thumb_arc=carrier!=thumb_arcs.end()&&std::any_of(carrier->second.begin(),carrier->second.end(),
+      const bool thumb_arc=std::any_of(weaves.begin(),weaves.end(),
         [&](const auto &span){return span[0]<=mid&&mid<span[1];});
-      for(double t:{times[k-1],times[k]})if(!pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active,thumb_arc))return false;
+      const auto illegal=[&](double t){
+        return !pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active,thumb_arc);
+      };
+      if(illegal(times[k-1])||illegal(times[k])){if(report_defect(left,&right))return false;break;}
     }
   }
-  return true;
+  if(source)for(const auto *c:ordered)if(c->finger.substr(2)!="index"&&
+     !auxiliary_span_within_reach(*c,std::move(reach_exceptions[c]))&&report_defect(*c))return false;
+  return compliant;
+}
+bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgment::Source *source){
+  return same_hand_geometry(contacts,source,json::array());
 }
 static std::vector<TimelineContact> geometry_contacts(const json &plan,bool bind_duties){
   std::vector<TimelineContact> result;
@@ -1043,6 +1129,16 @@ Necessity derive_finger_grants(const judgment::Source &s){
       {"startMs",a},{"endMs",b},{"minimumDistinctFingers",minimum},{"extraBeyondTwo",minimum-2},
       {"allowedDownIntervalMs",{allowed_a,allowed_b}},
       {"downSources",sources},{"controls",controls},{"sources",all}});
+    if(minimum==4&&locked.empty()&&std::all_of(downs.begin(),downs.end(),[&](auto oi){return discrete(s.objects[oi]);})){
+      // An opposite-hand index can still cross. Require all four boxes to
+      // exclude the opposite auxiliaries before granting a third near digit.
+      for(char hand:{'L','R'})if(std::all_of(downs.begin(),downs.end(),[&](auto oi){
+        const auto &o=s.objects[oi];
+        const auto region=s.region(o,o.time);
+        return hand=='L'?region.center[0]+region.radius_x<.25-eps:
+          region.center[0]-region.radius_x>.75+eps;
+      }))result.certificates.back()["fourDownRingHand"]=std::string(1,hand);
+    }
   };
   auto input_order=s.discrete_order;
   for(auto oi:s.hold_objects)if(!s.objects[oi].auxiliary&&!s.objects[oi].ticks.empty())input_order.push_back(oi);

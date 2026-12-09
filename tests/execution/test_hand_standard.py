@@ -213,7 +213,7 @@ class HandStandardTest(unittest.TestCase):
 
     def test_vertical_order_covers_all_pairs_without_requiring_intermediate_fingers(self):
         digits = ('thumb', 'index', 'middle', 'ring')
-        allowance = .35*self.standard.sky
+        allowance = .05*self.standard.sky
         for hand in ('L', 'R'):
             for i, lower in enumerate(digits):
                 for upper in digits[i+1:]:

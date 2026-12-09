@@ -21,7 +21,7 @@
     "certificateBudgetUnit": "Actual simultaneous physical contacts beyond the baseFingers count, independent of which digit names fill those contacts; baseline index fingers are not permanently reserved slots.",
     "scope": "current-normal-corpus",
     "defaultAuxiliaryFinger": "thumb",
-    "maximumVerticalInversionFloorSkyFraction": 0.35,
+    "maximumVerticalInversionFloorSkyFraction": 0.05,
     "maximumThumbArcVerticalInversionFloorSkyFraction": 0.50,
     "thumbContactHeightExclusive": 0.5,
     "preferenceSemantics": "tablet-two-index-thumb-first/1",

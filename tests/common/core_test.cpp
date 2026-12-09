@@ -327,23 +327,24 @@ static void thumb_identity_regressions() {
     check(!schedule::same_hand_geometry_compliant(isolated),"A thumb cannot reach the height ceiling even mid-contact and alone");
     isolated["contacts"][0]["finger"]=side+".index";
     check(schedule::same_hand_geometry_compliant(isolated),"The absolute height ceiling applies only to thumbs");
-    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,1,1,0,none,false);"));
+    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(0,1000,.25,.25,s,.4,1,0,none,false);arc(0,1000,.25,.25,s,.85,.4,1,none,false);"));
     const auto &arc_source=*arc_fixture.judgments;
     auto carrier=track("thumb",550/850.);
     carrier["sources"]={arc_source.objects.front().id};
     auto arc_overlap=json{{"contacts",{carrier,track("index",.51*550/850)}}};
     check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A high Arc start is forbidden even without a discrete press");
     arc_overlap["contacts"][0]["path"][0]["point"][1]=.49;
-    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A continuous thumb Arc can use its own vertical allowance");
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A moving continuous thumb Arc uses the thumb-Arc vertical allowance");
     arc_overlap["contacts"][1]=track("index",.49*550/850);
     check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A half-sky inversion remains the continuous thumb Arc limit");
     arc_overlap["contacts"][1]=track("index",.51*550/850);
     arc_overlap["contacts"][0]["pressSource"]="fresh-input";
-    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a high Arc");
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a moving high Arc");
     auto roles=json{{"contacts",{track("index",.25),track("thumb",.25)}}};
     check(schedule::same_hand_geometry_compliant(roles),"A thumb level with its same-hand index is admissible");
     auto &thumb_path=roles["contacts"][1]["path"];
-    const double allowance=.35*550/850;
+    const double allowance=.05*550/850;
     thumb_path.insert(thumb_path.begin()+1,json{{"timeMs",50},{"point",{x,.25+allowance}}});
     check(schedule::same_hand_geometry_compliant(roles),"A thumb at the vertical allowance is admissible");
     thumb_path[1]["point"][1]=.25+allowance+.001;
@@ -398,7 +399,7 @@ static void frozen_extra_boundary_regressions() {
   auto optional_report=schedule::check(s,optional);check(optional_report.at("status")=="valid","An optional extra is not itself game-illegal");
   check(!schedule::preserves_extra_boundary(s,boundary,optional,optional_report),"Frozen scope cannot authorize convenient extra work elsewhere");
 
-  auto shadow_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,700,-.25,-.25,s,0,0,0,none,false);arc(800,1800,-.25,-.25,s,0,0,0,none,false);(1000,1);(1000,2);(1000,4);"));
+  auto shadow_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,700,-.25,-.25,s,0,0,0,none,false);arc(800,1800,-.25,-.25,s,0,0,0,none,false);(1000,1);(1000,3);(1000,4);"));
   const auto &shadow=*shadow_chart.judgments;
   auto make_contact=[](const std::string &id,const std::string &finger,double a,double b,judgment::Point point,json press){
     return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",press},{"sources",json::array()},{"method","explicit"},
@@ -406,7 +407,7 @@ static void frozen_extra_boundary_regressions() {
   };
   json shadow_contacts=json::array({make_contact("controller","L.index",0,1050,{-.25,100/850.},nullptr)});
   for(const auto &o:shadow.objects)if(o.kind=="tap"){
-    std::string finger=o.point[0]<0?"L.middle":o.point[0]>1?"R.middle":"R.index";
+    std::string finger=o.point[0]<0?"L.thumb":o.point[0]>1?"R.middle":"R.index";
     shadow_contacts.push_back(make_contact("down-"+o.id,finger,1000,1008,o.point,o.id));
   }
   json shadow_plan={{"format","execution-plan/2"},{"contacts",shadow_contacts}};

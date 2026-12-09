@@ -1,4 +1,5 @@
 #include "arcaea/execution/eda/pnr_context.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/pnr_proposals.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -257,12 +258,16 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
       for(const auto &id:necessity.control_locks[i].at("sources"))source_locks[source_lookup.at(id)]=int(i);
   down_quotas.resize(s.objects.size());
   continuous_quotas.resize(s.objects.size());
+  ring_windows.resize(s.objects.size());
   const double grant_padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
   for(const auto &proof:necessity.certificates){
     if(proof.value("requiresExplicitInvocation",false)||proof.at("basis")=="optional")continue;
     const DownQuota span{proof.at("startMs").get<double>()-grant_padding,
                          proof.at("endMs").get<double>()+grant_padding,
                          proof.at("extraBeyondTwo").get<std::size_t>(),proof.at("basis")=="ergonomic"};
+    for(int hand=0;hand<2;++hand)if(grant_detail::ring_grant(proof,hand?'R':'L'))
+      for(const auto &id:proof.at("sources"))
+        ring_windows.at(source_lookup.at(id))[hand].push_back({span.begin,span.end});
     for(const auto &id:proof.value("downSources",json::array()))
       down_quotas.at(source_lookup.at(id)).push_back(span);
     const auto &continuous=proof.at("kind")=="ergonomic-concurrent-occupancy"

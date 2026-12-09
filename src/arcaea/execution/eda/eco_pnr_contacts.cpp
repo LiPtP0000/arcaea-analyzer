@@ -81,7 +81,38 @@ bool reassign_rolled_pulse(const judgment::Source &source,const json &layout,
  return false;
 }
 
-bool reassign_high_thumb_down(const judgment::Source &source,const json &layout,const ProposalSink &accept){
+bool auxiliary_down_available(const judgment::Source &source,const Necessity &necessity,
+    const judgment::Object &note,const json &contacts,std::string_view finger,double begin,double end){
+ if(finger.substr(2)=="thumb")return true;
+ if(finger.substr(2)=="ring"){
+  const double shoulder=layout_detail::margin_ms()+4;
+  if(std::none_of(necessity.certificates.begin(),necessity.certificates.end(),[&](const auto &proof){
+   const auto downs=proof.find("downSources");
+   return downs!=proof.end()&&grant_detail::ring_grant(proof,finger.front())&&
+     proof.at("startMs").template get<double>()-shoulder<=begin&&
+     begin<=proof.at("endMs").template get<double>()+shoulder&&
+     std::find(downs->begin(),downs->end(),note.id)!=downs->end();
+  }))return false;
+ }
+ const std::string index=std::string(1,finger.front())+".index";
+ const json *prior=nullptr,*next=nullptr;
+ for(const auto &peer:contacts){
+  if(peer.at("finger")!=index)continue;
+  const double down=peer.at("startMs"),up=peer.at("endMs");
+  if(down<=begin){
+   if(up>begin)return true;
+   if(!prior||up>prior->at("endMs"))prior=&peer;
+  }else if(!next||down<next->at("startMs"))next=&peer;
+ }
+ using grant_detail::index_transfer_unreachable;
+ return (prior&&index_transfer_unreachable(source,note,prior->at("path").back().at("point"),
+      prior->at("endMs"),begin,begin-prior->at("endMs").get<double>()))||
+   (next&&index_transfer_unreachable(source,note,next->at("path").front().at("point"),
+      next->at("startMs"),begin,next->at("startMs").get<double>()-end));
+}
+
+bool reassign_high_thumb_down(const judgment::Source &source,const Necessity &necessity,
+    const json &layout,const ProposalSink &accept){
  const auto &contacts=layout.at("contacts");
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &old=contacts[i];
@@ -107,12 +138,14 @@ bool reassign_high_thumb_down(const judgment::Source &source,const json &layout,
    const auto anchor=route_edits::path_at(*index,down);
    near[0]=std::clamp(anchor[0],box.center[0]-box.radius_x+.02,box.center[0]+box.radius_x-.02);
   }
-  for(const auto &digit:{hand+".ring",hand+".middle",hand+".index"}){
+  for(const auto &digit:{hand+".index",hand+".middle",hand+".ring"}){
+   const bool auxiliary=digit!=hand+".index";
+   if(auxiliary&&!auxiliary_down_available(source,necessity,*sky,contacts,digit,down,up))continue;
    if(std::any_of(contacts.begin(),contacts.end(),[&](const auto &c){
     return c.at("finger")==digit&&c.at("startMs")<up&&c.at("endMs")>down;
    }))continue;
    for(const auto &point:{near,entry}){
-    if(!source.accepts(*sky,point,down))continue;
+    if(!source.accepts(*sky,point,down)||(auxiliary&&auxiliary_far_cross(hand[0],point)))continue;
     auto candidate=layout;
     auto &changed=candidate["contacts"][i];
     changed["finger"]=digit;

@@ -781,16 +781,18 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
  auto defect_count=[&](const json &plan){
   auto queue=legality_defects(design.source(),plan.at("report"));
   enqueue_scope_targets(s,queue,plan,plan.at("fingerPolicy"),maximum_span);
+  const auto &policy=plan.at("fingerPolicy");
+  const auto geometry=policy.at("sameHandGeometryDefects").size()+
+    std::size_t(!policy.at("sameHandTechniqueGeometryCompliant").get<bool>());
   if(settings.value("_localPortfolio",false)){
-   const auto &episodes=plan.at("fingerPolicy").at("extraEpisodes");
+   const auto &episodes=policy.at("extraEpisodes");
    const auto failures=std::count_if(episodes.begin(),episodes.end(),[](const auto &ep){
     return ep.at("status")=="two-index-search-unresolved";
    });
    const auto red=layout_constraint_errors(plan.at("report"))+s.ticks.size()-plan.at("report").at("judgmentHits").size();
-   return std::max(queue.size(),red+std::size_t(failures))+
-     std::size_t(!plan.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>());
+   return std::max(queue.size(),red+std::size_t(failures))+geometry;
   }
-  return std::max(queue.size(),layout_constraint_errors(plan.at("report")));
+  return std::max(queue.size(),layout_constraint_errors(plan.at("report")))+geometry;
  };
  const auto fit_hold_span=[&](const json &seed,const ProposalSink &accept){
   const auto &contacts=seed.at("contacts");
@@ -851,6 +853,9 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    auto [old_scope,old_fingers,old_coverage,old_downs,old_holds,old_defects]=red_quality(prior);
    if(prior.at("scope").at("sameHandGeometryCompliant")==true&&
       view.at("scope").at("sameHandGeometryCompliant")==false)return false;
+   const auto &old_geometry=prior.at("scope").at("sameHandGeometryDefects");
+   const auto &new_geometry=view.at("scope").at("sameHandGeometryDefects");
+   if(!std::includes(old_geometry.begin(),old_geometry.end(),new_geometry.begin(),new_geometry.end()))return false;
    if((old_scope&&!scope)||(old_fingers&&!fingers)||coverage<old_coverage||downs<old_downs||
       holds>old_holds||defects>old_defects) return false;
    const auto &old_native=prior.at("native"),&native=view.at("native");
@@ -1398,9 +1403,64 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    if(!settings.value("_draftAcquisitionOnly",false)&&
       !result.at("fingerPolicy").at("sameHandGeometryCompliant").get<bool>()){
     const auto seed=result;
-    if(reassign_high_thumb_down(s,seed,[&](json candidate){
+    if(reassign_high_thumb_down(s,design.finger_grants(),seed,[&](json candidate){
      return commit(std::move(candidate),"high-sky-down-finger-reassignment");
     }))return true;
+    const auto &contacts=seed.at("contacts");
+    for(const auto &defect:seed.at("fingerPolicy").at("sameHandGeometryDefects")){
+     const auto track=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==defect[0];});
+     if(track==contacts.end())continue;
+     if(defect[0]!=defect[1]){
+      const auto peer=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==defect[1];});
+      if(peer==contacts.end()||base_finger(*track)==base_finger(*peer))continue;
+      const auto index=base_finger(*track)?track:peer;
+      const auto thumb=base_finger(*track)?peer:track;
+      const auto &digit=thumb->at("finger").get_ref<const std::string &>();
+      if(digit.substr(2)!="thumb"||thumb->at("pressSource").is_null())continue;
+      const double down=thumb->at("startMs"),up=thumb->at("endMs");
+      if(up-down>judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs").get<double>()||
+         !std::any_of(seed.at("report").at("timelineAudit").at("physicalInputConsumptions").begin(),
+          seed.at("report").at("timelineAudit").at("physicalInputConsumptions").end(),[&](const auto &row){
+           return row.at("contact")==thumb->at("id")&&row.at("source")==thumb->at("pressSource");
+          }))continue;
+      const auto note=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==thumb->at("pressSource")&&o.kind=="sky";});
+      if(note==s.objects.end())continue;
+      const auto box=s.region(*note,down);
+      auto point=route_edits::path_at(*thumb,down);
+      point[1]=box.center[1]-box.radius_y+4*route_edits::kEps;
+      if(point[1]>=thumb_contact_height_limit()||!box.contains(point)||auxiliary_far_cross(digit.front(),point))continue;
+      const double phase=motion.at("phaseMs");
+      const auto &index_name=index->at("finger").get_ref<const std::string &>();
+      for(double offset:{0.,phase,2*phase}){
+       auto candidate=seed;
+       for(auto &k:candidate["contacts"][thumb-contacts.begin()]["path"])k["point"]=point;
+       if(offset>0){
+        if(index->at("startMs").get<double>()>down-offset||index->at("endMs").get<double>()<up+offset)continue;
+        const auto adjust=[&](double clock){
+         auto pose=route_edits::path_at(*index,clock);
+         if(!same_hand_pair_geometry_compliant(digit,point,index_name,pose,true,false))
+          pose[1]=std::max(pose[1],point[1]);
+         return pose;
+        };
+        candidate["contacts"][index-contacts.begin()]=route_edits::overlay_fn(*index,down,up,adjust,offset,true);
+       }
+       if(commit(std::move(candidate),"same-hand-sky-height-fit"))return true;
+      }
+      continue;
+     }
+     if(base_finger(*track))continue;
+     const char hand=track->at("finger").get_ref<const std::string &>().front();
+     auto candidate=seed;
+     auto &path=candidate["contacts"][track-contacts.begin()]["path"];
+     for(auto &k:path){
+      auto point=k.at("point").get<judgment::Point>();
+      if(auxiliary_far_cross(hand,point)){
+       point[0]=hand=='L'?.75:.25;
+       k["point"]=point;
+      }
+     }
+     if(path!=track->at("path")&&commit(std::move(candidate),"auxiliary-reach-projection"))return true;
+    }
    }
    if(!settings.value("_draftAcquisitionOnly",false)&&
       carry_ground_down_into_cooled_arc(s,result,maximum_span,[&](json candidate){
@@ -1519,7 +1579,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
         for(double down:{object->time,window[0]+q,window[1]-q}){
          if(down<first||down+q>last||std::any_of(seed.at("contacts").begin(),seed.at("contacts").end(),[&](const auto &c){
           return c.at("finger")==finger&&c.at("startMs")<down+q&&c.at("endMs")>down;
-         }))continue;
+         })||!auxiliary_down_available(source,design.finger_grants(),*object,seed.at("contacts"),finger,down,down+q))continue;
          const auto id="scoped-down/"+object->id;
          if(std::any_of(seed.at("contacts").begin(),seed.at("contacts").end(),[&](const auto &c){return c.at("id")==id;}))continue;
          auto pose=source.target(*object,down);
@@ -1532,7 +1592,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
          reached[0]=std::clamp(finger.front()=='L'?.25:.75,
            box.center[0]-box.radius_x+.01,box.center[0]+box.radius_x-.01);
          for(const auto &point:{reached,pose}){
-          if(!box.contains(point))continue;
+          if(!box.contains(point)||auxiliary_far_cross(finger.front(),point))continue;
           auto proposal=seed;
           proposal["contacts"].push_back({{"finger",finger},{"id",id},{"startMs",down},{"endMs",down+q},
            {"pressSource",object->id},{"sources",{object->id}},{"method","scope-witnessed-down"},

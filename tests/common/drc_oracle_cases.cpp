@@ -3,6 +3,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/eda/pnr_context.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include <stdexcept>
@@ -10,6 +11,37 @@
 void drc_oracle_regressions(){
   using namespace arcaea;
   auto require=[](bool ok,const char *message){if(!ok)throw std::runtime_error(message);};
+  {
+    using namespace schedule;
+    using namespace schedule::eda;
+    judgment::Source source(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,1);(0,2);(0,4);"));
+    const auto grants=derive_finger_grants(source);
+    json rows=json::array();
+    for(std::size_t i=0;i<3;++i){
+      const auto &o=source.objects[i];
+      rows.push_back(timeline_contact_to_json({o.id,
+        std::array<const char*,3>{"L.middle","L.index","R.index"}[i],0,8,
+        {{0,o.point},{8,o.point}},{o.id},o.id}));
+    }
+    auto assess=[&]{
+      const json plan={{"format","execution-plan/2"},{"contacts",rows}};
+      const auto report=DrcOracle(source).assess(plan);
+      require(report.at("coverage")==1.,"Finger-scope fixture must consume every down");
+      return assess_finger_scope(source,plan,grants,report,json::array());
+    };
+    require(assess().at("accepted")==true,"Occupied same-hand index must allow a scoped middle");
+    rows[0]["finger"]="L.ring";
+    require(assess().at("fingerScopeSupported")==false,"A three-finger witness must not grant a ring");
+    rows[0]["finger"]="R.middle";
+    rows[1]["finger"]="L.index";
+    rows[2]["finger"]="L.thumb";
+    const auto isolated=assess();
+    require(isolated.at("extraEpisodes")[0].at("idleSameHandIndex")==true&&
+      isolated.at("extraEpisodes")[0].at("isolatedAuxiliaryFarCross")==true,
+      "An idle same-hand index and an isolated far crossing must be reported by fresh Scope");
+    require(!same_hand_pair_geometry_compliant("L.thumb",{-.25,.48},"L.index",{-.25,.33},true,false),
+      "Ordinary thumb/index geometry must reject visible inversion");
+  }
   {
     using namespace schedule;
     using namespace schedule::eda;

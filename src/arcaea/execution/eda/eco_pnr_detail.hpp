@@ -102,7 +102,9 @@ void ambiguity_placements(const judgment::Source &source,const json &plan,const 
 json offload_rolled_down(const json &plan,const EcoTarget &defect);
 bool reassign_rolled_pulse(const judgment::Source &,const json &,const EcoTarget &,
                            double first,double last,const ProposalSink &);
-bool reassign_high_thumb_down(const judgment::Source &,const json &,const ProposalSink &);
+bool auxiliary_down_available(const judgment::Source &,const Necessity &,const judgment::Object &,
+    const json &contacts,std::string_view finger,double begin,double end);
+bool reassign_high_thumb_down(const judgment::Source &,const Necessity &,const json &,const ProposalSink &);
 bool fit_scoped_sky_thumb(const judgment::Source &,const judgment::Object &,const json &,const ProposalSink &);
 bool hand_over_aux_arc_at_index_down(const judgment::Source &,const json &,double first,double last,const ProposalSink &);
 bool separate_hold_and_arc(const judgment::Source &,const json &,const json &motion,const ProposalSink &);

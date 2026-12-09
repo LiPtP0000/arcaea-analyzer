@@ -514,16 +514,24 @@ can run with the same physical admission checks. An improved portfolio seed
 gets a bounded directed repair before further search. The attempt records
 include each profile's work and stage timings.
 
-The native geometry limit allows a lower-ranked digit to sit up to 0.35
-floor-to-sky distances above any simultaneously touching higher-ranked digit
-of the same hand. The order is thumb, index, middle, ring. The bound applies
-to each pair across the entire overlap. Beam posture scoring favors smaller
-inversions and penalizes crossed discrete packets.
-Every thumb contact must start below game-plane `y=0.50`, including
-fresh Arc entries. The same contact may later rise above the threshold
-when it consumes a scored Arc duty on independent replay. During its credited Arc source span, the
-thumb's inversion allowance is 0.50 floor-to-sky distances. Other overlaps
-use the usual 0.35 allowance.
+Ordinary same-hand geometry allows a lower-ranked digit up to 0.05
+floor-to-sky distances above a higher-ranked digit. The order is thumb,
+index, middle, ring. The limit applies at the path knots and boundaries of
+each overlap. A simultaneous pair of moving Arcs that exchange vertical
+order can use the 0.50 allowance for its thumb and index during the overlap.
+Beam scoring charges positive inversion even inside that allowance.
+Every thumb contact starts below game-plane `y=0.50`. It can rise during
+the same contact when independent replay credits it with an Arc duty.
+
+A necessary certificate must register five distinct fingers to grant a
+ring, or prove a four-down packet whose input boxes all exclude the other
+hand's auxiliaries. The latter grants a ring on the crowded hand only.
+Scope checks the actual duties and their certificate windows. A middle or
+ring performing an isolated down needs its index engaged, or a transfer
+to the down box that exceeds the motion-review speed from a neighboring
+index contact. Auxiliary trajectories stay at `x <= 0.75` for the left
+hand and `x >= 0.25` for the right hand. Explicitly bound tool spans and
+the concurrent moving Arc pair described above can authorize far reach.
 
 A red-clear layout with residual motion defects first receives a bounded
 directed pass for local duty transfer, timing and path changes. Deep

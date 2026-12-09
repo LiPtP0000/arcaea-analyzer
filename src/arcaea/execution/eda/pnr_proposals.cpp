@@ -14,7 +14,8 @@ namespace arcaea::schedule::eda::global_detail {
 double auxiliary_posture(int finger,Point p){
   if(finger<2)return 0;
   const double outside=finger%2?.25-p[0]:p[0]-.75;
-  return 8*std::max(0.,outside)+(finger>=6&&p[1]>=.50?3+4*(p[1]-.50):0);
+  const double digit_cost=finger>=6?.5:finger>=4?8.:3.;
+  return digit_cost+8*std::max(0.,outside)+(finger>=6&&p[1]>=.50?3+4*(p[1]-.50):0);
 }
 using namespace eda::layout_detail;
 double judgment_parameter(const std::string &key){return judgment::definition("judgment").at("parameters").at(key);}
@@ -252,6 +253,14 @@ bool valid(const Source &s,const Contact &c) {
     const double old_end=c.frozen_route->end;
     if(old_end<=c.frozen_at&&c.end!=old_end)return false;
   }
+  if(c.owner>=2&&auxiliary_far_cross(owners[c.owner][0],at(s,c,c.start))){
+    // Bound tools and continuous Arc carriers can cross outer lanes; full
+    // reach is still verified against same-hand geometry during replay.
+    if(std::none_of(c.objects.begin(),c.objects.end(),[&](auto oi){
+      const auto &o=s.objects[oi];
+      return solve_tool_finger(o)==owners[c.owner]||thumb_carrier_arc(o);
+    }))return false;
+  }
   if(c.owner/2==3){
     const double limit=thumb_contact_height_limit();
     if(at(s,c,c.start)[1]>=limit)return false;
@@ -486,11 +495,12 @@ bool same_hand_span_ok(const Source &s,const State &state,const Contact &c,int f
     for(const auto *v:{&c,&other})for(double t:route_times(s,*v))if(t>lo&&t<hi)times.push_back(t);
     const auto *thumb=f/2==3?&c:g/2==3?&other:nullptr;
     std::vector<judgment::Interval> thumb_arcs;
-    if(thumb)for(auto oi:thumb->objects){
-      const auto &o=s.objects[oi];
-      if(!thumb_carrier_arc(o)||std::max(lo,o.time)>=std::min(hi,o.end))continue;
-      thumb_arcs.push_back({o.time,o.end});
-      for(double t:{o.time,o.end})if(t>lo&&t<hi)times.push_back(t);
+    if(thumb&&!thumb->stationary)for(auto oi:thumb->objects){
+      const auto &a=s.objects[oi];
+      if(!thumb_carrier_arc(a)||std::max(lo,a.time)>=std::min(hi,a.end))continue;
+      const Interval span{std::max(lo,a.time),std::min(hi,a.end)};
+      thumb_arcs.push_back(span);
+      for(double t:span)if(t>lo&&t<hi)times.push_back(t);
     }
     const bool thumb_middle=(f/2==3&&g/2==1)||(f/2==1&&g/2==3);
     if(thumb_middle)peers([&](const Contact &v){

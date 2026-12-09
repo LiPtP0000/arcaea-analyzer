@@ -133,7 +133,7 @@ void region_macro_regressions(){
       down["id"]="press-"+o.id;down["pressSource"]=o.id;down["sources"]={o.id};
       const std::string sky_hand=mirrored?"R":"L";
       const std::string hand=o.point[0]<.5?"L":"R";
-      down["finger"]=o.kind=="sky"?sky_hand+".middle":hand+(hand==sky_hand?".thumb":".middle");
+      down["finger"]=o.kind=="sky"?sky_hand+".index":hand+".thumb";
       contacts.push_back(down);
     }
     for(auto oi:s.arc_objects){const auto &o=s.objects[oi];if(o.auxiliary||o.successors.empty())continue;
@@ -409,7 +409,7 @@ void region_macro_regressions(){
   // obligation. A later required tick still forbids the shortened candidate.
   for(bool mirror:{false,true})for(bool later_tick:{false,true}){
     schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,271,4);(-100,2);arc(0,1400,.5,.5,s,.7,.7,0,none,false);arc(1400,1600,.5,0,s,.7,1,0,none,false);arc(1600,2000,0,0,s,1,1,0,none,false);arc(0,2000,-.25,-.25,s,0,0,1,none,false);hold(1000,"+std::to_string(later_tick?1900:1554)+",4);");
+    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,271,4);(-100,2);arc(0,1400,0,0,s,.7,.7,0,none,false);arc(1400,1600,0,-.5,s,.7,1,0,none,false);arc(1600,2000,-.5,-.5,s,1,1,0,none,false);arc(0,2000,-.45,-.45,s,0,0,1,none,false);hold(1000,"+std::to_string(later_tick?1900:1554)+",3);");
     if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e["lane"].get<double>();if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
     auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json input={{"format","execution-plan/2"},{"contacts",json::array()}};const judgment::Object *hold=nullptr,*tap=nullptr;
     for(const auto &o:s.objects){if(o.kind=="hold")hold=&o;if(o.kind=="tap")tap=&o;}

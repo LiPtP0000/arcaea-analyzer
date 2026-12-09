@@ -79,7 +79,7 @@ class AffIdentificationTest(unittest.TestCase):
                 contacts=[contact(0,'L.index',0,end,[0,5.5/8.5]),
                           contact(1,'R.index',0,2000,[1,5.5/8.5])]
                 for i,tap in enumerate(taps):
-                    finger='L.ring' if tap['point'][0]<.5 else 'R.ring'
+                    finger='L.middle' if tap['point'][0]<.5 else 'R.middle'
                     contacts.append(contact(i+2,finger,600,608,tap['point'],tap['id']))
                 if end==550:
                     contacts.append(contact(4,'L.index',590,620,[-.25,0]))

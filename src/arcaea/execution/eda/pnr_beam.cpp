@@ -207,7 +207,11 @@ double pair_posture(const Source &s,const State &state,const Contact &a,const Co
     const auto height_rank=[](int owner){return (owner/2+1)%4;};
     const auto &lower=height_rank(f)<height_rank(g)?a:b;
     const auto &upper=height_rank(f)<height_rank(g)?b:a;
-    return 20*std::max(0.,at(s,lower,clock)[1]-at(s,upper,clock)[1]-.08);
+    auto inversion=[&](double t){return std::max(0.,at(s,lower,t)[1]-at(s,upper,t)[1]);};
+    if(lower.owner<6)return 20*inversion(clock);
+    const double end=std::min(a.end,b.end);
+    const double mid=.5*(clock+end);
+    return 40*std::max({inversion(clock),inversion(mid),inversion(end)});
   }
   if(!a.press||!b.press||std::abs(s.objects[*a.press].time-s.objects[*b.press].time)>2)return 0;
   const auto &left=f%2?b:a,&right=f%2?a:b;
@@ -228,7 +232,12 @@ double pair_posture(const Source &s,const State &state,const Contact &a,const Co
     }
   return penalty;
 }
-double contact_posture(const Source &s,const Contact &c){
+double contact_posture(const Source &s,const Contact &c,bool initial){
+  if(c.owner<2){
+    if(!initial||!c.press)return 0.;
+    const double x=at(s,c,c.start)[0];
+    return 8.*std::max(0.,c.owner==0?x-.75:.25-x);
+  }
   const double ring_ground=c.owner/2==2&&c.press&&s.objects[*c.press].kind=="tap"?4.:0.;
   return auxiliary_posture(c.owner,at(s,c,c.start))+ring_ground;
 }
@@ -243,7 +252,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
   for(int f:cache.fingers)if(state.active[f]){
     const auto &c=*state.active[f];state.wrong_hand_touches+=cached_hand_touches(cache,c)>0;auto work=cached_work(s,cache,c,state.finalized[f]);state.physical_work+=work.work;state.speed_excess+=work.speed_excess;
     if(cache.rank_posture){
-      if(f>=2)state.posture+=contact_posture(s,c);
+      state.posture+=contact_posture(s,c,!state.finalized[f]);
       for(int g=0;g<f;++g)if(state.active[g])state.posture+=pair_posture(s,state,c,*state.active[g]);
     }
     if(!state.finalized[f])prior+=side_weight*std::abs(at(s,c,c.start)[0]-(f%2));
@@ -276,7 +285,7 @@ void rank(const Source &s,WorkCache &cache,State &state) {
 }
 void append(const Source &s,WorkCache &cache,State &state,Contact c) {
   if(cache.rank_posture){
-    if(c.owner>=2)state.closed_posture+=contact_posture(s,c);
+    state.closed_posture+=contact_posture(s,c,!state.finalized[c.owner]);
     for(int g=0;g<int(finger_count);++g)
       if(g!=c.owner&&state.active[g])state.closed_posture+=pair_posture(s,state,c,*state.active[g]);
   }
@@ -660,6 +669,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     const auto &o=s.objects[oi];
     const auto &input_arcs=preparation.input_arcs[oi];
     for(std::size_t f=0;f<finger_count;++f){auto &points=placements[oi][f];
+      if(f/2==2&&preparation.ring_windows[oi][f%2].empty())continue;
       for(auto point:press_points(o,note_domain&&mode==1&&local_hold_profile&&necessity.eligible_extra_sources.count(oi))){
         MappedPlacement corridor(point);
         corridor.macro=preparation.primary_actions[oi];
@@ -671,6 +681,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         bool ongoing=arc.time<o.time-margin_ms();if(ongoing&&!s.present(arc,o.time))continue;
         for(auto q:input_entry_points(o,o.point,s.target(arc,ongoing?o.time:arc.time)))if(std::none_of(points.begin(),points.end(),[&](Point p){return distance(p,q)<=eps;}))points.push_back(q);
       }
+      }
+      if(mode==1&&f>=2&&f<6&&o.kind=="sky"&&necessity.eligible_extra_sources.count(oi)){
+        const auto region=s.region(o,o.time);
+        Point point{o.point[0]+.90*region.radius_x*(f%2?1.:-1.),o.point[1]};
+        point[0]=f%2?std::max(point[0],0.):std::min(point[0],1.);
+        if(s.accepts(o,point,o.time)&&
+           std::none_of(points.begin(),points.end(),[&](Point p){return distance(p,point)<=eps;}))points.push_back(point);
       }
       if(discrete(o)||o.kind=="hold"){
         std::map<Point,std::size_t> touch_cache;
@@ -1237,8 +1254,15 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
     }
     return std::min(fallback,local.value_or(registered.value_or(fallback)));
   };
+  auto ring_window=[&](std::size_t oi,int finger,double begin,double end){
+    const auto &windows=preparation.ring_windows[oi][finger%2];
+    return std::any_of(windows.begin(),windows.end(),[&](const auto &w){return w[0]<=end+eps&&w[1]>=begin-eps;});
+  };
   auto scoped_contact=[&](const State &state,const Contact &c){
     if(mode!=1)return true;
+    if(c.owner/2==2&&!std::any_of(c.objects.begin(),c.objects.end(),[&](auto oi){
+      return ring_window(oi,c.owner,c.start,c.press&&*c.press==oi?c.start:c.end);
+    }))return false;
     double quota_begin=c.start;
     if(c.owner<2){
       // Extending the same base episode changes occupancy only after its
@@ -1573,15 +1597,21 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         auto key=signature(next[i]);if(!states.insert(key).second)continue;
         routes.insert(allocation_signature(next[i]));take(i);
       }
-      if(in_multi_region){
+      if(in_multi_region&&diverse.size()<limit){
+        auto layer_key=[&](const State &st){
+          std::string key;
+          key.reserve(st.active.size());
+          for(const auto &c:st.active)
+            key+=!c?'-':(duty_layers(s,*c)&2u)?'s':'g';
+          return key;
+        };
         std::set<std::string> layers;
-        for(std::size_t i=0;i<next.size()&&diverse.size()<std::max<std::size_t>(1,limit/2);++i){
+        for(const auto &kept:diverse)layers.insert(layer_key(kept));
+        const std::size_t layer_cap=std::min(limit,diverse.size()+std::max<std::size_t>(2,limit/3));
+        for(std::size_t i=0;i<next.size()&&diverse.size()<layer_cap;++i){
           if(used[i])continue;
           if(next[i].fixed_prefix_errors!=best_fixed||next[i].unresolved!=minimum_unresolved)continue;
-          std::string key;
-          for(const auto &c:next[i].active)
-            key+=!c?'-':(duty_layers(s,*c)&2u)?'s':'g';
-          if(layers.insert(key).second){
+          if(layers.insert(layer_key(next[i])).second){
             states.insert(signature(next[i]));
             routes.insert(allocation_signature(next[i]));
             take(i);
@@ -1975,6 +2005,7 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           ?high_fingers:work_cache.fingers;
         for(int f:fingers) {
         if(note_domain->window_fingers&& !note_domain->window_fingers->count(f))continue;
+        if(f/2==2&&!ring_window(oi,f,o.time-margin_ms(),o.end+margin_ms()))continue;
         const auto inherited=(f>=2&&state.active[f])?source_quota(*state.active[f],oi):std::nullopt;
         const bool carrier_only=mode==1&&f>=2&&!necessity.eligible_extra_sources.count(oi)&&bool(inherited);
         // An Arc may become colorless at its actual visit. valid() checks
@@ -2005,6 +2036,19 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           if(base_owns_predecessor)continue;
         }
         for(auto a:starts)for(auto placement:placements[oi][f]) {
+          if(discrete(o)&&f>=2&&f<6&&step+1==order.size()&&preparation.tool_fingers[oi]<0){
+            const int index=f%2;
+            const auto &active_index=state.active[index];
+            const auto &prior=state.finalized[index];
+            // Earlier in a packet the index contact can still be generated.
+            // At the last action there is no unplaced successor to reserve it.
+            bool unavailable=active_index&&((active_index->start<=a&&a<active_index->end)||
+              grant_detail::index_transfer_unreachable(s,o,at(s,*active_index,active_index->end),
+                active_index->end,a,a-active_index->end));
+            if(!unavailable&&prior&&(!active_index||prior->end>active_index->end))
+              unavailable=grant_detail::index_transfer_unreachable(s,o,prior->point,prior->end,a,a-prior->end);
+            if(!unavailable)continue;
+          }
           auto detected_cover=o.kind=="hold"&&!placement.dwell?detected_hold_covers.find(oi):detected_hold_covers.end();
           if(detected_cover!=detected_hold_covers.end()&&f>=2&&detected_cover->second.fully_covered&&
              !necessity.necessary_extra_sources.count(oi))detected_cover=detected_hold_covers.end();
@@ -2909,10 +2953,13 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
         ScheduleProbeBudget probes;
         const auto allowance=base_width*candidate_multiplier;
         std::set<std::string> completed;
-        auto expand_packet=[&](auto &&expand,std::size_t action,State parent,std::size_t stop)->void{
+        std::vector<State> incomplete;
+        auto expand_packet=[&](auto &&expand,std::size_t action,State parent,std::size_t stop,int unresolved_on_entry)->void{
           if(next.size()>=stop||generation_deadline||probes.probes>=maximum_schedule_probes)return;
           if(action==end){
-            if(completed.insert(signature(parent,true,true)).second)next.push_back(std::move(parent));
+            if(!completed.insert(signature(parent,true,true)).second)return;
+            if(parent.unresolved==unresolved_on_entry)next.push_back(std::move(parent));
+            else if(incomplete.size()<allowance)incomplete.push_back(std::move(parent));
             return;
           }
           std::vector<State> entry;
@@ -2948,19 +2995,22 @@ void search_with_proposals(const Source &s,const json &settings,int mode,const N
           }
           for(const auto *queue:{&distinct,&phases})for(auto i:*queue){
             if(next.size()>=stop||generation_deadline||probes.probes>=maximum_schedule_probes)return;
-            expand(expand,action+1,std::move(children[i]),stop);
+            expand(expand,action+1,std::move(children[i]),stop,unresolved_on_entry);
           }
         };
         try{
           for(std::size_t i=0;i<beam.size()&&next.size()<allowance&&!generation_deadline;++i){
             const auto remaining=beam.size()-i;
             const auto share=(allowance-next.size()+remaining-1)/remaining;
-            expand_packet(expand_packet,begin,beam[i],next.size()+share);
+            // A dead-end allocation must leave room for another finger
+            // assignment of the same packet before spending the exit quota.
+            expand_packet(expand_packet,begin,beam[i],next.size()+share,beam[i].unresolved);
           }
         }catch(const ScheduleProbeLimit &limit){
           if(limit.deadline)generation_deadline=true;
         }
         if(next.size()>=allowance||probes.probes>=maximum_schedule_probes)++packet_replays_deferred;
+        if(next.empty())next=std::move(incomplete);
       }
       if(next.empty()&&!generation_deadline){
         // The optional packet can spend its probe allowance before finding
