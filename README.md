@@ -34,7 +34,9 @@ An English CLI for AFF judgments, joint finger scheduling, independent demand me
 ./analyzer test --suite all
 ```
 
-`build` runs serially in `build/current`. On WSL, read the local runtime-guard skill and check memory, swap, cgroup and disk budgets before a build or corpus run. Each native pipeline worker has an owned process group, a timeout and a 128 MiB file limit. A failed worker remains an error row; unsupported or unresolved charts stay in the denominator.
+`build` uses `clang++` with two build jobs in `build/current`; use `./analyzer build -j1` when resources are limited. GCC is no longer supported. On WSL, read the local runtime-guard skill and check memory, swap, cgroup and disk budgets before a build or corpus run. Each native pipeline worker has an owned process group, a timeout and a 128 MiB file limit. A failed worker remains an error row; unsupported or unresolved charts stay in the denominator.
+
+The core library and native tests precompile the shared JSON header. When installed, `ccache` uses a checkout-local cache in `build/ccache`, limited to 512 MiB. Use `./analyzer build --target analyzer-engine` to build just the engine and its dependencies; the default build includes every target. Release optimization and strict floating-point options are preserved.
 
 Exit codes: `0` valid, `1` unresolved/unsupported, `2` usage or runtime error, `130` interrupted. JSON output retains source and contact witnesses. `--help` is available at each command level.
 

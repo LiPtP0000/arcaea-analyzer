@@ -15,9 +15,6 @@ static constexpr double eps = 1e-8, rx = 1.9 / 8.5, ry = 2.5 / 8.5, sky = 5.5 / 
 static double distance(Point a, Point b) {
   return compat::hypot(a[0] - b[0], a[1] - b[1]);
 }
-static double even_round(double x) {
-  return std::abs(x - std::floor(x) - .5) < 1e-9 ? 2 * std::floor(x / 2 + .5) : std::floor(x + .5);
-}
 Arc make_arc(const json &e, std::size_t source) {
   return {e.at("time"), e.at("end"),   e.at("x0"),    e.at("x1"),    e.at("y0"),
           e.at("y1"),   e.at("color"), e.at("group"), e.at("curve"), source};

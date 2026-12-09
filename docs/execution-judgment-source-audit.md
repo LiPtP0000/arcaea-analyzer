@@ -97,3 +97,48 @@ The single source implementation is `src/arcaea/judgment/source.cpp`; the joint 
 The prerepair candidate used coincident Arc centers. B001 replaces this with the creator-described strict game-plane distance below 200. The analyzer normalization is one unit per850 game units; raw AFF horizontal/vertical scales are850/450. Cached 30fps Testify frames show grey judgment regions while centers remain distinct, contradicting center coincidence. Retained noinput geometry participates. Full dye acquisition, group release and cooldown remain separate B-acceptance requirements. The multi-demand classifier remains distinct from the chosen plan: an extra finger in a heuristic candidate is not alone proof that the source cannot be performed with two contacts.
 
 The source does not reconcile negative timing-density behavior, establish exact zero-density timing windows or provide a normal witness for an Arc starting at zero BPM. Such rows are `unsupported`, with their source objects and counts retained. A one-tick connected predecessor cannot copy a previous tick; that degenerate outgoing adjustment remains unchanged rather than inventing a timestamp. Ordinary normal-corpus multi-tick connection boundaries have independent fixtures.
+
+### Hold activation repair, 2026-12-03
+
+Hold activation now requires an actual down inside the present Hold box. Dragging an existing contact into an untouched Hold cannot score its ticks. Activation persists after release, allowing subsequent coverage or handoff; a single-tick Hold retains its long-note window.
+
+Candidate validation and input priority use the contacts retained after an edit. Replacing an active episode cannot borrow that episode's discarded down. A retained prefix is appended before checking the resumed episode; joint placement and postponed entry follow the same rule. Independent chronological replay enforces activation without consulting the candidate's declared hits.
+
+Native regressions cover mirrored short and long Holds, inactive and activated checkpoint continuation, handoff after release, all four lanes with a one-state beam, and legal excursions that preserve an activating prefix. Fresh full-pipeline validation in `runs/hold-retained-state-20261203/` passed for `csqn:future` and `alterego:eternal`, including independent replay with zero missing Hold judgments. The earlier four missing judgments on csqn are all absent. These software results do not establish human feasibility or prove that every remaining corpus failure is resolved.
+
+The frozen run in `runs/baseline-732-hold-motion-20261203/` predates the retained-state candidate repair. Its results remain evidence of that snapshot, not validation of the repaired search.
+
+### Second-round investigation after aeb1456
+
+Fresh serial full-pipeline runs of `crystalgravity:future` and `goodtek:beyond` both pass red-line, yellow-line and software acceptance under the committed code. Independent replay agrees. Their frozen-snapshot residuals (one Arc judgment and two ground inputs respectively) therefore do not establish current failures. Results are in `runs/baseline-round2-20261203/results.json`.
+
+`eternitybreak:future` still reproduces one E007 wrong-hand acquisition with full score coverage: left contact `contact-50` acquires color 1 from `object-151` at 44227.0000002 ms. The chronological dye trace shows alternating release and acquisition across adjacent short blue/red Arcs. Moving only the left path locally removes this occurrence but creates the same error on the next red Arc; extending that left-only change lets the right contact acquire blue instead. A repair must account for both controllers across the motif, rather than accepting a shifted error.
+
+A diagnostic paired-clearance witness shifts the left/right paths outward by 0.16 analyzer units, ramps in between 44163 and 44183 ms, and ramps out between 44558 and 44578 ms where the contact survives. Whole-chart independent nominal replay passes with coverage 1 and zero issues. The original and three probe results are preserved in `runs/baseline-round2-20261203/eternitybreak-*-clearance-probe.json.gz`. This is a diagnosis, not a song-specific production rule or a completed general repair. Mirror replay, endpoint perturbations and motion admission remain required before promoting such proposals into the automatic search.
+
+The frozen baseline completed all 732 charts: 616 red-line clean, 536 yellow-line clear, 521 software accepted and zero runtime errors. These overlapping counts describe the frozen snapshot. They are not a full-corpus measurement of aeb1456.
+
+| Fresh second-round chart | Issues | Software accepted |
+|---|---:|---|
+| crystalgravity:future | 0 | yes |
+| goodtek:beyond | 0 | yes |
+| eternitybreak:future | 1 E007 | no |
+| loschen:future | 10 E006, 2 E007 | no |
+| magnolia:future | 0 | yes |
+
+All five fresh outputs were checked by a separate native replay. Loschen is a search-quality regression candidate: its fresh output is worse than the frozen plan, whose contacts still replay under the current rules with full coverage and just one E007. This comparison diagnoses selection/proposal quality; frozen contacts were not supplied to fresh generation or substituted for its output. The next implementation work should address paired-controller clearance and investigate why Loschen's search selects the dye/cooldown cascade. No second-round production algorithm change has been made yet.
+
+
+### Connected-control validation, 2026-12-03
+
+The detector now preserves linear same-color control chains across short Arc boundaries and accumulates conservatively separated prefix/interior/suffix support. Missing Holds with sustained ergonomic evidence receive bounded thumb proposals before broad carrier replacement. The proposals retain all old contacts and independently reconstruct coverage, input consumption, hard constraints, margins, finger applicability and same-hand geometry. Endpoint diagnostics follow the existing configured policy; default nominal admission is unchanged.
+
+Serial build and `npm test` passed, including new mirrored source-splitting, separated-prefix, interrupted-support and adjacent three/four-control regressions. The existing GCC13 RTL block-reordering crash required a policy-translation-unit-only compiler workaround.
+
+Fresh AFF-only validation covered the 29 unresolved charts that used auxiliary fingers in the preceding Hold rerun. Original green charts were excluded. The three pilot charts, three specifically requested complex charts and 23 remaining charts shared a maximum of twelve single-threaded workers, with no duplicate generation. Raw issue counts fell from 599 to 506; runtime errors were zero. Thirteen improved admitted outputs were selected into the mixed baseline, now 651 red-line clean and 549 software accepted. This is not a complete 732-chart rerun.
+
+#1f1e33 and II are red-line clean under independent replay; their motion screen remains unresolved. CHAOS also becomes red-line clean and passes software acceptance. Tempestissimo BYD improves from ten missing judgments to three. Its remaining Holds have sustained evidence, but both thumb alternatives are rejected by the combined same-hand geometry/technique guard against the current contact calendar; detecting the segment does not itself complete its execution.
+
+Cataclysm Cry INS improves from 32 issues to 16, with ten Arc misses and six dye/hand issues remaining. Pragmatism BYD retains 67 issues: registered four-down packets are present, but some complete packet assignments remain stalled; its first incomplete four-down packet has only two active indices. Axium Divergence BYD produces 95 issues versus the selected baseline's 92 and is not promoted. Its 84 Hold misses belong to two long Holds without applicable certificates amid overlapping low Arcs of both colors and multiple timing groups. This remains a sharing/activation/admission investigation, not a proven multi-finger lower bound.
+
+All comparison rows, selected origins and remaining failures are preserved in `runs/multifinger-connected-controls-20261203/`. The active execution baseline reference is `runs/baselines/execution-current.json`.

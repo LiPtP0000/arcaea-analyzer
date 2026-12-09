@@ -13,8 +13,11 @@ from arcaea.common.paths import ROOT
 
 def preview_row(snapshot, chart_id, mode):
     if chart_id in snapshot.preview_inputs:
-        return snapshot.preview_inputs[chart_id].get(mode)
-    return snapshot.contract.get(chart_id) if mode == 'normal' else None
+        row = snapshot.preview_inputs[chart_id].get(mode)
+    else:
+        row = snapshot.contract.get(chart_id) if mode == 'normal' else None
+    latest = getattr(snapshot, 'execution_inputs', {}).get((chart_id, mode))
+    return dict(row, input=latest) if row is not None and latest is not None else row
 
 
 def read_artifact(path):

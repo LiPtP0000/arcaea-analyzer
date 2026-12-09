@@ -4,6 +4,7 @@
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/control_roles.hpp"
+#include "arcaea/execution/invocations.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -182,6 +183,7 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
   const auto settings=judgment::definition("execution").at("search").value("roleOptimization",json::object());
   auto original=input;auto skip=[&](const char *reason){original["roleOptimization"]={{"method","common-idle-role-beam/1"},{"status","skipped"},{"reason",reason}};return original;};
   if(!settings.value("enabled",true))return skip("disabled-by-rule");
+  if(!validated_technique_invocations(s,input).empty())return skip("explicit-technique-fingers-frozen");
   if(!s.issues.empty())return skip("unsupported-source");
   const bool orientation=settings.value("globalOrientation",json::object()).value("enabled",false);
   const bool sustained=orientation&&settings.value("globalOrientation",json::object()).value("sustainedPosture",json::object()).value("enabled",false);
@@ -249,7 +251,8 @@ json optimize_index_roles(const judgment::Source &s,const json &input){
       for(int flip=0;flip<2;++flip){double left=(x.owner^flip)==0?x.entry[0]:y.entry[0],right=(x.owner^flip)==1?x.entry[0]:y.entry[0];
         if(left>right+eps)++crossed[component_of[downs[a].second]][flip];
       }
-    }i=end;
+    }
+    i=end;
   }
   bool posture_ties=settings.value("preferUncrossedChords",false);
   const auto &cost=judgment::definition("execution").at("cost");

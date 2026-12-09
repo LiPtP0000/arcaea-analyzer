@@ -74,6 +74,7 @@ export function enduranceAblationFormulas(template,specification){
 }
 export function modelFormulas(bundle,template){
  if(bundle.format==='independent-a-model/1')return independentAFormulas(bundle,template);
+ if(bundle.format==='arcaea-selected-plan-model/1')return selectedPlanFormulas(bundle,template);
  multiContactDefinition(template);
  if(bundle.predictor?.method==='calibrated-risk')return riskFormulas(bundle,template);
  if(bundle.predictor?.method==='local-counterfactual')return localFormulas(bundle,template);
@@ -322,6 +323,44 @@ export function independentMultiEvidenceFormulas(template,study){
  ]};
 }
 
+
+function selectedPlanFormulas(bundle,template){
+ const definition=template.selectedPlanMonotone,m=bundle.predictor,s=bundle.settings;
+ if(!definition||![m.reference,m.powers,m.coefficients].every(values=>values.length===m.features.length)){
+  throw Error('Review the selected-plan formula definition and coefficient shapes');
+ }
+ const parameters=m.features.map((key,i)=>({
+  key,reference:m.reference[i],power:m.powers[i],coefficient:m.coefficients[i],note:definition.features[key]
+ }));
+ if(parameters.some(row=>!row.note||!(row.reference>0&&row.power>0&&row.coefficient>=0)))throw Error('Invalid selected-plan feature parameter');
+ const relation=[
+  {id:'final-map',title:'终审手序的定数换算',equations:[
+   tex`z_j=\log_2\left(1+(x_j/r_j)^{p_j}\right),\quad C_k=\sum_{j\in k}\beta_j z_j`,
+   tex`\widehat c=${n(m.intercept)}+\sum_k C_k,\quad\lambda=${n(m.ridge)}`,
+   tex`w_i=1+${n(m.topWeight)}\,\mathbf{1}_{y_i\ge11}+${n(m.lowWeight)}\,\mathbf{1}_{y_i<9}`,
+   tex`\min_{\beta\ge0,b}\ \sum_i w_i\rho(\widehat c_i-y_i)+\lambda\|\beta\|_2^2`,
+   ...(m.pseudoHuberDelta?[tex`\rho(e)=2\delta^2\left(\sqrt{1+(e/\delta)^2}-1\right),\quad\delta=${n(m.pseudoHuberDelta)}`]:[])
+  ],note:definition.training+' '+definition.scope},
+  {id:'selected-plan-burst',title:'短时爆发与反复出现的高速段',equations:[
+   tex`U_w=\frac{\sum_{i\in w}q_i}{${n(s.windowSeconds)}},\quad |w|=${n(s.windowSeconds)}\,\mathrm{s}`,
+   tex`x_{\mathrm{peak}}=\max_w U_w,\qquad x_{\mathrm{sustained}}=Q_{${n(s.burstQuantile)}}(U_w)`,
+   ...(m.features.includes('burstCapped')?[tex`x_{\mathrm{capped}}=\operatorname{mean}_w\big(1-e^{-U_w/${n(s.burstCappedWindowReference)}}\big)`]:[])
+  ],note:definition.features.burstPeak+' '+definition.features.burstSustained},
+  {id:'selected-plan-control',title:'同手双蛇的实际独立控制',equations:[
+   tex`|I|\ge ${n(s.minimumArcOverlapMs)}\,\mathrm{ms},\quad \Delta t\le ${n(s.arcSampleMs)}\,\mathrm{ms}`,
+   tex`x_{\mathrm{motion}}=\sum_I\int_I\log_2(1+\|v_i-v_j\|/${n(s.arcSpeedReference)})\,dt`
+  ],note:definition.features.dualSeconds+' '+definition.features.dualMotion}
+ ].filter(card=>card.id==='final-map'
+  ||card.id==='selected-plan-burst'&&m.features.includes('burstSustained')
+  ||card.id==='selected-plan-control'&&m.features.includes('dualMotion'));
+ const axisNames={burst:'爆发',endurance:'耐力',aim:'定位',arc:'蛇控制',rhythm:'节奏',coordination:'协调',multi:'多指',reading:'读谱'};
+ const aspects=parameters.map((row,i)=>({
+  id:'selected-plan-term-'+i,title:axisNames[row.key]??row.key,
+  equations:[tex`r_j=${n(row.reference)},\quad p_j=${n(row.power)},\quad \beta_j=${n(row.coefficient)}`],note:row.note
+ }));
+ return {version:FORMULA_VERSION,modelVersion:bundle.modelVersion,relation,aspects,parameters};
+}
+
 function riskFormulas(bundle,template){
  if(template.risk?.method!=='calibrated-risk')throw Error('Review the cumulative-risk formula definition first');
  const m=bundle.predictor.riskModel,f=m.formulas,p=m.parameters,t=m.total;
@@ -381,6 +420,13 @@ function riskFormulas(bundle,template){
  const report={};
  if(f.aimResponse==='capacity-ratio')aspects.find(c=>c.id==='aim').note+='容量与可用时间通过平滑比例降低空间需求，不设置整段归零的硬门槛；零位移仍为零，固定距离下时间越充足需求越低。';
  relation.find(c=>c.id==='component-curves').note+=compoundNote;
+ const selectedPlanRefit=bundle.training?.method==='selected-plan-train-p90'?template.risk.selectedPlanRefit:null;
+ if(selectedPlanRefit){
+  relation.find(c=>c.id==='normalization').note=selectedPlanRefit.units;
+  relation.push(card('selected-plan-accounting','最新手序的定数换算与贡献对账',
+   [tex`\Delta_k=F(1{:}k)-F(1{:}k-1),\qquad \widehat c=F(0)+\sum_{k=1}^{8}\Delta_k`],
+   selectedPlanRefit.accounting));
+ }
  const bandTraining=t.trainingBandBiasTolerance==null?'':` 总分训练另约束8–9、9–10、10–11、11+四档的训练均值偏差不超过${n(t.trainingBandBiasTolerance)}；每折只使用训练歌曲，7.x仍用区间损失，推理仍为同一条连续公式。`;
  const fixedShapes=Object.entries(t.mechanismExponentBoundsByAxis??{}).filter(([,b])=>b[0]===b[1]).map(([axis,b])=>`${axis}=${n(b[0])}`).join('，');
  if(finiteAxes.length)relation.find(c=>c.id==='component-curves').note+=' 指定轴的响应在零点斜率有限，零需求仍为零，参考强度1仍对应权重w；保留高强度压缩，不把微小负荷抬成近似有无。不增加拟合参数。';
@@ -390,7 +436,8 @@ function riskFormulas(bundle,template){
   const protocols=bundle.training?.formulaLearningProtocol;
   const protocol=protocols?.[c.id]??(protocols?.pairLoss?protocols:null);
   const headTraining=protocol?.pairLoss==='bounded-hinge'?` 本项使用有界间隔损失，排序间隔${n(protocol.rankingMargin)}、缩放${n(protocol.rankingTemperature)}；满足间隔后方向损失为0，单题方向损失上限1。`:protocol?.pairLoss==='bounded-ordinal'?' 本项沿用有界顺序损失训练。':'';
-  report[c.id]={why:c.note,parameters:template.risk.parameters,training:template.risk.training+headTraining+validationTraining+bandTraining};
+  report[c.id]={why:c.note,parameters:template.risk.parameters,
+   training:(selectedPlanRefit?.training??template.risk.training)+headTraining+validationTraining+bandTraining};
  }
  return {version:FORMULA_VERSION,modelVersion:bundle.modelVersion,extraction:bundle.extraction,relation,aspects,reference:m.reference,report};
 }

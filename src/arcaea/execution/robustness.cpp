@@ -1,3 +1,5 @@
+#include "arcaea/execution/eda/support_witness.hpp"
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include <cmath>
 #include <map>
@@ -28,53 +30,19 @@ long double disk_quadrant(long double x,long double y){
   return negative?-area:area;
 }
 const json &ta_settings(){return judgment::definition("execution").at("motionReview").at("touchAreaStability");}
-// A continuous hit records first entry into the outer hitbox, rather than
-// the best control available during its judgment window. Keep that ledger
-// clock intact and select a separate TA witness from the permitted interval.
-std::pair<double,double> best_hit_touch_area_stability(const judgment::Source &s,const judgment::Object &o,const judgment::Tick &tick,const json &contact,double hit_time,double radius,double sufficient=1.){
-  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
-  const bool moving=o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1);
-  const double contact_start=contact.at("startMs"),contact_end=contact.at("endMs");
-  const bool sustained=moving&&std::min(o.end,contact_end)-std::max(o.time,contact_start)>=phase;
-  auto stability=[&](double t){double value=touch_area_stability(s,o,interpolate(contact,t),t,radius);
-    if(sustained)
-      for(double sample:{t-phase,t+phase})if(s.present(o,sample)&&sample>=contact_start&&sample<=contact_end)value=std::min(value,touch_area_stability(s,o,interpolate(contact,sample),sample,radius));
-    return value;
-  };
-  std::pair<double,double> best{stability(hit_time),hit_time};
-  if(o.kind=="tap"||o.kind=="sky"||best.first>=sufficient)return best;
-  auto evaluate=[&](double t){
-    double value=stability(t);
-    if(value>best.first)best={value,t};
-  };
-  const auto &path=contact.at("path");
-  for(auto window:s.windows(tick)){
-    double lo=std::max(window[0],contact_start),hi=std::min(window[1],contact_end);
-    if(lo>hi)continue;
-    evaluate(lo);if(best.first>=sufficient)return best;
-    evaluate(hi);if(best.first>=sufficient)return best;
-    auto knot=std::lower_bound(path.begin(),path.end(),lo,[](const json &k,double t){return k.at("timeMs").get<double>()<t;});
-    for(;knot!=path.end()&&knot->at("timeMs").get<double>()<=hi;++knot){evaluate(knot->at("timeMs"));if(best.first>=sufficient)return best;}
-    for(double t=lo+4;t<hi;t+=4){evaluate(t);if(best.first>=sufficient)return best;}
-  }
-  return best;
+// All continuous TA witnesses come from an independent stateful replay.
+std::pair<double,double> best_hit_touch_area_stability(const eda::SupportTrace &trace,
+    const judgment::Source &s,const judgment::Object &,const judgment::Tick &tick,
+    const json &,double,double radius,double sufficient=1.){
+  auto w=trace.best(std::size_t(&tick-s.ticks.data()),radius,sufficient);
+  return {w.stability,w.time};
 }
 }
-bool failed_probe_non_regression(const json &candidate,const json &baseline,json *reason){
-  auto fail=[&](const char *why){if(reason)*reason=why;return false;};
-  if(refinement_nominal_clean(baseline))return fail("baseline-probe-valid");
-  if(candidate.at("sourceIssues")!=baseline.at("sourceIssues"))return fail("changed-source-issues");
-  if(candidate.at("physicalContactPeak").get<int>()>baseline.at("physicalContactPeak").get<int>())return fail("increased-contact-peak");
-  std::set<std::string> old_hits,new_hits;
-  for(const auto &h:baseline.at("judgmentHits"))old_hits.insert(h.at("judgment"));
-  for(const auto &h:candidate.at("judgmentHits"))new_hits.insert(h.at("judgment"));
-  if(!std::includes(new_hits.begin(),new_hits.end(),old_hits.begin(),old_hits.end()))return fail("lost-probe-judgments");
-  if(candidate.at("issues").size()>baseline.at("issues").size())return fail("more-probe-issues");
-  if(candidate.at("timelineAudit").at("ambiguities").size()>baseline.at("timelineAudit").at("ambiguities").size())return fail("more-probe-ambiguities");
-  if(reason)*reason=nullptr;
-  return true;
-}
-bool outside_physics_contract(const json &old,const json &next,const std::string &finger,const json &scope,json &evidence){
+
+bool outside_physics_contract(const json &raw_old,const json &raw_next,const std::string &finger,const json &scope,json &evidence){
+  auto old=raw_old,next=raw_next;
+  if(!old.is_null()&&old.contains("path"))old["path"]=screen_motion_path(old.at("path"));
+  if(!next.is_null()&&next.contains("path"))next["path"]=screen_motion_path(next.at("path"));
   constexpr double eps=1e-7;
   auto distance=[](Point a,Point b){return compat::hypot(a[0]-b[0],a[1]-b[1]);};
   if(old.is_null()||next.is_null()||old.at("path").empty()||next.at("path").empty())return false;
@@ -133,39 +101,69 @@ double touch_area_stability(const judgment::Source &s,const judgment::Object &o,
 }
 json measure_touch_area_stability(const judgment::Source &s,const json &plan,const json &report){
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
-  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
-  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+  eda::SupportTrace trace(s,plan);
+  std::map<std::string,std::size_t> ticks;for(std::size_t i=0;i<s.ticks.size();++i)ticks[s.ticks[i].id]=i;
   double minimum=1;std::size_t below=0;json worst=nullptr;
   for(const auto &h:report.at("judgmentHits")){
-    const auto &o=*objects.at(h.at("source"));const auto &c=*contacts.at(h.at("contact"));
-    auto [stability,time]=best_hit_touch_area_stability(s,o,*ticks.at(h.at("judgment")),c,h.at("timeMs"),radius);if(stability<threshold)++below;
-    if(worst.is_null()||stability<minimum){minimum=stability;worst=h;worst["witnessTimeMs"]=time;worst["point"]=interpolate(c,time);worst["target"]=s.target(o,time);worst["stability"]=stability;}
+    auto i=ticks.at(h.at("judgment"));auto w=trace.best(i,radius);if(w.stability<threshold)++below;
+    if(worst.is_null()||w.stability<minimum){
+      minimum=w.stability;const auto &o=s.objects[s.ticks[i].object];
+      worst={{"judgment",s.ticks[i].id},{"source",o.id},{"contact",w.contact},{"timeMs",h.at("timeMs")},
+        {"witnessTimeMs",w.time},{"stability",w.stability},{"nativeSupportEligible",w.eligible}};
+      if(w.eligible)for(const auto &c:plan.at("contacts"))if(c.at("id")==w.contact){worst["point"]=interpolate(c,w.time);worst["target"]=s.target(o,w.time);}
+    }
   }
-  return {{"radiusFraction",radius},{"threshold",threshold},{"minimumStability",minimum},{"belowThresholdCount",below},{"worstWitness",worst}};
+  return {{"radiusFraction",radius},{"threshold",threshold},{"minimumStability",minimum},{"belowThresholdCount",below},{"worstWitness",worst},{"requiredForAcceptance",false}};
 }
 std::vector<json> failing_touch_area_witnesses(const judgment::Source &s,const json &plan,const json &report){
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
-  std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
-  std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
-  std::map<std::string,const json*> contacts;for(const auto &c:plan.at("contacts"))contacts[c.at("id")]=&c;
+  eda::SupportTrace trace(s,plan);
+  std::map<std::string,std::size_t> ticks;for(std::size_t i=0;i<s.ticks.size();++i)ticks[s.ticks[i].id]=i;
   std::vector<json> out;
   for(const auto &h:report.at("judgmentHits")){
-    auto ci=contacts.find(h.at("contact"));if(ci==contacts.end())continue;
-    const auto &o=*objects.at(h.at("source"));const auto &c=*ci->second;
-    auto [stability,time]=best_hit_touch_area_stability(s,o,*ticks.at(h.at("judgment")),c,h.at("timeMs"),radius,threshold);
-    if(stability<threshold){auto w=h;w["witnessTimeMs"]=time;w["point"]=interpolate(c,time);w["target"]=s.target(o,time);w["stability"]=stability;out.push_back(std::move(w));}
+    auto i=ticks.at(h.at("judgment"));auto w=trace.best(i,radius,threshold);if(w.stability>=threshold)continue;
+    const auto &o=s.objects[s.ticks[i].object];
+    // Proposal diagnostics retain the fresh native consumer and release bit.
+    // The independently selected support witness is separate evidence.
+    json item;
+    for(const auto &native:trace.native_report().at("judgmentHits"))
+      if(native.at("judgment")==s.ticks[i].id){item=native;break;}
+    if(item.is_null())continue;
+    item["witnessTimeMs"]=!w.contact.empty()?w.time:item.at("timeMs").get<double>();
+    item["proposalHintOnly"]=!w.eligible;
+    item["stability"]=w.stability;item["nativeSupportEligible"]=w.eligible;
+    item["supportContact"]=w.contact;
+    if(w.eligible)for(const auto &c:plan.at("contacts"))if(c.at("id")==w.contact){item["point"]=interpolate(c,w.time);item["target"]=s.target(o,w.time);}
+    out.push_back(std::move(item));
   }
   return out;
 }
 bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness){
+  return refinement_touch_area_admitted(s,before,old_report,candidate,report,witness,nullptr);
+}
+bool refinement_touch_area_admitted(const judgment::Source &s,const json &before,const json &old_report,const json &candidate,const json &report,json *witness,const json *added_contact){
+  if(nominal_acceptance_only){if(witness)*witness={{"requiredForAcceptance",false},{"evaluated",false}};return true;}
   const auto &cfg=ta_settings();double radius=cfg.at("radiusFraction"),threshold=cfg.at("minimumStability");
+  eda::SupportTrace old_support(s,before),support(s,candidate);
   double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   std::map<std::string,const judgment::Object*> objects;for(const auto &o:s.objects)objects[o.id]=&o;
   std::map<std::string,const judgment::Tick*> ticks;for(const auto &t:s.ticks)ticks[t.id]=&t;
   std::map<std::string,const json*> old_contacts,contacts;for(const auto &c:before.at("contacts"))old_contacts[c.at("id")]=&c;
   for(const auto &c:candidate.at("contacts"))contacts[c.at("id")]=&c;
-  const auto windows=changed_motion_windows(before,candidate);
+  // A newly lowered index changes its entire physical episode. Compare
+  // retained paths with their real predecessors and test the new path over
+  // its whole down/up interval under the same hit and moving-phase checks.
+  json windows=json::array();
+  if(added_contact&&old_contacts.count(added_contact->at("id")))return false;
+  for(const auto &[id,c]:contacts){
+    auto old=old_contacts.find(id);
+    if(old==old_contacts.end())windows.push_back({{"contact",id},{"finger",c->at("finger")},{"startMs",c->at("startMs")},{"endMs",c->at("endMs")}});
+    else {
+      auto local=changed_motion_windows(json{{"contacts",json::array({*old->second})}},json{{"contacts",json::array({*c})}});
+      for(const auto &w:local)windows.push_back(w);
+    }
+  }
+  for(const auto &[id,c]:old_contacts)if(!contacts.count(id))windows.push_back({{"contact",id},{"finger",c->at("finger")},{"startMs",c->at("startMs")},{"endMs",c->at("endMs")}});
   std::map<std::string,std::vector<std::pair<double,double>>> by_contact;
   for(const auto &w:windows)by_contact[w.at("contact")].push_back({w.at("startMs"),w.at("endMs")});
   auto overlaps_changed=[&](const std::string &id,double a,double b){
@@ -175,24 +173,26 @@ bool refinement_touch_area_admitted(const judgment::Source &s,const json &before
   std::map<std::string,const json*> old_hits;
   for(const auto &h:old_report.at("judgmentHits"))old_hits[h.at("judgment")]=&h;
   std::set<std::string> affected;
-  for(const auto &h:report.at("judgmentHits")){
-    std::string id=h.at("contact"),judgment=h.at("judgment");auto old=old_hits.find(judgment);
-    if(old==old_hits.end()||old->second->at("contact")!=id){affected.insert(judgment);continue;}
-    const auto &a=*old_contacts.at(id),&b=*contacts.at(id);
-    if(a.at("finger")!=b.at("finger")||a.at("startMs")!=b.at("startMs")||a.at("endMs")!=b.at("endMs")){affected.insert(judgment);continue;}
-    for(auto w:s.windows(*ticks.at(judgment)))if(overlaps_changed(id,w[0]-phase,w[1]+phase)){affected.insert(judgment);break;}
-  }
+  // Physical edit windows determine revalidation, never the first consumer
+  // selected by explanatory sources labels.
+  for(const auto &tick:s.ticks)for(auto w:s.windows(tick))
+    for(const auto &[id,spans]:by_contact){(void)id;
+      for(auto [lo,hi]:spans)if(w[0]-phase<=hi&&w[1]+phase>=lo)affected.insert(tick.id);
+    }
   std::map<std::string,double> old_stability,old_witness_time;
   for(const auto &h:old_report.at("judgmentHits"))if(affected.count(h.at("judgment"))){
-    auto old=best_hit_touch_area_stability(s,*objects.at(h.at("source")),*ticks.at(h.at("judgment")),*old_contacts.at(h.at("contact")),h.at("timeMs"),radius);old_stability[h.at("judgment")]=old.first;old_witness_time[h.at("judgment")]=old.second;
+    auto old=best_hit_touch_area_stability(old_support,s,*objects.at(h.at("source")),*ticks.at(h.at("judgment")),*old_contacts.at(h.at("contact")),h.at("timeMs"),radius);old_stability[h.at("judgment")]=old.first;old_witness_time[h.at("judgment")]=old.second;
   }
   auto fail=[&](const json &h,double t,double value,double floor,const char *reason){if(witness){*witness=h;(*witness)["sampleTimeMs"]=t;(*witness)["stability"]=value;(*witness)["requiredStability"]=floor;(*witness)["reason"]=reason;}return false;};
   std::set<std::string> retained;
   for(const auto &h:report.at("judgmentHits")){
     std::string id=h.at("contact"),judgment=h.at("judgment");retained.insert(judgment);
     if(!affected.count(judgment))continue;
-    const auto &c=*contacts.at(id);const auto &o=*objects.at(h.at("source"));
-    auto [value,time]=best_hit_touch_area_stability(s,o,*ticks.at(judgment),c,h.at("timeMs"),radius);
+    const auto &o=*objects.at(h.at("source"));
+    auto chosen=support.best(std::size_t(ticks.at(judgment)-s.ticks.data()),radius);
+    if(!chosen.eligible)return fail(h,0,0,threshold,"no-stateful-native-support");
+    id=chosen.contact;const auto &c=*contacts.at(id);
+    auto value=chosen.stability,time=chosen.time;
     // A later interior witness must not hide an edited unstable physical
     // endpoint on the same moving source, including the closed up boundary.
     if(o.kind=="arc"&&(o.arc.x0!=o.arc.x1||o.arc.y0!=o.arc.y1))for(double t:{c.at("startMs").get<double>(),c.at("endMs").get<double>()})if(t>=o.time&&t<=o.end&&old_witness_time.count(judgment)&&std::abs(t-old_witness_time.at(judgment))<=phase+1e-7&&s.present(o,t)&&overlaps_changed(id,t,t)){
@@ -205,7 +205,7 @@ bool refinement_touch_area_admitted(const judgment::Source &s,const json &before
         if(overlaps_changed(id,t,t)){
           if(sample<threshold)return fail(h,t,sample,threshold,"edited-arc-phase-below-TA-threshold");
         }else{
-          double previous=touch_area_stability(s,o,interpolate(*old_contacts.at(id),t),t,radius);
+          double previous=old_contacts.count(id)?touch_area_stability(s,o,interpolate(*old_contacts.at(id),t),t,radius):0.;
           if(sample+1e-14<previous)return fail(h,t,sample,previous,"unedited-arc-phase-TA-regression");
         }
       }
@@ -216,7 +216,7 @@ bool refinement_touch_area_admitted(const judgment::Source &s,const json &before
 
   }
   for(const auto &[id,h]:old_hits)if(!retained.count(id)){
-    auto value=best_hit_touch_area_stability(s,*objects.at(h->at("source")),*ticks.at(id),*old_contacts.at(h->at("contact")),h->at("timeMs"),radius).first;
+    auto value=best_hit_touch_area_stability(old_support,s,*objects.at(h->at("source")),*ticks.at(id),*old_contacts.at(h->at("contact")),h->at("timeMs"),radius).first;
     return fail(json{{"judgment",id}},0,0,value,"lost-existing-TA-hit");
   }
   return true;
@@ -239,34 +239,5 @@ json changed_motion_windows(const json &baseline,const json &candidate){
     }
   }return windows;
 }
-json coherent_local_perturb(json p,const json &windows,PhysicalOffset offset){
-  const auto &cfg=robustness_settings();double slope=cfg.at("maximumLocalClockSlopeChange"),minimum_ramp=cfg.at("minimumLocalRampMs");
-  if(!(slope>0&&slope<1&&minimum_ramp>0))throw std::invalid_argument("Invalid coherent local perturbation configuration");
-  std::map<std::string,std::vector<const json*>> by_contact;for(const auto &w:windows)by_contact[w.at("contact")].push_back(&w);
-  for(auto &c:p["contacts"]){
-    auto found=by_contact.find(c.at("id"));if(found==by_contact.end())continue;
-    struct Window{double a,b,dt,ramp;};std::vector<Window> local;
-    const auto &original=c;double start=c.at("startMs"),end=c.at("endMs");std::vector<double> cuts;
-    for(const auto &k:c.at("path"))cuts.push_back(k.at("timeMs"));
-    for(auto w:found->second){double a=w->at("startMs"),b=w->at("endMs"),span=b-a;
-      double dt=std::copysign(((a==start&&b==end)?std::abs(offset[2]):std::min(std::abs(offset[2]),span*slope/2)),offset[2]);
-      double ramp=std::min(span/2,std::max(minimum_ramp,std::abs(dt)/slope));local.push_back({a,b,dt,ramp});cuts.insert(cuts.end(),{a,b,a+ramp,b-ramp});
-    }
-    std::sort(cuts.begin(),cuts.end());cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());json path=json::array();
-    const auto &raw=original.at("path");std::size_t cursor=0;
-    for(double t:cuts){
-      while(cursor+1<raw.size()&&raw[cursor+1].at("timeMs").get<double>()<=t)++cursor;
-      auto point=raw[cursor].at("point").get<Point>();
-      if(t>raw[cursor].at("timeMs").get<double>()&&cursor+1<raw.size()){
-        double f=(t-raw[cursor].at("timeMs").get<double>())/(raw[cursor+1].at("timeMs").get<double>()-raw[cursor].at("timeMs").get<double>());auto q=raw[cursor+1].at("point").get<Point>();point={point[0]+f*(q[0]-point[0]),point[1]+f*(q[1]-point[1])};
-      }
-      double shifted=t;
-      for(auto w:local){if(t<w.a||t>w.b)continue;double weight=1;if(w.a>start)weight=std::min(weight,(t-w.a)/w.ramp);if(w.b<end)weight=std::min(weight,(w.b-t)/w.ramp);weight=std::clamp(weight,0.,1.);
-        shifted+=w.dt*weight;point[0]+=offset[0]*weight;point[1]+=offset[1]*weight;break;
-      }
-      path.push_back({{"timeMs",shifted},{"point",point}});
-    }
-    c["path"]=std::move(path);c["startMs"]=c.at("path").front().at("timeMs");c["endMs"]=c.at("path").back().at("timeMs");
-  }return p;
-}
+
 }

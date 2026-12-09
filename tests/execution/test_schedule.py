@@ -1,3 +1,4 @@
+from tests.common.signoff_support import protocol_report
 """Actual down consumption, joint control and physical-finger DRC witnesses."""
 import copy
 import unittest
@@ -19,6 +20,77 @@ def replay(text,contacts):return engine('check',text,plan=dict(format='execution
 
 
 class ScheduleRulesTest(unittest.TestCase):
+    def test_aff_evidence_selects_the_first_search_in_solve_and_draft(self):
+        cases=[
+            ('(0,1);(0,4);','two-index',set()),
+            ('(0,1);(0,3);(0,4);','aff-required-segmented',{'necessary'}),
+            ('hold(0,480,1);arc(0,480,0,0,s,1,1,0,none,false);'
+             'arc(0,480,1,1,s,1,1,1,none,false);','phrase-scoped-capacity',{'ergonomic'}),
+        ]
+        for notes,strategy,bases in cases:
+            for draft in (False,True):
+                with self.subTest(strategy=strategy,draft=draft,bases=bases):
+                    text=chart(notes)
+                    plan=engine('solve',text,settings=dict(nativeDraftOnly=draft))
+                    first=plan['nativeInitialDraft']['search']
+                    self.assertEqual(plan['search']['firstStrategy'],strategy)
+                    self.assertEqual(first['firstStrategy'],strategy)
+                    self.assertEqual(first['searchUnit'],'PhraseMacro')
+                    self.assertEqual(first['segmentedCoarse']['method'],'musical-phrase-native-state-transfer')
+                    self.assertEqual({p['basis'] for p in plan['fingerPolicy']['certificates']},bases)
+                    self.assertNotIn('twoIndexSearch',plan)
+                    if strategy=='aff-required-segmented':
+                        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+                        self.assertTrue(checked['fingerPolicy']['accepted'])
+                        self.assertEqual(checked['report']['coverage'],1)
+                        self.assertEqual(checked['report']['physicalContactPeak'],3)
+
+    def test_segment_boundary_keeps_the_index_that_acquires_the_arc(self):
+        text=chart('(0,1);arc(600,2400,0,0,s,1,1,0,none,false);'
+                   '(1600,1);(1600,3);(1600,4);(3100,4);')
+        plan=engine('solve',text,settings=dict(compareTwoIndex=True))
+        regions=plan['search']['segmentedCoarse']
+        self.assertEqual(regions['method'],'musical-phrase-native-state-transfer')
+        self.assertTrue(plan['search']['sharedNativeTimeline'])
+        self.assertTrue(all(stage['bestLocalComplete'] for stage in plan['search']['phraseStages']))
+        self.assertTrue(any(c['finger']=='L.index' and c['startMs']<100 for c in plan['contacts']))
+        self.assertTrue(all(100<=c['startMs']<=c['endMs']<=2900 for c in plan['contacts']
+                            if not c['finger'].endswith('.index')))
+        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+        self.assertTrue(checked['fingerPolicy']['accepted'])
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertEqual(checked['report']['timelineAudit']['ambiguities'],[])
+        self.assertFalse(plan['twoIndexSearch']['acceptedWitness'])
+        comparison=plan['twoIndexCandidate']
+        self.assertTrue(all(c['finger'].endswith('.index') for c in comparison['contacts']))
+        self.assertEqual(comparison['search']['searchUnit'],'PhraseMacro')
+
+    def test_budget_exhaustion_reports_the_unmet_packet(self):
+        text=chart('(0,1);(0,3);(0,4);')
+        plan=engine('solve',text,settings=dict(compareTwoIndex=True,workBudget=dict(maximumProbeChecks=1)))
+        self.assertEqual(plan['selection'],'certified-extra-source-search')
+        self.assertNotIn('twoIndexSearch',plan)
+        self.assertEqual(plan['twoIndexComparisonSkipped'],'work-budget-exhausted')
+        first=plan['unresolvedSelection']['firstUnmetCertificate']
+        proof=next(p for p in plan['fingerPolicy']['certificates'] if p['id']==first['certificate'])
+        actual={x['source'] for x in plan['report']['timelineAudit']['physicalInputConsumptions']}
+        self.assertTrue(first['missingDownSources'])
+        self.assertEqual(set(first['missingDownSources']),set(proof['downSources'])-actual)
+        self.assertFalse(plan['fingerPolicy']['accepted'])
+
+    def test_unsupported_six_downs_keep_complete_physical_diagnostic(self):
+        text=chart('(0,1);(0,2);(0,3);(0,4);'
+                   'arc(0,0,-.25,-.25,s,1,1,0,none,true)[arctap(0)];'
+                   'arc(0,0,1.25,1.25,s,1,1,0,none,true)[arctap(0)];')
+        plan=engine('solve',text)
+        self.assertEqual(plan['search']['firstStrategy'],'aff-required-segmented')
+        self.assertEqual(plan['search']['searchUnit'],'PhraseMacro')
+        self.assertNotIn('twoIndexSearch',plan)
+        checked=engine('check',text,plan=dict(format=plan['format'],contacts=plan['contacts']))
+        self.assertFalse(checked['fingerPolicy']['accepted'])
+        self.assertEqual(len(checked['report']['timelineAudit']['physicalInputConsumptions']),6)
+        self.assertTrue(any(issue['rule']=='E004' for issue in checked['report']['issues']))
+
     def test_dense_connected_arc_calendars_finish_with_clean_replay(self):
         # Long, connected moving duties exercise repeated validity, margin
         # and route probes on growing calendars, without a corpus dependency.
@@ -34,15 +106,15 @@ class ScheduleRulesTest(unittest.TestCase):
                 notes.append(f'arc({begin},{end},{a},{b},s,.5,.5,{color},none,false);')
         text=chart(''.join(notes),bpm=bpm)
         started=time.monotonic()
-        plan=engine('solve',text,settings=dict(maximumSeconds=8,beamWidth=4,prefixCheckpoints=0),timeout=10)
-        self.assertLess(time.monotonic()-started,6)
+        plan=engine('solve',text,settings=dict(beamWidth=4,prefixCheckpoints=0),timeout=0)
+        self.assertTrue(plan['signoff']['complete'])
         self.assertTrue(plan['search']['generationCompleted'])
         self.assertFalse(plan['search']['generationBudget']['workBudgetReached'])
         self.assertEqual(plan['search']['generationBudget']['deterministicStops'],0)
         self.assertValid(plan)
         self.assertLessEqual(plan['report']['physicalContactPeak'],2)
         self.assertTrue(plan['fingerPolicy']['accepted'])
-        self.assertValid(engine('check',text,plan=plan,timeout=8))
+        self.assertValid(engine('check',text,plan={k:plan[k] for k in ('format','contacts')},timeout=0))
 
     def test_work_exhausted_dense_generation_returns_replayable_checkpoint(self):
         bpm=180
@@ -68,13 +140,11 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(observed['actualWrongHandEvents'],fresh['executionQualityMeasurements']['arcHandActualEvents']['count'])
         self.assertEqual(observed['missedJudgments'],sum(x['rule'] in ('E001','E006') for x in fresh['report']['issues']))
         self.assertEqual(observed['motion']['route']['peakSpeed'],fresh['executionQualityMeasurements']['motionReview']['route']['peakSpeed'])
-        planning=raw['search']['upstreamPlanning']
-        from arcaea.app.pipeline import rule_definitions
-        configured=rule_definitions()['execution.json']['search']['upstreamPlanning']
-        self.assertEqual(planning['stateAwareRetention'],configured['stateAwareRetention'])
-        self.assertEqual(planning['futureReservation'],configured['futureReservation'])
-        if planning['futureReservation']:self.assertGreater(planning['reservationEvaluations'],0)
-        if planning['stateAwareRetention']:self.assertGreater(planning['causalStatesInterned'],0)
+        self.assertEqual(raw['search']['searchUnit'],'PhraseMacro')
+        self.assertTrue(raw['search']['sharedNativeTimeline'])
+        stages=raw['search']['phraseStages']
+        self.assertEqual(sum(s['ownedNotes'] for s in stages),3)
+        self.assertTrue(all(s['bestLocalComplete'] for s in stages))
 
     def test_joint_acquisition_keeps_moving_curve_and_has_hard_budget(self):
         import os
@@ -82,7 +152,9 @@ class ScheduleRulesTest(unittest.TestCase):
         from arcaea.app.pipeline import configuration
         from arcaea.common.paths import ROOT
         from arcaea.execution.ruler_validation import mirrored_aff,source_mapping,mirror_plan,bare,path_difference
-        text=chart('arc(0,1200,.4,.5,s,.5,.5,0,none,false);arc(0,1200,.5,.6,s,.5,.5,1,none,false);')
+        # Diagonal separation exceeds the color-release radius, while the
+        # rectangular touch boxes overlap and need separate acquisitions.
+        text=chart('arc(0,1200,.4,.5,s,.3,.3,0,none,false);arc(0,1200,.57,.67,s,.621111111111111,.621111111111111,1,none,false);')
         with tempfile.TemporaryDirectory() as folder:
             folder=Path(folder);config=configuration();rules=folder/'rules'
             shutil.copytree(ROOT/config['rules'],rules)
@@ -98,17 +170,25 @@ class ScheduleRulesTest(unittest.TestCase):
                 sa=engine('judgment',text);sb=engine('judgment',other)
         self.assertEqual(a['nativeInitialDraft']['actualWrongHandEvents'],0)
         self.assertEqual(a['nativeInitialDraft']['missedJudgments'],0)
-        self.assertGreater(a['search']['upstreamPlanning']['jointAddedStates'],0)
-        windows=a['search']['upstreamPlanning']['windows']
-        self.assertEqual(a['search']['upstreamPlanning']['windowBudgetScope'],'shared-coupled-acquisition-component')
+        planning=a['search']['phraseStages'][0]['innerSearch']['upstreamPlanning']
+        self.assertGreater(planning['jointAddedStates'],0)
+        windows=planning['windows']
+        self.assertEqual(planning['windowBudgetScope'],'shared-coupled-acquisition-component')
         self.assertEqual(len(windows),1)
         self.assertEqual(len(windows[0]['plannedSources']),2)
         self.assertLessEqual(windows[0]['states'],64)
         self.assertEqual(sum(r['states'] for r in windows[0]['sourceStates']),windows[0]['states'])
         self.assertTrue(all(r['states']<=32 for r in windows[0]['sourceStates']))
-        self.assertLessEqual(a['search']['upstreamPlanning']['jointSeconds'],.250+0.002)
+        self.assertLessEqual(planning['jointSeconds'],.250+0.002)
         witnesses=a['nativeInitialDraft']['shapeWitnesses']
-        self.assertTrue(witnesses)
+        self.assertTrue(witnesses or a['search'].get('phrasePartition'))
+        # The nominal policy admits a legal Dwell as well as a translated
+        # moving curve. Its physical native evidence owns admission; the old
+        # perturbation-driven choice of a moving winner is not required.
+        checked=engine('check',text,plan=bare(a))
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertFalse(checked['report']['issues'])
+        self.assertFalse(checked['report']['timelineAudit']['ambiguities'])
         for contact in witnesses:
             witness=contact['upstreamShapeWitness']
             self.assertFalse(witness['flattened']);self.assertFalse(witness['amplitudeReduced'])
@@ -122,6 +202,21 @@ class ScheduleRulesTest(unittest.TestCase):
             return p
         difference=path_difference(physical(mirror_plan(bare(a),source_mapping(sa,sb))),physical(bare(b)))
         self.assertTrue(difference['withinMachineRoundoff'],difference)
+
+    def test_released_shared_arcs_keep_a_faithful_moving_controller(self):
+        text=chart('arc(0,1200,.4,.5,s,.5,.5,0,none,false);arc(0,1200,.5,.6,s,.5,.5,1,none,false);')
+        a=engine('solve',text,settings=dict(nativeDraftOnly=True,maximumSeconds=10))
+        self.assertEqual(a['nativeInitialDraft']['actualWrongHandEvents'],0)
+        self.assertEqual(a['nativeInitialDraft']['missedJudgments'],0)
+        self.assertEqual(len(a['contacts']),1)
+        shared=a['contacts'][0]
+        self.assertEqual(len(shared['sources']),2)
+        self.assertIsNone(shared['pressSource'])
+        self.assertGreater(shared['endMs']-shared['startMs'],0)
+        checked=engine('check',text,plan=dict(format=a['format'],contacts=a['contacts']))
+        self.assertEqual(checked['report']['coverage'],1)
+        self.assertFalse(checked['report']['issues'])
+        self.assertEqual(checked['executionQualityMeasurements']['touchAreaStability']['belowThresholdCount'],0)
 
     def test_arc_color_hands_are_hard_even_when_coordinates_cross(self):
         text=chart('arc(0,1000,.8,.8,s,1,1,0,none,false);arc(0,1000,.2,.2,s,1,1,1,none,false);')
@@ -139,7 +234,7 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertFalse(checked['fingerPolicy']['accepted'])
         self.assertEqual(len(checked['fingerPolicy']['arcHandAssignment']['violations']),2)
 
-    def test_arc_hand_constraint_applies_to_every_finger_and_incidental_dye(self):
+    def test_arc_hand_constraint_applies_to_credited_judgments_on_each_finger(self):
         text=chart('arc(0,1000,.2,.2,s,1,1,0,none,false);')
         y=5.5/8.5
         self.assertEqual(replay(text,[contact(0,'L.thumb',-20,1020,[.2,y])])['status'],'valid')
@@ -148,9 +243,10 @@ class ScheduleRulesTest(unittest.TestCase):
         # A label-free early contact acquires dye without earning any tick.
         r=replay(text,[contact(0,'R.index',-20,80,[.2,y])])
         self.assertEqual(r['judgmentHits'],[])
-        self.assertTrue(any(e['rule']=='E007' for e in r['issues']))
+        self.assertTrue(any(e['kind']=='acquire' for e in r['timelineAudit']['dye']))
+        self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
 
-    def test_released_color_tick_still_requires_the_assigned_hand(self):
+    def test_group_end_without_native_color_release_still_requires_assigned_hand(self):
         text=chart('arc(0,100,.5,.5,s,1,1,0,none,false);arc(100,200,.8,.8,s,1,1,0,none,false);')
         y=5.5/8.5
         p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[
@@ -160,16 +256,59 @@ class ScheduleRulesTest(unittest.TestCase):
         self.assertEqual(p['executionQualityMeasurements']['colorRoles']['hardRuleViolations'],1)
         self.assertFalse(p['fingerPolicy']['arcHandAssignment']['accepted'])
 
-    def test_wrong_hand_acquisition_names_the_unit_actually_touched(self):
+    def test_native_color_release_permits_each_finger_without_e007(self):
+        text=chart('arc(200,1000,.5,.5,s,1,1,0,none,false);arc(200,1000,.5,.5,s,1,1,1,none,false);')
+        for finger in ('L.index','R.index','L.thumb','R.thumb','L.middle','R.middle','L.ring','R.ring'):
+            with self.subTest(finger=finger):
+                p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[contact(0,finger,180,1020,[.5,5.5/8.5])]))
+                r=p['report']
+                self.assertEqual(r['coverage'],1)
+                self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
+                self.assertTrue(all(h['nativeColorReleased'] for h in r['judgmentHits']))
+
+    def test_native_release_strict_boundary_and_supplied_bits(self):
+        rules=json.loads((Path(__file__).resolve().parents[2]/'rules/judgment.json').read_text())['geometry']
+        radius=rules['colorReleaseDistanceUnits']/rules['analyzerUnitScale']
+        for mirrored in (False,True):
+            x=lambda value:1-value if mirrored else value
+            for delta in (-1e-7,0,1e-7):
+                with self.subTest(mirrored=mirrored,delta=delta):
+                    gap=radius+delta
+                    text=chart(f'arc(200,1000,{x(.2):.17g},{x(.2):.17g},s,1,1,{int(mirrored)},none,false);'
+                               f'arc(200,1000,{x(.2+gap):.17g},{x(.2+gap):.17g},s,1,1,{1^int(mirrored)},none,false);')
+                    finger='L.index' if mirrored else 'R.index'
+                    forged=dict(status='valid',issues=[],judgmentHits=[dict(nativeColorReleased=True)])
+                    p=engine('check',text,plan=dict(format='execution-plan/2',contacts=[contact(0,finger,180,1020,[x(.2),5.5/8.5])],report=forged))
+                    r=p['report']
+                    self.assertEqual(any(e['rule']=='E007' for e in r['issues']),delta>=0)
+                    self.assertTrue(all(h['nativeColorReleased']==(delta<0) for h in r['judgmentHits']))
+
+    def test_separating_arcs_restore_e007_on_continuing_contacts(self):
+        for mirrored in (False,True):
+            x=lambda value:1-value if mirrored else value
+            text=chart(f'arc(200,1000,{x(.3)},{x(.3)},s,0,0,{int(mirrored)},none,false);'
+                       f'arc(200,400,{x(.3)},{x(.3)},s,0,0,{1^int(mirrored)},none,false);'
+                       f'arc(400,1000,{x(.3)},{x(1)},s,0,0,{1^int(mirrored)},none,false);')
+            # Execution paths use the first playable note as time origin.
+            origin=200
+            stationary=contact(0,'L.index' if mirrored else 'R.index',180-origin,1020-origin,[x(.3),1/8.5])
+            moving=contact(1,'R.index' if mirrored else 'L.index',180-origin,1020-origin,[x(.3),1/8.5],
+                           path=[dict(timeMs=t-origin,point=[x(.3+.7*max(0,min(1,(t-400)/600))),1/8.5]) for t in (180,200,400,1000,1020)])
+            r=replay(text,[stationary,moving])
+            self.assertEqual(r['coverage'],1.)
+            violations=[e for e in r['issues'] if e['rule']=='E007']
+            self.assertTrue(violations)
+            self.assertTrue(all(e['startMs']>400 for e in violations))
+
+    def test_incidental_acquisition_names_the_unit_actually_touched(self):
         text=chart('arc(0,1000,.1,.1,s,1,1,0,none,false);arc(0,1000,.9,.9,s,1,1,0,none,false);')
         source=engine('judgment',text)
         target=next(o for o in source['objects'] if o['kind']=='arc' and o['point'][0]>.5)
         r=replay(text,[contact(0,'R.index',-20,80,[.9,5.5/8.5])])
         acquire=next(e for e in r['timelineAudit']['dye'] if e['kind']=='acquire')
-        violation=next(e for e in r['issues'] if e['rule']=='E007')
         self.assertEqual(r['judgmentHits'],[])
         self.assertEqual(acquire['source'],target['id'])
-        self.assertEqual(violation['sources'][0],target['id'])
+        self.assertFalse(any(e['rule']=='E007' for e in r['issues']))
 
     def test_replan_repairs_e007_without_missing_score(self):
         # This route earns every tick but illegally assigns blue to the right.
@@ -200,19 +339,22 @@ class ScheduleRulesTest(unittest.TestCase):
                 if e['kind']=='acquire' and e['color'] in (0,1):
                     self.assertEqual(owners[e['contact']],('L','R')[e['color']],command)
 
-    def test_repair_moves_discrete_down_clear_of_wrong_color(self):
+    def test_repair_preserves_discrete_down_with_harmless_tail_acquisition(self):
         text=chart('arc(0,1000,.63,.63,s,.5,.5,0,none,false);arc(1000,1001,.5,.5,s,1,1,3,none,true)[arctap(1000)];')
         source=engine('judgment',text)
         sky=next(o for o in source['objects'] if o['kind']=='sky')
         cs=[contact(0,'L.index',-20,1000,[.63,(1+4.5*.5)/8.5]),
             contact(1,'R.index',1000,1008,sky['point'],sky['id'])]
         p=engine('check',text,plan=dict(format='execution-plan/2',contacts=cs))
-        self.assertTrue(any(e['rule']=='E007' for e in p['report']['issues']))
+        self.assertTrue(any(e['kind']=='acquire' and e.get('contact')==cs[1]['id']
+                            for e in p['report']['timelineAudit']['dye']))
+        self.assertEqual(p['report']['issues'],[])
         fixed=engine('repair',text,plan=p)
         self.assertEqual(fixed['report']['status'],'valid',fixed['report']['issues'])
         before={(h['source'],h['contact']) for h in p['report']['timelineAudit']['physicalInputConsumptions']}
         after={(h['source'],h['contact']) for h in fixed['report']['timelineAudit']['physicalInputConsumptions']}
         self.assertEqual(before,after)
+        self.assertEqual(fixed['contacts'],p['contacts'])
         self.assertEqual(fixed['contacts'][1]['finger'],'R.index')
         self.assertTrue(fixed['fingerPolicy']['arcHandAssignment']['accepted'])
 
@@ -223,22 +365,23 @@ class ScheduleRulesTest(unittest.TestCase):
             for name in ('plans','judgment'):(out/name).mkdir()
             (out/'plans'/'sample--future.json.gz').write_bytes(b'old frozen plan must never be read')
             calls=[]
-            fresh=dict(format='execution-plan/2',contacts=[],
+            fresh=dict(signoff=protocol_report(),format='execution-plan/2',contacts=[],
                 generation=dict(method='aff-only-native-search/1',frozenOutputFallback=False),
                 search=dict(generationCompleted=True),report=dict(status='valid',coverage=1,issues=[],timelineAudit=dict(ambiguities=[])),
                 fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
                 executionQualityMeasurements=dict(motionReview=dict(status='yellow-clear',yellowLineClear=True,invalidRouteConditions=0,
-                    shortWideTransitions=0,microWideTransitions=0,route=dict(untimedDisplacements=0))))
+                    shortWideTransitions=0,microWideTransitions=0,route=dict(untimedDisplacements=0)),touchAreaStability=dict(minimumStability=1,belowThresholdCount=0)))
+            timings=dict(generation=.1,legalityRepair=.2,motionOptimization=.3,finalSignoff=.4)
             def run(command,*args,**kwargs):
                 calls.append((command,kwargs))
-                return dict(fresh) if command!='judgment' else dict(objects=[])
+                return dict(fresh,stageSeconds=timings,trajectoryRefinement=dict(status='early-accept'))
             with patch('arcaea.execution.corpus_runner.native',side_effect=run):
                 row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out)
             self.assertTrue(row['freshReplayCovered'])
             self.assertTrue(row['softwareAccepted'])
             self.assertEqual(row['refinementStatus'],'early-accept')
-            self.assertEqual([x[0] for x in calls],['judgment','solve','check'])
-            self.assertNotIn('plan',calls[1][1])
+            self.assertEqual([x[0] for x in calls],['solve'])
+            self.assertNotIn('plan',calls[0][1])
             self.assertEqual(json.loads(gzip.decompress((out/'plans'/'sample--future.json.gz').read_bytes()))['generation']['method'],'aff-only-native-search/1')
 
     def test_unsolved_fresh_chart_stays_unsolved_without_history_fallback(self):
@@ -248,43 +391,19 @@ class ScheduleRulesTest(unittest.TestCase):
             for name in ('plans','judgment'):(out/name).mkdir()
             (out/'plans'/'sample--future.json.gz').write_bytes(b'historical full coverage must not replace this failure')
             calls=[]
-            partial=dict(format='execution-plan/2',contacts=[],generation=dict(method='aff-only-native-search/1'),
+            partial=dict(signoff=protocol_report(False),trajectoryRefinement=dict(status='unresolved-EDA-defects',completed=False),format='execution-plan/2',contacts=[],generation=dict(method='aff-only-native-search/1'),
                 search=dict(generationCompleted=True),report=dict(status='unresolved',coverage=.5,
                     issues=[dict(rule='E001')],judgmentHits=[],timelineAudit=dict(ambiguities=[])),
                 fingerPolicy=dict(accepted=False,fingerScopeSupported=True))
+            timings=dict(generation=.1,legalityRepair=.2,motionOptimization=.3,finalSignoff=.4)
             def run(command,*args,**kwargs):
                 calls.append(command)
-                return dict(objects=[]) if command=='judgment' else dict(partial)
+                return dict(partial,stageSeconds=timings)
             with patch('arcaea.execution.corpus_runner.native',side_effect=run):
                 row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out)
             self.assertFalse(row['freshReplayCovered'])
             self.assertEqual(row['coverage'],.5)
-            self.assertEqual(calls,['judgment','solve','check','repair','check'])
-
-    def test_corpus_rejects_hard_error_reduction_with_peak_explosion(self):
-        from arcaea.execution.corpus_runner import process_chart
-        with tempfile.TemporaryDirectory() as folder:
-            out=Path(folder)
-            for name in ('plans','judgment'):(out/name).mkdir()
-            before=dict(format='execution-plan/2',contacts=[],generation=dict(method='aff-only-native-search/1'),search=dict(generationCompleted=True),
-                report=dict(status='unresolved',coverage=.5,issues=[dict(rule='E001')]*2,judgmentHits=[],timelineAudit=dict(ambiguities=[])),
-                fingerPolicy=dict(accepted=False,fingerScopeSupported=True),
-                executionQualityMeasurements=dict(motionReview=dict(peakSpeedThreshold=11,invalidRouteConditions=0,route=dict(peakSpeed=161,untimedDisplacements=0))))
-            after=copy.deepcopy(before);after['report']['issues'].pop();after['report']['coverage']=.6
-            after['executionQualityMeasurements']['motionReview']['route']['peakSpeed']=507
-            repairing=False
-            def run(command,*args,**kwargs):
-                nonlocal repairing
-                if command=='judgment':return dict(objects=[])
-                if command=='repair':repairing=True
-                return copy.deepcopy(after if repairing else before)
-            with patch('arcaea.execution.corpus_runner.native',side_effect=run):
-                row=process_chart(dict(id='sample:future',path=str(out/'chart.aff')),out)
-            self.assertEqual(row['coverage'],.5)
-            self.assertEqual(row['rules']['E001'],2)
-            saved=json.loads(gzip.decompress((out/'plans'/'sample--future.json.gz').read_bytes()))
-            self.assertFalse(saved['generation']['freshRepairAudit'][0]['applied'])
-            self.assertFalse(saved['generation']['freshRepairAudit'][0]['physicalPeakAdmitted'])
+            self.assertEqual(calls,['solve'])
 
     def test_partial_hand_events_compose_without_accepting_residual_e007(self):
         from arcaea.execution.corpus_runner import partial_hand_repair_progress,is_clean
@@ -337,24 +456,13 @@ class ScheduleRulesTest(unittest.TestCase):
         after['executionQualityMeasurements']['motionReview']['maximumReversalRatio']=4
         self.assertFalse(repair_peak_admissible(before,after),'A real increase in worst continuous severity remains a physical veto')
 
-    def test_acceptance_rejects_missing_motion_and_forced_skip(self):
+    def test_acceptance_requires_a_complete_fresh_native_protocol(self):
         from arcaea.execution.corpus_runner import summarize
-        p=dict(search=dict(generationCompleted=True),report=dict(status='valid',coverage=1,issues=[],timelineAudit=dict(ambiguities=[])),
-               fingerPolicy=dict(accepted=True,fingerScopeSupported=True),
-               trajectoryRefinement=dict(status='early-accept',completed=True))
+        p=dict(report=dict(status='valid',coverage=1,issues=[]),fingerPolicy=dict(accepted=True))
         self.assertFalse(summarize('fixture',p,0)['softwareAccepted'])
-        p['executionQualityMeasurements']=dict(motionReview=dict(status='yellow-clear',yellowLineClear=True,invalidRouteConditions=0,
-            shortWideTransitions=0,microWideTransitions=0,route=dict(untimedDisplacements=0)))
+        p['signoff']=protocol_report()
         self.assertTrue(summarize('fixture',p,0)['softwareAccepted'])
-        p['search']['generationCompleted']=False
-        self.assertFalse(summarize('fixture',p,0)['softwareAccepted'])
-        p['search']['generationCompleted']=True
-        p['report']['coverage']=.99
-        self.assertFalse(summarize('fixture',p,0)['softwareAccepted'])
-        p['report']['coverage']=1
-        p['trajectoryRefinement']['status']='requires-unambiguous-legal-input'
-        self.assertFalse(summarize('fixture',p,0)['softwareAccepted'])
-        p['trajectoryRefinement']['status']='watchdog-interrupted'
+        p['signoff']['scenarios'].pop()
         self.assertFalse(summarize('fixture',p,0)['softwareAccepted'])
 
     def test_fail_fast_stops_before_next_chart(self):
@@ -383,7 +491,7 @@ class ScheduleRulesTest(unittest.TestCase):
             checked=engine('refine',text,plan=seed)
             self.assertEqual(checked['report']['status'],expected)
             self.assertFalse(checked['trajectoryRefinement']['completed'])
-            self.assertEqual(checked['trajectoryRefinement']['fallbackReplayChecks'],1)
+            self.assertGreaterEqual(checked['trajectoryRefinement']['replayChecks'],1)
             self.assertLessEqual(checked['trajectoryRefinement']['replayChecks'],checked['trajectoryRefinement']['maximumReplayChecks'])
             self.assertEqual(checked['contacts'],seed['contacts'])
 

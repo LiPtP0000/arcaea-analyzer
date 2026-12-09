@@ -38,9 +38,9 @@ def plan(contacts, *, hits=(), presses=(), dye=(), work=1, accepted=True):
 
 def anchored(rate, kind='tap', moving_thumb=False, seconds=2):
     y=0 if kind=='tap' else 5.5/8.5
-    thumb=contact('thumb','L.thumb',[.25,1/8.5],end=4000)
-    if moving_thumb:thumb['path'][-1]['point']=[.5,1/8.5]
-    contacts=[thumb]; objects=[obj('arc','arc',[.25,1/8.5],end=4000)]; presses=[]
+    thumb=contact('thumb','L.thumb',[.25,0],end=4000)
+    if moving_thumb:thumb['path'][-1]['point']=[.5,0]
+    contacts=[thumb]; objects=[obj('arc','arc',[.25,0],end=4000)]; presses=[]
     for i in range(round(rate*seconds)+1):
         time=100+1000*i/rate; point=[.5+.5*(i%2),y]; name=f'p{i}'
         contacts.append(contact(name,'L.index',point,time,time+8))
@@ -72,7 +72,7 @@ class HandStandardTest(unittest.TestCase):
 
     def test_index_middle_can_use_both_axis_limits_together(self):
         s=self.standard
-        self.assertEqual(s.pair('L.index','L.middle',[.5,s.sky],[0,0])['status'],'routine')
+        self.assertEqual(s.pair('L.index','L.middle',[.5,0],[0,s.sky])['status'],'routine')
         self.assertIn('horizontal-span',s.pair('L.index','L.middle',[.51,0],[0,0])['issues'])
 
     def test_thumb_both_orders_and_middle_fixed_order_mirror(self):
@@ -194,10 +194,35 @@ class HandStandardTest(unittest.TestCase):
         row=assess_plan(s,p)
         self.assertIn('thumb-arc-plus-index-middle-ground-chord',[r['rule'] for r in row['issues']])
 
-    def test_thumb_lower_is_a_preference_not_a_new_hard_game_gate(self):
+    def test_thumb_above_index_excludes_overlapping_contacts(self):
         p=plan([contact('i','L.index',[.5,0]),contact('t','L.thumb',[.25,.25])])
         row=assess_plan(source(),p)
-        self.assertTrue(row['stable']);self.assertEqual(row['rolePreferenceWarnings'][0]['kind'],'thumb-above-index')
+        self.assertFalse(row['stable'])
+        self.assertEqual([issue['rule'] for issue in row['issues']],['thumb-above-index'])
+        p['contacts'][1]=contact('t','L.thumb',[.25,.25],1000,1010)
+        self.assertTrue(assess_plan(source(),p)['stable'])
+
+    def test_isolated_thumb_cannot_reach_the_height_ceiling(self):
+        self.assertEqual(self.standard.points({'L.thumb':[.25,.49]})['status'],'routine')
+        self.assertEqual(self.standard.points({'L.thumb':[.25,.5]})['status'],'excluded')
+        p=plan([contact('t','L.thumb',[.25,.49],path=[
+            dict(timeMs=0,point=[.25,.49]),dict(timeMs=10,point=[.25,.5]),
+            dict(timeMs=1000,point=[.25,.49])])])
+        self.assertEqual(assess_plan(source(),p)['issues'],
+                         [dict(rule='thumb-contact-height',contact='t',timeMs=10)])
+
+    def test_vertical_order_covers_all_pairs_without_requiring_intermediate_fingers(self):
+        digits = ('thumb', 'index', 'middle', 'ring')
+        allowance = .35*self.standard.sky
+        for hand in ('L', 'R'):
+            for i, lower in enumerate(digits):
+                for upper in digits[i+1:]:
+                    with self.subTest(hand=hand, lower=lower, upper=upper):
+                        a, b = f'{hand}.{lower}', f'{hand}.{upper}'
+                        self.assertEqual(self.standard.pair(a, b, [.5,.15+allowance], [.5,.15])['issues'], [])
+                        self.assertIn(f'{lower}-above-{upper}',
+                                      self.standard.pair(b, a, [.5,.15], [.5,.15+allowance+.001])['issues'])
+                        self.assertEqual(self.standard.pair(a, b, [.5,.15], [.5,.15])['issues'], [])
 
     def test_no_chart_identifiers_or_withdrawn_double_speed_threshold_in_runtime_profile(self):
         text=json.dumps(self.standard.data)

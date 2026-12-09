@@ -7,7 +7,7 @@
 
 namespace arcaea::control {
 namespace {
-constexpr double eps = 1e-7, rx = 1.9 / 8.5, ry = 2.5 / 8.5;
+constexpr double rx = 1.9 / 8.5, ry = 2.5 / 8.5;
 json settings() {
   return {{"sampleMs", 20},
           {"cornerTolerance", .015},

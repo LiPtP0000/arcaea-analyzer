@@ -8,10 +8,18 @@
 
 namespace arcaea::schedule {
 inline const json &robustness_settings(){return judgment::definition("execution").at("search").at("robustnessAcceptance");}
-inline bool legacy_endpoint_diagnostics(){return robustness_settings().value("legacyEndpointDiagnostics",false);}
 inline thread_local bool outer_nominal_replay=false;
-// Only callers which already changed the physical path may enter this scope.
-// Nominal game replay remains complete; checker margin probes are not nested.
+inline thread_local bool nominal_acceptance_only=false;
+inline bool legacy_endpoint_diagnostics(){return !nominal_acceptance_only&&robustness_settings().value("legacyEndpointDiagnostics",false);}
+// Production acceptance checks the real unperturbed game timeline. Robust
+// disk/phase probes remain available to explicit diagnostics and their tests.
+struct NominalAcceptanceScope {
+  bool prior=nominal_acceptance_only,prior_replay=outer_nominal_replay;
+  NominalAcceptanceScope(){nominal_acceptance_only=true;outer_nominal_replay=true;}
+  ~NominalAcceptanceScope(){nominal_acceptance_only=prior;outer_nominal_replay=prior_replay;}
+};
+// Explicit nominal game replay remains complete; checker margin probes are
+// not nested into either real unperturbed or already perturbed scenarios.
 struct OuterNominalReplay {
   bool previous=outer_nominal_replay;
   explicit OuterNominalReplay(bool enabled=true){outer_nominal_replay=previous||enabled;}
@@ -34,6 +42,7 @@ inline std::vector<double> endpoint_shifts(double phase,bool include_nominal=tru
 inline bool repair_outer_gate(){return legacy_endpoint_diagnostics();}
 using PhysicalOffset=std::array<double,3>;
 inline std::vector<PhysicalOffset> coherent_offsets(){
+  if(nominal_acceptance_only)return {};
   if(!robustness_settings().value("enabled",true))return {};
   double t=robustness_settings().at("phaseMs"),f=robustness_settings().at("spatialRadiusFraction");
   double x=1.9/8.5*f,y=2.5/8.5*f;
@@ -73,8 +82,6 @@ inline bool refinement_yellow_progress(const json &before,const json &after){
   auto severity=[](const json &r){return std::max({r.at("peakSpeedRatio").get<double>(),r.at("maximumDisplacementRatio").get<double>(),r.at("maximumReversalRatio").get<double>()});};
   return after.at("yellowRegionCount")<before.at("yellowRegionCount")||severity(after)<severity(before)-1e-7;
 }
-// Relative admission is available only when this exact baseline probe fails.
-bool failed_probe_non_regression(const json &candidate,const json &baseline,json *reason=nullptr);
 bool outside_physics_contract(const json &old,const json &next,const std::string &finger,const json &scope,json &evidence);
 json changed_motion_windows(const json &baseline,const json &candidate);
 json coherent_local_perturb(json plan,const json &windows,PhysicalOffset offset);
@@ -87,5 +94,6 @@ std::vector<json> failing_touch_area_witnesses(const judgment::Source &,const js
 // Edited contacts must meet the configured floor at actual hits and moving
 // Arc phase samples. Existing unedited judgments may never lose stability.
 bool refinement_touch_area_admitted(const judgment::Source &,const json &before,const json &old_report,const json &candidate,const json &report,json *witness=nullptr);
+bool refinement_touch_area_admitted(const judgment::Source &,const json &before,const json &old_report,const json &candidate,const json &report,json *witness,const json *added_contact);
 
 }

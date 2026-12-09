@@ -1,10 +1,31 @@
 cmake_minimum_required(VERSION 3.16)
+if(NOT DEFINED CMAKE_CXX_COMPILER)
+  find_program(ARCAEA_CLANGXX NAMES clang++ REQUIRED)
+  set(CMAKE_CXX_COMPILER "${ARCAEA_CLANGXX}" CACHE FILEPATH "Clang C++ compiler")
+endif()
 project(arcaea_analyzer VERSION 0.1.0 LANGUAGES CXX)
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
+  message(FATAL_ERROR "Analyzer requires clang++. Reconfigure with -DCMAKE_CXX_COMPILER=clang++.")
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-option(ARCAEA_ENABLE_LTO "Use single-worker GCC LTO" OFF)
+option(ARCAEA_ENABLE_PCH "Precompile the shared JSON header for multi-source targets" ON)
+option(ARCAEA_ENABLE_CCACHE "Use ccache when available" ON)
 option(ARCAEA_ENABLE_TCMALLOC "Use the system TCMalloc when available" ON)
+if(ARCAEA_ENABLE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+  find_program(ARCAEA_CCACHE NAMES ccache)
+  if(ARCAEA_CCACHE)
+    # Keep cache storage bounded and local to this checkout; never alter global ccache settings.
+    set(ARCAEA_CCACHE_DIR "${CMAKE_SOURCE_DIR}/build/ccache")
+    file(MAKE_DIRECTORY "${ARCAEA_CCACHE_DIR}/tmp")
+    set(CMAKE_CXX_COMPILER_LAUNCHER
+      "${CMAKE_COMMAND};-E;env;CCACHE_DIR=${ARCAEA_CCACHE_DIR};CCACHE_TEMPDIR=${ARCAEA_CCACHE_DIR}/tmp;CCACHE_MAXSIZE=512MiB;CCACHE_SLOPPINESS=pch_defines,time_macros;${ARCAEA_CCACHE}")
+    # PCH is force-included before source macros; forbid time-dependent macros as well.
+    add_compile_options(-Werror=date-time)
+    message(STATUS "Compiler cache: ${ARCAEA_CCACHE} (${ARCAEA_CCACHE_DIR}, max 512 MiB)")
+  endif()
+endif()
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_path(SQLITE_INCLUDE_DIR sqlite3.h HINTS "$ENV{HOME}/miniconda3/include")
@@ -14,10 +35,9 @@ if(NOT SQLITE_INCLUDE_DIR)
 endif()
 # Each stage owns its implementation and colocated public headers.
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
-  src/arcaea/aff/*.cpp src/arcaea/judgment/*.cpp src/arcaea/execution/*.cpp
+  src/arcaea/aff/*.cpp src/arcaea/judgment/*.cpp src/arcaea/execution/*.cpp src/arcaea/execution/eda/*.cpp
   src/arcaea/demands/*.cpp src/arcaea/model/*.cpp src/arcaea/common/*.cpp)
 
-# src/arcaea/execution/window_replan.cpp is included by the execution glob above.
 list(REMOVE_ITEM CORE_SOURCES
   "${CMAKE_SOURCE_DIR}/src/arcaea/model/fit.cpp"
   "${CMAKE_SOURCE_DIR}/src/arcaea/model/local_fit.cpp"
@@ -27,22 +47,6 @@ target_include_directories(analyzer-core PUBLIC src vendor/native PRIVATE ${SQLI
 target_compile_definitions(analyzer-core PRIVATE ARCAEA_RULES_DIR="${CMAKE_SOURCE_DIR}/rules")
 target_link_libraries(analyzer-core PUBLIC OpenSSL::Crypto ${SQLITE_LIBRARY} Threads::Threads)
 target_compile_options(analyzer-core PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
-# GCC13 can ICE in cprop/try_forward_edges in several JSON/sort-heavy units.
-# Other compiler generations retain their normal optimization pipeline.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
-  target_compile_options(analyzer-core PRIVATE -fno-gcse)
-endif()
-set_source_files_properties(src/arcaea/execution/repair.cpp PROPERTIES COMPILE_OPTIONS "-fno-if-conversion;-fno-if-conversion2")
-set_source_files_properties(src/arcaea/execution/policy.cpp PROPERTIES COMPILE_OPTIONS "-fno-gcse")
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
-  # GCC13 into_cfglayout/try_forward_edges ICE in the large repair lambdas.
-  # Bound the workaround to this translation unit and compiler generation.
-  set_property(SOURCE src/arcaea/execution/repair.cpp APPEND PROPERTY COMPILE_OPTIONS "-O1;-fno-thread-jumps")
-  # The bounded joint planner hits the same GCC13 try_forward_edges defect.
-  set_property(SOURCE src/arcaea/execution/joint_planner.cpp APPEND PROPERTY COMPILE_OPTIONS "-O0;-fno-thread-jumps")
-  set_property(SOURCE src/arcaea/execution/policy.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
-  set_property(SOURCE src/arcaea/execution/schedule.cpp APPEND PROPERTY COMPILE_OPTIONS "-fno-thread-jumps")
-endif()
 if(ARCAEA_ENABLE_TCMALLOC)
   find_library(TCMALLOC_LIBRARY NAMES tcmalloc_minimal libtcmalloc_minimal.so.4)
   if(TCMALLOC_LIBRARY)
@@ -51,11 +55,19 @@ if(ARCAEA_ENABLE_TCMALLOC)
 endif()
 add_executable(analyzer-engine src/arcaea/app/worker.cpp)
 add_executable(analyzer-server src/arcaea/app/server.cpp)
-add_executable(analyzer-core-test tests/common/core_test.cpp tests/common/prefix_replay_test.cpp tests/common/sprint3_packet_test.cpp)
+add_executable(analyzer-core-test tests/common/signoff_cases.cpp tests/common/eco_closure_cases.cpp tests/common/action_synthesis_cases.cpp tests/common/drc_oracle_cases.cpp tests/common/core_test.cpp tests/common/prefix_replay_test.cpp tests/common/sprint3_packet_test.cpp tests/common/refine_cases.cpp tests/common/joint_planner_cases.cpp tests/common/region_macro_cases.cpp)
 foreach(TARGET IN ITEMS analyzer-engine analyzer-server analyzer-core-test)
   target_link_libraries(${TARGET} PRIVATE analyzer-core)
   target_compile_options(${TARGET} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
 endforeach()
+if(ARCAEA_ENABLE_PCH)
+  # Precompile only the stable third-party header. Frequently edited project headers
+  # remain ordinary dependencies, so editing one does not rebuild the PCH.
+  foreach(TARGET IN ITEMS analyzer-core analyzer-core-test)
+    target_precompile_headers(${TARGET} PRIVATE "${CMAKE_SOURCE_DIR}/vendor/native/json.hpp")
+    target_compile_options(${TARGET} PRIVATE -Xclang -fno-pch-timestamp)
+  endforeach()
+endif()
 add_library(analyzer-fit SHARED src/arcaea/model/fit.cpp)
 add_library(analyzer-local-fit SHARED src/arcaea/model/local_fit.cpp)
 add_library(analyzer-history SHARED src/arcaea/demands/history.cpp)
@@ -66,3 +78,7 @@ foreach(TARGET IN ITEMS analyzer-fit analyzer-local-fit analyzer-history analyze
 endforeach()
 enable_testing()
 add_test(NAME native-core COMMAND analyzer-core-test)
+
+foreach(GROUP IN ITEMS oracle synthesis pnr eco signoff)
+  add_test(NAME eda-${GROUP} COMMAND analyzer-core-test --eda-${GROUP})
+endforeach()

@@ -1,0 +1,59 @@
+{
+  "tools": [
+    {
+      "tool": "single-hand-dual-arc",
+      "segments": [
+        {
+          "bindings": [
+            {
+              "finger": "R.thumb",
+              "sources": [
+                "object-606",
+                "object-612",
+                "object-616"
+              ]
+            },
+            {
+              "finger": "R.index",
+              "sources": [
+                "object-602",
+                "object-607",
+                "object-608",
+                "object-611",
+                "object-613"
+              ]
+            }
+          ],
+          "endMs": 77048,
+          "id": "viciousheroism-byd-74390",
+          "startMs": 74390
+        },
+        {
+          "bindings": [
+            {
+              "finger": "L.thumb",
+              "sources": [
+                "object-631",
+                "object-640",
+                "object-643"
+              ]
+            },
+            {
+              "finger": "L.index",
+              "sources": [
+                "object-630",
+                "object-635",
+                "object-636",
+                "object-639",
+                "object-641"
+              ]
+            }
+          ],
+          "endMs": 80590,
+          "id": "viciousheroism-byd-77932",
+          "startMs": 77932
+        }
+      ]
+    }
+  ]
+}

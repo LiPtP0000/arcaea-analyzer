@@ -9,9 +9,6 @@
 #include <stdexcept>
 
 namespace arcaea::execution {
-static double dist(Point a, Point b) {
-  return compat::hypot(a[0] - b[0], a[1] - b[1]);
-}
 static std::string kind_name(Kind k) {
   return k == Kind::arc ? "arc" : k == Kind::hold ? "hold" : "tap";
 }

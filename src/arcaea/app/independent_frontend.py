@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'src'))
 from arcaea.common import json_codec as json
 from arcaea.common.chart_scope import included
-from arcaea.app.chart_preview import PreviewCache
+from arcaea.app.chart_preview import PreviewCache, preview_row
 
 MAX_BODY = 4 * 1024 * 1024
 
@@ -53,6 +53,9 @@ class Snapshot:
         self.aff_ids = {}
         self.preview_inputs = {}
         self.preview_catalog = []
+        self.execution_inputs = {}
+        self.execution_provenance = {}
+        self.execution_analysis = {}
         for chart_id, row in (self.contract.items() if index_aff else ()):
             # Content IDs for upload lookup only; not integrity/release checks.
             text = (Path(row['input']) / 'chart.aff').read_text()
@@ -90,6 +93,14 @@ class Snapshot:
             result["loadProfile"] = self._physical_reference.profile(result, features)
         return result
 
+    def add_execution_analysis(self, result, chart_id, mode):
+        if provenance := getattr(self, 'execution_provenance', {}).get((chart_id, mode)):
+            from arcaea.app.pages_data import execution_fields
+            result.update(execution_fields(provenance))
+        if analysis := getattr(self, 'execution_analysis', {}).get((chart_id, mode)):
+            result['executionAnalysis'] = analysis
+        return result
+
     def point(self, chart_id):
         if chart_id in getattr(self, 'preview_inputs', {}):
             previews = {mode: self.preview_point(chart_id, mode) for mode in ('normal', 'anomaly')}
@@ -105,7 +116,7 @@ class Snapshot:
                       quality=self.contract[chart_id]['quality'], inputMode='frozen-AFF-and-B',
                       explanationUrl='/api/a/explain?id=' + quote(chart_id),
                       affUrl='/api/a/chart?id=' + quote(chart_id))
-        return result
+        return self.add_execution_analysis(result, chart_id, 'normal')
 
     def preview_point(self, chart_id, mode):
         row = self.preview_inputs[chart_id][mode]
@@ -115,7 +126,7 @@ class Snapshot:
                       affIndependentDemandIndex=self.rows.get(chart_id, {}).get('affIndependentDemandIndex') if mode == 'normal' else None, inputMode='mode-specific-AFF-and-B',
                       explanationUrl='/api/a/explain?id=' + quote(chart_id),
                       affUrl='/api/a/chart?id=' + quote(chart_id) + '&mode=' + mode)
-        return result
+        return self.add_execution_analysis(result, chart_id, mode)
 
     @lru_cache(maxsize=32)
     def explain(self, chart_id):
@@ -124,7 +135,7 @@ class Snapshot:
             previews = {}
             for mode, row in self.preview_inputs[chart_id].items():
                 point = self.preview_point(chart_id, mode)
-                plan = read(Path(row['input']) / 'execution.json.gz')
+                plan = read(Path(preview_row(self, chart_id, mode)['input']) / 'execution.json.gz')
                 local = read(Path(row['input']) / 'evidence.json.gz')['evidence']
                 join_trace(local, plan, row['quality']['tier'])
                 previews[mode] = dict(point, id=chart_id, allSegments=local, segments=local[:10],
@@ -137,7 +148,7 @@ class Snapshot:
             from arcaea.model.independent import join_trace
             row = self.contract[chart_id]
             record = read(self.directory / row['featureArtifact'])
-            plan = read(Path(row['input']) / 'execution.json.gz')
+            plan = read(Path(preview_row(self, chart_id, 'normal')['input']) / 'execution.json.gz')
             # These are original B witnesses, not allocations from the old A model.
             local = [dict(startMs=e['startMs'], endMs=e['endMs'], sources=e['sources'],
                           contributions={}, totalContribution=None, contributionStatus='unallocated') for e in record['evidence']]
@@ -156,7 +167,7 @@ class Snapshot:
         if abs(result['estimate'] - expected) > 1e-8:
             raise ValueError('Point prediction and segment explanation disagree')
         result['modelVersion'] = self.model['modelVersion']
-        return result
+        return self.add_execution_analysis(result, chart_id, 'normal')
 
 
 def selected_snapshot(*, index_aff=True):
@@ -220,14 +231,44 @@ def selected_snapshot(*, index_aff=True):
             snapshot.preview_catalog.append(entry['catalog'])
             snapshot.rows[cid] = dict(id=cid, features=modes['normal']['features'], affIndependentDemandIndex=snapshot.rows.get(cid, {}).get('affIndependentDemandIndex'))
             snapshot.contract[cid] = dict(modes['normal'])
+    expected = {(cid, mode) for cid in snapshot.contract
+                for mode in snapshot.preview_inputs.get(cid, {'normal': None})}
+    def selected_rows(path):
+        rows = {}
+        for row in read(ROOT / path)['rows']:
+            cid = row['id'].removesuffix('__anomaly')
+            mode = 'anomaly' if cid != row['id'] else 'normal'
+            key = (cid, mode)
+            if key in rows:
+                raise ValueError('Duplicate chart mode: ' + row['id'])
+            rows[key] = row
+        if rows.keys() != expected:
+            raise ValueError('Execution data and the selected chart modes differ')
+        return rows
+    if execution_inputs := frontend.get('executionInputs'):
+        snapshot.execution_provenance = selected_rows(execution_inputs)
+        snapshot.execution_inputs = {key: str(ROOT / row['input'])
+                                     for key, row in snapshot.execution_provenance.items()}
+    if analysis := frontend.get('executionAnalysis'):
+        snapshot.execution_analysis = selected_rows(analysis['predictions'])
+        model = read(ROOT / analysis['model'])
+        if any(row['modelVersion'] != model['modelVersion'] for row in snapshot.execution_analysis.values()):
+            raise ValueError('Execution predictions and formula model use different versions')
+        program = "import fs from 'node:fs';import {modelFormulas} from './formula-catalog.mjs';let data='';for await(const part of process.stdin)data+=part;console.log(JSON.stringify(modelFormulas(JSON.parse(data),JSON.parse(fs.readFileSync('config/formulas.json')))));"
+        native_formulas = subprocess.run(['node', '--single-threaded', '--input-type=module', '-e', program],
+                                         cwd=ROOT, input=json.dumps(model), text=True, capture_output=True,
+                                         check=True, timeout=20)
+        snapshot.formulas['executionAnalysis'] = json.loads(native_formulas.stdout)
     if index_aff:
         for cid, row in snapshot.contract.items():
-            snapshot.aff_ids.setdefault(snapshot.aff_key((Path(row['input']) / 'chart.aff').read_text()), cid)
+            current = preview_row(snapshot, cid, 'normal')
+            snapshot.aff_ids.setdefault(snapshot.aff_key((Path(current['input']) / 'chart.aff').read_text()), cid)
         if previews:
             for entry in manifest['charts']:
                 if entry['id'] not in snapshot.preview_inputs:
                     continue
-                for path in [entry['originalAff'], *(str(Path(r['input']) / 'chart.aff') for r in entry['previews'].values())]:
+                for path in [entry['originalAff'], *(str(Path(preview_row(snapshot, entry['id'], mode)['input']) / 'chart.aff')
+                                                     for mode in entry['previews'])]:
                     snapshot.aff_ids.setdefault(snapshot.aff_key(Path(path).read_text()), entry['id'])
     return snapshot
 
@@ -413,7 +454,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, preview)
             elif path.path == '/api/a/chart':
                 snapshot.point(chart_id)
-                row = snapshot.preview_inputs[chart_id][query.get('mode', ['normal'])[0]] if chart_id in snapshot.preview_inputs else snapshot.contract[chart_id]
+                mode = query.get('mode', ['normal'])[0] if chart_id in snapshot.preview_inputs else 'normal'
+                row = preview_row(snapshot, chart_id, mode)
+                if row is None:
+                    raise ValueError('Chart mode is outside the selected input contract')
                 self.send(200, (Path(row['input']) / 'chart.aff').read_bytes(), 'text/plain; charset=utf-8')
             else:
                 self.send(404, dict(error='Unknown A endpoint'))

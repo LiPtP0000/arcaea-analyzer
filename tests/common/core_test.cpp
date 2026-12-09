@@ -1,3 +1,7 @@
+#include "arcaea/execution/eda/hand_geometry.hpp"
+#include "signoff_cases.hpp"
+#include "eco_closure_cases.hpp"
+#include "action_synthesis_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/common/io.hpp"
 #include "arcaea/model/predict.hpp"
@@ -22,8 +26,9 @@
 #include <stdexcept>
 #include <thread>
 using namespace arcaea;
+#include "drc_oracle_cases.hpp"
 #include "refine_cases.hpp"
-#include "source_window_cases.hpp"
+#include "region_macro_cases.hpp"
 #include "joint_planner_cases.hpp"
 #include "sprint3_dye_cases.hpp"
 static void check(bool v, const char *text) {
@@ -182,21 +187,20 @@ static void arc_acquisition_regressions() {
     check(acquired.at(mirror?1:0)=="old","Oldest touch retains priority on an actually touched unit");
     if(pair)check(acquired.at(mirror?0:1)=="new","Later same-color geometry cannot borrow an earlier unit's priority");
   }
-  for(bool mirror:{false,true})for(int mode:{0,1,2}){
+  for(bool mirror:{false,true}){
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.3,.3,s,1,1,0,none,false);arc(0,1000,.65,.65,s,1,1,1,none,false);");
     if(mirror)for(auto &e:parsed["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
     auto chart=execution::prepare(parsed,false);json contacts=json::array();
-    for(int i=0;i<2;++i){double x=i?.5:mode==1?.5:.25,start=i&&mode!=2?-10:-20;if(mirror)x=1-x;
+    // Opposite hands overlapping both boxes acquire their own required color without ambiguity.
+    for(int i=0;i<2;++i){double x=.5,start=i?-10:-20;if(mirror)x=1-x;
       contacts.push_back({{"id",i?"new":"old"},{"finger",(i==0)!=mirror?"L.index":"R.index"},{"startMs",start},{"endMs",1020},{"pressSource",nullptr},{"sources",json::array()},
         {"path",{{{"timeMs",start},{"point",{x,5.5/8.5}}},{{"timeMs",1020},{"point",{x,5.5/8.5}}}}}});
     }
     auto report=schedule::replay_timeline(*chart.judgments,{&contacts[0],&contacts[1]});
-    check(report["issues"].empty(),"Simultaneous-packet audit preserves actual Source coverage");
-    check(report["ambiguities"].empty()==(mode==0),"Unique oldest-touch assignments stay unambiguous in both orientations; actual alternatives remain rejected");
-    std::map<std::string,int> kinds;for(const auto &e:report["ambiguities"])++kinds[e["kind"].get<std::string>()];
-    if(mode==1)check(kinds["simultaneous-color-priority"]==1&&kinds["simultaneous-touch-priority"]==0,"A real competing-color choice remains visible under reflection");
-    if(mode==2)check(kinds["simultaneous-color-priority"]==1&&kinds["simultaneous-touch-priority"]==1,"Touch ties and color alternatives are audited from one unchanged packet snapshot");
-    if(mode==0){std::map<int,std::string> actual;for(const auto &e:report["dye"])if(e["kind"]=="acquire")actual[e["color"].get<int>()]=e["contact"].get<std::string>();check(actual.at(mirror?1:0)=="old"&&actual.at(mirror?0:1)=="new","Audit correction does not alter the unique physical acquisition");}
+    check(report["issues"].empty(),"Hand-matched simultaneous acquisition preserves actual Source coverage");
+    check(report["ambiguities"].empty(),"Matching hands in a shared box acquire their own colors unambiguously");
+    std::map<int,std::string> actual;for(const auto &e:report["dye"])if(e["kind"]=="acquire")actual[e["color"].get<int>()]=e["contact"].get<std::string>();
+    check(actual.at(mirror?1:0)=="old"&&actual.at(mirror?0:1)=="new","Each Arc acquires its matching hand regardless of touch age");
   }
 
 }
@@ -229,6 +233,65 @@ static void multi_contact_regressions() {
 }
 static void multi_finger_certificate_regressions() {
   auto necessity=[](const std::string &notes){auto prepared=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"+notes));return schedule::finger_necessity(*prepared.judgments);};
+  for(bool mirror:{false,true}){
+    auto high=[&](int a,int b,double x,int color){return "arc("+std::to_string(a)+","+std::to_string(b)+","+std::to_string(x)+","+std::to_string(x)+",s,1,1,"+std::to_string(color)+",none,false);";};
+    const double left=mirror?1.:0.,right=mirror?0.:1.;
+    std::string split="hold(0,480,"+std::string(mirror?"4":"1")+");";
+    for(int t=0;t<480;t+=30)split+=high(t,t+30,left,mirror?1:0)+high(t,t+30,right,mirror?0:1);
+    auto chain=necessity(split),whole=necessity("hold(0,480,"+std::string(mirror?"4":"1")+");"+high(0,480,left,mirror?1:0)+high(0,480,right,mirror?0:1));
+    auto peak=[](const schedule::Necessity &n){int v=0;for(const auto &p:n.certificates)if(p.at("kind")=="ergonomic-sustained-overlap")v=std::max(v,p.at("minimumDistinctFingers").get<int>());return v;};
+    check(peak(chain)==3&&peak(whole)==3,"Splitting connected snakes into short Arcs preserves sustained three-control evidence under mirror");
+    bool full=false;for(const auto &p:chain.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"&&p.at("startMs")==0&&p.at("endMs")==480)full=true;
+    check(full,"Short connected Arc pieces retain a complete sustained interval");
+  }
+  auto prefix=necessity("hold(0,663,1);arc(0,994,.5,0,sisi,0,1,1,none,false);arc(0,1658,.5,.5,s,1,1,0,none,false);");
+  bool prefix_found=false;for(const auto &p:prefix.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"&&p.at("startMs")==0&&p.at("endMs").get<double>()<663)prefix_found=true;
+  check(prefix_found,"A separated prefix remains eligible when a moving Arc approaches the Hold near the tail");
+  auto islands=necessity("hold(0,1000,1);arc(0,500,.5,0,s,0,0,1,none,false);arc(500,1000,0,.5,s,0,0,1,none,false);arc(0,1000,.5,.5,s,1,1,0,none,false);");
+  int island_count=0;for(const auto &p:islands.certificates)if(p.at("kind")=="ergonomic-sustained-overlap")++island_count;
+  check(island_count==2,"A shared middle interval separates independent eligible prefix and suffix evidence");
+  {
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,0,s,1,1,0,none,false);arc(0,1000,1,1,s,1,1,1,none,false);hold(200,700,4);hold(400,900,1);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);bool three=false,four=false;
+    for(const auto &p:n.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"){three|=p.at("minimumDistinctFingers")==3;four|=p.at("minimumDistinctFingers")==4;}
+    check(three&&four,"Adjacent three- and four-control phases retain separate evidence");
+    json contacts=json::array();for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",1000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",1000},{"point",o.point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
+    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"Certified missing ground controllers complete without replacing either Arc carrier");
+    check(fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Completed Hold contacts keep independently reconstructed finger admission");
+    const auto variants=judgment::definition("execution").at("search").at("robustnessAcceptance").value("legacyEndpointDiagnostics",false)?9u:1u;
+    for(const auto &a:fixed.at("certifiedHoldCompletionAudit"))if(a.value("applied",false))check(a.at("phaseVariants").size()==variants,"Each Hold completion follows the configured endpoint diagnostic policy");
+  }
+  {
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);arc(0,2000,1,1,s,1,1,1,none,false);hold(200,700,4);hold(900,1400,4);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);json contacts=json::array();
+    for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",2000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",2000},{"point",o.point}}}}});
+    auto old=std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="hold"&&o.time==200;});
+    contacts.push_back({{"id","completed-thumb-tail"},{"finger","R.thumb"},{"startMs",220},{"endMs",1600},{"pressSource",nullptr},{"sources",{old->id}},
+      {"path",{{{"timeMs",220},{"point",old->point}},{{"timeMs",1600},{"point",old->point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
+    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"A completed thumb tail cannot strand the next certified Hold activation");
+    auto prior=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const auto &c){return c.at("id")=="completed-thumb-tail";});
+    check(prior!=fixed.at("contacts").end()&&prior->at("startMs")==220&&prior->at("endMs").get<double>()<900,"Calendar reclamation preserves the actual down and trims only its completed tail");
+  }
+  for(bool released:{false,true}){
+    schedule::WorkOperation operation;
+    const std::string red=released?".25":".75";
+    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,.25,.25,s,0,0,0,none,false);arc(0,2000,"+red+","+red+",s,0,0,1,none,false);hold(500,1500,2);"));
+    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);json contacts=json::array();
+    for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",2000},{"pressSource",nullptr},{"sources",{o.id}},
+      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",2000},{"point",o.point}}}}});
+    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
+    auto fixed=schedule::recover_hold_activations(s,plan,n);
+    if(released){
+      check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"A real index repress activates the untouched Hold without adding any finger");
+      for(const auto &c:fixed.at("contacts"))check(c.at("finger")=="L.index"||c.at("finger")=="R.index","Hold activation repair retains the two-index scope");
+    }else check(fixed.at("contacts")==plan.at("contacts"),"An activation repress cannot discard the existing Arc's cooldown obligations");
+  }
   auto shared=necessity("hold(0,1000,2);arc(0,1000,.25,.25,s,0,0,0,none,false);(500,4);");
   check(!shared.shiki_macro_cells.empty(),"Inset shared Hold/Arc controls leave an explicit shiki audit");
   for(const auto &proof:shared.certificates)check(proof.at("kind")!="ergonomic-concurrent-occupancy"&&proof.at("kind")!="ergonomic-sustained-overlap","A shared macro-cell and one down do not certify three controls");
@@ -252,6 +315,48 @@ static void thumb_identity_regressions() {
   check(schedule::physical_finger_id("L.thumb")!=schedule::physical_finger_id("L.index"),"Thumb and same-hand index retain distinct physical identities");
   check(schedule::physical_finger_id("R.thumb")%2==schedule::physical_finger_id("R.index")%2,"Thumb keeps actual hand parity");
   for(const std::string side:{"L","R"}){
+    const double x=side=="L"?.25:.75;
+    auto track=[&](const char *digit,double height){
+      return json{{"finger",side+"."+digit},{"startMs",0},{"endMs",100},
+        {"path",{{{"timeMs",0},{"point",{x,height}}},{{"timeMs",100},{"point",{x,height}}}}}};
+    };
+    auto isolated=json{{"contacts",{track("thumb",.49)}}};
+    check(schedule::same_hand_geometry_compliant(isolated),"An isolated thumb below the ceiling is admissible");
+    auto &isolated_path=isolated["contacts"][0]["path"];
+    isolated_path.insert(isolated_path.begin()+1,json{{"timeMs",50},{"point",{x,.5}}});
+    check(!schedule::same_hand_geometry_compliant(isolated),"A thumb cannot reach the height ceiling even mid-contact and alone");
+    isolated["contacts"][0]["finger"]=side+".index";
+    check(schedule::same_hand_geometry_compliant(isolated),"The absolute height ceiling applies only to thumbs");
+    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,1,1,0,none,false);"));
+    const auto &arc_source=*arc_fixture.judgments;
+    auto carrier=track("thumb",550/850.);
+    carrier["sources"]={arc_source.objects.front().id};
+    auto arc_overlap=json{{"contacts",{carrier,track("index",.51*550/850)}}};
+    check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A high Arc start is forbidden even without a discrete press");
+    arc_overlap["contacts"][0]["path"][0]["point"][1]=.49;
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A continuous thumb Arc can use its own vertical allowance");
+    arc_overlap["contacts"][1]=track("index",.49*550/850);
+    check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A half-sky inversion remains the continuous thumb Arc limit");
+    arc_overlap["contacts"][1]=track("index",.51*550/850);
+    arc_overlap["contacts"][0]["pressSource"]="fresh-input";
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a high Arc");
+    auto roles=json{{"contacts",{track("index",.25),track("thumb",.25)}}};
+    check(schedule::same_hand_geometry_compliant(roles),"A thumb level with its same-hand index is admissible");
+    auto &thumb_path=roles["contacts"][1]["path"];
+    const double allowance=.35*550/850;
+    thumb_path.insert(thumb_path.begin()+1,json{{"timeMs",50},{"point",{x,.25+allowance}}});
+    check(schedule::same_hand_geometry_compliant(roles),"A thumb at the vertical allowance is admissible");
+    thumb_path[1]["point"][1]=.25+allowance+.001;
+    check(!schedule::same_hand_geometry_compliant(roles),"The vertical allowance is enforced at interior path knots");
+    const std::array<const char *,4> digits{"thumb","index","middle","ring"};
+    for(std::size_t i=0;i<digits.size();++i)for(std::size_t j=i+1;j<digits.size();++j){
+      const json ordered={{"contacts",{track(digits[i],.25),track(digits[j],.4)}}};
+      const json tolerated={{"contacts",{track(digits[j],.25),track(digits[i],.25+allowance-.001)}}};
+      const json inverted={{"contacts",{track(digits[j],.25),track(digits[i],.25+allowance+.001)}}};
+      check(schedule::same_hand_geometry_compliant(ordered),"Each ordered digit pair is admissible");
+      check(schedule::same_hand_geometry_compliant(tolerated),"Every digit pair shares the vertical allowance");
+      check(!schedule::same_hand_geometry_compliant(inverted),"The vertical allowance cannot accumulate across intermediate digits");
+    }
     auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);(1000,"+std::string(side=="L"?"2":"3")+");(1000,4);");
     auto prepared=execution::prepare(parsed);json contacts=json::array();
     for(const auto &o:prepared.judgments->objects){
@@ -321,7 +426,7 @@ static void frozen_extra_boundary_regressions() {
   all_other_gates.policy=updated_policy;
   check(schedule::preserves_extra_boundary(shadow,all_other_gates,changed,changed_report),"Contacts,actual extra hits,policy and geometry alone would admit this color-state regression");
 }
-static void route_margin_identity_regressions() {
+static void precision_margin_regressions() {
   auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,10,.4,.6,s,1,1,0,none,false);"));
   const auto &s=*chart.judgments;
   json c={{"id","margin-a"},{"finger","L.index"},{"startMs",0},{"endMs",10},{"pressSource",nullptr},{"sources",json::array()},
@@ -330,8 +435,8 @@ static void route_margin_identity_regressions() {
 
   json outer;
   {schedule::OuterNominalReplay probe;outer=schedule::check(s,p);}
-  check(outer.at("issues").empty()&&outer.at("coverage")==1&&outer.at("warnings").empty(),"An outer path probe uses complete nominal replay without a second T002/T003 margin layer");
-  check(schedule::check(s,p).at("issues")==report.at("issues"),"Leaving an outer probe restores the unchanged nominal T003 anti-shortcut law");
+  check(outer.at("issues").empty()&&outer.at("coverage")==1&&outer.at("warnings").empty(),"An outer path probe uses complete nominal replay without a second T002 margin layer");
+  check(schedule::check(s,p).at("issues")==report.at("issues"),"Leaving an outer probe preserves nominal legality");
   auto wrong_hand=p;wrong_hand["contacts"][0]["finger"]="R.index";
   {schedule::OuterNominalReplay probe;auto wrong=schedule::check(s,wrong_hand);check(std::any_of(wrong.at("issues").begin(),wrong.at("issues").end(),[](const json &e){return e.at("rule")=="E007";}),"Nominal outer replay must still enforce blue-left/red-right");}
   check(schedule::endpoint_shifts(20)==std::vector<double>{0}&&schedule::endpoint_shifts(20,false).empty(),"Default repair cannot construct independent late-entry/early-exit compression probes");
@@ -355,30 +460,14 @@ static void route_margin_identity_regressions() {
     check(!schedule::outer_nominal_replay,"Outer replay mode is restored after each probe");
   }
 
-  auto original=schedule::route_structural_signatures(s,p,report,true);
-  check(!original.empty(),"Margin identity fixture must retain an actual T003");
-  auto renamed=p;renamed["contacts"][0]["id"]="margin-b";auto renamed_report=schedule::check(s,renamed);
-  check(schedule::route_structural_signatures(s,p,report,false)!=schedule::route_structural_signatures(s,renamed,renamed_report,false),"Legacy controller identity detects the renamed old risk");
-  check(original==schedule::route_structural_signatures(s,renamed,renamed_report,true),"An exact old Source margin witness survives contact renaming");
-  auto displaced=renamed;for(auto &k:displaced["contacts"][0]["path"])k["point"][0]=.5001;
-  check(original!=schedule::route_structural_signatures(s,displaced,schedule::check(s,displaced),true),"Changed effective geometry cannot reuse the old margin witness");
-  auto released=renamed;released["contacts"][0]["endMs"]=9;released["contacts"][0]["path"].back()["timeMs"]=9;
-  check(original!=schedule::route_structural_signatures(s,released,schedule::check(s,released),true),"Changed effective presence cannot reuse the old margin witness");
-  auto shared_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,1,s,1,1,0,none,false);arc(0,1000,0,1,s,1,1,0,none,false);"));
-  const auto &shared=*shared_chart.judgments;
-  auto prefix=p;auto &pc=prefix["contacts"][0];pc["startMs"]=-100;pc["endMs"]=1000;
-  // At the700ms tick this point is inside the Source box but close enough to
-  // its left edge to retain an actual T002/T003 spatial-margin witness.
-  pc["path"]={{{"timeMs",-100},{"point",{.528,1.}}},{{"timeMs",-40},{"point",{.478,1.}}},{{"timeMs",0},{"point",{.478,1.}}},{{"timeMs",1000},{"point",{.478,1.}}}};
-  auto prefix_report=schedule::check(shared,prefix);auto prefix_key=schedule::route_structural_signatures(shared,prefix,prefix_report,true);
-  check(!prefix_key.empty(),"Shared-control fixture retains actual insufficient-margin issues");
-  auto outside=prefix;outside["contacts"][0]["path"][0]["point"][0]=.578;
-  check(prefix_key==schedule::route_structural_signatures(shared,outside,schedule::check(shared,outside),true),"Distant changed prefix does not alter the actual expanded-window witness");
-  auto inside=prefix;json inside_knot={{"timeMs",710},{"point",{.4781,1.}}};
-  inside["contacts"][0]["path"].insert(inside["contacts"][0]["path"].end()-1,inside_knot);
-  check(prefix_key!=schedule::route_structural_signatures(shared,inside,schedule::check(shared,inside),true),"Expanded-window motion cannot reuse an unchanged-hit margin claim");
-  auto changed_source=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,0,1.001,s,1,1,0,none,false);arc(0,1000,0,1,s,1,1,0,none,false);"));
-  check(prefix_key!=schedule::route_structural_signatures(*changed_source.judgments,prefix,schedule::check(*changed_source.judgments,prefix),true),"Changed Source geometry cannot reuse the old margin witness");
+  check(report.at("coverage")==1&&report.at("issues").empty(),"A natively scored stationary shortcut is not a hard margin failure");
+  check(std::any_of(report.at("warnings").begin(),report.at("warnings").end(),[](const json &e){return e.at("rule")=="T002";}),"Low-margin control retains its optional precision warning");
+  auto renamed=p;renamed["contacts"][0]["id"]="margin-b";
+  auto renamed_report=schedule::check(s,renamed);
+  check(renamed_report.at("coverage")==1&&renamed_report.at("issues").empty(),"Renaming a contact cannot restore the removed shortcut veto");
+  auto missing=p;missing["contacts"]=json::array();auto missing_report=schedule::check(s,missing);
+  check(missing_report.at("coverage")==0&&!missing_report.at("issues").empty(),"Removing the shortcut veto must not forgive missing native judgments");
+
 }
 static void contact_motion_regressions() {
   auto plan=[](double duration,bool divided=false,bool mirror=false,double shift=0){
@@ -462,6 +551,7 @@ static void execution_tail_regressions() {
 }
 static void planning_budget_regressions(){
   using namespace schedule;
+  WorkOperation independent_work;
   WholePlanningBudget whole;
   auto &window=planning_windows[7];window.limit=2;window.maximum=1;
   {PlanningCandidateBudget candidate(window,planning_chart_seconds,1);planning_checkpoint();}
@@ -473,20 +563,40 @@ static void planning_budget_regressions(){
   check(planning_windows.at(7).states==2&&planning_chart_seconds==saved,"Nested solve restores outer planning budget");
   auto prior=planning_deadline;planning_deadline=std::chrono::steady_clock::time_point::min();
   stopped=false;try{planning_checkpoint();}catch(const PlanningBudgetExpired &){stopped=true;}
-  planning_deadline=prior;check(!stopped,"Elapsed deadlines do not truncate joint candidates");
+  planning_deadline=prior;check(stopped,"An expired emergency deadline rejects the joint candidate without admitting a partial result");
   window.states=0;window.seconds=0;planning_chart_seconds=1;
   stopped=false;try{PlanningCandidateBudget candidate(window,planning_chart_seconds,1);}catch(const PlanningBudgetExpired &){stopped=true;}
-  check(!stopped&&window.states==1,"Elapsed chart time does not reject another joint state");
+  check(stopped&&window.states==0,"The chart emergency time cap rejects new work before consuming a deterministic state");
 }
 bool sprint3_multi_finger_regressions();
 int main(int argc,char **argv) {
   try {
-    prefix_replay_regressions();
-    sprint3_multi_finger_regressions();
-    if(argc==2&&std::string(argv[1])=="--joint-planner"){
-      joint_planner_regressions();
-      std::cout<<"native joint planner: passed\n";
+    if(argc==2&&std::string(argv[1])=="--prefix-replay"){prefix_replay_regressions();std::cout<<"native prefix replay: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-signoff"){signoff_regressions();std::cout<<"native EDA Signoff: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-pnr"){pnr_regressions();std::cout<<"native EDA PnR: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-eco"){eco_closure_regressions();std::cout<<"native EDA ECO: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-eco-components"){eco_closure_regressions(true);std::cout<<"native EDA ECO components: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-synthesis"){action_synthesis_regressions();phrase_macro_regressions();std::cout<<"native EDA synthesis: passed\n";return 0;}
+    if(argc==2&&std::string(argv[1])=="--eda-oracle"){
+      drc_oracle_regressions();
+      std::cout<<"native EDA oracle: passed\n";
       return 0;
+    }
+    bool group_failure=false;
+    auto run_group=[&](const char *name,auto function){try{function();}catch(const std::exception &e){group_failure=true;std::cerr<<"GROUP FAIL "<<name<<": "<<e.what()<<'\n';}};
+    const bool resume_core=argc==2&&std::string(argv[1])=="--resume-native-core";
+    if(!resume_core){
+    run_group("action_synthesis_regressions",[&]{schedule::WorkOperation independent;action_synthesis_regressions();});
+    run_group("phrase_macro_regressions",[&]{schedule::WorkOperation independent;phrase_macro_regressions();});
+    run_group("pnr_regressions",[&]{schedule::WorkOperation independent;pnr_regressions();});
+    run_group("drc_oracle_regressions",[&]{drc_oracle_regressions();});
+    run_group("prefix_replay_regressions",[&]{prefix_replay_regressions();});
+    run_group("sprint3_multi_finger_regressions",[&]{sprint3_multi_finger_regressions();});
+    }
+    if(argc==2&&std::string(argv[1])=="--joint-planner"){
+      run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
+      std::cout<<"native joint planner: passed\n";
+      return group_failure?1:0;
     }
     if(argc==2&&std::string(argv[1])=="--execution-judgment"){
       planning_budget_regressions();
@@ -495,24 +605,24 @@ int main(int argc,char **argv) {
       arc_acquisition_regressions();
       multi_contact_regressions();
       frozen_extra_boundary_regressions();
-      route_margin_identity_regressions();
+      precision_margin_regressions();
       contact_motion_regressions();
       multi_finger_certificate_regressions();
       thumb_identity_regressions();
       source_geometry_regressions();
       execution_tail_regressions();
-      source_window_regressions();
-      joint_planner_regressions();
-      trajectory_refinement_regressions();
-      std::cout<<"native execution/judgment: 13 groups passed, 0 failures\n";
-      return 0;
+      run_group("region_macro_regressions",[&]{region_macro_regressions();});
+      run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
+      run_group("trajectory_refinement_regressions",[&]{trajectory_refinement_regressions();});
+      std::cout<<(group_failure?"native execution/judgment: failed\n":"native execution/judgment: passed\n");
+      return group_failure?1:0;
     }
     sprint2c_regressions();
     discrete_mirror_regressions();
     arc_acquisition_regressions();
-    source_window_regressions();
-    joint_planner_regressions();
-    trajectory_refinement_regressions();
+    run_group("region_macro_regressions",[&]{region_macro_regressions();});
+    run_group("joint_planner_regressions",[&]{joint_planner_regressions();});
+    run_group("trajectory_refinement_regressions",[&]{trajectory_refinement_regressions();});
     std::vector<int> fingers{0,2,1,3};
     std::vector<geometry::Point> slow{{0,0},{.1,0},{0,0},{0,0}},fast_other=slow;
     fast_other[2]=fast_other[3]={5,0};
@@ -524,7 +634,7 @@ int main(int argc,char **argv) {
     check(mechanics::independent_motion_rate({0,2},{{0,0},{1,0}})==0,"Two contacts do not invent extra-finger demand");
     multi_contact_regressions();
     frozen_extra_boundary_regressions();
-    route_margin_identity_regressions();
+    precision_margin_regressions();
     contact_motion_regressions();
     multi_finger_certificate_regressions();
     thumb_identity_regressions();
@@ -617,8 +727,8 @@ int main(int argc,char **argv) {
       db.annotate({{"taskId", "task"}, {"definitionVersion", "wrong"}, {"answer", "left"}});
     });
     sprint3_dye_cases();
-    std::cout << "native core: passed\n";
-    return 0;
+    std::cout << (group_failure?"native core: failed\n":"native core: passed\n");
+    return group_failure?1:0;
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

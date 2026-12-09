@@ -12,6 +12,11 @@
     "18796"
   ],
   "previewInputs": "runs/p15-sprint42-release/frontend/preview-inputs.json",
+  "executionInputs": "runs/goal-hard-gates/selected-plan-final-polished/inputs.json",
+  "executionAnalysis": {
+    "predictions": "models/selected-plan-monotone/predictions.json",
+    "model": "models/selected-plan-monotone/model.json"
+  },
   "optionalInputCharts": [
     "designant:future",
     "designant:beyond",

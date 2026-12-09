@@ -35,6 +35,14 @@ bool connected(const geometry::Arc &,const geometry::Arc &);
 double density(const json &);
 std::vector<Interval> long_ticks(double start,double end,double calculation_bpm,
                                  bool incoming=false,bool outgoing=false,double successor=0);
+// Exact native region predicate. Ground X edges retain strict comparison;
+// low-sky Y uses the native clamp, including its unbounded upper region.
+struct NativeRegionView {
+  Point center{};
+  double radius_x=0,radius_y=0;
+  bool active=true,strict_ground=false,clamp_low_sky=false;
+  bool contains(Point) const;
+};
 struct Source {
   std::vector<Object> objects;
   std::vector<Tick> ticks;
@@ -70,6 +78,7 @@ public:
 public:
   bool present(const Object &,double time) const;
   Point target(const Object &,double time) const;
+  NativeRegionView region(const Object &,double time) const;
   bool accepts(const Object &,Point,double time) const;
   bool color_released(const Object &,double time) const;
   bool color_exchange(double time,Point) const;

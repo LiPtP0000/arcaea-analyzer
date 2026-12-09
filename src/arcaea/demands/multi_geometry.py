@@ -142,3 +142,18 @@ def serializable(result):
         if isinstance(value,(list,tuple)):return [encode(v) for v in value]
         return value
     return dict(encode(result),unboundedEncoding='Null task region endpoints or widths denote unbounded geometry; null raw features denote unsupported measurement, not zero')
+
+
+def paired_arc_motion(first, second, start, end, sample_ms, speed_reference):
+    """Integrate differential velocity of two saved contact paths in bit-seconds."""
+    times = np.linspace(start, end, 1 + math.ceil((end - start) / sample_ms))
+
+    def positions(contact):
+        path = contact['path']
+        t = [p['timeMs'] for p in path]
+        xy = np.asarray([p['point'] for p in path])
+        return np.column_stack([np.interp(times, t, column) for column in xy.T])
+
+    dt = np.diff(times) / 1000
+    relative_speed = np.linalg.norm(np.diff(positions(first) - positions(second), axis=0), axis=1) / dt
+    return float(dt @ np.log2(1 + relative_speed / speed_reference))

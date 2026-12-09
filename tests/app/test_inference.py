@@ -34,11 +34,16 @@ class InferenceTest(unittest.TestCase):
                           axes=list(AXES),scaleCalibrated=False,publicationEligible=False)
             manifest_path=candidate/'manifest.json';atomic_json(manifest_path,manifest)
             with (state/'server.log').open('w') as log:
-                process=subprocess.Popen([str(ROOT/'src/arcaea/app/python.sh'),str(ROOT/'src/arcaea/app/inference.py'),'--state',str(state),'--device','cpu'],stdout=log,stderr=log,start_new_session=True)
+                process=subprocess.Popen([str(ROOT/'src/arcaea/app/python.sh'),str(ROOT/'src/arcaea/app/inference.py'),'--state','.','--device','cpu'],cwd=state,stdout=log,stderr=log,start_new_session=True)
                 try:
                     def call(payload):
                         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
-                            connection.settimeout(10);connection.connect(str(state/'inference.sock'))
+                            connection.settimeout(10)
+                            # Resolve the long test directory through a short Linux
+                            # directory descriptor without relocating its artifacts.
+                            directory=os.open(state,os.O_RDONLY|os.O_DIRECTORY)
+                            try:connection.connect(f'/proc/self/fd/{directory}/inference.sock')
+                            finally:os.close(directory)
                             data=json.dumps(payload).encode();connection.sendall(struct.pack('!I',len(data))+data)
                             def receive(size):
                                 data=b''

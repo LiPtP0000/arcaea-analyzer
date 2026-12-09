@@ -30,7 +30,6 @@ std::set<std::string> issues(const json &r,bool continuous){std::set<std::string
   auto rule=e.at("rule").get<std::string>();if((continuous&&rule=="E006")||(!continuous&&rule!="E001"&&rule!="E006"))out.insert(rule+e.at("sources").dump());
 }return out;}
 std::set<std::string> ambiguities(const json &r){return stable_event_keys(r.at("timelineAudit").at("ambiguities"));}
-bool includes(const std::set<std::string> &a,const std::set<std::string> &b){return std::includes(a.begin(),a.end(),b.begin(),b.end());}
 struct Recipe {std::size_t first,second;double start,rejoin,blend;bool window;std::string judgment;};
 json exchange(const json &input,const Recipe &r,double start_shift,double rejoin_shift){
   auto result=input;const auto &a=input.at("contacts").at(r.first),&b=input.at("contacts").at(r.second);
@@ -58,7 +57,8 @@ json contact_changes(const json &before,const json &after){
     const auto &a=before.at("contacts").at(i),&b=after.at("contacts").at(i);json changed=json::object();
     for(auto it=b.begin();it!=b.end();++it)if(!a.contains(it.key())||a.at(it.key())!=it.value())changed[it.key()]=it.value();
     if(!changed.empty())out.push_back({{"index",i},{"id",a.at("id")},{"set",changed}});
-  }return out;
+  }
+  return out;
 }
 std::optional<std::string> margin_key(const judgment::Source &s,const json &plan,const json &report,const json &issue){
   if(issue.at("sources").size()!=2)return {};
@@ -108,7 +108,8 @@ std::set<std::string> route_structural_signatures(const judgment::Source &s,cons
   for(const auto &e:report.at("issues"))if(e.at("rule")=="T003"){
     if(identity_invariant_margins){auto key=margin_key(s,plan,report,e);if(key){out.insert(*key);continue;}}
     out.insert(stable_event_key(e));
-  }return out;
+  }
+  return out;
 }
 json optimize_route_windows(const judgment::Source &s,const json &input){
   const auto options=judgment::definition("execution").at("search").value("routeWindowOptimization",json::object());

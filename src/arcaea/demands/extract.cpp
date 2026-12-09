@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <memory>
 #include <set>
+#include <string_view>
+#include <unordered_map>
 
 namespace arcaea::features {
 namespace {
@@ -335,55 +337,88 @@ json extract(execution::Prepared &chart, bool include_diagnostics, const json &p
     throw std::invalid_argument("Execution plan has no admitted two-index or necessary-extra finger witness; inspect fingerPolicy");
   if(!solved.at("report").at("timelineAudit").at("ambiguities").empty())
     throw std::invalid_argument("Execution plan has unresolved dye-acquisition order; inspect timelineAudit");
+  const auto &source=*chart.judgments;
+  std::unordered_map<std::string_view,const judgment::Object*> objects;
+  objects.reserve(source.objects.size());
+  for(const auto &object:source.objects)objects.emplace(object.id,&object);
   for(const auto &c:solved.at("contacts")) {
     chart.start=std::min(chart.start,c.at("startMs").get<double>());
-    bool sustained=false;
-    for(const auto &id:c.at("sources"))for(const auto &o:chart.judgments->objects)
-      if(id==o.id&&(o.kind=="arc"||o.kind=="hold"))sustained=true;
+    const auto &sources=c.at("sources");
+    const bool sustained=std::any_of(sources.begin(),sources.end(),[&](const auto &id){
+      const auto o=objects.find(id.template get_ref<const std::string &>());
+      return o!=objects.end()&&(o->second->kind=="arc"||o->second->kind=="hold");
+    });
     if(sustained)chart.end=std::max(chart.end,c.at("endMs").get<double>());
   }
   tick("joint-schedule");
   strategies::Chosen chosen;
   chosen.chosen.clicks=chart.clicks;
   const auto &contacts=solved.at("contacts");const auto &hits=solved.at("report").at("judgmentHits");
+  std::unordered_map<std::string_view,const json*> contacts_by_id,first_hit_by_source;
+  std::unordered_map<std::string_view,std::vector<double>> hit_times;
+  contacts_by_id.reserve(contacts.size());
+  for(const auto &c:contacts)contacts_by_id.emplace(c.at("id").get_ref<const std::string &>(),&c);
+  for(const auto &h:hits){
+    first_hit_by_source.emplace(h.at("source").get_ref<const std::string &>(),&h);
+    hit_times[h.at("contact").get_ref<const std::string &>()].push_back(h.at("timeMs"));
+  }
   auto owner=[](const json &c) {
     int identity=schedule::physical_finger_id(c.at("finger"));
     if(identity<0)throw std::logic_error("Unknown physical finger in the independently checked execution");
     return identity;
-  };
-  auto find_contact=[&](const std::string &id)->const json& {
-    for(const auto &c:contacts)if(c.at("id")==id)return c;
-    throw std::logic_error("Missing scheduled contact");
   };
   auto point_at=[](const json &c,double time) {
     std::vector<geometry::Knot> path;
     for(const auto &k:c.at("path"))path.push_back({k.at("timeMs"),k.at("point").get<geometry::Point>()});
     return geometry::path_position(path,time);
   };
-  std::set<std::size_t> matched;
+  std::vector<bool> matched(source.objects.size());
   for(auto &click:chosen.chosen.clicks) {
-    const judgment::Object *object=nullptr;
-    for(std::size_t oi=0;oi<chart.judgments->objects.size();++oi) {
-      const auto &o=chart.judgments->objects[oi];
-      if(matched.count(oi)||(o.kind!="tap"&&o.kind!="sky")||std::abs(o.time-click.time)>1e-6||
+    std::size_t index=source.objects.size();
+    const auto first=std::lower_bound(source.discrete_order.begin(),source.discrete_order.end(),click.time-2e-6,
+      [&](auto i,double clock){return source.objects[i].time<clock;});
+    for(auto it=first;it!=source.discrete_order.end();++it){
+      const auto i=*it;
+      const auto &o=source.objects[i];
+      if(o.time>click.time+2e-6)break;
+      if(matched[i]||std::abs(o.time-click.time)>1e-6||
          std::abs(o.point[0]-click.x)>1e-6||std::abs(o.point[1]-click.y)>1e-6)continue;
-      object=&o;matched.insert(oi);break;
+      index=std::min(index,i);
     }
-    if(!object)throw std::logic_error("Source click is missing from the judgment set");
-    const json *hit=nullptr;for(const auto &h:hits)if(h.at("source")==object->id){hit=&h;break;}
-    if(!hit)throw std::logic_error("Scheduled discrete input has no replayed hit");
-    auto &c=find_contact(hit->at("contact"));click.time=hit->at("timeMs");auto point=point_at(c,click.time);
+    if(index==source.objects.size())throw std::logic_error("Source click is missing from the judgment set");
+    matched[index]=true;
+    const auto hit=first_hit_by_source.find(source.objects[index].id);
+    if(hit==first_hit_by_source.end())throw std::logic_error("Scheduled discrete input has no replayed hit");
+    const auto &row=*hit->second;
+    const auto &c=*contacts_by_id.at(row.at("contact").get_ref<const std::string &>());
+    click.time=row.at("timeMs");auto point=point_at(c,click.time);
     click.x=point[0];click.y=point[1];click.finger=owner(c);click.forced=false;
     execution::Unit u;u.id="tap-"+std::to_string(click.index);u.kind=execution::Kind::tap;
     u.time=u.end=click.time;u.point=u.end_point=point;u.clicks={click.index};
     chosen.chosen.routes.push_back({u,click.finger,"",false});
   }
   std::map<std::string,std::vector<int>> members;
+  std::unordered_map<std::size_t,std::vector<int>> chains_by_source;
+  for(std::size_t i=0;i<chart.chains.size();++i)for(const auto *arc:chart.chains[i].segments)
+    chains_by_source[arc->source].push_back(int(i));
+  std::unordered_map<std::size_t,std::size_t> holds_by_source;
+  for(std::size_t i=0;i<chart.holds.size();++i)holds_by_source.emplace(chart.holds[i].source,i);
+  std::unordered_map<std::string_view,std::size_t> holds_by_contact;
   for(const auto &h:hits) {
-    const judgment::Object *o=nullptr;for(const auto &source:chart.judgments->objects)if(source.id==h.at("source")){o=&source;break;}
-    if(!o||o->kind!="arc")continue;
-    for(std::size_t i=0;i<chart.chains.size();++i)for(auto arc:chart.chains[i].segments)if(arc->source==o->source) {
-      auto &v=members[h.at("contact").get<std::string>()];if(std::find(v.begin(),v.end(),int(i))==v.end())v.push_back(int(i));
+    const auto found=objects.find(h.at("source").get_ref<const std::string &>());
+    if(found==objects.end())continue;
+    const auto &o=*found->second;
+    const auto &id=h.at("contact").get_ref<const std::string &>();
+    if(o.kind=="arc"){
+      const auto chain=chains_by_source.find(o.source);
+      if(chain==chains_by_source.end())continue;
+      auto &v=members[id];
+      for(int i:chain->second)if(std::find(v.begin(),v.end(),i)==v.end())v.push_back(i);
+    }else if(o.kind=="hold"){
+      const auto hold=holds_by_source.find(o.source);
+      if(hold==holds_by_source.end())continue;
+      auto [entry,inserted]=holds_by_contact.emplace(id,hold->second);
+      if(!inserted)entry->second=std::min(entry->second,hold->second);
     }
   }
   for(std::size_t i=0;i<chart.chains.size();++i) {
@@ -392,15 +427,13 @@ json extract(execution::Prepared &chart, bool include_diagnostics, const json &p
     u.color=chain.color;u.point=chain.point;u.end_point=chain.end_point;u.chain=i;chosen.chosen.routes.push_back({u,f,"",false});
   }
   for(const auto &c:contacts) {
-    if(members.count(c.at("id").get<std::string>()))continue;
-    for(std::size_t i=0;i<chart.holds.size();++i) {
-      bool supports=false;for(const auto &o:chart.judgments->objects)if(o.kind=="hold"&&o.source==chart.holds[i].source)
-        for(const auto &h:hits)if(h.at("source")==o.id&&h.at("contact")==c.at("id"))supports=true;
-      if(!supports)continue;
-      execution::Unit u;u.id="hold-"+std::to_string(i);u.kind=execution::Kind::hold;
-      u.time=c.at("startMs");u.end=c.at("endMs");u.point=point_at(c,u.time);u.end_point=point_at(c,u.end);
-      chosen.chosen.routes.push_back({u,owner(c),"",false});break;
-    }
+    const auto &id=c.at("id").get_ref<const std::string &>();
+    if(members.count(id))continue;
+    const auto held=holds_by_contact.find(id);
+    if(held==holds_by_contact.end())continue;
+    execution::Unit u;u.id="hold-"+std::to_string(held->second);u.kind=execution::Kind::hold;
+    u.time=c.at("startMs");u.end=c.at("endMs");u.point=point_at(c,u.time);u.end_point=point_at(c,u.end);
+    chosen.chosen.routes.push_back({u,owner(c),"",false});
   }
   chosen.conventional=chosen.chosen;
   auto ctx=std::make_unique<control::Context>(chart,chosen);
@@ -411,7 +444,7 @@ json extract(execution::Prepared &chart, bool include_diagnostics, const json &p
     path.finger=owner(c);path.members=found->second;path.follow_centre=true;path.strict_endpoints=true;
     path.entry_window=std::array<double,2>{path.start,path.start};path.verified=true;path.method=c.at("method");
     for(const auto &k:c.at("path"))path.path.push_back({k.at("timeMs"),k.at("point").get<geometry::Point>()});
-    for(const auto &h:hits)if(h.at("contact")==path.id)path.contact_times.push_back(h.at("timeMs"));
+    if(const auto times=hit_times.find(path.id);times!=hit_times.end())path.contact_times=times->second;
     path.requests=path.satisfied=path.contact_times.size();path.motion=geometry::path_motion(path.path);
     for(const auto &m:path.motion)path.distance+=m.distance;
     auto row=control::serialize(path);row.update({{"kind","arc"},{"time",path.start},{"end",path.end},{"point",path.path.front().point},

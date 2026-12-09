@@ -1,7 +1,6 @@
 #pragma once
-#include "arcaea/judgment/source.hpp"
+#include "arcaea/execution/eda/techfile.hpp"
 namespace arcaea::schedule {
-inline constexpr const char *version="execution/2";
 // Profile generation preference; physical contact names remain explicit.
 std::vector<std::string> generation_fingers();
 int physical_finger_id(const std::string &);

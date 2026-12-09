@@ -148,7 +148,7 @@ Source::Source(const json &parsed) : input_(parsed) {
       if(o.bpm==0&&o.kind=="arc")issues.push_back({{"rule","J008"},{"status","unsupported"},{"source",o.id},{"reason","Arc onset at zero BPM has no normal hit witness"}});
     }
     for(auto w:windows) {
-      Tick t{"judge-"+std::to_string(ticks.size()),i,w[0],w[1]};o.ticks.push_back(ticks.size());ticks.push_back(t);
+      Tick t{"judge-"+std::to_string(ticks.size()),i,w[0],w[1],0,{}};o.ticks.push_back(ticks.size());ticks.push_back(t);
       if(o.kind=="tap"||o.kind=="sky"){ticks.back().time=o.time;ticks.back().early=o.time-pure;}
     }
   }
@@ -187,8 +187,11 @@ std::vector<Interval> Source::compute_windows(const Tick &tick) const {
   if(o.kind=="tap"||o.kind=="sky")return {{tick.early,tick.end}};
   std::vector<double> times{tick.time,tick.end};
   auto it=timings.find(o.group);if(it==timings.end())it=timings.find(0);
-  if(it!=timings.end())for(auto &t:it->second) {
-    if(t.time>tick.time&&t.time<tick.end)times.push_back(t.time);
+  if(it!=timings.end()){
+    const auto &rows=it->second;
+    const auto first=std::upper_bound(rows.begin(),rows.end(),tick.time,
+      [](double clock,const Timing &timing){return clock<timing.time;});
+    for(auto timing=first;timing!=rows.end()&&timing->time<tick.end;++timing)times.push_back(timing->time);
   }
   double low=o.scroll_min,high=o.scroll_max;
   std::sort(times.begin(),times.end());std::vector<Interval> out;
@@ -223,15 +226,20 @@ Point Source::target(const Object &o,double t) const {
       return geometry::position(o.arc,std::abs(y-x)<eps?std::clamp(t,a,b):a+(b-a)*(value-x)/(y-x));}
   return geometry::position(o.arc,std::clamp(t,o.time,o.end));
 }
+bool NativeRegionView::contains(Point point) const {
+  if(!active)return false;
+  if(strict_ground)return strict(std::abs(point[0]-center[0]),radius_x)&&point[1]<=(1+4.5*.4)/8.5;
+  double y=clamp_low_sky?std::min(point[1],sky):point[1];
+  return std::abs(point[0]-center[0])<=radius_x+eps&&std::abs(y-center[1])<=radius_y+eps;
+}
+NativeRegionView Source::region(const Object &o,double t) const {
+  if(o.kind=="tap")return {o.point,.25,0,true,true,false};
+  if(o.kind=="sky")return {o.point,rx*o.width,ry,true,false,o.point[1]<=sky};
+  if(o.kind=="hold")return {o.point,.25,0,present(o,t),true,false};
+  auto p=target(o,t);return {p,rx,ry,present(o,t),false,p[1]<=sky};
+}
 bool Source::accepts(const Object &o,Point point,double t) const {
-  // Keep the ground box open, treating roundoff at either edge as the edge.
-  // Use the same strict comparison resolution as judgment connectivity.
-  if(o.kind=="tap")return strict(std::abs(point[0]-o.point[0]),.25)&&point[1]<=(1+4.5*.4)/8.5;
-  if(o.kind=="sky") {double y=o.point[1]<=sky?std::min(point[1],sky):point[1];return std::abs(point[0]-o.point[0])<=rx*o.width+eps&&std::abs(y-o.point[1])<=ry+eps;}
-  if(!present(o,t))return false;
-  if(o.kind=="hold")return strict(std::abs(point[0]-o.point[0]),.25)&&point[1]<=(1+4.5*.4)/8.5;
-  auto p=target(o,t);double y=p[1]<=sky?std::min(point[1],sky):point[1];
-  return std::abs(point[0]-p[0])<=rx+eps&&std::abs(y-p[1])<=ry+eps;
+  return region(o,t).contains(point);
 }
 std::size_t Source::proximity_context(const std::vector<std::size_t> &arcs) const {
   auto found=proximity_context_ids.find(arcs);
@@ -241,6 +249,10 @@ std::size_t Source::proximity_context(const std::vector<std::size_t> &arcs) cons
 }
 const std::vector<int> &Source::replay_releases(std::size_t context,double time) const {
   auto &cache=proximity_contexts.at(context);
+  if(cache.arcs.size()<2){
+    static const std::vector<int> empty;
+    return empty;
+  }
   auto found=cache.releases.find(time);if(found!=cache.releases.end())return found->second;
   // Exact time and exact active source set are keys. Replay presence endpoint
   // rounding can depend on its range, so time alone is insufficient here.

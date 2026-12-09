@@ -4,9 +4,9 @@
 - `httplib.h`: cpp-httplib v0.18.3, MIT; license embedded in the header.
 - SQLite: system `libsqlite3.so.0`; header discovered from the existing conda prefix or `libsqlite3-dev`. No conda shared-library search path is injected into the executable.
 - OpenSSL: system libcrypto, used through the EVP digest interface.
-- TCMalloc: optional existing system `libtcmalloc_minimal`; default enabled when found, switch `ARCAEA_ENABLE_TCMALLOC=OFF` uses the default allocator. No package is installed by the build; the build reports its selected path. GCC Release LTO uses one worker and preserves strict floating-point flags.
+- TCMalloc: optional existing system `libtcmalloc_minimal`; default enabled when found, switch `ARCAEA_ENABLE_TCMALLOC=OFF` uses the default allocator. No package is installed by the build; the build reports its selected path.
 
-Build with system g++ and one build job until memory peaks have been measured.
+Build with `clang++` and two build jobs, or one job when resources are limited. The core library and native tests precompile `json.hpp`; an available `ccache` uses `build/ccache` with a 512 MiB capacity limit. Release builds retain strict floating-point flags.
 
 ## Frozen JavaScript numeric compatibility
 

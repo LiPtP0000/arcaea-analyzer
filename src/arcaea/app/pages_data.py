@@ -30,6 +30,8 @@ def load_execution_provenance(snapshot, provenance_path=None):
     missing chart records leave legacy exports unchanged.
     """
     from arcaea.app.independent_frontend import read
+    if provenance_path is None and getattr(snapshot, 'execution_provenance', {}):
+        return {cid: row for (cid, mode), row in snapshot.execution_provenance.items() if mode == 'normal'}
     active = read(ROOT / 'models/active.json')
     selected = ROOT / 'models' / active['modelVersion']
     deployment = read(selected / 'deployment.json')
