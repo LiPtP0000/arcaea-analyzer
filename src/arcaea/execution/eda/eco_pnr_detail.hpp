@@ -124,6 +124,9 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
 void recover_discrete_down(const judgment::Source &source,const judgment::Object &object,
                            const json &layout,double first,double last,const ProposalSink &accept);
 
+void fit_sky_down_at_thumb_span(const judgment::Source &,const judgment::Object &,
+                                const json &layout,const json &proposal,const ProposalSink &);
+
 void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::Object &object,
                                  const json &layout,const json &proposal,double first,double last,
                                  double span_limit,const ProposalSink &accept);
@@ -166,6 +169,9 @@ void separate_auxiliary_down(const judgment::Source &s,const json &layout,const 
 
 bool extend_witnessed_hold(const judgment::Source &,const judgment::Object &,const json &layout,
                            double first,double last,const ProposalSink &);
+bool reassign_released_arc_carrier(const DesignSpec &,const json &layout,const EcoTarget &,
+                                  double first,double last,const ProposalSink &);
+
 void repair_scope_edge(const judgment::Source &,const json &layout,const json &policy,
                        const EcoTarget &,double first,double last,const ProposalSink &);
 void transfer_unauthorized_hold(const judgment::Source &s,const json &layout,const json &policy,

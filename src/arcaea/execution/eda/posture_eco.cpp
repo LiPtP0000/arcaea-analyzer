@@ -155,6 +155,27 @@ bool source_hold_active(const Source &source,const json &contact,double lo,doubl
   return false;
 }
 
+bool hold_index_pose_through_thumb_down(json &index,const json &thumb,const std::map<std::string,double> &downs){
+  const auto index_down=downs.find(index.at("id").get<std::string>());
+  const auto thumb_down=downs.find(thumb.at("id").get<std::string>());
+  if(index_down==downs.end()||thumb_down==downs.end())return false;
+  const auto &techniques=judgment::definition("techniques");
+  const double packet=techniques.at("taxonomy").at("packetMs");
+  const double short_press=techniques.at("necessaryPress").at("maximumEpisodeMs");
+  const double start=index.at("startMs"),release=thumb.at("endMs");
+  if(index_down->second!=start||thumb_down->second!=thumb.at("startMs").get<double>()||
+     std::abs(index_down->second-thumb_down->second)>packet||release-thumb_down->second>short_press||
+     release<=start||release>=index.at("endMs").get<double>())return false;
+  auto &path=index.at("path");
+  const auto point=path.front().at("point").get<judgment::Point>();
+  const auto position=route_edits::path_at(index,release);
+  if(position[1]>=point[1])return false;
+  json updated=json::array({path.front(),{{"timeMs",release},{"point",point}}});
+  for(const auto &knot:path)if(knot.at("timeMs").get<double>()>release)updated.push_back(knot);
+  path=std::move(updated);
+  return true;
+}
+
 bool lower_stationary_hold(const Source &source,const Duty &duty,json &contact){
   const auto finger=contact.at("finger").get<std::string>();
   if(finger!="L.thumb"&&finger!="R.thumb")return false;
@@ -198,6 +219,9 @@ void repair_thumb_index_posture(const Source &source,json &plan,const json &sett
     if(before.empty()&&mirror_before.empty())break;
     const auto &native=scenarios[0].at("native");
     const auto duties=physical_duties(native);
+    std::map<std::string,double> downs;
+    for(const auto &down:native.at("timelineAudit").at("physicalInputConsumptions"))
+      downs.emplace(down.at("contact").get<std::string>(),down.at("timeMs").get<double>());
     const auto &contacts=plan.at("contacts");
     const auto &targets=before.empty()?mirror_before:before;
     bool committed=false;
@@ -273,6 +297,56 @@ void repair_thumb_index_posture(const Source &source,json &plan,const json &sett
          (!component.empty()&&component!=pair&&try_candidate(flip(component),"exchange-component"))){
         committed=true;break;
       }
+      const auto first=*pair.begin(),second=*pair.rbegin();
+      const bool first_index=route_edits::is_index(contacts[first].at("finger"));
+      const auto index=first_index?first:second;
+      const auto thumb=first_index?second:first;
+      auto stationary_entry=physical_layout(plan);
+      if(hold_index_pose_through_thumb_down(stationary_entry["contacts"][index],contacts[thumb],downs)&&
+         try_candidate(std::move(stationary_entry),"hold-index-pose-through-thumb-down")){
+        committed=true;break;
+      }
+      const auto &supporting_index=contacts[index];
+      const auto &short_thumb=contacts[thumb];
+      const auto arc_duties=duties.find(supporting_index.at("id").get<std::string>());
+      const auto thumb_down=downs.find(short_thumb.at("id").get<std::string>());
+      const double short_release=short_thumb.at("endMs");
+      const double short_press=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
+      if(arc_duties!=duties.end()&&thumb_down!=downs.end()&&short_release-thumb_down->second<=short_press){
+        const double begin=std::max(thumb_down->second,supporting_index.at("startMs").get<double>());
+        const double end=std::min(short_release,supporting_index.at("endMs").get<double>());
+        const double height=route_edits::path_at(short_thumb,begin)[1];
+        const auto &geo=judgment::definition("judgment").at("geometry");
+        const double sky=(geo.at("affYOffset").get<double>()+geo.at("affYScale").get<double>())/
+          geo.at("analyzerUnitScale").get<double>();
+        const double allowed=target.at("threshold").get<double>()*sky;
+        // A short real Sky down can share the posture with a low Arc by
+        // moving the index inside that Arc's actual acceptance box.
+        for(auto oi:source.arc_objects){
+          const auto &arc=source.objects[oi];
+          if(arc.auxiliary||!arc_duties->second.sources.count(arc.id)||
+             begin>=end||arc.time>begin||arc.end<end)continue;
+          const double raise=height-allowed/2.;
+          if(raise<=route_edits::path_at(supporting_index,begin)[1])continue;
+          auto pose=route_edits::path_at(supporting_index,(begin+end)/2.);
+          pose[1]=raise;
+          if(!source.accepts(arc,pose,(begin+end)/2.))continue;
+          for(double shoulder:{2*phase,4*phase}){
+            auto candidate=physical_layout(plan);
+            candidate["contacts"][index]=route_edits::overlay_fn(supporting_index,begin,end,
+              [&](double t){
+                auto p=route_edits::path_at(supporting_index,t);
+                p[1]=std::max(p[1],raise);
+                return p;
+              },shoulder,true);
+            if(try_candidate(std::move(candidate),"raise-index-within-active-arc")){
+              committed=true;break;
+            }
+          }
+          if(committed)break;
+        }
+      }
+      if(committed||!budget())break;
       auto swapped=flip(pair);
       for(const auto &group:{pair,component}){
         if(group.empty())continue;

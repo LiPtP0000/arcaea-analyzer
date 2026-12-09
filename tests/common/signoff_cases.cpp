@@ -2,6 +2,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/posture_eco.hpp"
+#include "arcaea/execution/eda/red_clear_checkpoint.hpp"
 #include "arcaea/execution/hand_posture.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include <stdexcept>
@@ -39,6 +40,21 @@ void signoff_regressions(){
  auto first=c;first["endMs"]=1001;first["path"][1]["timeMs"]=1001;
  auto yellow=signoff(fast,{{"format","execution-plan/2"},{"contacts",{first,d}}});
  require(!yellow.at("passed").get<bool>()&&!yellow.at("scenarios")[0].at("motion").at("yellowLineClear").get<bool>(),"The nominal protocol stopped enforcing existing motion yellow lines");
+ auto quick=json{{"format","execution-plan/2"},{"contacts",{first,d}}};
+ RedClearCheckpoint retained;
+ require(retained.observe(quick,yellow),"A dual-red route with motion yellows must be retained");
+ quick["contacts"][1]["finger"]="R.index";
+ const auto cleared=signoff(fast,quick);
+ auto one_red=cleared;
+ one_red["passed"]=false;
+ one_red["scenarios"][1]["redLineClear"]=false;
+ require(!retained.observe(quick,one_red),"A cleaner original-only route must not replace the checkpoint");
+ require(cleared.at("passed")==true&&retained.observe(quick,cleared)&&
+   !retained.observe(quick,yellow),"A worse yellow candidate must not replace a clean checkpoint");
+ json resumed=json::object();
+ retained.restore(resumed);
+ require(resumed.at("contacts")==quick.at("contacts")&&resumed.at("softwareAccepted")==true,
+   "The checkpoint must preserve its independently verified physical contacts");
  // Three real simultaneous downs authorize the extra contact. The same
  // paths below/above the pose allowance exercise independent classification.
  judgment::Source chord(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);(1000,2);(1000,4);"));

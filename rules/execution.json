@@ -28,6 +28,13 @@
     "fingerIdentityPolicy": "Actual contact names remain explicit; old middle/ring trajectories are never relabeled. Preference orders fresh generation and ties, not necessity proof or game legality."
   },
   "search": {
+    "redClearPolish": {
+      "maximumPasses": 8,
+      "maximumDirectedPasses": 6,
+      "directedSeconds": 24,
+      "expandedSeconds": 75,
+      "priority": "After fresh original and mirror red clearance, preserve the best route and polish its actual yellow regions before searching a replacement route."
+    },
     "beamWidth": 12,
     "maximumBeamWidth": 64,
     "timeoutSeconds": 180,
@@ -476,7 +483,7 @@
   ],
   "implementationRevision": "native-colored-judgment-E007/2",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
-  "revision": "continuous-pnr-eco/2",
+  "revision": "continuous-pnr-eco/3",
   "fingerPolicySchemeA": {
     "basis": [
       "necessary",

@@ -105,6 +105,7 @@ int main(int argc,char **argv) {
         }
         if(command=="macro-replace"){
           json macro_settings=request;
+          if(request.contains("redClearCheckpoint"))macro_settings["_redClearPolish"]=true;
           if(argc>=6&&std::string(argv[4])=="--timeout")macro_settings["maximumMacroSeconds"]=std::max(.01,std::stod(argv[5]));
           plan=schedule::eda::macro_replace_layout(*chart.judgments,plan,macro_settings);
           plan["signoff"]=schedule::eda::signoff(*chart.judgments,plan,macro_settings);

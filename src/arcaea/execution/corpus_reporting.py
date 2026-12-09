@@ -146,6 +146,7 @@ def chart_record(row):
         sameHandGeometryCompliant=row.get('sameHandGeometryCompliant'),
         minTouchAreaStability=row.get('minTouchAreaStability'),
         wallClockTruncationReasons=row.get('wallClockTruncationReasons') or [],
+        redClearCheckpoint=row.get('redClearCheckpoint'), redClearPolish=row.get('redClearPolish'),
         error=row.get('error'), chartHardTimeout=row.get('chartHardTimeout', False),
         e001Track0Count=row.get('e001Track0Count', 0), humanFeasibilityCertified=False)
     result['rootCauseBucket'] = root_cause_bucket(result)

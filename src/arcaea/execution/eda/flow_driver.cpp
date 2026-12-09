@@ -9,6 +9,7 @@
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/eda/sky_hand_polish.hpp"
 #include "arcaea/execution/eda/posture_eco.hpp"
+#include "arcaea/execution/eda/red_clear_checkpoint.hpp"
 #include "arcaea/execution/invocations.hpp"
 #include "arcaea/execution/motion.hpp"
 #include "arcaea/execution/motion_frame.hpp"
@@ -127,8 +128,8 @@ PhraseCarryover clean_phrase_templates(const PreparedGlobalPnr &prepared,const j
 }
 
 json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const json &identification,
-    const json &settings,Clock::time_point started,const json *alternate_contacts=nullptr,
-    const json *seed=nullptr,const PhraseCarryover *carryover=nullptr,bool quick_repair=false){
+    const json &settings,Clock::time_point started,const json *alternate_contacts,
+    const json *seed,const PhraseCarryover *carryover,bool quick_repair,const RedClearObserver &observe_red_clear){
   const auto &design=*prepared.partition.design;
   auto config=judgment::definition("execution").at("search").at("workBudget");
   if(settings.contains("workBudget"))config.update(settings.at("workBudget"));
@@ -209,7 +210,7 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
       coupling["_draftAcquisitionOnly"]=true;
       coupling["_directedOnly"]=true;
       coupling["maximumMacroReplacements"]=4;
-      result=macro_replace_layout(s,result,coupling,window_search);
+      result=macro_replace_layout(s,result,coupling,window_search,nullptr,observe_red_clear);
       capture_repair("macroReplacement","draftAcquisition");
       result["draftAcquisitionRepair"]=result.at("macroReplacement");
     }
@@ -244,6 +245,11 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
   const auto motion_started=Clock::now();
   json motion_seconds=json::object();
   snapshots["motion"]=snapshots.at("legality");
+  if(observe_red_clear&&snapshots.at("motion").at("redLineClear")==true&&
+     snapshots.at("motion").at("yellowLineClear")==false){
+    const auto proof=signoff(s,result);
+    observe_red_clear(result,proof);
+  }
   auto deep_refinement=[&](const char *snapshot,const char *timing){
     const auto refine_started=Clock::now();
     result=refine_layout_seed(s,result,{{"workScale",scale},{"strength","deep"}},window_search);
@@ -266,7 +272,7 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
       directed["_directedMotionFirst"]=true;
       directed["maximumMacroReplacements"]=directed_replacements;
       const auto directed_started=Clock::now();
-      result=macro_replace_layout(s,result,directed,window_search);
+      result=macro_replace_layout(s,result,directed,window_search,nullptr,observe_red_clear);
       capture_repair("macroReplacement","directedMotion");
       result["directedMotionRepair"]=std::move(result.at("macroReplacement"));
       result.erase("macroReplacement");
@@ -294,7 +300,7 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
       macro_settings["_directedOnly"]=true;
       macro_settings["_localPortfolio"]=true;
     }
-    result=macro_replace_layout(s,result,macro_settings,window_search,alternate_contacts);
+    result=macro_replace_layout(s,result,macro_settings,window_search,alternate_contacts,observe_red_clear);
     capture_repair("macroReplacement","macroReplacement");
     snapshots["macroReplacement"]=stage_snapshot(s,result,review_route_motion(result));
     motion_seconds["macroReplacement"]=seconds_since(macro_started);
@@ -328,8 +334,10 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
   result["signoff"]=signoff(s,result,settings);
   const double final_signoff=seconds_since(signoff_started);
   result["softwareAccepted"]=result.at("signoff").at("passed");
+  if(observe_red_clear)observe_red_clear(result,result.at("signoff"));
   if(!draft_only&&!quick_repair&&result.at("softwareAccepted")==false){
     repair_thumb_index_posture(s,result,settings);
+    if(observe_red_clear)observe_red_clear(result,result.at("signoff"));
     if(result.contains("handPostureEco")){
       const double elapsed=result.at("handPostureEco").at("seconds");
       motion+=elapsed;
@@ -380,6 +388,75 @@ json run_eda_attempt(const Source &s,const PreparedGlobalPnr &prepared,const jso
   return result;
 }
 
+void polish_red_route(const Source &source,const PreparedGlobalPnr &prepared,const json &settings,
+    RedClearCheckpoint &checkpoint,const RedClearObserver &observe,json &result){
+  const auto &policy=judgment::definition("execution").at("search").at("redClearPolish");
+  const int passes=policy.at("maximumPasses");
+  const int directed_passes=policy.at("maximumDirectedPasses");
+  const auto started=Clock::now();
+  json audit=json::array();
+  std::size_t replays=0,probes=0,checks=0;
+  checkpoint.restore(result);
+  bool expanded=false,stalled=false;
+  for(int attempt=0;attempt<passes&&result.at("softwareAccepted")==false;++attempt){
+    expanded|=attempt>=directed_passes;
+    const auto before=checkpoint.updates();
+    const auto regions=std::get<0>(yellow_route_rank(result.at("signoff")));
+    WorkOperation work(work_limits);
+    live_set_stage("red-clear-polish","已清红路线精修",expanded?"扩大当前黄区窗口":"定向清黄",
+      "沿独立双视图已清红的接触继续修补");
+    const bool motion_clear=std::all_of(result.at("signoff").at("scenarios").begin(),
+      result.at("signoff").at("scenarios").end(),[](const auto &view){
+        return view.at("motion").at("kinematicYellowLineClear")==true;
+      });
+    std::string stop_reason;
+    if(!motion_clear){
+      auto local=settings;
+      const char *seconds=expanded?"expandedSeconds":"directedSeconds";
+      local["maximumMacroSeconds"]=std::min(policy.at(seconds).get<double>(),
+        settings.value("maximumMacroSeconds",180.));
+      local["_localPortfolio"]=true;
+      local["_redClearPolish"]=true;
+      local["_directedMotionFirst"]=!expanded;
+      local["_directedOnly"]=!expanded;
+      json working=json::object();
+      for(const char *key:{"format","timeOriginMs","contacts","supplement","techniqueInvocations"})
+        if(result.contains(key))working[key]=result.at(key);
+      auto proposal=macro_replace_layout(source,working,local,prepared.context.get(),nullptr,observe);
+      stop_reason=proposal.at("macroReplacement").at("stopReason").get<std::string>();
+      checkpoint.restore(result);
+    }
+    if(result.at("softwareAccepted")==false){
+      repair_thumb_index_posture(source,result,settings);
+      observe(result,result.at("signoff"));
+      checkpoint.restore(result);
+    }
+    replays+=work_usage.replayChecks;
+    probes+=work_usage.probeChecks;
+    checks+=work_usage.checkpoints;
+    audit.push_back({{"expandedWindow",expanded},{"before",regions},
+      {"after",std::get<0>(yellow_route_rank(result.at("signoff")))},{"stopReason",stop_reason},
+      {"checkpointImproved",checkpoint.updates()>before}});
+    if(checkpoint.updates()==before){
+      if(expanded){stalled=true;break;}
+      expanded=true;
+    }
+  }
+  const double elapsed=seconds_since(started);
+  if(settings.value("includeRobustnessDiagnostics",false))
+    result["signoff"]=signoff(source,result,settings);
+  result["redClearPolish"]={{"passes",std::move(audit)},
+    {"status",result.at("softwareAccepted")==true?"clear":stalled?"local-stalled":"progress-budget-exhausted"},
+    {"seconds",elapsed},{"checkpoint",checkpoint.progress()}};
+  result["flowStages"]["redClearPolish"]=stage_snapshot(source,result,
+    result.at("signoff").at("scenarios").front().at("motion"));
+  result["stageSeconds"]["motionOptimization"]=result["stageSeconds"]["motionOptimization"].get<double>()+elapsed;
+  result["motionStageSeconds"]["redClearPolish"]=elapsed;
+  for(const auto &[key,delta]:{std::pair{"replayChecks",replays},{"probeChecks",probes},{"checkpoints",checks}})
+    result["workBudget"][key]=result["workBudget"].at(key).get<std::size_t>()+delta;
+  result["measurements"]=demands(source,result);
+}
+
 } // namespace
 
 json run_eda_flow(const Source &s,const json &settings,Clock::time_point started){
@@ -393,26 +470,46 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   const bool preserve=settings.value("preservePassingRoutes",false)&&!settings.value("nativeDraftOnly",false);
   constexpr int maximum_attempts=11;
   live_set_profile("mapped-release",1,preserve?maximum_attempts:1);
-  auto result=run_eda_attempt(s,prepared,identification,settings,started);
+  RedClearCheckpoint checkpoint(settings.value("redClearCheckpointFile",std::string{}));
+  RedClearObserver observe;
+  if(!settings.value("nativeDraftOnly",false)){
+    observe=[&](const json &layout,const json &proof){checkpoint.observe(layout,proof);};
+  }
+  const auto attempt=[&](const PreparedGlobalPnr &search,const json &options,Clock::time_point start,
+      const json *alternate=nullptr,const json *seed=nullptr,const PhraseCarryover *templates=nullptr,bool quick=false){
+    const auto before=checkpoint.updates();
+    auto candidate=run_eda_attempt(s,search,identification,options,start,alternate,seed,templates,quick,observe);
+    if(candidate.at("softwareAccepted")==false&&checkpoint.updates()>before)
+      polish_red_route(s,search,options,checkpoint,observe,candidate);
+    if(checkpoint.updates()>before)candidate["redClearCheckpoint"]=checkpoint.progress();
+    return candidate;
+  };
+  auto result=attempt(prepared,settings,started);
   if(!preserve)return result;
   auto summarize=[](const json &plan,const char *profile){
     json summary={{"profile",profile},{"softwareAccepted",plan.at("softwareAccepted")},
       {"flowStages",plan.at("flowStages")},{"stageSeconds",plan.at("stageSeconds")},
       {"motionStageSeconds",plan.at("motionStageSeconds")},
       {"workBudget",plan.at("workBudget")}};
+    if(plan.contains("redClearPolish"))summary["redClearPolish"]=plan.at("redClearPolish");
     if(plan.contains("directedRepairStats"))summary["directedRepairStats"]=plan.at("directedRepairStats");
     return summary;
   };
   auto attempts=json::array({summarize(result,"mapped-release")});
   const char *selected="mapped-release";
+  const auto continue_search=[](const json &plan){
+    return plan.at("softwareAccepted")==false&&
+      plan.value("redClearPolish",json::object()).value("status","")!="progress-budget-exhausted";
+  };
   const auto rank=[&](const json &plan){
     const auto &report=plan.at("report");
     const auto missing=s.ticks.size()-report.at("judgmentHits").size();
     const auto &scenarios=plan.at("signoff").at("scenarios");
-    const auto yellow=scenarios.empty()?review_route_motion(plan).at("yellowRegionCount").get<std::size_t>():
-      scenarios.front().at("motion").at("yellowRegionCount").get<std::size_t>();
-    return std::tuple{!plan.at("softwareAccepted").get<bool>(),
-      !plan.at("flowStages").at("motion").at("redLineClear").get<bool>(),
+    const auto yellow=scenarios.empty()?YellowRouteRank{review_route_motion(plan).at("yellowRegionCount"),0,0,0.}:
+      yellow_route_rank(plan.at("signoff"));
+    const bool red=dual_red_clear(plan.at("signoff"));
+    return std::tuple{!plan.at("softwareAccepted").get<bool>(),!red,
+      !red&&plan.at("flowStages").at("motion").at("redLineClear").get<bool>()==false,
       layout_constraint_errors(report)+missing,!plan.at("fingerPolicy").at("fingerScopeSupported").get<bool>(),
       yellow};
   };
@@ -420,7 +517,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   bool first_portfolio_release=false;
   bool previous_improved=false;
   int attempt_index=1;
-  if(result.at("softwareAccepted")==false){
+  if(continue_search(result)){
     const auto &report=result.at("report");
     const auto close=layout_constraint_errors(report)<=4&&
       s.ticks.size()-report.at("judgmentHits").size()<=4&&
@@ -433,22 +530,22 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
       local["_multiMotionFirst"]=true;
       local["_replayContinuousQuota"]=true;
       local["_directedOnly"]=true;
-      auto candidate=run_eda_attempt(s,prepared,identification,local,Clock::now(),nullptr,&result,nullptr,false);
+      auto candidate=attempt(prepared,local,Clock::now(),nullptr,&result,nullptr,false);
       attempts.push_back(summarize(candidate,profile));
-      if(candidate.at("softwareAccepted")==true){
+      if(rank(candidate)<rank(result)){
         selected=profile;
         result=std::move(candidate);
       }
     }
   }
-  const auto carryover=result.at("softwareAccepted")==false&&settings.value("phraseTemplateReuse",true)?
+  const auto carryover=continue_search(result)&&settings.value("phraseTemplateReuse",true)?
     clean_phrase_templates(prepared,result):PhraseCarryover{};
   std::optional<json> source_end_incumbent;
   bool incumbent_source_end=false;
   for(const char *profile:{"source-end","local-portfolio","portfolio-causal-repair",
                           "alternate-release-portfolio","alternate-causal-repair"}){
     ++attempt_index;
-    if(result.at("softwareAccepted").get<bool>())break;
+    if(!continue_search(result))break;
     const std::string_view name(profile);
     const bool initial=name=="source-end";
     const bool resumed=name=="portfolio-causal-repair"||name=="alternate-causal-repair";
@@ -470,7 +567,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
     if(name=="alternate-causal-repair"&&!settings.contains("maximumMacroSeconds"))
       alternative["maximumMacroSeconds"]=120.;
     if(!resumed&&!carryover.empty()){
-      auto carried=run_eda_attempt(s,prepared,identification,alternative,Clock::now(),
+      auto carried=attempt(prepared,alternative,Clock::now(),
         !initial&&!resumed?&result.at("contacts"):nullptr,nullptr,&carryover,true);
       auto record=summarize(carried,profile);
       record["phraseCarryover"]=carried.at("search").at("phraseCarryover");
@@ -482,9 +579,9 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
         result=std::move(carried);
         previous_improved=true;
       }
-      if(result.at("softwareAccepted")==true)break;
+      if(!continue_search(result))break;
     }
-    auto candidate=run_eda_attempt(s,prepared,identification,alternative,Clock::now(),
+    auto candidate=attempt(prepared,alternative,Clock::now(),
       !initial&&!resumed?&result.at("contacts"):nullptr,resumed?&result:nullptr);
     attempts.push_back(summarize(candidate,profile));
     previous_improved=rank(candidate)<rank(result);
@@ -500,7 +597,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   }
   // Keep the original incumbent repair available when the reordered
   // profiles fail. Its input is the best of the two original release routes.
-  if(source_end_incumbent&&result.at("softwareAccepted")==false){
+  if(source_end_incumbent&&continue_search(result)){
     const char *profile="incumbent-causal-repair";
     live_set_profile(profile,++attempt_index,maximum_attempts);
     auto local=settings;
@@ -511,7 +608,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
     const auto &report=source_end_incumbent->at("report");
     local["_directedOnly"]=layout_constraint_errors(report)>4||
       s.ticks.size()-report.at("judgmentHits").size()>4;
-    auto candidate=run_eda_attempt(s,prepared,identification,local,Clock::now(),nullptr,&*source_end_incumbent);
+    auto candidate=attempt(prepared,local,Clock::now(),nullptr,&*source_end_incumbent);
     attempts.push_back(summarize(candidate,profile));
     if(rank(candidate)<rank(result)){
       selected=profile;
@@ -522,7 +619,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   }
   // A full local pass can exhaust its edit budget after steadily improving
   // the incumbent. Continue from that layout while each pass improves it.
-  for(int trial=0;trial<2&&previous_improved&&result.at("softwareAccepted")==false;++trial){
+  for(int trial=0;trial<2&&previous_improved&&continue_search(result);++trial){
     const char *profile=trial==0?"local-residual-repair":"local-residual-polish";
     live_set_profile(profile,++attempt_index,maximum_attempts);
     auto local=settings;
@@ -532,12 +629,12 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
     local["_replayContinuousQuota"]=true;
     local["_directedOnly"]=false;
     if(!settings.contains("maximumMacroSeconds"))local["maximumMacroSeconds"]=120.;
-    auto candidate=run_eda_attempt(s,prepared,identification,local,Clock::now(),nullptr,&result);
+    auto candidate=attempt(prepared,local,Clock::now(),nullptr,&result);
     attempts.push_back(summarize(candidate,profile));
     previous_improved=rank(candidate)<rank(result);
     if(previous_improved){selected=profile;result=std::move(candidate);}
   }
-  if(result.at("softwareAccepted")==false&&!design.finger_grants().low_carrier_under_sky_sources.empty()){
+  if(continue_search(result)&&!design.finger_grants().low_carrier_under_sky_sources.empty()){
     // These ergonomic carriers add optional thumb routes. A failed full
     // beam can spend all its slots on them. Search once without those
     // optional routes while retaining AFF necessity and Tool grants.
@@ -545,7 +642,7 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
     live_set_profile(profile,++attempt_index,maximum_attempts);
     const auto restricted=elaborate(s,requested_tools,false);
     const auto restricted_search=prepare_global_pnr(restricted,settings);
-    auto candidate=run_eda_attempt(s,restricted_search,identification,settings,Clock::now());
+    auto candidate=attempt(restricted_search,settings,Clock::now());
     attempts.push_back(summarize(candidate,profile));
     if(rank(candidate)<rank(result)){selected=profile;result=std::move(candidate);}
   }

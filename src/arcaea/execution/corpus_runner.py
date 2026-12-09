@@ -331,8 +331,10 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
     work = out / 'processes' / slug
     stage = 'nativeSolve'
     work.mkdir(parents=True, exist_ok=True)
+    checkpoint = work / 'red-clear-checkpoint.json'
+    checkpoint.unlink(missing_ok=True)
     try:
-        settings = dict(beamWidth=beam_width, workScale=work_scale)
+        settings = dict(beamWidth=beam_width, workScale=work_scale, redClearCheckpointFile=str(checkpoint))
         if congestion is not None:
             settings['congestion'] = congestion
         if 'supplement' in item:
@@ -372,6 +374,10 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         row.update(plan_telemetry(plan), recordedWork=recorded_work, nativeSolveWallSeconds=native_elapsed,
                    flowStages=plan.get('flowStages', {}))
         row.update(runtime_diagnostics(plan, wall, cpu_seconds() - cpu_start))
+        if plan.get('redClearCheckpoint', {}).get('saved') and checkpoint.is_file():
+            row['redClearCheckpoint'] = str(checkpoint.relative_to(out))
+        if 'redClearPolish' in plan:
+            row['redClearPolish'] = plan['redClearPolish']
         return row
     except Exception as error:
         elapsed = time.monotonic() - start
@@ -379,6 +385,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         if 'timed out' in str(error).lower() or 'timeout' in str(error).lower():
             diagnostics.update(wallClockTruncated=True, wallClockTruncationReasons=[stage])
         diagnostics.pop('seconds')
+        if checkpoint.is_file():
+            diagnostics['redClearCheckpoint'] = str(checkpoint.relative_to(out))
         return error_row(item['id'], str(error), elapsed, **diagnostics)
 
 

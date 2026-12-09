@@ -701,7 +701,8 @@ json legalize_layout_seed(const judgment::Source &s,const json &input,const json
 }
 
 json macro_replace_layout(const judgment::Source &s,const json &input,const json &settings,
-                          const PhraseSearchContext *shared_window_search,const json *alternate_contacts){
+                          const PhraseSearchContext *shared_window_search,const json *alternate_contacts,
+                          const RedClearObserver &observe_red_clear){
  EcoOperatorAudit operator_audit(settings.value("auditDirectedRepairs",settings.value("diagnosticTimings",false)));
  NominalAcceptanceScope acceptance;
  const auto started=std::chrono::steady_clock::now();
@@ -972,12 +973,14 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
   checkpoint();
   const auto replay_started=std::chrono::steady_clock::now();
   nominal=signoff(s,result);
+  if(red_clear&&observe_red_clear)observe_red_clear(result,nominal);
   // Leave time for the caller's final independent signoff and serialization.
   const auto replay_duration=std::chrono::steady_clock::now()-replay_started;
   deadline-=replay_duration*2+std::chrono::milliseconds(2500);
   repair_deadline=std::min(repair_deadline,deadline);
   checkpoint();
   std::size_t marginal_chords=0;
+  bool defer_to_motion_refinement=false;
   auto commit=[&](json proposal,const char *operation,json *window=nullptr){
    const auto generator=EcoOperatorScope::name(operation);
    operator_audit.proposal(generator);
@@ -1010,6 +1013,10 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    result=std::move(proposal);
    motion=std::move(pm);
    red_clear=clean;
+   if(red_clear&&observe_red_clear){
+    observe_red_clear(result,nominal);
+    if(std::string_view(operation)=="sky-down-at-active-thumb-span")defer_to_motion_refinement=true;
+   }
    yellow_clear=motion.at("yellowLineClear").get<bool>();
    ++committed;
    operator_audit.commit(generator);
@@ -1311,6 +1318,38 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
    }
    return false;
   };
+  auto retime_repeated_motion_peaks=[&]{
+   const auto &regions=motion.at("yellowRegions");
+   if(regions.size()<2||regions.front().at("contacts").size()!=1)return false;
+   const auto &id=regions.front().at("contacts").front();
+   if(!std::all_of(regions.begin(),regions.end(),[&](const auto &region){
+     return region.at("contacts").size()==1&&region.at("contacts").front()==id;
+   }))return false;
+   const auto &contacts=result.at("contacts");
+   const auto current=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+   if(current==contacts.end()||!base_finger(*current))return false;
+   const auto &path=current->at("path");
+   const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+   std::map<std::size_t,double> clocks;
+   for(const auto &event:motion.at("yellowEvents")){
+    if(event.at("kind")!="peak-speed"||event.at("freeTransferLowerBound")==true)continue;
+    const double start=event.at("witnessStartMs"),end=event.at("witnessEndMs");
+    const auto previous=std::find_if(path.begin(),path.end(),[&](const auto &knot){
+      return std::abs(knot.at("timeMs").template get<double>()-start)<route_edits::kEps;
+    });
+    if(previous==path.end()||std::distance(previous,path.end())<3)continue;
+    const auto landing=std::next(previous);
+    if(std::abs(landing->at("timeMs").get<double>()-end)>=route_edits::kEps)continue;
+    const double new_clock=start+(end-start)*event.at("ratio").get<double>()+step;
+    if(new_clock>=std::next(landing)->at("timeMs").get<double>()-step)continue;
+    clocks.emplace(std::size_t(landing-path.begin()),new_clock);
+   }
+   if(clocks.size()<2)return false;
+   auto candidate=result;
+   auto &updated=candidate.at("contacts")[current-contacts.begin()].at("path");
+   for(const auto &[index,clock]:clocks)updated[index]["timeMs"]=clock;
+   return commit(std::move(candidate),"motion-retime-repeated-contact-peaks");
+  };
   auto smooth_motion_knot=[&]{
    const auto &contacts=result.at("contacts");
    for(const auto &event:motion.at("yellowEvents")){
@@ -1577,6 +1616,9 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     }
     if(target.kind=="T001"&&reassign_rolled_pulse(source,seed,target,first,limit,submit))return true;
     if(portfolio&&target.kind=="finger-authorization"){
+     if(reassign_released_arc_carrier(design,seed,target,first,last,[&](json proposal){
+      return commit(std::move(proposal),"reassign-released-arc-and-sky-downs");
+     }))return true;
      repair_scope_edge(source,seed,seed.at("fingerPolicy"),target,first,last,submit);
      if(result.at("contacts")!=seed.at("contacts"))return true;
     }
@@ -1589,6 +1631,19 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
             !grant_detail::same_hand_geometry(candidate,&s)&&fit_hold_span(candidate,submit))return true;
          return submit(std::move(candidate));
         }))return true;
+    }
+    if(target.kind=="missing-down"&&object!=source.objects.end()&&object->kind=="sky"&&
+       seed.at("fingerPolicy").value("fingerScopeSupported",false)&&
+       seed.at("report").at("issues").size()==1){
+     recover_discrete_down(source,*object,seed,first,last,[&](json proposal){
+      bool accepted=false;
+      fit_sky_down_at_thumb_span(source,*object,seed,proposal,[&](json candidate){
+       accepted=commit(std::move(candidate),"sky-down-at-active-thumb-span");
+       return accepted;
+      });
+      return accepted;
+     });
+     if(result.at("contacts")!=seed.at("contacts"))return true;
     }
     if(portfolio&&object!=source.objects.end()&&(target.kind=="missing-down"||target.kind=="missing-hold-activation")){
      if(object->kind=="hold")activate_hold_from_idle_gap(source,*object,seed,first,last,submit);
@@ -1683,8 +1738,13 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
   double longest_window_seconds=0.;
   bool polished_incumbent=false;
   while(committed<std::size_t(maximum_macros)&&s.issues.empty()&&!(red_clear&&yellow_clear)){
+   if(red_clear&&settings.value("_redClearPolish",false)&&retime_repeated_motion_peaks())continue;
    if(try_alternate_cluster())continue;
    if(!red_clear&&repair_cause()){
+    if(defer_to_motion_refinement){
+     stop_reason="red-clear-to-motion-refinement";
+     break;
+    }
     // The normal flow refines a legal layout before window search. Do the
     // same when directed repair first establishes legality inside this pass.
     if(red_clear&&!yellow_clear&&!settings.value("_draftAcquisitionOnly",false)&&committed<std::size_t(maximum_macros))
