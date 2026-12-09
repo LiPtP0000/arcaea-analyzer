@@ -4,7 +4,6 @@
 #include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/repair.hpp"
-#include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/schedule.hpp"
 #include "arcaea/execution/policy.hpp"
@@ -81,11 +80,6 @@ void replay(const judgment::Source &s,json &plan){
 }
 bool replay_repair_progress(const json &old,const json &r,const std::set<std::string> &nominal,bool require_strict,bool actual_hand_events_guarded){
   return replay_constraint_preservation(old,r,nominal,actual_hand_events_guarded)&&(!require_strict||nominal_repair_progress(old,r));
-}
-json repair_dye_tracks(const judgment::Source &s,const json &input,bool){
-  auto result=eda::legalize_layout_seed(s,input,{{"maximumLegalitySeconds",input.value("repairOptions",json::object()).value("maximumSeconds",30.)}});
-  result["measurements"]=demands(s,result);
-  return result;
 }
 json preserve_unsupported_six_packet_inputs(const judgment::Source &s,const json &input,const Necessity &necessity){
   auto best=input;json audit=json::array();int proposals=0,added=0;bool exhausted=false;

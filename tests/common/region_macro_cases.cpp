@@ -1,10 +1,10 @@
+#include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/roles.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "region_macro_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
-#include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/repair.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/schedule.hpp"
@@ -39,39 +39,6 @@ void region_macro_regressions(){
     require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("physicalContactPeak")==1&&
             repaired.at("holdActivationRecoveryAudit").front().value("method","")=="between-judgment-hold-visit",
             "one index may activate the short Hold between scored visits and return for its next Arc");
-  }
-  {
-    schedule::WorkOperation work;
-    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,240,4);"
-      "arc(0,125,.5,.75,s,1,0,1,none,false);"
-      "arc(125,250,-.25,-.25,s,.5,.5,0,none,true)[arctap(250)];"
-      "arc(125,250,1.25,1.25,s,.5,.5,1,none,true)[arctap(250)];"
-      "arc(250,312,-.25,-.25,s,.5,.5,0,none,false);"
-      "arc(312,500,-.25,-.25,s,.5,.5,0,none,false);"
-      "arc(250,312,1.25,1.25,s,.5,.5,1,none,false);"
-      "arc(312,500,1.25,1.25,s,.5,.5,1,none,false);"),false);
-    const auto &s=*chart.judgments;
-    const judgment::Object *prior=nullptr,*left=nullptr,*right=nullptr,*blue=nullptr,*red=nullptr,*blue_tail=nullptr,*red_tail=nullptr;
-    for(const auto &o:s.objects){
-      if(o.kind=="sky")(o.point[0]<.5?left:right)=&o;
-      if(o.kind=="arc"&&!o.auxiliary){if(o.time<250)prior=&o;else if(o.time==250)(o.arc.color==0?blue:red)=&o;else (o.arc.color==0?blue_tail:red_tail)=&o;}
-    }
-    require(prior&&left&&right&&blue&&red&&blue_tail&&red_tail,"paired Sky and colored Arc heads exist");
-    auto r=make({{0,s.target(*prior,0)},{125,s.target(*prior,125)},{250,right->point},{425,right->point}});
-    r["id"]="carried";r["finger"]="R.index";r["sources"]={prior->id,red->id,red_tail->id};
-    auto l=make({{250,right->point},{258,right->point},{284,left->point},{425,left->point}});
-    l["id"]="crossed";l["sources"]={right->id,blue->id,blue_tail->id};l["pressSource"]=right->id;
-    auto rt=make({{425,right->point},{500,right->point}}),lt=make({{425,left->point},{500,left->point}});
-    rt["id"]="right-return";rt["finger"]="R.index";rt["sources"]={red_tail->id};
-    lt["id"]="left-return";lt["sources"]={blue_tail->id};
-    json seed={{"format","execution-plan/2"},{"contacts",{r,l,rt,lt}}};seed["report"]=schedule::check(s,seed);
-    schedule::RedRepairPhase red_phase(seed.at("report"));json audit;
-    auto solved=schedule::plan_joint_conflict_windows(s,seed,audit);
-    require(solved&&audit.at("acceptedByAction").value("paired-head-repress",0)==1,
-            "restore two separate Sky presses on their existing Arc controllers");
-    auto replay=schedule::check(s,*solved);
-    require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("physicalContactPeak")==2&&
-            replay.at("timelineAudit").at("ambiguities").empty(),"paired Sky heads conserve independent native judgments and Arc hand roles");
   }
   for(bool mirrored:{false,true}){
     schedule::WorkOperation operation;
@@ -143,7 +110,8 @@ void region_macro_regressions(){
       carrier["sources"]={o.id,next.id};contacts.push_back(carrier);
     }
     json seed={{"format","execution-plan/2"},{"contacts",contacts}};seed["report"]=schedule::check(s,seed);
-    auto need=schedule::finger_necessity(s);auto repaired=schedule::apply_ergonomic_candidates(s,seed,need);
+    auto need=schedule::finger_necessity(s);
+    auto repaired=schedule::eda::legalize_layout_seed(s,seed,{{"maximumLegalitySeconds",30.}});
     auto replay=schedule::check(s,repaired);
     require(seed["report"]["issues"].empty()&&seed["report"]["coverage"]==1&&replay["issues"].empty()&&replay["coverage"]==1,
             "a natively correct incidental Sky head does not require a perturbation-margin repair");
@@ -178,36 +146,6 @@ void region_macro_regressions(){
             "four real packet downs must stay distinct while two index controllers remain occupied");
     require(replay.at("physicalContactPeak")==4&&schedule::finger_policy(s,solved,need).at("fingerScopeSupported"),
             "an early packet episode must preserve the Source-scoped peak");
-  }
-  for(bool mirror:{false,true})for(int mode=0;mode<3;++mode){
-    schedule::WorkOperation operation;
-    std::string aff="AudioOffset:0\n-\ntiming(0,190,4);hold(0,3158,2);hold(0,3158,3);arc(631,2525,0,-.25,s,1,.5,0,none,false);";
-    aff+=mode==1?"arc(1263,1894.5,1,1.125,s,1,.75,1,none,false);arc(1894.5,2526,1.125,1.25,s,.75,.5,1,none,false);":"arc(1263,2526,1,1.25,s,1,.5,1,none,false);";
-    aff+="arc(2526,7600,-.25,-.25,s,.5,.5,0,none,false);arc(2526,7600,1.25,1.25,s,.5,.5,1,none,false);hold(4000,7600,2);hold(4000,7600,3);";
-    if(mode==2)aff+="arc(4000,4001,.75,.75,s,0,0,1,none,true)[arctap(4000)];";
-    auto parsed=parse_aff(aff);if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json cs=json::array();auto hand=[&](bool right,const char *digit){return std::string(right!=mirror?"R.":"L.")+digit;};
-    const judgment::Object *initial=nullptr,*sky=nullptr;for(const auto &o:s.objects)if(o.kind=="hold"&&o.time==0&&std::abs(o.point[0]-(mirror?.25:.75))<1e-8)initial=&o;else if(o.kind=="sky")sky=&o;
-    for(const auto &o:s.objects)if(o.kind=="hold"){
-      bool right=std::abs(o.point[0]-(mirror?.25:.75))<1e-8;auto c=make({{o.time,o.point},{o.end,o.point}});c["id"]="ground-"+o.id;c["finger"]=hand(right,right?"index":"thumb");c["sources"]={o.id};
-      if(right&&o.time>0){c["sources"].push_back(initial->id);if(sky){c["sources"].push_back(sky->id);c["pressSource"]=sky->id;}}
-      cs.push_back(c);
-    }
-    for(bool right:{false,true}){json ids=json::array(),path=json::array();double begin=right?2526:607;
-      for(double t=begin;t<=7600;t+=4){const judgment::Object *active=nullptr;for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&int(o.arc.color)==int(right!=mirror)&&o.time<=t&&(right?o.time>=2526:true)&&(!active||o.time>active->time))active=&o;
-        if(active)path.push_back({{"timeMs",t},{"point",s.target(*active,t)}});else {for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&o.time==631)path.push_back({{"timeMs",t},{"point",s.target(o,t)}});}}
-      for(const auto &o:s.objects)if(o.kind=="arc"&&!o.auxiliary&&int(o.arc.color)==int(right!=mirror)&&(right?o.time>=2526:true))ids.push_back(o.id);
-      if(path.back().at("timeMs")!=7600)path.push_back({{"timeMs",7600},{"point",path.back().at("point")}});
-      json c={{"id",right?"future-arc":"opposite-arc"},{"finger",hand(right,right?"thumb":"index")},{"startMs",begin},{"endMs",7600},{"pressSource",nullptr},{"sources",ids},{"path",path}};cs.push_back(c);
-    }
-    json seed={{"format","execution-plan/2"},{"contacts",cs}};seed["report"]=schedule::check(s,seed);auto necessity=schedule::finger_necessity(s);auto fixed=schedule::certified_arc_carriers(s,seed,necessity);bool applied=false;
-    for(const auto &a:fixed.value("ergonomicCandidateAudit",json::array()))if(a.value("method","")=="shared-predecessor-role-transfer")applied|=a.value("usedInPlan",false);
-    if(applied!=(mode!=2))std::cerr<<json{{"sharedPrefixMode",mode},{"mirror",mirror},{"issues",seed.at("report").at("issues")},{"audit",fixed.value("ergonomicCandidateAudit",json::array())}}.dump()<<"\n";
-    require(applied==(mode!=2),"A complete shared predecessor transfers the existing Arc suffix and pure Hold calendar in both orientations and after equivalent Source splitting; a real input calendar is never rewritten");
-    if(mode!=2){require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"A shared predecessor earns its old missing judgments with actual Source scope");
-      require(schedule::measure_touch_area_stability(s,fixed,fixed.at("report")).at("minimumStability").get<double>()>=.995,"The shared prefix and every transferred old obligation retain full touch-area margin");
-      require(schedule::review_route_motion(fixed).at("yellowLineClear")==true&&fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Shared Source role transfer preserves the original physical peak and clear motion screen");}
-    require(schedule::stable_event_rows(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions"))==schedule::stable_event_rows(seed.at("report").at("timelineAudit").at("physicalInputConsumptions")),"Shared role transfer preserves complete input rows, including the genuine negative-fixture Sky input");
   }
   // A scoring Hold return need not consume the first idle millisecond after
   // a Sky input. Actual tick windows permit a real physical transfer; a new
@@ -318,10 +256,7 @@ void region_macro_regressions(){
     auto early=schedule::eda::advance_macro_entry(*fixture.judgments,late,target,200,0);
     require(early&&early->at("startMs").get<double>()<200,"A requested early entry really moves the contact before its selected Source clock");
     for(const auto &k:late["path"]){bool exact=false;for(const auto &q:early->at("path"))if(q==k)exact=true;require(exact,"The original continuous trajectory remains exact after explicitly advancing its prefix");}
-    auto repaired=schedule::repair_arc_hand_controls(*fixture.judgments,before);
-    require(repaired["report"]["status"]=="valid"&&repaired.at("contacts")==before.at("contacts"),"Hand repair preserves an already valid released shared controller in both orientations");
-    require(repaired["report"]["timelineAudit"]["physicalInputConsumptions"]==before["report"]["timelineAudit"]["physicalInputConsumptions"],"First-control entry preserves actual discrete input consumption");
-    auto integrated=schedule::repair_dye_tracks(*fixture.judgments,before,false);
+    auto integrated=schedule::eda::legalize_layout_seed(*fixture.judgments,before,{{"maximumLegalitySeconds",30.}});
     require(integrated["report"]["status"]=="valid"&&integrated.at("contacts")==before.at("contacts"),"The production dye repair path does not manufacture a handed repair for released geometry");
     auto admission=schedule::review_repair_admission(before,integrated);
     require(!admission["contactsChanged"].get<bool>(),"The production admission audit records that the valid released path was unchanged");
@@ -337,13 +272,11 @@ void region_macro_regressions(){
     auto early=schedule::eda::advance_macro_entry(s,late,o,200,0);require(bool(early),"The non-gray control has a real free-prefix early-entry candidate");
     auto manual=input;manual["contacts"][0]=*early;auto rr=schedule::check(s,manual);
     require(rr.at("status")=="valid"&&schedule::arc_hand_violations(s,manual,rr).empty(),"An actual required-hand early entry covers the non-gray Source without weakening E007");
-    for(bool integrated:{false,true}){
-      auto repaired=integrated?schedule::repair_dye_tracks(s,input,false):schedule::repair_arc_hand_controls(s,input);
-      require(repaired["report"]["status"]=="valid"&&schedule::arc_hand_violations(s,repaired,repaired["report"]).empty(),"Production required-hand repair advances a real non-gray first-control entry in both orientations");
-      const auto &fixed=repaired["contacts"][0];require(fixed["startMs"].get<double>()<200,"Required-hand repair really advances the previously late physical down");
-      for(const auto &k:late["path"]){bool exact=false;for(const auto &q:fixed["path"])if(k==q)exact=true;require(exact,"Non-gray first-control repair preserves every original late-controller knot");}
-      require(repaired["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"Required-hand first-control repair preserves actual physical input consumption");
-    }
+    auto repaired=schedule::eda::legalize_layout_seed(s,input,{{"maximumLegalitySeconds",30.}});
+    require(repaired["report"]["status"]=="valid"&&schedule::arc_hand_violations(s,repaired,repaired["report"]).empty(),"Production required-hand repair advances a real non-gray first-control entry in both orientations");
+    const auto &fixed=repaired["contacts"][0];require(fixed["startMs"].get<double>()<200,"Required-hand repair really advances the previously late physical down");
+    for(const auto &k:late["path"]){bool exact=false;for(const auto &q:fixed["path"])if(k==q)exact=true;require(exact,"Non-gray first-control repair preserves every original late-controller knot");}
+    require(repaired["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"Required-hand first-control repair preserves actual physical input consumption");
   }
 
   // A gray prefix does not exempt the later colored visits of the same Source.
@@ -381,51 +314,6 @@ void region_macro_regressions(){
     if(invalid==0)require(input["report"]["coverage"]==1.&&input["report"]["physicalContactPeak"]==4&&policy["sameHandGeometryCompliant"]==true&&policy["arcHandAssignment"]["accepted"]==true,"Shared middle admission retains four true controls, full native scoring, hand roles and same-hand geometry in both orientations");
   }
 
-  // A different Source clock and constant floor tail exercise production
-  // construction, including mirrored physical roles and untouched real input.
-  for(bool mirror:{false,true}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(-300,2);hold(0,2400,2);hold(0,2400,3);hold(1200,2400,1);hold(1200,2400,4);arc(0,600,.5,-.25,s,1,1,0,none,false);arc(600,1200,-.25,.38,s,1,0,0,none,false);arc(1200,2400,.38,.38,s,0,0,0,none,false);arc(0,600,.5,1.25,s,1,1,1,none,false);arc(600,1200,1.25,.62,s,1,0,1,none,false);arc(1200,2400,.62,.62,s,0,0,1,none,false);");
-    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e["lane"].get<double>();if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json input={{"format","execution-plan/2"},{"contacts",json::array()}};
-    auto reflect=[&](Point p){if(mirror)p[0]=1-p[0];return p;};auto hand=[&](std::string f){if(mirror)f[0]=f[0]=='L'?'R':'L';return f;};
-    const judgment::Object *tap=nullptr;for(const auto &o:s.objects)if(o.kind=="tap")tap=&o;
-    auto down=make({{-300,tap->point},{-292,tap->point}});down["id"]="preserved-real-down";down["finger"]=hand("L.index");down["pressSource"]=tap->id;down["sources"]={tap->id};input["contacts"].push_back(down);
-    for(int h=0;h<2;++h){auto c=make({{20,reflect({h?.75:.25,0})},{2420,reflect({h?.75:.25,0})}});c["id"]=h?"seed-right-hold":"seed-left-hold";c["finger"]=hand(h?"R.index":"L.index");
-      for(const auto &o:s.objects)if(o.kind=="hold"&&o.time==0&&o.point==reflect({h?.75:.25,0}))c["sources"].push_back(o.id);input["contacts"].push_back(c);
-      json path=json::array(),ids=json::array();std::vector<const judgment::Object*> arcs;
-      for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,hand(h?"R.thumb":"L.thumb"))){arcs.push_back(&o);ids.push_back(o.id);}
-      for(double t=-20;t<=2420;t+=4){const auto *o=arcs.front();for(auto next:arcs)if(next->time<=t)o=next;path.push_back({{"timeMs",t},{"point",s.target(*o,t)}});}
-      input["contacts"].push_back({{"id",h?"seed-right-arc":"seed-left-arc"},{"finger",hand(h?"R.thumb":"L.thumb")},{"startMs",-20},{"endMs",2420},{"pressSource",nullptr},{"sources",ids},{"path",path}});
-    }
-    input["report"]=schedule::check(s,input);schedule::RedRepairPhase repair_phase(input.at("report"));
-    auto fixed=schedule::apply_ergonomic_candidates(s,input,schedule::finger_necessity(s));bool constructed=false;
-    for(const auto &a:fixed.value("sharedHoldOpeningAudit",json::array()))constructed|=a.value("usedInPlan",false);
-    require(constructed&&fixed["report"]["coverage"]==1.&&fixed["report"]["status"]=="valid"&&fixed["fingerPolicy"]["fingerScopeSupported"]==true&&fixed["fingerPolicy"]["sameHandGeometryCompliant"]==true,"Production construction uses Source clocks to share the two inner Holds and earn both outer Holds in either orientation");
-    require(fixed["report"]["physicalContactPeak"]==input["report"]["physicalContactPeak"]&&fixed["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"The shared Source constructor preserves physical peak and the exact pre-existing real input ledger");
-  }
-
-  // A scored Hold tail must not keep a thumb pinned after its last real
-  // obligation. A later required tick still forbids the shortened candidate.
-  for(bool mirror:{false,true})for(bool later_tick:{false,true}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,271,4);(-100,2);arc(0,1400,0,0,s,.7,.7,0,none,false);arc(1400,1600,0,-.5,s,.7,1,0,none,false);arc(1600,2000,-.5,-.5,s,1,1,0,none,false);arc(0,2000,-.45,-.45,s,0,0,1,none,false);hold(1000,"+std::to_string(later_tick?1900:1554)+",3);");
-    if(mirror)for(auto &e:parsed["events"]){if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e["lane"].get<double>();if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;json input={{"format","execution-plan/2"},{"contacts",json::array()}};const judgment::Object *hold=nullptr,*tap=nullptr;
-    for(const auto &o:s.objects){if(o.kind=="hold")hold=&o;if(o.kind=="tap")tap=&o;}
-    auto press=make({{-100,tap->point},{-92,tap->point}});press["id"]="tail-preserved-real-down";press["finger"]=mirror?"R.index":"L.index";press["pressSource"]=tap->id;press["sources"]={tap->id};input["contacts"].push_back(press);
-    for(const std::string finger:{"L.index","R.index"}){std::vector<const judgment::Object*> arcs;json ids=json::array(),path=json::array();for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,finger)){arcs.push_back(&o);ids.push_back(o.id);}
-      for(double t=-20;t<=2020;t+=4){const auto *o=arcs.front();for(auto next:arcs)if(next->time<=t)o=next;path.push_back({{"timeMs",t},{"point",s.target(*o,t)}});}
-      input["contacts"].push_back({{"id","tail-carrier-"+finger},{"finger",finger},{"startMs",-20},{"endMs",2020},{"pressSource",nullptr},{"sources",ids},{"path",path}});
-    }
-    input["report"]=schedule::check(s,input);schedule::RedRepairPhase red(input.at("report"));auto fixed=schedule::apply_ergonomic_candidates(s,input,schedule::finger_necessity(s));bool trimmed=false;
-    for(const auto &a:fixed.value("certifiedHoldCompletionAudit",json::array()))if(a.value("applied",false)&&a.at("source")==hold->id&&a.value("endMs",hold->end)<hold->end)trimmed=true;
-    require(trimmed==!later_tick,"Only a complete scored Hold window permits a Source-derived short tail; a later genuine tick prevents that construction in both orientations");
-    if(!later_tick){require(fixed["report"]["status"]=="valid"&&fixed["report"]["coverage"]==1.&&fixed["fingerPolicy"]["fingerScopeSupported"]==true&&fixed["fingerPolicy"]["sameHandGeometryCompliant"]==true,"The shortened Hold retains complete native scoring, original Source Scope and original same-hand geometry");
-      require(fixed["report"]["timelineAudit"]["physicalInputConsumptions"]==input["report"]["timelineAudit"]["physicalInputConsumptions"],"A real required Hold tail preserves every earlier physical input clock and owner");
-      for(const auto &c:fixed["contacts"])if(c.value("method","")=="certified-hold-completion")require(c["endMs"].get<double>()-c["startMs"].get<double>()>=150,"The actual shortened extra episode retains the original sustained span");}
-  }
-
   // Stopped SV can show an already scored Arc during a later pure Sky.
   // The Sky needs an exclusive real input point; a genuinely scored Arc
   // responsibility on that same short episode must never be discarded.
@@ -454,7 +342,6 @@ void region_macro_regressions(){
   // The two scored episodes are colored. A genuine scored gray pair in
   // their gap resets the first owner so the second episode stays independent.
   auto repeated=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(200,300,.5,.5,s,1,1,0,none,false);arc(600,700,.5,.5,s,1,1,0,none,false);arc(350,450,.51,.51,s,1,1,0,none,false);arc(350,450,.52,.52,s,1,1,1,none,false);");
-  json left_checkpoint;
   for(bool flip:{false,true}){
     auto input=repeated;if(flip)for(auto &e:input["events"])if(e["kind"]=="arc"){e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();}
     auto fixture=execution::prepare(input,false);
@@ -476,20 +363,6 @@ void region_macro_regressions(){
     std::set<std::string> partial_hits;for(const auto &h:partial["report"]["judgmentHits"])partial_hits.insert(h["judgment"]);
     require(partial["report"]["coverage"]==1&&schedule::arc_hand_violations(*fixture.judgments,partial,partial["report"]).size()==1&&schedule::actual_arc_hand_event_count(*fixture.judgments,partial,partial["report"])<schedule::actual_arc_hand_event_count(*fixture.judgments,before,before["report"]),"One real wrong-hand episode is removed while the public E007 pair remains unresolved");
     require(schedule::preserves_actual_arc_hand_events(*fixture.judgments,before,before["report"],partial,partial["report"])&&schedule::replay_repair_progress(before["report"],partial["report"],partial_hits,false)&&schedule::replay_repair_progress(before["report"],partial["report"],partial_hits,false,true),"Independent actual-event proof admits genuine progress when E007's remaining first Source representative changes in either orientation");
-    auto repaired=schedule::repair_arc_hand_controls(*fixture.judgments,before);bool partial_event_progress=false;
-    for(const auto &a:repaired["arcHandRepairAudit"])if(a.contains("wrongHandEventsBefore")){
-      require(a["wrongHandEventsAfter"].get<int>()<a["wrongHandEventsBefore"].get<int>(),"Every retained hand repair removes actual wrong-hand events");
-      partial_event_progress|=a["before"]==a["after"];
-    }
-    require(partial_event_progress&&repaired["report"]["status"]=="valid"&&schedule::arc_hand_violations(*fixture.judgments,repaired,repaired["report"]).empty(),"Compose independent event corrections without relaxing the final zero-E007 gate in either orientation");
-    require(schedule::measure_route_motion(repaired)["peakSpeed"].get<double>()<=schedule::measure_route_motion(before)["peakSpeed"].get<double>()+1e-7,"Partial hand-event repair cannot increase an already excessive peak");
-    if(!flip)left_checkpoint=repaired;else for(std::size_t i=0;i<repaired["contacts"].size();++i){
-      const auto &a=left_checkpoint["contacts"][i],&b=repaired["contacts"][i];
-      require(a["startMs"]==b["startMs"]&&a["endMs"]==b["endMs"]&&a["path"].size()==b["path"].size(),"Hand-event composition preserves reflected clocks and knot topology");
-      for(std::size_t j=0;j<a["path"].size();++j){const auto &x=a["path"][j],&z=b["path"][j];double expected=1-x["point"][0].get<double>(),actual=z["point"][0];
-        require(x["timeMs"]==z["timeMs"]&&x["point"][1]==z["point"][1]&&std::abs(expected-actual)<=8*std::numeric_limits<double>::epsilon()*std::max({1.,std::abs(expected),std::abs(actual)}),"Actual partial hand-event repair is mirror symmetric within arithmetic roundoff");
-      }
-    }
   }
 
   // Two independent post-gray forks. In one orientation native priority can
@@ -548,70 +421,6 @@ void region_macro_regressions(){
   auto compatible_three=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);hold(0,2200,1);hold(200,2400,2);arc(400,2300,0,0,s,0,0,0,none,false);"),false);
   for(const auto &proof:schedule::finger_necessity(*compatible_three.judgments).certificates)
     require(proof.value("supportMethod","")!="continuous-separated-source-subset","Three overlapping objects alone do not establish separated three-control support");
-  for(bool flip:{false,true})for(int hold_count:{3,4}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff(std::string("AudioOffset:0\n-\ntiming(0,150,4);hold(300,900,1);hold(300,900,2);hold(300,900,3);")+(hold_count==4?"hold(300,900,4);":""));
-    if(flip)for(auto &e:parsed["events"])if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
-    json seed={{"format","execution-plan/2"},{"contacts",json::array()}};seed["report"]=schedule::check(s,seed);
-    auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
-    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Complete three/four-Hold ergonomic groups really activate and earn every judgment with admitted fingers in both orientations");
-    for(const auto &c:fixed.at("contacts")){require(c.at("startMs").get<double>()>=300&&c.at("startMs").get<double>()<900,"Generated ergonomic Hold candidates down while the real Hold is present");
-      for(const auto &k:c.at("path"))require(k.at("timeMs").get<double>()>=c.at("startMs").get<double>()&&k.at("timeMs").get<double>()<=c.at("endMs").get<double>(),"Hold onset adjustment keeps every motion knot inside the actual episode");}
-  }
-  for(bool flip:{false,true}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);(300,4);");
-    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1;}
-      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
-    require(necessity.certificates.empty(),"A single ordinary Arc supplies no extra-finger proof");
-    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
-    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
-    auto seed=plan(down);seed["report"]=schedule::check(s,seed);
-    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);
-    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"An actual free index window repairs an ordinary Arc without an extra-finger certificate");
-    for(const auto &c:fixed.at("contacts"))require(c.at("finger")=="L.index"||c.at("finger")=="R.index","Certificate-free continuous repair adds only real base-index episodes");
-  }
-  for(bool flip:{false,true}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(200,700,.3,.8,s,1,1,0,none,false);(1200,4);");
-    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1;}
-      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
-    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
-    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
-    auto seed=plan(down);seed["report"]=schedule::check(s,seed);auto fixed=schedule::certified_arc_carriers(s,seed,schedule::finger_necessity(s));
-    for(const auto &h:fixed.at("report").at("judgmentHits"))require(h.at("source")!=s.objects.front().id,"A short isolated hit cannot reserve an up whose cooldown blocks an unresolved connected continuation in either orientation");
-  }
-  for(bool flip:{false,true})for(bool one_long_source:{false,true})for(bool unrelated_packet:{false,true}){
-    schedule::WorkOperation operation;
-    std::string aff=one_long_source?"AudioOffset:0\n-\ntiming(0,150,4);arc(100,1000,.2,.3,s,1,1,0,none,false);(1200,4);":
-      "AudioOffset:0\n-\ntiming(0,150,4);arc(100,200,.2,.3,s,1,1,0,none,false);arc(400,500,.7,.8,s,1,1,1,none,false);(800,4);";
-    if(unrelated_packet)aff+="(2000,1);(2000,2);(2000,4);";auto parsed=parse_aff(aff);
-    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto necessity=schedule::finger_necessity(s);
-    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap";});
-    auto down=make({{tap.time,tap.point},{tap.time+8,tap.point}});down["finger"]=flip?"L.index":"R.index";down["pressSource"]=tap.id;down["sources"]={tap.id};
-    auto seed=plan(down);seed["report"]=schedule::check(s,seed);const auto checks=schedule::work_usage.replayChecks;
-    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);
-    require(necessity.certificates.empty()==!unrelated_packet&&fixed.at("contacts")==seed.at("contacts")&&schedule::work_usage.replayChecks==checks,"A many-Source or many-judgment uncertified itinerary retains its original closure contacts and budget even with a packet certificate elsewhere, in both orientations");
-  }
-  for(bool flip:{false,true}){
-    schedule::WorkOperation operation;
-    auto parsed=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);hold(200,1700,3);arc(500,1400,1,1,s,1,1,1,none,false);");
-    if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-      if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;
-    const auto &blue=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="arc"&&o.time==0;});
-    const auto &hold=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="hold"&&o.time==200;});
-    auto arc=make({{0,blue.point},{2000,blue.point}});arc["id"]="existing-arc";arc["finger"]=flip?"R.index":"L.index";arc["sources"]={blue.id};
-    auto ground=make({{220,hold.point},{1700,hold.point}});ground["id"]="existing-hold";ground["finger"]=flip?"L.index":"R.index";ground["sources"]={hold.id};
-    auto seed=plan(arc);seed["contacts"].push_back(ground);seed["report"]=schedule::check(s,seed);
-    auto fixed=schedule::apply_ergonomic_candidates(s,seed,schedule::finger_necessity(s));
-    require(schedule::check(s,fixed).at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("fingerPolicy").at("arcHandAssignment").at("accepted")==true,"Flexible Hold completion and fixed-hand missing Arcs retain complete independently replayed coverage in both orientations");
-  }
   // An eight-ms real Hold activation can hand all its score windows to an
   // existing index. Admission must identify the causal down, without using
   // the episode's declared Source list as evidence.
@@ -659,38 +468,6 @@ void region_macro_regressions(){
     require(input.at("report").at("coverage")==1.&&input.at("report").at("physicalContactPeak")==4,"Adjacent Source quota fixture really scores its obligations with a four-contact tail");
     require(policy.at("fingerScopeSupported").get<bool>()==tail_supported,"Actual Source-bound adjacent quota witnesses cover their own spans, while an unsupported fourth-contact tail remains rejected in both orientations");
   }
-  // A real, certified color carrier can finish its connected successor by
-  // retaining the same down and its entire old path. Other real downs keep
-  // their calendar, and an unrelated or unproved carrier is not borrowed.
-  for(bool flip:{false,true})for(int mode=0;mode<5;++mode){
-    schedule::WorkOperation operation;
-    std::string aff="AudioOffset:0\n-\ntiming(0,150,4);(-100,2);arc(0,1200,-.3,-.3,s,0,0,0,none,false);arc(0,600,1.7,1.7,s,0,0,1,none,false);";
-    aff+=mode==1?"arc(600,1200,1.4,1.3,s,0,0,1,none,false);":mode==4?"arc(600,900,1.7,1.5,s,0,0,1,none,false);arc(900,1200,1.5,1.3,s,0,0,1,none,false);":"arc(600,1200,1.7,1.3,s,0,0,1,none,false);";
-    if(mode!=3)aff+="hold(0,1200,2);hold(0,1200,3);";if(mode==2)aff+="(900,3);";
-    auto parsed=parse_aff(aff);if(flip)for(auto &e:parsed["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-      if(e["kind"]=="hold"||e["kind"]=="tap")e["lane"]=5-e.at("lane").get<double>();}
-    auto fixture=execution::prepare(parsed,false);const auto &s=*fixture.judgments;auto reflect=[&](Point p){if(flip)p[0]=1-p[0];return p;};
-    const auto &tap=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap"&&o.time==-100;});
-    const auto &root=*std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.kind=="arc"&&o.end==600;});
-    auto opening=make({{-100,tap.point},{-92,tap.point}});opening["id"]="retained-opening";opening["finger"]=flip?"R.index":"L.index";opening["sources"]={tap.id};opening["pressSource"]=tap.id;
-    const double height=root.point[1];
-    auto left=make({{20,reflect({.25,height})},{1224,reflect({.25,height})}});left["id"]="fixed-left-hold";left["finger"]=flip?"R.index":"L.index";
-    auto right=make({{20,reflect({.75,height})},{1224,reflect({.75,height})}});right["id"]="fixed-right-hold";right["finger"]=flip?"L.index":"R.index";
-    auto blue=make({{-24,reflect({-.3,height})},{1224,reflect({-.3,height})}});blue["id"]="fixed-blue-carrier";blue["finger"]=flip?"R.thumb":"L.thumb";
-    for(const auto &o:s.objects)if(o.kind=="arc"&&schedule::arc_hand_allowed(o,blue["finger"]))blue["sources"].push_back(o.id);
-    auto red=make({{-24,root.point},{600,root.point}});red["id"]="real-red-carrier";red["finger"]=flip?"L.thumb":"R.thumb";red["sources"]={root.id};
-    auto seed=plan(opening);for(const auto &c:{left,right,blue,red})seed["contacts"].push_back(c);
-    if(mode==2){const auto &later=*std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="tap"&&o.time==900;});auto c=make({{900,later.point},{908,later.point}});c["id"]="retained-future-down";c["finger"]=red["finger"];c["pressSource"]=later.id;c["sources"]={later.id};seed["contacts"].push_back(c);}
-    seed["report"]=schedule::check(s,seed);auto necessity=schedule::finger_necessity(s);
-    auto fixed=schedule::certified_arc_carriers(s,seed,necessity);bool applied=false;
-    for(const auto &row:fixed.value("ergonomicCandidateAudit",json::array()))if(row.value("method","")=="connected-carrier-continuation")applied|=row.value("usedInPlan",false);
-    require(applied==(mode==0||mode==4),"Only a connected, Source-certified existing carrier with a free physical tail is extended, in both orientations and after an equivalent Source split");
-    if(mode==0||mode==4){require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true&&fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Connected carrier completion clears the real residual without another down or a larger physical peak");
-      const auto &extended=*std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const auto &c){return c.at("id")=="real-red-carrier";});
-      require(extended.at("startMs")==red.at("startMs"),"Carrier completion retains the original physical down clock");for(const auto &k:red.at("path"))require(std::find(extended.at("path").begin(),extended.at("path").end(),k)!=extended.at("path").end(),"Carrier completion retains every old physical path knot");
-      require(fixed.at("report").at("timelineAudit").at("physicalInputConsumptions")==seed.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Connected carrier completion retains the exact old real input ledger");}
-    if(mode==0||mode==4)require(schedule::finger_policy(s,fixed,necessity).at("fingerScopeSupported")==fixed.at("fingerPolicy").at("fingerScopeSupported"),"Carrier audit remains consumable by an independent final policy pass");
-  }
   // A short Hold is a real input duty even when it has only one score.
   // Its entire input window needs two established, separated Arc controls;
   // one Arc, a new onset, a short tail or a shared ground box proves no duty.
@@ -721,10 +498,6 @@ void region_macro_regressions(){
     seed["report"]=schedule::check(s,seed);
     {schedule::RedRepairPhase phase(seed.at("report"));auto discrete_packets=schedule::complete_necessary_packets(s,seed,necessity);
       require(discrete_packets.at("contacts")==seed.at("contacts"),"Hold activation duties never enter the discrete packet builder even during red repair");}
-    auto fixed=schedule::apply_ergonomic_candidates(s,seed,necessity);
-    require(fixed.at("report").at("issues").empty()&&fixed.at("report").at("coverage")==1.&&fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"A Source-certified short Hold down is actually generated and independently admitted");
-    require(fixed.at("report").at("physicalContactPeak")==seed.at("report").at("physicalContactPeak"),"Short Hold activation does not enlarge the old physical peak");
-    for(const auto &old:seed.at("contacts"))require(std::find(fixed.at("contacts").begin(),fixed.at("contacts").end(),old)!=fixed.at("contacts").end(),"Short Hold completion preserves every original physical controller exactly");
     auto unproved=seed;std::string hand=flip?"L":"R";
     for(auto &c:unproved["contacts"])if(c.at("finger")==hand+".index"&&c.at("pressSource").is_null())c["finger"]=hand+".thumb";
     unproved["report"]=schedule::check(s,unproved);

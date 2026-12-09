@@ -23,11 +23,6 @@ std::size_t actual_arc_hand_event_count(const judgment::Source &,const json &pla
 json actual_arc_hand_events(const judgment::Source &,const json &plan,const json &report);
 bool preserves_actual_arc_hand_events(const judgment::Source &,const json &before,
     const json &before_report,const json &after,const json &after_report);
-json repair_arc_hand_controls(const judgment::Source &,const json &plan);
-// Restore TA or existing T003 margins of legal incidental gray hits. Input
-// may be red-clear or T003-only; admitted candidates must be fully red-clear.
-// This never creates an E007 violation or exemption.
-json repair_incidental_gray_margins(const judgment::Source &,const json &plan);
 struct ColorRoleEvent {std::string contact;int color;double time;};
 struct ColorRoleScore {
   int violations=0,handovers=0;

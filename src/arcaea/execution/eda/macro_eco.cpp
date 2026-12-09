@@ -1,6 +1,6 @@
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/pnr_constraints.hpp"
-#include "arcaea/execution/joint_planner.hpp"
+#include "arcaea/execution/eda/window_replan.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
@@ -1050,7 +1050,7 @@ EcoResult repair_layout_seed(const DesignSpec &design,const MacroGraph &graph,co
      ReplaySlice(){work_limits.replayChecks=std::min(saved.replayChecks,work_usage.replayChecks+8);work_limits.stageReplayChecks=std::min<std::size_t>(saved.stageReplayChecks,8);}
      ~ReplaySlice(){work_limits=saved;}
     } slice;
-    try {proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},ReplanReason::Motion,audit);}
+    try {proposal=replan_window(s,replan_contacts(result.seed.physical_layout),result.seed.physical_layout,result.seed.drc_assessment,{region.at("startMs"),region.at("endMs"),250,false},audit);}
     catch(const RepairDeadlineReached &){audit.push_back({{"reason","joint-replay-slice-exhausted"},{"retainedCommittedComponents",result.committed_components}});}
    }
    if(proposal)try_candidate(proposal->plan,"macro-joint-placement-timing-route");

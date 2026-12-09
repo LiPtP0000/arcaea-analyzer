@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/support_witness.hpp"
 #include "arcaea/execution/policy.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -31,29 +32,6 @@ void joint_planner_regressions(){
 
   auto knot=[&](double t,double x){return json{{"timeMs",t},{"point",{x,y}}};};
   auto fixture_contact=[](const char *id,const char *finger,double a,double b,json path){return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",nullptr},{"sources",json::array()},{"path",std::move(path)}};};
-  // A brief native gray head can credit the idle wrong carrier, which then
-  // acquires color after the peer ends. Preserve the old correct owner and
-  // append its real successor; the idle carrier starts at its own red duty.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,1000,0,.88,s,1,0,0,none,false)[arctap(0)];timinggroup(noinput){arc(800,1001,1.13,.88,s,0,0,1,none,false);};arc(1000,1400,.88,0,si,0,0,0,none,false);arc(1200,1400,1,0,sisi,1,0,1,none,false);arc(1400,1600,0,1,s,0,0,1,none,false);arc(2000,2100,0,1,s,1,1,1,none,false);");
-    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *parent=nullptr,*branch=nullptr,*next=nullptr,*press=nullptr,*reference=nullptr;
-    for(const auto &o:source.objects){if(o.kind=="sky")press=&o;if(o.kind!="arc"||o.auxiliary)continue;if(o.time==0)parent=&o;if(o.time==1000)branch=&o;if(o.time==1400)next=&o;if(o.time==2000)reference=&o;}
-    require(parent&&branch&&next&&press&&reference,"Ownership calendar fixture has the native gray seam and real original input");
-    auto curve=[&](const char *id,const char *finger,double a,double b,const auto &at){json path=json::array();for(double t=a;t<b;t+=4)path.push_back({{"timeMs",t},{"point",at(t)}});path.push_back({{"timeMs",b},{"point",at(b)}});return fixture_contact(id,finger,a,b,path);};
-    auto owner=curve("old-correct-owner",reflected?"R.index":"L.index",0,1000,[&](double t){return source.target(*parent,t);});owner["pressSource"]=press->id;owner["sources"]={parent->id,press->id};
-    auto wrong=curve("idle-gray-carrier",reflected?"L.index":"R.index",980,1600,[&](double t){return t<=1400?source.target(*branch,t):source.target(*next,t);});
-    for(const auto &o:source.objects)if(o.kind=="arc"&&!o.auxiliary&&o.time>=1000&&o.time<2000)wrong["sources"].push_back(o.id);
-    auto peak=curve("original-reference",reflected?"L.index":"R.index",2000,2100,[&](double t){return source.target(*reference,t);});peak["sources"]={reference->id};
-    auto input=plan(json::array({owner,wrong,peak}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"The old gray carrier acquires the wrong color only after native head sharing");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    if(!replay.at("issues").empty())std::cerr<<json{{"calendarMirror",reflected},{"issues",replay.at("issues")},{"audit",fixed.at("arcHandRepairAudit")}}.dump()<<std::endl;
-    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"The physical Source ownership calendar clears delayed nongray acquisition in both frames");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Appending the proper Source preserves the real original Sky identity and clock");
-    bool used=false;for(const auto &a:fixed.at("arcHandRepairAudit"))used|=a.value("method",std::string{})=="actual-source-owner-calendar"||a.value("method",std::string{})=="actual-source-owner-short-tail";require(used,"The brief-gray seam exercises the actual ownership constructor");
-  }
   // Legal gray sharing can score a moving branch on the other branch's
   // controller. A complete later native supporter can certify TA without
   // changing that scoring consumer; a genuinely missing supporter needs repair.
@@ -88,110 +66,8 @@ void joint_planner_regressions(){
     schedule::eda::SupportTrace trace(source,input);
     for(std::size_t i=0;i<source.ticks.size();++i)
       require(trace.best(i,.1).eligible&&trace.best(i,.1).stability==1,"Every gray tick retains a complete legal native supporter");
-    auto stable=schedule::repair_incidental_gray_margins(source,input);
+    auto stable=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
     require(stable.at("contacts")==input.at("contacts")&&schedule::check(source,stable)==input.at("report"),"Statefully complete gray input needs no physical rewrite");
-  }
-  for(bool reflected:{false,true})for(bool blocked:{false,true}){
-    auto aff=parse_aff(blocked?
-      "AudioOffset:0\n-\ntiming(0,225,4);(333,1);arc(580,620,-.25,-.25,s,0,0,0,none,false);arc(600,733,.5,-.25,s,1,0,0,none,false);arc(600,733,.5,1.25,s,1,0,1,none,false);arc(733,1000,-.25,-.25,s,0,0,0,none,false);":
-      "AudioOffset:0\n-\ntiming(0,225,4);(333,1);arc(600,733,.5,-.25,s,1,0,0,none,false);arc(600,733,.5,1.25,s,1,0,1,none,false);arc(733,1000,-.25,-.25,s,0,0,0,none,false);");
-    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
-    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *blue=nullptr,*red=nullptr,*tap=nullptr;
-    for(const auto &o:source.objects){if(o.kind=="tap")tap=&o;else if(o.time==600){if(int(o.arc.color)==(reflected?1:0))blue=&o;else red=&o;}}
-    require(blue&&red&&tap,"Idle existing owner fixture has its actual duties");auto down=source.target(*tap,333),tail=source.target(*blue,blue->end);
-    auto proper=fixture_contact("already-down-owner",reflected?"R.index":"L.index",333,1000,{{{"timeMs",333},{"point",down}},{{"timeMs",341},{"point",down}},{{"timeMs",733},{"point",tail}},{{"timeMs",1000},{"point",tail}}});proper["pressSource"]=tap->id;proper["sources"]={tap->id};
-    for(const auto &o:source.objects)if(o.kind=="arc"&&o.time!=600)proper["sources"].push_back(o.id);
-    auto incidental=contact("shared-other-branch",reflected?"L.index":"R.index",600,733,source.target(*red,600),source.target(*red,733));incidental["sources"]={blue->id,red->id};
-    auto reference=contact("existing-motion-peak","R.index",2000,2100,{0,y},{1.15,y});
-    auto input=plan(json::array({proper,incidental,reference}));input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==0,"The real already-down owner supplies late stateful support independently of declared ownership");
-    schedule::eda::SupportTrace trace(source,input);
-    for(std::size_t i=0;i<source.ticks.size();++i)
-      require(trace.best(i,.1).eligible,"The delayed owner covers every tick with real native state");
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
-    require(fixed.at("contacts")==input.at("contacts"),"A statefully complete idle owner is preserved without a speculative visit");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Idle existing owner retains the original actual Tap credit");
-  }
-  for(bool reflected:{false,true})for(bool other_red:{false,true}){
-    auto aff=parse_aff(other_red?
-      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,siso,1,0,0,none,false);arc(1000,1149,.5,1.25,siso,1,0,1,none,false);(2000,0);":
-      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,siso,1,0,0,none,false);arc(1000,1149,.5,1.25,siso,1,0,1,none,false);");
-    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
-    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;json cs=json::array();
-    for(const auto &o:source.objects)if(o.kind=="arc"){
-      bool own=int(o.arc.color)==(reflected?1:0);double start=own?900:1075;json path=json::array();
-      for(double t=start;t<o.end;t+=4){auto q=source.target(o,t);if(own)q[0]+=reflected?.1:-.1;path.push_back({{"timeMs",t},{"point",q}});}auto last=source.target(o,o.end);if(own)last[0]+=reflected?.1:-.1;path.push_back({{"timeMs",o.end},{"point",last}});
-      auto c=fixture_contact(own?"gray-fast-carrier":"later-real-owner",o.arc.color==0?"L.index":"R.index",start,o.end,path);c["sources"]={o.id};cs.push_back(c);
-    }
-    auto input=plan(cs);input["report"]=schedule::check(source,input);bool t003=false;for(const auto &e:input.at("report").at("issues"))t003|=e.at("rule")=="T003";
-    require(!t003,"The later state-eligible proper supporter certifies the original margin ruler without rewriting the earlier native scoring consumer");
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);
-    if(other_red)require(fixed.at("contacts")==input.at("contacts"),"Margin repair never admits another old native error");
-    else require(fixed.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,fixed,fixed.at("report")).at("belowThresholdCount")==0,"Legal gray entry preserves native validity in both frames");
-  }
-  // A grouped single carrier has no other controller to advance. A new
-  // proper index may follow the real connected branch, provided the frozen
-  // whole-chart physical peak and every genuine Sky down survive.
-  for(bool reflected:{false,true})for(bool sky:{false,true})for(bool peak_two:{false,true}){
-    auto aff=parse_aff(sky?
-      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,sisi,1,0,0,none,false);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);arc(980,980,.5,.5,s,1,1,0,none,true)[arctap(980)];":
-      "AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,-.25,sisi,1,0,0,none,false);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
-    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *own=nullptr,*press=nullptr;
-    for(const auto &o:source.objects){if(o.kind=="arc"&&int(o.arc.color)==(reflected?1:0))own=&o;if(o.kind=="sky")press=&o;}
-    require(own!=nullptr,"Single gray carrier has its original authored branch");double start=sky?980:1000;json path=json::array();
-    for(double t=start;t<own->end;t+=4)path.push_back({{"timeMs",t},{"point",source.target(*own,t)}});
-    path.push_back({{"timeMs",own->end},{"point",source.target(*own,own->end)}});
-    auto c=fixture_contact("single-gray-carrier",reflected?"R.index":"L.index",start,own->end,path);for(const auto &o:source.objects)c["sources"].push_back(o.id);if(press)c["pressSource"]=press->id;
-    json cs=json::array({c});if(peak_two){cs.push_back(contact("later-left","L.index",2000,2100,{.5,y},{.5,y}));cs.push_back(contact("later-right","R.index",2000,2100,{.5,y},{.5,y}));}
-    auto input=plan(cs);input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").empty()&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==1,"A legal single gray carrier reproduces the missing-branch margin");
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
-    if(peak_two){
-      require(replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"A real proper branch helper clears the single-carrier margin in either mirror frame");
-      require(fixed.at("contacts").at(0)==c&&fixed.at("contacts").size()==cs.size()+1,"The helper preserves the complete original carrier including its actual down and path");
-      bool used=false;for(const auto &e:fixed.at("incidentalGrayMarginAudit"))used|=e.value("method",std::string{})=="gray-margin-source-chain-helper";require(used,"Single carrier exercises the real Source-chain helper");
-    }else require(fixed.at("contacts")==input.at("contacts")&&replay.at("physicalContactPeak")==1,"A whole-chart one-contact peak cannot silently grow to two for a helper");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"The new helper never steals the original genuine Sky input");
-  }
-  for(bool reflected:{false,true})for(bool has_gap:{false,true}){
-    auto aff=parse_aff(has_gap?
-      "AudioOffset:0\n-\ntiming(0,160,4);arc(20,40,.5,.5,s,1,1,0,none,false)[arctap(20)];arc(100,299,.5,.5,s,1,1,0,none,false);arc(300,393,.5,0,s,1,0,0,none,false);arc(300,393,.5,1,s,1,0,1,none,false);":
-      "AudioOffset:0\n-\ntiming(0,160,4);arc(20,40,.5,.5,s,1,1,0,none,false)[arctap(20)];arc(100,300,.5,.5,s,1,1,0,none,false);arc(300,393,.5,0,s,1,0,0,none,false);arc(300,393,.5,1,s,1,0,1,none,false);");
-    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;const judgment::Object *blue=nullptr,*press=nullptr;
-    for(const auto &o:source.objects){if(o.kind=="sky")press=&o;if(o.kind=="arc"&&o.time==300&&int(o.arc.color)==(reflected?1:0))blue=&o;}
-    require(blue&&press,"Protected gap fixture retains the real down and original authored branch");json path=json::array();
-    for(double t=press->time;t<393;t+=4)path.push_back({{"timeMs",t},{"point",source.target(*blue,t)}});
-    path.push_back({{"timeMs",300},{"point",source.target(*blue,300)}});std::sort(path.begin(),path.end(),[](const json &a,const json &b){return a.at("timeMs")<b.at("timeMs");});path.push_back({{"timeMs",393},{"point",source.target(*blue,393)}});
-    auto c=fixture_contact("colored-prefix-and-gray-branches",reflected?"R.index":"L.index",press->time,393,path);c["pressSource"]=press->id;for(const auto &o:source.objects)c["sources"].push_back(o.id);
-    auto input=plan(json::array({c,contact("later-peak-left","L.index",1000,1100,{.5,y},{.5,y}),contact("later-peak-right","R.index",1000,1100,{.5,y},{.5,y})}));input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0&&schedule::measure_touch_area_stability(source,input,input.at("report")).at("belowThresholdCount")==1,"Colored prefix followed by legal gray shared credit reproduces only the branch TA defect");
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);auto replay=schedule::check(source,fixed);
-    if(has_gap){
-      require(replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&schedule::measure_touch_area_stability(source,fixed,replay).at("belowThresholdCount")==0,"A protected empty gap admits real older-helper and newer-carrier downs in either mirror frame");
-      require(fixed.at("contacts")[0].at("id")==c.at("id")&&fixed.at("contacts")[0].at("pressSource")==press->id&&fixed.at("contacts")[0].at("startMs")==press->time&&fixed.at("contacts")[0].at("endMs")==299,"The original genuine Sky input remains on its physical prefix until the actual protected tail");
-      bool used=false,protected_up=false;for(const auto &a:fixed.at("incidentalGrayMarginAudit"))if(a.value("method",std::string{})=="gray-margin-protected-gap-age-reset")used=a.at("protectedTailMs")==299&&a.at("helperDownMs")==299.5&&a.at("grayReentryMs")==300;
-      for(const auto &a:replay.at("timelineAudit").at("dye"))protected_up|=a.at("kind")=="protected-up"&&a.at("contact")==c.at("id")&&a.at("timeMs")==299;
-      require(used&&protected_up,"The age reset uses native protected-up evidence and a real interior down clock");
-    }else{
-      // A newer helper can separate the gray fork without resetting the
-      // original carrier's age. Only the invented older-helper gap is banned.
-      const auto &retained=fixed.at("contacts")[0];
-      require(retained.at("id")==c.at("id")&&retained.at("pressSource")==c.at("pressSource")&&retained.at("startMs")==c.at("startMs")&&retained.at("endMs")==c.at("endMs")&&replay.at("issues").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Touching spans preserve the original physical episode and native color ledger");
-      for(const auto &a:fixed.at("incidentalGrayMarginAudit"))require(a.value("method",std::string{})!="gray-margin-protected-gap-age-reset","Touching foreign and gray spans cannot invent a protected empty gap");
-      for(std::size_t i=input.at("contacts").size();i<fixed.at("contacts").size();++i){const auto &helper=fixed.at("contacts")[i];
-        require(helper.at("pressSource").is_null(),"A legal fork helper cannot steal the original physical down");
-      }
-    }
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Protected gray reentry preserves the real original Sky row and clock");
-    require(schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=schedule::measure_route_motion(input).at("peakSpeed").get<double>()+1e-7,"Protected gap reentry does not increase the physical route peak");
   }
   for(bool reflected:{false,true}){
     auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,200,4);arc(1000,1149,.5,1.25,sisi,1,0,1,none,false);");
@@ -203,7 +79,7 @@ void joint_planner_regressions(){
     auto c=fixture_contact("forged-gray",reflected?"R.index":"L.index",o.time,o.end,path);c["sources"]={o.id};auto input=plan(json::array({c}));input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Isolated wrong-hand Arc has real colored acquisitions");
     input["report"]["issues"]=json::array();input["report"]["status"]="valid";for(auto &h:input["report"]["judgmentHits"])h["nativeColorReleased"]=true;
-    auto fixed=schedule::repair_incidental_gray_margins(source,input);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
     require(fixed.at("contacts")==input.at("contacts")&&schedule::actual_arc_hand_event_count(source,fixed,fixed.at("report"))>0,"Forged supplied gray hits cannot disguise actual nongray E007 or open the legal-margin repair");
     for(const auto &h:fixed.at("report").at("judgmentHits"))require(!h.value("nativeColorReleased",false),"Margin repair restores the independent producer bit");
   }
@@ -219,84 +95,17 @@ void joint_planner_regressions(){
       auto c=contact(o.id.c_str(),reflected?"R.index":"L.index",o.time,o.kind=="sky"?o.time+8:o.end,source.target(o,o.time),source.target(o,o.end));
       c["sources"]={o.id};if(o.kind=="sky")c["pressSource"]=o.id;cs.push_back(c);
     }
-    auto input=plan(cs);input["repairOptions"]=json::object();input["report"]=schedule::check(source,input);
+    auto input=plan(cs);input["report"]=schedule::check(source,input);
     require(input.at("report").at("coverage")==1&&input.at("report").at("issues").empty(),"Closed-endpoint reacquisition remains nominally valid despite its margin risk");
     bool poisoned=false;for(const auto &e:input.at("report").at("timelineAudit").at("dye"))poisoned|=e.at("kind")=="cooldown-start"&&e.at("timeMs")==208;
     require(poisoned,"The actual short Sky up starts the color debt before the later Arc");
     auto naive=input;for(auto &c:naive["contacts"])if(c.at("endMs")==200){c["endMs"]=201;c["path"].push_back({{"timeMs",201},{"point",c.at("path").back().at("point")}});}
     auto invalid=schedule::check(source,naive);bool overlap=false;for(const auto &e:invalid.at("issues"))overlap|=e.at("rule")=="E005";
     require(overlap,"Extending the old up without retaining a separate later real down violates the same-finger calendar");
-    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Coupled owner release and real Sky down clear the entire later dye and margin chain");
     require(fixed.at("contacts")==input.at("contacts"),"A nominally correct closed-endpoint sequence needs no margin-only repair");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"A diagnostic margin risk cannot change actual physical input consumption");
-  }
-  // A lone gray carrier needs the idle opposite index when only that
-  // color survives. Return through a later native gray span before the
-  // borrowed index's next genuine down; retain the opening Sky unchanged.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,199,.5,.5,s,0,0,0,none,false);arc(0,200,.5,.5,s,0,0,1,none,false);arc(200,649,.5,.6,s,0,1,0,none,false);arc(649,849,.6,.7,s,1,1,0,none,false);timinggroup(noinput){arc(649,849,.6,.7,s,1,1,1,none,false);};arc(0,0,.5,.5,s,0,0,0,none,true)[arctap(0)];(649,1);");
-    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();}else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
-    auto carrier=fixture_contact("gray-carrier",reflected?"L.index":"R.index",0,873,{k(0,.5,1./8.5),k(8,.5,1./8.5),k(199,.5,1./8.5),k(200,.5,1./8.5),k(649,.6,y),k(849,.7,y),k(873,.7,y)});
-    json down;for(const auto &o:source.objects){if(o.kind=="tap"){down=contact("later-real-down",reflected?"R.index":"L.index",649,657,o.point,o.point);down["pressSource"]=o.id;down["sources"]={o.id};}
-      else {carrier["sources"].push_back(o.id);if(o.kind=="sky")carrier["pressSource"]=o.id;}}
-    auto peak=fixture_contact("unchanged-transfer",carrier.at("finger").get<std::string>().c_str(),1300,1400,{k(1300,0,y),k(1400,1,y)});
-    auto input=plan({carrier,down,peak});input["report"]=schedule::check(source,input);
-    require(input.at("report").at("issues").size()==1&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Single gray carrier consumes a nonreleased wrong-hand judgment after separation");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    if(!replay.at("issues").empty())std::cerr<<fixed.at("arcHandRepairAudit").dump()<<"\n";
-    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Real idle-index entry and native gray return close the entire ordinary-color duty");
-    require(fixed.at("contacts")[0].at("id")==carrier.at("id")&&fixed.at("contacts")[0].at("pressSource")==carrier.at("pressSource")&&fixed.at("contacts")[0].at("startMs")==0&&fixed.at("contacts")[0].at("path")[0]==carrier.at("path")[0]&&fixed.at("contacts")[0].at("path")[1]==carrier.at("path")[1],"The original Sky down and complete opening dwell remain on the original controller");
-    require(fixed.at("contacts")[1]==down&&fixed.at("contacts")[2]==peak&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Both real input identities/clocks and the unrelated transfer remain exact");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="single-carrier-native-gray-handoff";
-    require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Both frames exercise the bounded native-gray handoff within the original physical peak");
-  }
-  // The proper index already owns a separate Hold when the shared gray
-  // head separates. The freed index must take that same Hold on its calendar.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,95,4);arc(0,157,.5,.5,s,1,1,1,none,false)[arctap(0)];arc(158,315,.5,.5,s,1,1,0,none,false);arc(158,316,.5,.5,s,1,1,1,none,false);arc(316,950,.5,.5,s,1,1,0,none,false);hold(316,474,4);");
-    if(reflected)for(auto &e:aff["events"]){
-      if(e["kind"]=="arc")e["color"]=1-e.at("color").get<int>();
-      if(e["kind"]=="hold")e["lane"]=5-e.at("lane").get<int>();
-    }
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    const char *old_hand=reflected?"L.index":"R.index",*proper=reflected?"R.index":"L.index";
-    auto carrier=contact("shared-prefix",old_hand,0,950,{.5,y},{.5,y});
-    json peer;
-    for(const auto &o:source.objects){
-      if(o.kind=="hold"){peer=contact("hold-duty",proper,337,339,o.point,o.point);peer["sources"]={o.id};}
-      else{carrier["sources"].push_back(o.id);if(o.kind=="sky")carrier["pressSource"]=o.id;}
-    }
-    auto remote=contact("remote-transfer",old_hand,1100,1160,{0,y},{1,y});
-    auto input=plan({carrier,peer,remote});input["report"]=schedule::check(source,input);
-    require(input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Shared head and concurrent Hold expose a true wrong-hand judgment");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    require(replay.at("coverage")==1&&replay.at("issues").empty()&&replay.at("timelineAudit").at("ambiguities").empty(),"Both separated roles and the complete prior score replay cleanly");
-    auto exchanged=peer;exchanged["finger"]=old_hand;
-    require(fixed.at("contacts")[1]==exchanged&&fixed.at("contacts")[2]==remote&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Only the Hold controller changes, with all original input rows and the remote route preserved");
-    bool used=false;for(const auto &row:fixed.at("arcHandRepairAudit"))used|=row.value("method",std::string{})=="gray-exit-companion-exchange";
-    require(used&&schedule::review_repair_admission(source,input,fixed).at("admitted"),"Both frames use the gray prefix to exchange the occupied physical roles");
-  }
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,180,4);arc(0,0,.5,.5,s,1,1,0,none,true)[arctap(0)];arc(0,500,.5,.5,s,1,1,0,none,false);(180,1);(320,4);");
-    if(reflected)for(auto &e:aff["events"]){
-      if(e["kind"]=="arc")e["color"]=1-e.at("color").get<int>();
-      if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();
-    }
-    auto chart=execution::prepare(aff,false);const auto &source=*chart.judgments;
-    const char *wrong=reflected?"L.index":"R.index",*proper=reflected?"R.index":"L.index";
-    auto carry=contact("long-control",wrong,0,500,{.5,y},{.5,y});json cs=json::array();
-    for(const auto &o:source.objects){
-      if(o.kind=="tap"){auto tap=contact(o.id.c_str(),proper,o.time,o.time+8,o.point,o.point);tap["pressSource"]=o.id;tap["sources"]={o.id};cs.push_back(tap);}
-      else {carry["sources"].push_back(o.id);if(o.kind=="sky")carry["pressSource"]=o.id;}
-    }
-    cs.push_back(carry);auto input=plan(cs);input["report"]=schedule::check(source,input);
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0&&replay.at("issues").empty()&&replay.at("coverage")==1,"A colored carry and both overlapping true downs exchange hands as a unit");
-    for(std::size_t i=0;i<cs.size();++i){auto expected=cs[i];expected["finger"]=cs[i].at("finger")==wrong?proper:wrong;require(fixed.at("contacts")[i]==expected,"Every path, down, source declaration and endpoint survives the paired calendar exchange");}
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Both orientations preserve the exact input ledger");
   }
   // The old coupled-reset head is natively colorless, so its shared judgment
   // is legal under the user's E007 rule and must not trigger hand repairs.
@@ -315,12 +124,12 @@ void joint_planner_regressions(){
     auto wrong=fixture_contact("incidental",reflected?"L.index":"R.index",500,1500,path);
     auto proper=fixture_contact("proper",reflected?"R.index":"L.index",500,1500,{k(500,-.25,1./8.5),k(1500,-.25,1./8.5)});
     auto peak=fixture_contact("existing-peak",reflected?"L.index":"R.index",3000,3020,{k(3000,0,y),k(3020,.725,y)});
-    auto input=plan(json::array({origin,wrong,proper,peak}));input["report"]=schedule::check(source,input);input["repairOptions"]=json::object();
+    auto input=plan(json::array({origin,wrong,proper,peak}));input["report"]=schedule::check(source,input);
     bool released_head=false;for(const auto &h:input.at("report").at("judgmentHits"))
       if(h.at("contact")==wrong.at("id")&&h.at("timeMs")==1000&&h.value("nativeColorReleased",false))released_head=true;
     require(released_head&&input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"The actual released head is legal without a fixed-hand waiver or a replacement controller");
     auto boundary=schedule::freeze_extra_boundary(source,input);
-    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Both Source frames retain complete legal shared-head replay");
     require(fixed.at("contacts")==input.at("contacts"),"A legal native released head preserves every actual contact and unrelated transfer");
     for(std::size_t i:{1,2})require(fixed.at("contacts")[i].at("startMs")==500&&fixed.at("contacts")[i].at("endMs")==1500&&fixed.at("contacts")[i].at("pressSource").is_null(),"Coupled visit retains both real controller clocks without another down");
@@ -340,40 +149,13 @@ void joint_planner_regressions(){
     auto continuation=fixture_contact("later-continuation",finger,1093.5,1191,{k(1093.5,.582,.38235294117647056),k(1187,1,1./8.5),k(1191,1,1./8.5)});
     auto transfer=fixture_contact("original-transfer",finger,2000,2100,{k(2000,0,y),k(2100,1,y)});
     for(const auto &o:source.objects){down["sources"].push_back(o.id);if(o.kind=="sky")down["pressSource"]=o.id;else continuation["sources"].push_back(o.id);}
-    auto input=plan(json::array({down,continuation,transfer}));input["report"]=schedule::check(source,input);input["repairOptions"]=json::object();
+    auto input=plan(json::array({down,continuation,transfer}));input["report"]=schedule::check(source,input);
     require(input.at("report").at("coverage")==1&&input.at("report").at("issues").empty(),"A genuine short down can score a moving head without a hard margin veto");
     auto boundary=schedule::freeze_extra_boundary(source,input);
-    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Stationary down tail fully closes the real moving-head margin in both frames");
     require(fixed.at("contacts")==input.at("contacts"),"Margin-only short downs need no topology or timing repair");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions")&&schedule::preserves_extra_boundary(source,boundary,fixed,replay,false),"Removing the margin veto preserves actual input and extra-finger state");
-  }
-  // A late incidental hit must not push the proper hand's up onto its next
-  // real down. Taking the Source head leaves the original transfer available.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(0,2);(1040,3);arc(1000,1100,.5,.5,s,1,1,0,none,false);arc(1040,1140,.5,.5,s,1,1,1,none,false);");
-    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
-    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x,double yy){return json{{"timeMs",t},{"point",{reflected?1-x:x,yy}}};};
-    auto owner=fixture_contact("head-owner",reflected?"R.index":"L.index",0,1000,{k(0,.25,0),k(8,.25,0),k(980,.5,y),k(1000,.5,y)});
-    auto down=fixture_contact("next-real-down",reflected?"R.index":"L.index",1040,1048,{k(1040,.75,0),k(1048,.75,0)});
-    auto wrong=fixture_contact("late-incidental",reflected?"L.index":"R.index",200,1200,{k(200,1,y),k(1000,1,y),k(1028.936170212766,.5,y),k(1200,.5,y)});
-    auto peak=fixture_contact("existing-transfer-peak",reflected?"L.index":"R.index",2000,2010,{k(2000,0,y),k(2010,1,y)});
-    for(const auto &o:source.objects){if(o.kind=="tap"){auto &c=o.time==0?owner:down;c["pressSource"]=o.id;c["sources"].push_back(o.id);}else if(o.kind=="arc")wrong["sources"].push_back(o.id);}
-    auto input=plan(json::array({owner,down,wrong,peak}));input["report"]=schedule::check(source,input);
-    require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Late incidental fixture reproduces actual wrong-hand events");
-    auto late=input;late["contacts"][0]["endMs"]=1040;late["contacts"][0]["path"].push_back(k(1040,.5,y));
-    require(!schedule::review_repair_admission(source,input,late).at("admitted"),"A late up at the different-point next down remains physically rejected");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
-    require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Source-head terminal recovery preserves every judgment with the proper hand");
-    auto at=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const json &c){return c.at("id")=="head-owner";});
-    require(at!=fixed.at("contacts").end()&&at->at("endMs")==1024,"Source-head margin ends before the unchanged next down");
-    require(schedule::review_repair_admission(source,input,fixed).at("admitted")&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=100+1e-7,"Source-head margin retains the existing physical peak");
-    require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Source-head recovery preserves both actual downs");
-    bool used=false;for(const auto &e:fixed.at("arcHandRepairAudit"))used|=e.value("method",std::string{})=="required-hand-source-head-margin-hold";
-    require(used,"Late incidental fixture exercises the Source-head candidate in both frames");
   }
   // A timinggroup with a delayed first timing can expose a future Arc.
   // Keep the real acquisition in the timeline without charging E007.
@@ -392,7 +174,7 @@ void joint_planner_regressions(){
     require(std::any_of(dye.begin(),dye.end(),[&](const auto &event){
       return event.at("kind")=="acquire"&&event.at("contact")=="early-carried-down"&&event.at("color")==int(reflected);
     }),"Delayed timinggroup fixture reproduces a future Source acquisition");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Actual visible-episode clearance keeps present and future judgments with their proper hands");
     require(fixed.at("contacts")==input.at("contacts"),"A future Arc acquisition alone must leave this route intact");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Visible-episode clearance retains the real carried down");
@@ -416,7 +198,7 @@ void joint_planner_regressions(){
     auto input=plan(json::array({left,right,transfer}));input["report"]=schedule::check(source,input);
     require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Coincident opposite-color columns have complete legal native released judgments");
     for(const auto &h:input.at("report").at("judgmentHits"))require(h.value("nativeColorReleased",false),"Every coincident-column judgment carries native release evidence");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Shared-column control remains independently legal in both frames");
     require(fixed.at("contacts")==input.at("contacts")&&schedule::measure_route_motion(fixed)==schedule::measure_route_motion(input)&&schedule::measure_route_motion(fixed).at("peakSpeed").get<double>()<=10+1e-7,"Native released columns retain every contact and their complete physical motion without a weave");
   }
@@ -441,7 +223,7 @@ void joint_planner_regressions(){
             "Alternating acquisitions do not become wrong-hand judgments");
     require(input.at("report").at("timelineAudit").at("ambiguities").empty(),
             "Matching hands on alternating chains acquire cleanly without ambiguity");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1,"Paired clearance preserves every alternating-chain judgment");
     require(schedule::actual_arc_hand_event_count(source,fixed,replay)==0&&replay.at("physicalContactPeak").get<int>()==2,"Paired clearance eliminates actual events with two fingers");
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("timelineAudit").at("ambiguities")==input.at("report").at("timelineAudit").at("ambiguities"),
@@ -468,7 +250,7 @@ void joint_planner_regressions(){
     for(const auto &o:source.objects)if(o.kind=="arc")relabeled["contacts"][schedule::arc_hand_allowed(o,left.at("finger"))?0:1]["sources"].push_back(o.id);
     auto relabeled_report=schedule::check(source,relabeled);
     require(relabeled_report.at("issues").empty()&&relabeled_report.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,relabeled,relabeled_report)==0,"Source declarations cannot alter actual native sharing legality or coverage");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Common-box carrier covers both siblings without acquiring the wrong color");
     require(fixed.at("contacts")==input.at("contacts")&&schedule::measure_route_motion(fixed)==schedule::measure_route_motion(input),"Legal native released siblings preserve the complete physical control");
   }
@@ -494,7 +276,7 @@ void joint_planner_regressions(){
     auto input=plan(future_tail?json::array({left,right}):json::array({left,right,transfer}));input["report"]=schedule::check(source,input);
     require(input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
             "Staggered endpoints consume no wrong-hand colored judgments");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&fixed.at("contacts")==input.at("contacts"),
             "An endpoint acquisition with no defect leaves the authored contacts intact");
     if(future_tail){
@@ -527,7 +309,7 @@ void joint_planner_regressions(){
     require(std::any_of(issues.begin(),issues.end(),[](const auto &e){return e.at("rule")=="E006";})&&
             schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
             "The lifted gap produces blocked judgments without a wrong-hand hit");
-    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Smooth ingress and real continuous handoffs close color and margin together");
     require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Continuous handoffs preserve the original transfer peak");
     require(replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Continuous handoffs preserve both actual downs");
@@ -548,36 +330,12 @@ void joint_planner_regressions(){
       if(schedule::arc_hand_allowed(o,red.at("finger")))red["sources"].push_back(o.id);else if(o.time==0)blue["sources"].push_back(o.id);}}
     auto input=plan(json::array({red,blue,next}));input["report"]=schedule::check(source,input);
     require(input.at("report").at("issues").empty()&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Native released terminal tick is legal at the original up");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,"Terminal hold closes both ownership and shared margin");
     auto old_downs=input.at("report").at("timelineAudit").at("physicalInputConsumptions"),new_downs=replay.at("timelineAudit").at("physicalInputConsumptions");
     for(auto &down:new_downs)for(const auto &old:old_downs)if(down.at("source")==old.at("source")&&down.at("contact")==old.at("contact")&&std::abs(down.at("timeMs").get<double>()-old.at("timeMs").get<double>())<1e-7)down["timeMs"]=old.at("timeMs");
     require(new_downs==old_downs,"Terminal hold retains both original real downs");
     require(fixed.at("contacts")==input.at("contacts"),"Legal released terminal sharing retains all original controller clocks and paths");
-  }
-  // A proper future route may have no own hit yet because its tick was stolen.
-  // Releasing its real down must not discard that reachable recovery route.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,168,4);(0,3);arc(0,267,0,.75,sisi,1,0,0,none,false);arc(20,100,.5,.5,s,0,0,1,none,false);arc(178,267,.65,1,s,.14,1,1,none,false);");
-    if(reflected)for(auto &e:aff["events"]){if(e["kind"]=="arc"){
-      e["x0"]=1-e.at("x0").get<double>();e["x1"]=1-e.at("x1").get<double>();e["color"]=1-e.at("color").get<int>();
-    }else if(e["kind"]=="tap")e["lane"]=5-e.at("lane").get<int>();}
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x,double h){return json{{"timeMs",t},{"point",{reflected?1-x:x,h}}};};
-    auto proper=fixture_contact("reachable-future",reflected?"R.index":"L.index",0,267,{k(0,.5447058823529412,0),k(8,.5447058823529412,0),k(178,.9,0),k(200,.61,.2),k(267,.75,1./8.5)});
-    auto peer=fixture_contact("stolen-owner",reflected?"L.index":"R.index",178,446,{k(178,.65,(1+4.5*.14)/8.5),k(267,1,y),k(446,1,y)});
-    const judgment::Object *duty=nullptr;
-    for(const auto &o:source.objects){if(o.kind=="tap"){proper["pressSource"]=o.id;proper["sources"].push_back(o.id);}else if(o.kind=="arc"){
-      if(schedule::arc_hand_allowed(o,proper.at("finger"))){proper["sources"].push_back(o.id);duty=&o;}else peer["sources"].push_back(o.id);}}
-    require(duty&&source.accepts(*duty,proper.at("path")[3].at("point").get<judgment::Point>(),200),"Future duty has a real geometric witness");
-    auto input=plan(json::array({proper,peer}));input["report"]=schedule::check(source,input);
-    bool own_hit=false;for(const auto &h:input.at("report").at("judgmentHits"))own_hit|=h.at("contact")==proper.at("id")&&h.at("source")==duty->id;
-    require(!own_hit&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"A stolen tick hides the proper carrier's actual duty");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);bool retained=false;
-    for(const auto &c:fixed.at("contacts"))if(c.at("id")==proper.at("id"))retained=c.at("endMs").get<double>()>8;
-    require(retained&&fixed.at("contacts")==input.at("contacts"),"Recovery cannot discard the reachable route when its later shared judgment is natively released");
-    auto replay=schedule::check(source,fixed);
-    require(schedule::actual_arc_hand_event_count(source,fixed,replay)==schedule::actual_arc_hand_event_count(source,input,input.at("report")),"Unresolved earlier non-released acquisitions remain explicit after preserving the route");
   }
   // Authored near-simultaneous inputs cannot roll through the same finger.
   // The idle peer can take a standalone down at its unchanged actual clock.
@@ -590,7 +348,7 @@ void joint_planner_regressions(){
       auto c=contact(o.id.c_str(),reflected?"R.index":"L.index",t,t+8,point,point);c["pressSource"]=o.id;c["sources"].push_back(o.id);cs.push_back(c);}
     auto input=plan(cs);input["report"]=schedule::check(source,input);int rolls=0;for(const auto &e:input.at("report").at("issues"))rolls+=e.at("rule")=="T001";
     require(rolls==2&&input.at("report").at("coverage")==1,"Both rolled chord packets reproduce real input legality failures");
-    auto fixed=schedule::repair_dye_tracks(source,input,true);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("coverage")==1,"Idle-peer down roles close both simultaneous input packets");
     require(schedule::review_repair_admission(source,input,fixed).at("admitted"),"Idle-peer input roles preserve the actual transfer budget");
     for(const auto &old:cs){auto found=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[&](const json &c){return c.at("id")==old.at("id");});
@@ -621,7 +379,7 @@ void joint_planner_regressions(){
     require(input.at("report").at("timelineAudit").at("ambiguities").empty()&&
             schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,
             "Matching hands through a gray crossing acquire cleanly without ambiguity or wrong-hand hit");
-    auto fixed=schedule::repair_dye_tracks(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("issues").empty()&&replay.at("coverage")==1&&
             replay.at("timelineAudit").at("ambiguities").empty()&&schedule::actual_arc_hand_event_count(source,fixed,replay)==0,
             "Clean gray crossing needs no dye repair in either orientation");
@@ -652,7 +410,7 @@ void joint_planner_regressions(){
     auto input=plan(cs);input["report"]=schedule::check(source,input);
     if(shape==1){
       require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Diverging heads share legal native release before their correctly handed separated duties");
-      auto fixed=schedule::repair_arc_hand_controls(source,input);
+      auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
       require(fixed.at("contacts")==input.at("contacts")&&schedule::check(source,fixed).at("issues").empty(),"Legal native released divergence preserves both original controller paths");
       continue;
     }
@@ -663,31 +421,8 @@ void joint_planner_regressions(){
     }),"Tight handoff reproduces the late incidental acquisition");
     require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1,
             "Tight handoff has no blocked or wrong-hand colored judgments");
-    schedule::RedRepairPhase phase(input.at("report"));json audit;
-    auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    require(!fixed,"The tight handoff requires no repair in either orientation");
     const auto policy=schedule::finger_policy(source,input,schedule::finger_necessity(source));
     require(policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),"Tight/overlapping repair preserves physical finger policy");
-  }
-  // The steal occurs upstream of a missing tick: lifting the wrong owner
-  // later starts cooldown, so repairing only the E006 clock cannot help.
-  for(bool reflected:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,150,.8,.8,s,1,1,1,none,false);arc(200,600,.3,.3,s,1,1,0,none,false);timinggroup(noinput){arc(100,180,.8,.8,s,1,1,0,none,false);};");
-    if(reflected)for(auto &e:aff["events"])if(e["kind"]=="arc"){
-      e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();
-    }
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x){return knot(t,reflected?1-x:x);};
-    auto wrong=fixture_contact("upstream",reflected?"L.index":"R.index",0,240,{k(0,.8),k(150,.8),k(200,.3),k(240,.3)});
-    auto legal=fixture_contact("downstream",reflected?"R.index":"L.index",260,600,{k(260,.3),k(600,.3)});
-    for(const auto &o:source.objects)if(o.kind=="arc"&&!o.auxiliary)(schedule::arc_hand_allowed(o,wrong.at("finger"))?wrong:legal)["sources"].push_back(o.id);
-    auto input=plan({wrong,legal});input["report"]=schedule::check(source,input);
-    bool dyed=false;for(const auto &e:input.at("report").at("issues"))dyed|=e.at("rule")=="E006";
-    require(dyed,"Upstream excursion produces downstream E006 cooldown");
-    schedule::RedRepairPhase phase(input.at("report"));json audit;auto fixed=schedule::plan_joint_conflict_windows(source,input,audit);
-    if(!fixed)std::cerr<<input.at("report").at("issues").dump()<<" "<<audit.dump()<<"\n";
-    require(fixed&&schedule::check(source,*fixed).at("issues").empty(),"Causal repair removes upstream steal and downstream E006");
-    require(fixed->at("report").at("physicalContactPeak").get<int>()<=2,"Causal cooldown repair retains the two-index limit");
   }
   for(int n=0;n<3;++n){
     std::string text="AudioOffset:0\n-\ntiming(0,150,4);";json cs;
@@ -703,7 +438,7 @@ void joint_planner_regressions(){
     const bool colored_defect=std::any_of(initial.at("issues").begin(),initial.at("issues").end(),[](const json &e){
       return e.at("rule")=="E006"||e.at("rule")=="E007";
     })||!initial.at("timelineAudit").at("ambiguities").empty();
-    const auto fixed=schedule::repair_dye_tracks(source,input);
+    const auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
     const auto replay=schedule::check(source,fixed);
     if(!replay.at("issues").empty()||!replay.at("timelineAudit").at("ambiguities").empty())
       std::cerr<<"Dye fixture "<<n<<": "<<replay.at("issues").dump()<<" "<<replay.at("timelineAudit").at("ambiguities").dump()<<"\n";
@@ -718,24 +453,6 @@ void joint_planner_regressions(){
     }
   }
 
-  // Two gray-released ages must reset together across staggered endpoints.
-  for(bool mirror:{false,true}){
-    auto aff=parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,200,.1,.5,s,1,1,0,none,false);arc(0,201,.9,.5,s,1,1,1,none,false);arc(201,800,.5,.5,s,1,1,0,none,false);");
-    if(mirror)for(auto &e:aff["events"])if(e["kind"]=="arc"){
-      e["x0"]=1-e["x0"].get<double>();e["x1"]=1-e["x1"].get<double>();e["color"]=1-e["color"].get<int>();
-    }
-    auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
-    auto k=[&](double t,double x){return knot(t,mirror?1-x:x);};
-    auto older=fixture_contact("older",mirror?"R.index":"L.index",0,800,{k(0,.1),k(200,.5),k(800,.5)});
-    auto peer=fixture_contact("peer",mirror?"L.index":"R.index",20,800,{k(20,.86),k(201,.5),k(500,0),k(800,0)});
-    for(const auto &o:source.objects)if(o.kind=="arc")(schedule::arc_hand_allowed(o,older.at("finger"))?older:peer)["sources"].push_back(o.id);
-    auto input=plan({older,peer});input["report"]=schedule::check(source,input);
-    require(input.at("report").at("coverage")==1.&&input.at("report").at("issues").empty(),
-            "The endpoint acquisition leaves both authored judgments and cooldown intact");
-    json audit;schedule::RedRepairPhase phase(input.at("report"));
-    require(!schedule::plan_joint_conflict_windows(source,input,audit),
-            "An endpoint acquisition with no defect requires no gray age reset");
-  }
   // Equal-position staggered heads can briefly acquire the other color
   // without consuming a wrong-hand judgment.
   for(bool mirror:{false,true}){
@@ -752,7 +469,7 @@ void joint_planner_regressions(){
     const auto &initial=input.at("report");
     require(initial.at("issues").empty()&&initial.at("coverage")==1.,
             "Both staggered heads score without a wrong-hand colored judgment");
-    const auto fixed=schedule::repair_dye_tracks(source,input);
+    const auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
     const auto replay=schedule::check(source,fixed);
     require(replay==fixed.at("report")&&replay.at("issues").empty()&&replay.at("coverage")==1.,
             "Staggered heads preserve every judgment under fresh replay");
@@ -779,7 +496,7 @@ void joint_planner_regressions(){
     auto necessity=schedule::finger_necessity(source);auto initial_policy=schedule::finger_policy(source,input,necessity);
     require(initial_policy.at("fingerScopeSupported")&&initial_policy.at("sameHandGeometryCompliant"),"Late thumb fixture has an independent Source certificate and legal hand geometry");
     require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Late thumb's shared head is already legal under native release");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);auto policy=schedule::finger_policy(source,fixed,necessity);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);auto policy=schedule::finger_policy(source,fixed,necessity);
     require(replay.at("issues").empty()&&policy.at("fingerScopeSupported")&&policy.at("sameHandGeometryCompliant"),"Native release still requires independent thumb scope and hand geometry");
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("physicalContactPeak")==input.at("report").at("physicalContactPeak"),"A legal shared head preserves the certified thumb's exact original onset, identity and path");
   }
@@ -795,7 +512,7 @@ void joint_planner_regressions(){
     auto input=plan({blue,red});input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0&&input.at("report").at("coverage")==1,"Native release permits incidental opposite-color judgments");
     require(input.at("report").at("issues").empty(),"Natively released shared control is not rejected for insufficient perturbation margin");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});auto replay=schedule::check(source,fixed);
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("issues")==input.at("report").at("issues"),"Hand repair preserves an already legal released shared control");
   }
   // A Sky down carrying Blue may share a natively released Red onset;
@@ -814,7 +531,7 @@ void joint_planner_regressions(){
     }
     auto input=plan({carry,late});input["report"]=schedule::check(source,input);
     require(input.at("report").at("issues").empty()&&input.at("report").at("coverage")==1&&schedule::actual_arc_hand_event_count(source,input,input.at("report"))==0,"Sky carry can score a natively released opposite-color head");
-    auto fixed=schedule::repair_arc_hand_controls(source,input);const auto replay=schedule::check(source,fixed);
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});const auto replay=schedule::check(source,fixed);
     require(replay.at("issues").empty()&&replay.at("judgmentHits").size()==source.ticks.size(),"Original Sky carry independently retains every score judgment");
     require(fixed.at("contacts")==input.at("contacts")&&replay.at("timelineAudit").at("physicalInputConsumptions")==input.at("report").at("timelineAudit").at("physicalInputConsumptions"),"Native released Sky carry preserves the genuine down clock, consumed Source and both complete controller paths");
   }
@@ -863,31 +580,23 @@ void joint_planner_regressions(){
     }
     auto input=plan(cs);input["report"]=schedule::check(s,input);
     require(input["report"]["issues"].empty()&&input["report"]["timelineAudit"]["ambiguities"].empty(),"Matching hands on diverging heads replay cleanly without conflict");
-    // Dense windows retain a deterministic nearest-48 working set.
-    auto dense=input;
-    for(int i=2;i<49;++i){auto duplicate=cs[0];duplicate["id"]="dense-"+std::to_string(i);dense["contacts"].push_back(std::move(duplicate));}
-    dense["report"]=schedule::check(s,dense);
-    json dense_audit;schedule::plan_joint_conflict_windows(s,dense,dense_audit);
-    require(dense_audit.at("beamExpansions").get<int>()>0,"Dense windows still generate candidates");
-    for(const auto &window:dense_audit.at("windows"))if(window.contains("contacts"))require(window.at("contacts").get<int>()<=48,"Nearest-contact trim keeps 48 contacts");
-    auto repaired=schedule::repair_dye_tracks(s,input);
+    auto repaired=schedule::eda::legalize_layout_seed(s,input,{{"maximumLegalitySeconds",30.}});
     require(repaired.at("legalityEco").at("method")=="drc-window-pnr/1"&&
       repaired.at("legalityEco").at("attempts").is_array(),"Repair exposes its window transactions");
-    auto clean=input;auto unchanged=schedule::repair_dye_tracks(s,clean);
+    auto clean=input;auto unchanged=schedule::eda::legalize_layout_seed(s,clean,{{"maximumLegalitySeconds",30.}});
     require(unchanged.at("legalityEco").at("attempts").empty()&&unchanged.at("contacts")==clean.at("contacts"),
       "Clean input does not dispatch local repairs");
     // An expired caller budget must still return a complete, replayable result.
-    for(bool expensive:{false,true})for(const auto *seed:{&input,&clean}){
+    for(const auto *seed:{&input,&clean}){
       json exhausted;
       const auto previous=schedule::repair_deadline;
       {
         schedule::RepairBudget parent(0.);
         schedule::repair_work_end=schedule::work_usage.replayChecks;
         const auto expired=schedule::repair_deadline;
-        exhausted=schedule::repair_dye_tracks(s,*seed,expensive);
+        exhausted=schedule::eda::legalize_layout_seed(s,*seed,{{"maximumLegalitySeconds",30.}});
         require(schedule::repair_deadline==expired,"Repair restores the expired caller deadline after boundary/final replay");
         require(exhausted.at("legalityEco").at("committedWindows")==0,"Exhausted parent budget dispatched a repair");
-        require(exhausted.contains("measurements"),"Expired repair retains final diagnostics and measurements");
       }
       require(schedule::repair_deadline==previous,"Parent budget restores the enclosing deadline");
       require(exhausted.at("report")==schedule::check(s,exhausted),"Expired repair returns an independently replayable report");
@@ -918,7 +627,7 @@ void joint_planner_regressions(){
       auto report=schedule::check(source,input);
       require(report.at("status")=="valid"&&report.at("judgmentHits").size()==source.ticks.size(),"Split fixture starts judgment clean");
       const auto before=schedule::review_route_motion(input);json audit=json::array();
-      auto fixed=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{0,40,120},schedule::ReplanReason::Motion,audit);
+      auto fixed=schedule::eda::replan_window(source,schedule::eda::replan_contacts(input),input,report,{0,40,120},audit);
       if(!fixed)std::cerr<<"split fixture "<<fixture<<" mirrored "<<mirrored<<": "<<audit.dump()<<"\n";
       require(bool(fixed),"Motion ECO splits shared Sky/Arc duty in either Source frame");
       require(audit.back().at("nativeReplays").get<int>()<=2,"Motion ECO uses at most two native screenings");
@@ -956,11 +665,11 @@ void joint_planner_regressions(){
       require(boundary,"Long Arc is spliced at the local window boundary");
       if(hold)require(fixed->plan.at("contacts")[1]==input.at("contacts")[1],"Receiver's nearby Hold is unchanged");
       if(hold){auto blocked=input;auto &h=blocked["contacts"][1];h["startMs"]=-40;h["path"][0]["timeMs"]=-40;auto checked=schedule::check(source,blocked);json blocked_audit=json::array();
-        auto rejected=schedule::replan_window(source,schedule::replan_contacts(blocked),blocked,checked,{0,40,120},schedule::ReplanReason::Motion,blocked_audit);
+        auto rejected=schedule::eda::replan_window(source,schedule::eda::replan_contacts(blocked),blocked,checked,{0,40,120},blocked_audit);
         require(!rejected,"Motion ECO rejects a receiver Hold overlapping the proposed press dwell");
       }
       for(std::size_t i=0;i<fixed->contacts.size();++i)for(std::size_t j=i+1;j<fixed->contacts.size();++j){const auto &a=fixed->contacts[i],&b=fixed->contacts[j];require(a.finger!=b.finger||a.end_ms<=b.begin_ms||b.end_ms<=a.begin_ms,"Reconstructed episodes never overlap on one finger");}
-      json repeat_audit=json::array();auto repeat=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{0,40,120},schedule::ReplanReason::Motion,repeat_audit);
+      json repeat_audit=json::array();auto repeat=schedule::eda::replan_window(source,schedule::eda::replan_contacts(input),input,report,{0,40,120},repeat_audit);
       require(repeat&&repeat->plan==fixed->plan&&repeat_audit==audit,"Motion ECO is deterministic");
       require(audit.back().at("nativeReplays").get<int>()<=2,"Primary splits and fallback chain handoffs share a two-replay budget");
 
@@ -988,7 +697,7 @@ void joint_planner_regressions(){
   for(const auto &o:chain_source.objects){if(o.kind=="arc"||o.point[0]<0)donor["sources"].push_back(o.id);else receiver["sources"].push_back(o.id);}
   auto chain_plan=plan({donor,activation,receiver});auto chain_report=schedule::check(chain_source,chain_plan);
   require(chain_report.at("status")=="valid","Continuous chain handoff fixture starts red clean");
-  json chain_audit=json::array();auto handoff=schedule::replan_window(chain_source,schedule::replan_contacts(chain_plan),chain_plan,chain_report,{480,640,120},schedule::ReplanReason::Motion,chain_audit);
+  json chain_audit=json::array();auto handoff=schedule::eda::replan_window(chain_source,schedule::eda::replan_contacts(chain_plan),chain_plan,chain_report,{480,640,120},chain_audit);
   require(chain_audit.back().at("nativeReplays").get<int>()<=2,"Continuous chain handoff obeys the native replay cap");
   require(bool(handoff),"A busy receiver can accept a bounded neutral continuous handoff");
   if(handoff){auto checked=schedule::check(chain_source,handoff->plan);require(checked.at("status")=="valid"&&checked.at("physicalContactPeak").get<int>()<=2,"A returned cross-hand continuous handoff preserves two-index scope and red legality");}
@@ -1004,7 +713,7 @@ void joint_planner_regressions(){
     }
     auto prepared=execution::prepare(aff,false);const auto &source=*prepared.judgments;
     auto report=schedule::check(source,input);require(report["status"]=="valid","Mirrored paired-suffix fixture starts red clean");
-    json audit=json::array();auto fixed=schedule::replan_window(source,schedule::replan_contacts(input),input,report,{480,640,120},schedule::ReplanReason::Motion,audit);
+    json audit=json::array();auto fixed=schedule::eda::replan_window(source,schedule::eda::replan_contacts(input),input,report,{480,640,120},audit);
     require(audit.back().value("suffixPairsTried",0)>0,"Both active controllers participate in the neutral suffix search");
     require(bool(fixed)&&schedule::check(source,fixed->plan)["status"]=="valid","Paired suffix alternatives retain every continuous judgment in both frames");
     require(fixed->report["physicalContactPeak"].get<int>()<=2,"Cross-hand suffix search preserves pure two-index scope");

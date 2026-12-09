@@ -323,11 +323,13 @@ def coverage(directory):
 
 def parser(parent):
     p=parent.add_parser('a-refine',help='Continue A development using original training/validation only; no final-heldout evaluation action.')
-    p.add_argument('action',choices=('prepare','localize','calibrate','aim-audit','coordination-audit','dependency-audit','dependency-fit','dependency-report','memory-audit','memory-fit','memory-report','arc-reference-audit','role-context-audit','role-context-fit','role-context-report','joint-prepare','joint-fit','joint-report','multi-evidence-audit','multi-evidence-fit','multi-evidence-report','multi-geometry-audit','multi-geometry-fit','multi-geometry-report','residual-geometry-prepare','residual-geometry-fit','residual-geometry-report','burst-audit','burst-fit','burst-report','endurance-audit','endurance-fit','endurance-report','entry-audit','entry-preferred','entry-fit','entry-report','trace-audit','coverage','fit','resample','report','status'))
-    p.add_argument('--directory',required=True,type=Path);p.add_argument('--parent',type=Path,help='Frozen parent study for preparation, or preceding development directory for a formula audit.')
+    p.add_argument('action', choices=(
+        'prepare', 'localize', 'calibrate', 'aim-audit', 'trace-audit',
+        'coverage', 'fit', 'resample', 'report', 'status',
+    ))
+    p.add_argument('--directory',required=True,type=Path);p.add_argument('--parent',type=Path,help='Frozen parent study for preparation.')
     p.add_argument('--limit',type=int,default=0,help='Maximum pending local-evidence charts; zero means all.')
     p.add_argument('--replicates',type=int,default=200,help='Training-family bootstrap replicates, serial CPU only.')
-    p.add_argument('--endurance-parent',type=Path,help='Explicit preceding frozen endurance study for the entry/control zero-support control.')
 
 
 def main(args):
@@ -339,105 +341,6 @@ def main(args):
     elif args.action=='localize':localize(directory,args.limit)
     elif args.action=='calibrate':local_calibration(directory)
     elif args.action=='aim-audit':aim_audit(directory)
-    elif args.action=='coordination-audit':
-        from arcaea.model.coordination_study import audit
-        audit(directory,args.parent)
-    elif args.action=='dependency-audit':
-        from arcaea.model.coordination_dependency_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='dependency-fit':
-        from arcaea.model.coordination_dependency_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='dependency-report':
-        from arcaea.model.coordination_dependency_study import render
-        render(directory)
-    elif args.action=='memory-audit':
-        from arcaea.model.coordination_memory_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='memory-fit':
-        from arcaea.model.coordination_memory_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='memory-report':
-        from arcaea.model.coordination_memory_study import render
-        render(directory)
-    elif args.action=='arc-reference-audit':
-        from arcaea.model.arc_reference_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='role-context-audit':
-        from arcaea.model.arc_role_context_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='role-context-fit':
-        from arcaea.model.arc_role_context_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='role-context-report':
-        from arcaea.model.arc_role_context_study import render
-        render(directory)
-    elif args.action=='joint-prepare':
-        from arcaea.model.joint_combination_study import prepare
-        prepare(directory,args.parent)
-    elif args.action=='joint-fit':
-        from arcaea.model.joint_combination_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='joint-report':
-        from arcaea.model.joint_combination_study import render
-        render(directory)
-    elif args.action=='multi-evidence-audit':
-        from arcaea.model.multi_evidence_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='multi-evidence-fit':
-        from arcaea.model.multi_evidence_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='multi-evidence-report':
-        from arcaea.model.multi_evidence_study import render
-        render(directory)
-    elif args.action=='multi-geometry-audit':
-        from arcaea.model.multi_geometry_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='multi-geometry-fit':
-        from arcaea.model.multi_geometry_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='multi-geometry-report':
-        from arcaea.model.multi_geometry_study import render
-        render(directory)
-    elif args.action=='residual-geometry-prepare':
-        from arcaea.model.residual_geometry_study import prepare
-        prepare(directory,args.parent)
-    elif args.action=='residual-geometry-fit':
-        from arcaea.model.residual_geometry_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='residual-geometry-report':
-        from arcaea.model.residual_geometry_study import render
-        render(directory)
-    elif args.action=='burst-audit':
-        from arcaea.model.burst_study import audit
-        audit(directory,args.parent)
-    elif args.action=='burst-fit':
-        from arcaea.model.burst_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='burst-report':
-        from arcaea.model.burst_study import render
-        render(directory)
-    elif args.action=='endurance-audit':
-        from arcaea.model.endurance_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='endurance-fit':
-        from arcaea.model.endurance_study import fit
-        fit(directory,args.replicates)
-    elif args.action=='endurance-report':
-        from arcaea.model.endurance_study import render
-        render(directory)
-    elif args.action=='entry-audit':
-        from arcaea.model.entry_control_study import audit
-        audit(directory,args.parent,args.limit)
-    elif args.action=='entry-preferred':
-        from arcaea.model.entry_control_study import augment_preferred
-        augment_preferred(directory,args.limit)
-    elif args.action=='entry-fit':
-        from arcaea.model.entry_control_study import fit
-        fit(directory,args.endurance_parent,args.replicates)
-    elif args.action=='entry-report':
-        from arcaea.model.entry_control_study import render
-        render(directory)
     elif args.action=='trace-audit':trace_audit(directory)
     elif args.action=='coverage':coverage(directory)
     elif args.action=='fit':fit_experiments(directory,args.replicates)

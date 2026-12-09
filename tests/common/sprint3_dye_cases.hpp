@@ -2,7 +2,7 @@
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/schedule.hpp"
-#include "arcaea/execution/route_edits.hpp"
+#include "arcaea/execution/eda/eco_pnr.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -31,7 +31,7 @@ static void sprint3_dye_cases(){
     require(std::any_of(dye.begin(),dye.end(),[](const json &e){return e["kind"]=="acquire"&&e["contact"]=="early"&&e["color"]==0;}),"Cascade fixture starts with actual wrong-hand acquisition");
     require(std::none_of(p["report"]["issues"].begin(),p["report"]["issues"].end(),[](const json &e){return e["rule"]=="E007";}),"Only the resulting blocked judgment is a defect in this fixture");
     require(std::any_of(p["report"]["issues"].begin(),p["report"]["issues"].end(),[](const json &e){return e["rule"]=="E006";}),"Cascade fixture must contain a dye-blocked judgment");
-    auto fixed=schedule::repair_acquisition_packets(s,p);
+    auto fixed=schedule::eda::legalize_layout_seed(s,p,{{"maximumLegalitySeconds",30.}});
     require(fixed["report"]["issues"].empty()&&fixed["report"]["timelineAudit"]["ambiguities"].empty(),"Removing the causal acquisition recovers the dye-blocked judgments");
   }
   {
@@ -39,7 +39,7 @@ static void sprint3_dye_cases(){
     json p={{"format","execution-plan/2"},{"contacts",{contact("carry","L.index",0,1000,{0,5.5/8.5}),contact("down","R.index",500,508,{0,5.5/8.5})}}};
     for(const auto &o:s.objects)if(o.kind=="sky"){p["contacts"][1]["pressSource"]=o.id;p["contacts"][1]["sources"]={o.id};}
     p["report"]=schedule::check(s,p);require(!p["report"]["issues"].empty(),"Exchange fixture starts with a missing down");
-    auto fixed=schedule::repair_acquisition_packets(s,p);
+    auto fixed=schedule::eda::legalize_layout_seed(s,p,{{"maximumLegalitySeconds",30.}});
     require(fixed["report"]["issues"].empty(),"A carried Sky and a free Tap require two actual downs");
   }
 }

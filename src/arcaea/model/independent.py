@@ -962,22 +962,16 @@ def explain(directory,chart_id,*,contract=None,bundle=None):
 
 def parser(parent):
     q=parent.add_parser('a-study',help='Run an isolated A study without waiting for whole-corpus B acceptance or changing deployment.')
-    q.add_argument('action',choices=('freeze','extract','refine-multi','refine-reading','refine-rhythm','refine-local-multi','develop','finalize','explain','report','status','retrain-coordination'))
+    q.add_argument('action',choices=('freeze','extract','refine-multi','refine-reading','refine-rhythm','refine-local-multi','develop','finalize','explain','report','status'))
     q.add_argument('--directory',type=Path,required=True,help='Independent study directory; frozen inputs and candidate outputs only.')
     q.add_argument('--limit',type=int,default=0,help='Extract at most this many pending charts, serially; zero means all pending charts.')
     q.add_argument('--replicates',type=int,default=200,help='Training-family bootstrap replicates, serial CPU only.')
     q.add_argument('--chart-id',help='Frozen chart ID for traceable explanation.')
     q.add_argument('--output',type=Path,help='Write explanation JSON to this file.')
     q.add_argument('--resume-final',action='store_true',help='Resume an interrupted final evaluation with exactly the same locked candidate and bootstrap settings.')
-    q.add_argument('--contract',type=Path,help='Frozen 510/100 development contract for coordination retraining.')
-    q.add_argument('--model',type=Path,help='Explicit parent A model for coordination retraining; defaults to the selected model.')
-    q.add_argument('--snapshot',type=Path,help='Matching frozen parent feature/input snapshot for coordination retraining.')
 
 
 def main(args):
-    if args.action=='retrain-coordination':
-        from arcaea.model.coordination_retrain import main as retrain
-        return retrain(args)
     directory=args.directory.resolve()
     atomic_json(directory/'process.json',dict(pid=os.getpid(),pgid=os.getpgid(0),startedEpoch=time.time(),command=sys.argv))
     if args.action=='freeze':freeze(directory)
