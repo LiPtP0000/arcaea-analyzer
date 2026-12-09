@@ -596,6 +596,60 @@ bool extend_arc_after_hold(const judgment::Source &s,const json &layout,const ju
 }
 
 namespace {
+bool retain_thumb_dye_across_down(const judgment::Source &s,const json &layout,const judgment::Object &arc,
+                                  const json &owner,double maximum_span,const ProposalSink &accept){
+ const auto &contacts=layout.at("contacts"),&report=layout.at("report");
+ const auto &audit=report.at("timelineAudit"),&downs=audit.at("physicalInputConsumptions");
+ const auto hand=required_arc_hand(int(arc.arc.color));
+ const auto thumb=hand+".thumb",index=hand+".index";
+ const double up=owner.at("endMs");
+ const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+ const double last_judgment=s.ticks[arc.ticks.back()].time;
+ if(hand.empty()||owner.at("finger")!=thumb||std::abs(up-arc.time)>phase||
+    !s.accepts(arc,route_edits::path_at(owner,up),arc.time))return false;
+ const auto actual_down=[&](const json &c){
+  return std::find_if(downs.begin(),downs.end(),[&](const auto &d){
+   return d.at("contact")==c.at("id")&&d.at("source")==c.at("pressSource")&&d.at("targetJudgmentHit")==true;
+  });
+ };
+ for(const auto &entry:contacts){
+  const double begin=entry.at("startMs"),finish=entry.at("endMs");
+  if(entry.at("finger")!=index||begin>=up||finish<=up||finish-up>maximum_span||
+     finish<last_judgment||finish>last_judgment+phase||
+     !entry.at("pressSource").is_string()||entry.at("sources").size()!=2||
+     std::find(entry.at("sources").begin(),entry.at("sources").end(),arc.id)==entry.at("sources").end()||
+     actual_down(entry)==downs.end())continue;
+  const auto down_end=std::find_if(entry.at("path").begin(),entry.at("path").end(),[&](const json &k){
+   return k.at("timeMs")>begin&&k.at("timeMs").get<double>()<=begin+phase;
+  });
+  if(down_end==entry.at("path").end()||std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),
+     [&](const json &h){return h.at("contact")==entry.at("id")&&h.at("source")!=entry.at("pressSource")&&
+      (h.at("source")!=arc.id||h.at("timeMs").get<double>()<up);}))continue;
+  auto proposal=layout;
+  auto &rows=proposal.at("contacts");
+  auto read_id=[&](const json &original)->json&{
+   return *std::find_if(rows.begin(),rows.end(),[&](const auto &c){return c.at("id")==original.at("id");});
+  };
+  auto &carrier=read_id(owner);
+  carrier["endMs"]=finish;
+  if(std::find(carrier.at("sources").begin(),carrier.at("sources").end(),arc.id)==carrier.at("sources").end())
+   carrier["sources"].push_back(arc.id);
+  for(const auto &k:entry.at("path"))if(k.at("timeMs").get<double>()>up)carrier["path"].push_back(k);
+  auto &press=read_id(entry);
+  press=route_edits::clip_contact(entry,begin,down_end->at("timeMs").get<double>());
+  press["sources"]=json::array({entry.at("pressSource")});
+  for(const auto &c:contacts){
+   if(c.at("finger")!=thumb||c.at("startMs").get<double>()>=finish||c.at("endMs").get<double>()<=up)continue;
+   if(c.at("startMs").get<double>()<up||c.at("endMs").get<double>()>finish||
+      c.at("endMs").get<double>()-c.at("startMs").get<double>()>phase||c.at("sources").size()!=1||
+      actual_down(c)==downs.end())return false;
+   read_id(c)["finger"]=index;
+  }
+  if(accept(std::move(proposal)))return true;
+ }
+ return false;
+}
+
 bool promote_released_arc_carrier(const judgment::Source &s,const json &layout,const judgment::Object &arc,
                                   const json &owner,double maximum_span,const ProposalSink &accept){
  const EcoOperatorScope operator_scope("promote_released_arc_carrier");
@@ -676,7 +730,8 @@ bool carry_dye_past_discrete_downs(const judgment::Source &s,const json &layout,
   return c.at("id")==release->at("contact")&&c.at("endMs")==up;
  });
  if(owner==contacts.end())return false;
- if(owner->at("finger")!=index)return promote_released_arc_carrier(s,layout,arc,*owner,maximum_span,accept);
+ if(owner->at("finger")!=index)return retain_thumb_dye_across_down(s,layout,arc,*owner,maximum_span,accept)||
+   promote_released_arc_carrier(s,layout,arc,*owner,maximum_span,accept);
  if(up>=arc.time)return false;
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
  const double finish=std::min(arc.end,s.ticks[arc.ticks.back()].time+step);
