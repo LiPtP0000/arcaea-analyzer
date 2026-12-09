@@ -1387,6 +1387,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
  const auto limit=std::max(0,std::min(options.value("maximumReplayChecks",4*settings.at("budgets").at(strength).at("maximumReplayChecks").get<int>()*scale),4*settings.at("budgets").at(strength).at("maximumReplayChecks").get<int>()*scale));
  PnrBudget budget;budget.maximum_states=std::size_t(limit);json attempts=json::array(),cones=json::array(),moves=options.value("appliedEcoMoves",json::array());bool changed=false,completed=true;std::size_t committed_transactions=0;
  const auto inherited_moves=moves.size();
+ const bool include_read_context=options.value("includeConeReadContext",false);
  auto started=std::chrono::steady_clock::now();
  auto finish=[&](const char *status){
   result["report"]=oracle.assess(result);auto motion=review_route_motion(result);auto ta=measure_touch_area_stability(s,result,result.at("report"));
@@ -1433,7 +1434,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     }
     auto cone=derive_eco_cone(design,result,write,0.,true);
     auto applied=commit_eco_components(design,result,candidate,cone,&ledger);
-    cones.push_back(cone.describe());
+    cones.push_back(cone.describe(include_read_context));
     attempts.push_back({{"operation",operation},{"admitted",applied.committed>0},
       {"components",applied.components}});
     if(!applied.committed)return false;
@@ -1538,7 +1539,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    }
    if(write.empty())break;
    auto physical_domains=write;for(const auto &w:physical_domains)for(const std::string finger:{"L.index","R.index"})write.push_back({"",finger,w.begin,w.end});
-   LayoutSeed seed;seed.physical_layout=result;auto eco=repair_layout_seed(design,graph,seed,write,budget,prior_eco+int(moves.size()-inherited_moves)<8&&!options.value("freezeTopology",false));if(eco.search_exhausted){completed=false;budget.states=budget.maximum_states;}cones.push_back(eco.cone.describe());for(const auto &a:eco.attempts)attempts.push_back(a);
+   LayoutSeed seed;seed.physical_layout=result;auto eco=repair_layout_seed(design,graph,seed,write,budget,prior_eco+int(moves.size()-inherited_moves)<8&&!options.value("freezeTopology",false));if(eco.search_exhausted){completed=false;budget.states=budget.maximum_states;}cones.push_back(eco.cone.describe(include_read_context));for(const auto &a:eco.attempts)attempts.push_back(a);
    if(!eco.improved)break;committed_transactions+=eco.committed_components;
    bool topology=result.at("contacts").size()!=eco.seed.physical_layout.at("contacts").size(),tail=false,egress=false;json ids=json::array();
    for(const auto &next:eco.seed.physical_layout.at("contacts")){auto old=std::find_if(result.at("contacts").begin(),result.at("contacts").end(),[&](const json &c){return c.at("id")==next.at("id");});

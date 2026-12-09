@@ -1237,6 +1237,65 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
     return commit(std::move(candidate),"separate-hold-and-arc-controls");
    });
   };
+  auto retime_redundant_arc_visit=[&]{
+   const auto &contacts=result.at("contacts"),&report=result.at("report");
+   const auto &hits=report.at("judgmentHits"),&timeline=report.at("timelineAudit");
+   const double step=design.techfile().judgment_rules().at("dye").at("replayStepMs");
+   for(const auto &event:motion.at("yellowEvents")){
+    checkpoint();
+    const auto &ids=event.at("contacts");
+    if(!event.at("freeTransferLowerBound").get<bool>()||ids.size()!=2)continue;
+    const auto find=[&](const json &id){
+     return std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==id;});
+    };
+    auto from=find(ids[0]),to=find(ids[1]);
+    if(from==contacts.end()||to==contacts.end())continue;
+    if(from->at("startMs")>to->at("startMs"))std::swap(from,to);
+    if(!base_finger(*from)||from->at("finger")!=to->at("finger")||
+       from->at("endMs")>=to->at("startMs")||!to->at("pressSource").is_null()||
+       to->at("sources").size()!=1)continue;
+    const auto arc=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){
+     return o.id==to->at("sources").front()&&o.kind=="arc"&&!o.auxiliary;
+    });
+    if(arc==s.objects.end()||arc->ticks.size()!=1||
+       std::any_of(timeline.at("physicalInputConsumptions").begin(),timeline.at("physicalInputConsumptions").end(),
+         [&](const auto &down){return down.at("contact")==to->at("id");}))continue;
+    const auto &tick=s.ticks[arc->ticks.front()];
+    const auto credited=std::find_if(hits.begin(),hits.end(),[&](const auto &hit){
+     return hit.at("contact")==from->at("id")&&hit.at("judgment")==tick.id;
+    });
+    if(credited==hits.end())continue;
+    auto last_duty=from->at("startMs").get<double>();
+    for(const auto &hit:hits)if(hit.at("contact")==from->at("id")&&hit.at("judgment")!=tick.id)
+     last_duty=std::max(last_duty,hit.at("timeMs").get<double>());
+    for(const auto *ledger:{&timeline.at("physicalInputConsumptions"),&timeline.at("holdActivations")})
+     for(const auto &duty:*ledger)if(duty.at("contact")==from->at("id"))
+      last_duty=std::max(last_duty,duty.at("timeMs").get<double>());
+    const double release=last_duty+step;
+    if(last_duty<=from->at("startMs").get<double>()||release>credited->at("timeMs").get<double>())continue;
+    const auto exit_pose=route_edits::path_at(*from,last_duty);
+    for(const auto &[lo,hi]:s.windows(tick)){
+     const double begin=std::max(lo,to->at("startMs").get<double>());
+     const double end=std::min(hi,to->at("endMs").get<double>())-step;
+     if(begin>=end)continue;
+     for(const double fraction:{.5,.75,1.}){
+      const double land=begin+(end-begin)*fraction;
+      const auto landing=route_edits::path_at(*to,land);
+      if(screen_speed_excess(exit_pose,release,landing,land,route_peak_speed_trigger())>route_edits::kEps)continue;
+      auto proposal=result;
+      auto &prefix=proposal["contacts"][from-contacts.begin()];
+      prefix=release_contact_prefix(*from,last_duty);
+      prefix["endMs"]=release;
+      route_edits::push_knot(prefix["path"],release,exit_pose);
+      proposal["contacts"][to-contacts.begin()]=route_edits::clip_contact(*to,land,to->at("endMs"));
+      // The departing digit had already picked up this Arc during the rapid
+      // tail. Replay the transfer of its credit to the later existing visit.
+      if(commit(std::move(proposal),"retime-redundant-arc-visit"))return true;
+     }
+    }
+   }
+   return false;
+  };
   auto shorten_free_transfer=[&]{
    const auto &contacts=result.at("contacts");
    for(const auto &event:motion.at("yellowEvents")){
@@ -1738,6 +1797,7 @@ json macro_replace_layout(const judgment::Source &s,const json &input,const json
   double longest_window_seconds=0.;
   bool polished_incumbent=false;
   while(committed<std::size_t(maximum_macros)&&s.issues.empty()&&!(red_clear&&yellow_clear)){
+   if(red_clear&&retime_redundant_arc_visit())continue;
    if(red_clear&&settings.value("_redClearPolish",false)&&retime_repeated_motion_peaks())continue;
    if(try_alternate_cluster())continue;
    if(!red_clear&&repair_cause()){

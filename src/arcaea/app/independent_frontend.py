@@ -252,29 +252,40 @@ def selected_snapshot(*, index_aff=True):
                  for cid, modes in snapshot.preview_inputs.items() for mode, row in modes.items()
                  if 'executionProvenance' in row}
 
-    def selected_rows(path, *, executions=False):
+    def selected_rows(payload, *, executions=False, fresh=False):
         rows = {}
-        for row in read(ROOT / path)['rows']:
+        for row in payload['rows']:
             cid = row['id'].removesuffix('__anomaly')
             mode = 'anomaly' if cid != row['id'] else 'normal'
             key = (cid, mode)
             if key in rows:
                 raise ValueError('Duplicate chart mode: ' + row['id'])
             rows[key] = row
-        for key, override in overrides.items():
+        required = expected
+        if not fresh:
             if executions:
-                rows[key] = override
+                rows.update(overrides)
             else:
-                rows.pop(key, None)
-        if rows.keys() != (expected if executions else expected - overrides.keys()):
+                required = expected - overrides.keys()
+                rows = {key: row for key, row in rows.items() if key not in overrides}
+        if rows.keys() != required:
             raise ValueError('Execution data and the selected chart modes differ')
         return rows
+    analysis = frontend.get('executionAnalysis')
+    predictions = read(ROOT / analysis['predictions']) if analysis else {}
+    prediction_run = predictions.get('report', {}).get('sourceRun')
+    fresh = predictions.get('report', {}).get('method') == 'fixed-converter-rescore'
+    execution_data = {}
     if execution_inputs := frontend.get('executionInputs'):
-        snapshot.execution_provenance = selected_rows(execution_inputs, executions=True)
+        execution_data = read(ROOT / execution_inputs)
+        snapshot.execution_provenance = selected_rows(execution_data, executions=True, fresh=fresh)
         snapshot.execution_inputs = {key: str(ROOT / row['input'])
                                      for key, row in snapshot.execution_provenance.items()}
-    if analysis := frontend.get('executionAnalysis'):
-        snapshot.execution_analysis = selected_rows(analysis['predictions'])
+    if analysis:
+        if fresh and (not prediction_run or not execution_data.get('sourceRun')
+                      or (ROOT / prediction_run).resolve() != (ROOT / execution_data['sourceRun']).resolve()):
+            raise ValueError('Execution predictions and hand sequences come from different runs')
+        snapshot.execution_analysis = selected_rows(predictions, fresh=fresh)
         model = read(ROOT / analysis['model'])
         if any(row['modelVersion'] != model['modelVersion'] for row in snapshot.execution_analysis.values()):
             raise ValueError('Execution predictions and formula model use different versions')

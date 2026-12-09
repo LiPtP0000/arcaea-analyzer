@@ -289,7 +289,10 @@ class PublicPagesData(unittest.TestCase):
             write('models/active.json', dict(modelVersion='fixture'))
             write('models/fixture/model.json', model)
             write('models/fixture/deployment.json', dict(snapshot='snapshot'))
-            write('config/frontend-a.json', dict(optionalInputCharts=sorted(expected), previewInputs='previews.json'))
+            write('config/frontend-a.json', dict(
+                optionalInputCharts=sorted(expected), previewInputs='previews.json',
+                executionInputs='accepted.json',
+                executionAnalysis=dict(predictions='predictions.json', model='converter.json')))
             # Stale snapshot rows and malformed preview entries must be excluded
             # before any attempt to read their nonexistent physical artifacts.
             stale = expected | EXCLUDED_CHART_IDS
@@ -299,7 +302,16 @@ class PublicPagesData(unittest.TestCase):
             raw.update(burst_same_finger=4., bonus_event=model['preprocessing']['bonusGate'] + 2.)
             previews = [dict(id=cid, catalog=dict(id=cid), previews={mode:dict(raw=raw, quality={}) for mode in ('normal','anomaly')}) for cid in sorted(expected)]
             green = next(entry for entry in previews if entry['id']=='yourbestnightmare:beyond')
-            green['previews']['anomaly'] = dict(previewOnly=True, quality={})
+            green['previews']['anomaly'] = dict(previewOnly=True, quality={}, input='stale-plan',
+                                                executionProvenance=dict(softwareAccepted=False))
+            modes = [(cid, cid + '__anomaly') for cid in sorted(expected)]
+            ids_by_mode = [cid for pair in modes for cid in pair]
+            write('accepted.json', dict(sourceRun=str(root / 'fresh'), rows=[dict(id=cid, input=f'fresh/{cid}', softwareAccepted=True,
+                                                  yellowLineClear=True) for cid in ids_by_mode]))
+            write('converter.json', dict(modelVersion='fixed-converter'))
+            write('predictions.json', dict(report=dict(sourceRun='fresh', method='fixed-converter-rescore'),
+                                          rows=[dict(id=cid, estimate=10.5, modelVersion='fixed-converter')
+                                                  for cid in ids_by_mode]))
             previews.extend(dict(id=cid) for cid in sorted(EXCLUDED_CHART_IDS | {'unconfigured:future'}))
             write('previews.json', dict(charts=previews))
             # Formula generation is independent of chart admission; keep this
@@ -321,6 +333,10 @@ class PublicPagesData(unittest.TestCase):
             anomaly = snapshot.preview_point('yourbestnightmare:beyond', 'anomaly')
             self.assertFalse(anomaly['officialComparable'])
             self.assertNotIn('estimate', anomaly)
+            self.assertEqual(anomaly['executionAnalysis']['estimate'], 10.5)
+            self.assertEqual(anomaly['executionStatus'], 'accepted')
+            self.assertEqual(snapshot.execution_inputs[('yourbestnightmare:beyond', 'anomaly')],
+                             str(root / 'fresh/yourbestnightmare:beyond__anomaly'))
             for cid in EXCLUDED_CHART_IDS:
                 with self.assertRaises(ValueError): snapshot.point(cid)
 

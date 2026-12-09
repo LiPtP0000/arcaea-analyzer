@@ -24,11 +24,22 @@ npm run check:pages
 
 导出串行执行，在 `public/.pages-data-staging/` 完成后才替换公开快照；失败保留 staging 供排查。确认导出进程已退出后，将失败 staging 移到本机 runtime 目录，再修复并重试。
 
+### 用双视图验收批次更新预测
+
+将 `run_dir` 设为已完成的全库求解目录。用已验收的实际接触重新提取谱面负荷，再使用 `config/frontend-a.json` 选择的单调换算器计算定数。
+
+```sh
+src/arcaea/app/python.sh research/selected-plan/stage.py "$run_dir" --output "$run_dir/model-inputs"
+src/arcaea/app/python.sh research/selected-plan/score.py "$run_dir/model-inputs/inputs.json" "$run_dir/predictions.json"
+```
+
+将 `executionInputs` 指向本次 `inputs.json`，将 `executionAnalysis.predictions` 指向同一批次的预测文件，再导出静态数据。换算器沿用已训练的参数。原谱和异象都有各自的手序和预测，官方差值只为原谱显示。AFF 独立需求指数和冻结模型的雷达图沿用各自的数据。
+
 ## 自动部署
 
 将源码及 `public/pages-data/` 推送到 `main` 或 `publish` 分支。工作流使用系统 Python 构建 `dist/pages/`，无需模型运行环境。它检查快照所列文件齐全，缺失时失败；按白名单复制前端和公开分析数据，更新生成的 `gh-pages` 分支并部署。不要把整个工作区作为发布目录。
 
-`dist/pages/` 仍是忽略的可重建产物。资源和数据地址均支持项目子路径，预测及解释的下载链接指向静态文件。
+`dist/pages/` 仍是忽略的可重建产物。资源和数据地址均支持项目子路径，页面从静态文件读取预测和解释。
 
 ## 检查
 

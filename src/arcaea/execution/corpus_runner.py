@@ -357,6 +357,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         atomic_gzip(out / 'plans' / (slug + '.json.gz'), plan)
         wall = time.monotonic() - start
         row = summarize(item['id'], plan, wall)
+        row['selectedProfile'] = (plan.get('routePreservation') or {}).get('selectedProfile') or 'mapped-release'
+        row['designantMode'] = item.get('designantMode', 'authored')
         if isinstance(row['nativeInitialDraft'], dict):
             draft = row['nativeInitialDraft']
             row['nativeInitialDraft'] = {key: draft[key] for key in (

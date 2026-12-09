@@ -465,7 +465,7 @@ def write_test_run(path, rows, legacy=False):
 
 
 def test_report_single_compare_subsets_and_cli(tmp_path, capsys):
-    from arcaea.execution import sprint3_728_report as report
+    from arcaea.execution import corpus_report as report
     a = record_fixture('a')
     b = dict(record_fixture('b'), softwareAccepted=False,redLineClear=False,rules={'E001':2},issues=2)
     baseline = write_test_run(tmp_path/'before',[a,b])
@@ -484,8 +484,8 @@ def test_report_single_compare_subsets_and_cli(tmp_path, capsys):
     assert 'REGRESSION DETECTED' not in destination.read_text()
 
 
-def test_report_legacy_plan_enrichment(tmp_path, monkeypatch):
-    from arcaea.execution import sprint3_728_report as report
+def test_report_legacy_plan_enrichment(tmp_path):
+    from arcaea.execution import corpus_report as report
     directory = write_test_run(tmp_path/'legacy',[dict(record_fixture(),rules={'E001':1},issues=1,softwareAccepted=False,redLineClear=False)],legacy=True)
     plan = dict(contacts=[],report=dict(physicalContactPeak=4),fingerPolicy=dict(certificates=[dict(basis='necessary')]),trajectoryRefinement=dict(ecoRoundsTriggered=2))
     runner.atomic_gzip(directory/'plans/a.json.gz',plan)
@@ -522,7 +522,7 @@ def test_invalid_hard_timeout_cli(tmp_path, monkeypatch, value):
 def test_report_compare_cli_and_missing_baseline_pass(tmp_path):
     before = write_test_run(tmp_path/'before',[record_fixture('missing')])
     after = write_test_run(tmp_path/'after',[record_fixture('new')])
-    result = subprocess.run([sys.executable,'-m','arcaea.execution.sprint3_728_report',
+    result = subprocess.run([sys.executable,'-m','arcaea.execution.corpus_report',
         '--run',str(after),'--compare',str(before)],capture_output=True,text=True,
         env=dict(os.environ,PYTHONPATH=str(Path(runner.__file__).parents[2])),timeout=10)
     assert result.returncode == 0, result.stderr
@@ -532,7 +532,7 @@ def test_report_compare_cli_and_missing_baseline_pass(tmp_path):
 
 
 def test_report_plan_only_summary_does_not_invent_latency(tmp_path):
-    from arcaea.execution import sprint3_728_report as report
+    from arcaea.execution import corpus_report as report
     directory = tmp_path/'old'
     directory.mkdir()
     runner.atomic_json(directory/'summary.json',dict(total=1,visited=1,seconds=3))

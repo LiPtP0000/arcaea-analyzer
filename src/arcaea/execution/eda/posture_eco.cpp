@@ -6,6 +6,7 @@
 #include "arcaea/execution/eda/signoff.hpp"
 #include "arcaea/execution/hand_posture.hpp"
 #include "arcaea/execution/motion.hpp"
+#include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/route_edits.hpp"
 #include "arcaea/execution/work_budget.hpp"
@@ -155,7 +156,7 @@ bool source_hold_active(const Source &source,const json &contact,double lo,doubl
   return false;
 }
 
-bool hold_index_pose_through_thumb_down(json &index,const json &thumb,const std::map<std::string,double> &downs){
+bool short_joint_down(const json &index,const json &thumb,const std::map<std::string,double> &downs){
   const auto index_down=downs.find(index.at("id").get<std::string>());
   const auto thumb_down=downs.find(thumb.at("id").get<std::string>());
   if(index_down==downs.end()||thumb_down==downs.end())return false;
@@ -163,9 +164,13 @@ bool hold_index_pose_through_thumb_down(json &index,const json &thumb,const std:
   const double packet=techniques.at("taxonomy").at("packetMs");
   const double short_press=techniques.at("necessaryPress").at("maximumEpisodeMs");
   const double start=index.at("startMs"),release=thumb.at("endMs");
-  if(index_down->second!=start||thumb_down->second!=thumb.at("startMs").get<double>()||
-     std::abs(index_down->second-thumb_down->second)>packet||release-thumb_down->second>short_press||
-     release<=start||release>=index.at("endMs").get<double>())return false;
+  return index_down->second==start&&thumb_down->second==thumb.at("startMs").get<double>()&&
+    std::abs(index_down->second-thumb_down->second)<=packet&&release-thumb_down->second<=short_press&&
+    release>start&&release<index.at("endMs").get<double>();
+}
+
+bool hold_index_pose_through_thumb_down(json &index,const json &thumb){
+  const double release=thumb.at("endMs");
   auto &path=index.at("path");
   const auto point=path.front().at("point").get<judgment::Point>();
   const auto position=route_edits::path_at(index,release);
@@ -174,6 +179,14 @@ bool hold_index_pose_through_thumb_down(json &index,const json &thumb,const std:
   for(const auto &knot:path)if(knot.at("timeMs").get<double>()>release)updated.push_back(knot);
   path=std::move(updated);
   return true;
+}
+
+double maximum_height(const json &contact,double begin,double end){
+  double height=std::max(route_edits::path_at(contact,begin)[1],route_edits::path_at(contact,end)[1]);
+  for(const auto &knot:contact.at("path"))
+    if(knot.at("timeMs")>begin&&knot.at("timeMs")<end)
+      height=std::max(height,knot.at("point")[1].get<double>());
+  return height;
 }
 
 bool lower_stationary_hold(const Source &source,const Duty &duty,json &contact){
@@ -209,6 +222,9 @@ void repair_thumb_index_posture(const Source &source,json &plan,const json &sett
   const double max_span=rules.at("maximumSwapSpanMs");
   const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
   const double slice=judgment::definition("judgment").at("dye").at("replayStepMs");
+  const auto &geo=judgment::definition("judgment").at("geometry");
+  const double sky_height=(geo.at("affYOffset").get<double>()+geo.at("affYScale").get<double>())/
+    geo.at("analyzerUnitScale").get<double>();
   json actions=json::array();
   int checks=0,mirrored_checks=0,refinements=0;
   const auto budget=[&]{return checks<maximum&&Clock::now()<deadline&&!optional_work_exhausted();};
@@ -301,13 +317,81 @@ void repair_thumb_index_posture(const Source &source,json &plan,const json &sett
       const bool first_index=route_edits::is_index(contacts[first].at("finger"));
       const auto index=first_index?first:second;
       const auto thumb=first_index?second:first;
-      auto stationary_entry=physical_layout(plan);
-      if(hold_index_pose_through_thumb_down(stationary_entry["contacts"][index],contacts[thumb],downs)&&
-         try_candidate(std::move(stationary_entry),"hold-index-pose-through-thumb-down")){
-        committed=true;break;
-      }
       const auto &supporting_index=contacts[index];
       const auto &short_thumb=contacts[thumb];
+      const double allowed=target.at("threshold").get<double>()*sky_height;
+      const auto &activations=native.at("timelineAudit").at("holdActivations");
+      const double index_start=supporting_index.at("startMs"),index_end=supporting_index.at("endMs");
+      const double overlap_begin=std::max(index_start,short_thumb.at("startMs").get<double>());
+      const double overlap_end=std::min(index_end,short_thumb.at("endMs").get<double>());
+      const auto &index_path=supporting_index.at("path");
+      const auto activation=std::find_if(activations.begin(),activations.end(),[&](const auto &event){
+        return event.at("contact")==supporting_index.at("id")&&event.at("timeMs")==index_start;
+      });
+      if(activation!=activations.end()&&index_end-index_start<=phase&&overlap_begin<overlap_end&&
+         std::all_of(index_path.begin(),index_path.end(),[&](const auto &knot){
+           return knot.at("point")==index_path.front().at("point");
+         })){
+        const auto hold=std::find_if(source.hold_objects.begin(),source.hold_objects.end(),[&](auto oi){
+          return source.objects[oi].id==activation->at("source");
+        });
+        auto point=route_edits::path_at(supporting_index,index_start);
+        const double raised=maximum_height(short_thumb,overlap_begin,overlap_end)-.875*allowed;
+        if(hold!=source.hold_objects.end()&&raised>point[1]){
+          point[1]=raised;
+          if(source.accepts(source.objects[*hold],point,index_start)){
+            auto candidate=physical_layout(plan);
+            for(auto &knot:candidate["contacts"][index]["path"])knot["point"]=point;
+            if(try_candidate(std::move(candidate),"raise-index-hold-activation")){
+              committed=true;break;
+            }
+          }
+        }
+      }
+      if(short_joint_down(supporting_index,short_thumb,downs)){
+        auto stationary_entry=physical_layout(plan);
+        if(hold_index_pose_through_thumb_down(stationary_entry["contacts"][index],short_thumb)&&
+           try_candidate(std::move(stationary_entry),"hold-index-pose-through-thumb-down")){
+          committed=true;break;
+        }
+        const auto &inputs=native.at("timelineAudit").at("physicalInputConsumptions");
+        const auto down=std::find_if(inputs.begin(),inputs.end(),[&](const auto &hit){
+          return hit.at("contact")==supporting_index.at("id");
+        });
+        const auto sky=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &object){
+          return down!=inputs.end()&&object.kind=="sky"&&object.id==down->at("source");
+        });
+        if(sky!=source.objects.end()){
+          const double start=supporting_index.at("startMs"),release=short_thumb.at("endMs");
+          auto point=route_edits::path_at(supporting_index,start);
+          const double raised=maximum_height(short_thumb,overlap_begin,release)-.875*allowed;
+          if(raised>point[1]){
+            point[1]=raised;
+            if(source.accepts(*sky,point,start)){
+              const auto &path=supporting_index.at("path");
+              auto previous=path.end();
+              for(const double duration:{4*phase,3*phase,5*phase,2*phase,6*phase}){
+                const auto join=std::lower_bound(path.begin(),path.end(),release+duration,
+                  [](const auto &knot,double time){return knot.at("timeMs")<time;});
+                if(join==path.end()||join==previous)continue;
+                previous=join;
+                if(screen_speed_excess(point,release,join->at("point").get<judgment::Point>(),
+                   join->at("timeMs"),route_peak_speed_trigger())>route_edits::kEps)continue;
+                auto candidate=physical_layout(plan);
+                auto &entry=candidate["contacts"][index]["path"];
+                entry=json::array();
+                route_edits::push_knot(entry,start,point);
+                route_edits::push_knot(entry,release,point);
+                for(auto knot=join;knot!=path.end();++knot)entry.push_back(*knot);
+                if(try_candidate(std::move(candidate),"fit-index-sky-entry-before-descent")){
+                  committed=true;break;
+                }
+              }
+            }
+          }
+        }
+      }
+      if(committed||!budget())break;
       const auto arc_duties=duties.find(supporting_index.at("id").get<std::string>());
       const auto thumb_down=downs.find(short_thumb.at("id").get<std::string>());
       const double short_release=short_thumb.at("endMs");
@@ -316,10 +400,6 @@ void repair_thumb_index_posture(const Source &source,json &plan,const json &sett
         const double begin=std::max(thumb_down->second,supporting_index.at("startMs").get<double>());
         const double end=std::min(short_release,supporting_index.at("endMs").get<double>());
         const double height=route_edits::path_at(short_thumb,begin)[1];
-        const auto &geo=judgment::definition("judgment").at("geometry");
-        const double sky=(geo.at("affYOffset").get<double>()+geo.at("affYScale").get<double>())/
-          geo.at("analyzerUnitScale").get<double>();
-        const double allowed=target.at("threshold").get<double>()*sky;
         // A short real Sky down can share the posture with a low Arc by
         // moving the index inside that Arc's actual acceptance box.
         for(auto oi:source.arc_objects){

@@ -421,10 +421,21 @@ json extract(execution::Prepared &chart, bool include_diagnostics, const json &p
       if(!inserted)entry->second=std::min(entry->second,hold->second);
     }
   }
+  std::vector<int> first_chain_owner(chart.chains.size(), -1);
+  std::vector<bool> chain_assigned(chart.chains.size(), false);
+  for (const auto &contact : contacts) {
+    const auto chains = members.find(contact.at("id").get_ref<const std::string &>());
+    if (chains == members.end()) continue;
+    const int finger = owner(contact);
+    for (const int chain : chains->second) {
+      if (chain_assigned[chain]) continue;
+      first_chain_owner[chain] = finger;
+      chain_assigned[chain] = true;
+    }
+  }
   for(std::size_t i=0;i<chart.chains.size();++i) {
-    int f=-1;for(const auto &c:contacts) {auto found=members.find(c.at("id").get<std::string>());if(found!=members.end()&&std::find(found->second.begin(),found->second.end(),int(i))!=found->second.end()){f=owner(c);break;}}
     auto &chain=chart.chains[i];execution::Unit u;u.id=chain.id;u.kind=execution::Kind::arc;u.time=chain.time;u.end=chain.end;
-    u.color=chain.color;u.point=chain.point;u.end_point=chain.end_point;u.chain=i;chosen.chosen.routes.push_back({u,f,"",false});
+    u.color=chain.color;u.point=chain.point;u.end_point=chain.end_point;u.chain=i;chosen.chosen.routes.push_back({u,first_chain_owner[i],"",false});
   }
   for(const auto &c:contacts) {
     const auto &id=c.at("id").get_ref<const std::string &>();
@@ -442,7 +453,8 @@ json extract(execution::Prepared &chart, bool include_diagnostics, const json &p
     auto found=members.find(c.at("id").get<std::string>());if(found==members.end())continue;
     control::PathPlan path;path.id=c.at("id");path.start=c.at("startMs");path.end=c.at("endMs");
     path.finger=owner(c);path.members=found->second;path.follow_centre=true;path.strict_endpoints=true;
-    path.entry_window=std::array<double,2>{path.start,path.start};path.verified=true;path.method=c.at("method");
+    path.entry_window=std::array<double,2>{path.start,path.start};path.verified=true;
+    path.method=c.value("method", "recorded-contact");
     for(const auto &k:c.at("path"))path.path.push_back({k.at("timeMs"),k.at("point").get<geometry::Point>()});
     if(const auto times=hit_times.find(path.id);times!=hit_times.end())path.contact_times=times->second;
     path.requests=path.satisfied=path.contact_times.size();path.motion=geometry::path_motion(path.path);

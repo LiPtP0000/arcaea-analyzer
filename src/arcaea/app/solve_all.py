@@ -1,7 +1,7 @@
 """全库并发排指求解器（支持正常谱/异象谱自动展开与中文部件级实时仪表盘）。"""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -713,7 +713,7 @@ def run_cli(args) -> int:
             historicalContacts=False,
             frozenOutputFallback=False,
             cpuAffinity=cpus,
-            failFast=False,
+            failFast=getattr(args, "fail_fast", False),
             congestion=True,
             preservePassingRoutes=preserve_routes,
             includeAnomaly=include_anomaly,
@@ -811,18 +811,7 @@ def run_cli(args) -> int:
         work_dir = destination / "processes" / slug
         work_dir.mkdir(parents=True, exist_ok=True)
         with reserve_memory(item["id"], work_dir):
-            row = old_process(item, destination, **kwargs)
-        # Attach selected candidate profile from the saved plan for concise summary display.
-        try:
-            import gzip
-            with gzip.open(destination / "plans" / f"{slug}.json.gz", "rt") as stream:
-                plan = json.load(stream)
-            rp = plan.get("routePreservation") or {}
-            row["selectedProfile"] = rp.get("selectedProfile") or "mapped-release"
-            row["designantMode"] = item.get("designantMode", "authored")
-        except (OSError, ValueError):
-            pass
-        return row
+            return old_process(item, destination, **kwargs)
 
     corpus_runner.native = tracked_native
     corpus_runner.process_chart = tracked_process
@@ -898,23 +887,25 @@ def run_cli(args) -> int:
     draw_once()
 
     interrupted = False
+    stopped_on_failure = False
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     def _handle_sigterm(signum, frame):
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
-        with progress.open("a") as log:
-            for _, row in corpus_runner.run_charts(
-                remaining,
-                out,
-                jobs=jobs,
-                threads_per_job=1,
-                beam_width=beam_width,
-                timeout=timeout,
-                work_scale=work_scale,
-                congestion=True,
-                on_tick=maybe_draw,
-            ):
+        results = corpus_runner.run_charts(
+            remaining,
+            out,
+            jobs=jobs,
+            threads_per_job=1,
+            beam_width=beam_width,
+            timeout=timeout,
+            work_scale=work_scale,
+            congestion=True,
+            on_tick=maybe_draw,
+        )
+        with progress.open("a") as log, closing(results):
+            for _, row in results:
                 log.write(json.dumps(row, ensure_ascii=False) + "\n")
                 log.flush()
                 os.fsync(log.fileno())
@@ -923,6 +914,11 @@ def run_cli(args) -> int:
                 recent_completed.append(row)
                 write_summary(completed_list)
                 draw_once()
+                if getattr(args, "fail_fast", False) and not (
+                    row.get("softwareAccepted") and row.get("originalPassed") and row.get("mirrorPassed")
+                ):
+                    stopped_on_failure = True
+                    break
             write_summary(completed_list)
     except KeyboardInterrupt:
         interrupted = True
@@ -949,6 +945,13 @@ def run_cli(args) -> int:
             file=sys.stderr,
         )
         return 130
+    if stopped_on_failure:
+        print(
+            f"首个未通过验收的谱面: {recent_completed[-1]['id']}，"
+            f"已完成 {len(final_rows)}/{len(items)}。报告: {out / 'summary.json'}",
+            file=sys.stderr,
+        )
+        return 1
 
     print(
         f"全部完成: {len(final_rows)}/{len(items)}   PASS {passed}   FAIL/异常 {len(final_rows)-passed}   "

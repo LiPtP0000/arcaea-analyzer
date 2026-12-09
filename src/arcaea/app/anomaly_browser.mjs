@@ -129,7 +129,8 @@ export async function verifyAnomaly({browser,serve,base,output}){
     assert.equal(await page.locator('#anomaly-title').textContent(),ANOMALY_THEMES[key].title);
     assert.equal(await page.locator('#result').getAttribute('data-anomaly-renderer'),'webgl');
     const predicted=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/'+chart.id.replace(':','--')+'.json'));
-    assert(Math.abs(Number(await page.locator('#estimate').textContent())-predicted.estimate)<.00051);
+    const estimate=predicted.executionAnalysis?.estimate??predicted.estimate;
+    assert(Math.abs(Number(await page.locator('#estimate').textContent())-estimate)<.00051);
     assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),'Theme overflow: '+chart.id);
    }
    if(output){

@@ -108,6 +108,7 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
     assert {p.name for p in (directory / 'predict').iterdir()} == {chart_file(cid) for cid in ids}
     assert {p.name for p in (directory / 'explain').iterdir()} == {chart_file(cid) + '.gz' for cid in ids}
     max_error = 0.
+    execution_estimates = 0
     for row in catalog['charts']:
         cid = row['id']
         assert all(row[k] not in (None, '') for k in ('id', 'title', 'difficulty', 'level', 'official', 'qualityTier'))
@@ -127,13 +128,19 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
         assert legacy_point == {key: value for key, value in selected_point.items()
                                 if key not in EXECUTION_FIELDS}, cid
         assert all(trace.get(key) == value for key, value in legacy_point.items() if key != 'previews'), cid
+        for mode, prediction in point.get('previews', {'normal': point}).items():
+            if analysis := prediction.get('executionAnalysis'):
+                expected_id = cid + '__anomaly' if mode == 'anomaly' else cid
+                assert analysis['id'] == expected_id, (cid, mode)
+                assert analysis['official'] == (row['official'] if mode == 'normal' else None), (cid, mode)
+                execution_estimates += 1
         for mode, preview in point.get('previews', {}).items():
             witness = trace['previews'][mode]
             validate_execution(preview)
             assert all(witness.get(key) == value for key, value in preview.items()), (cid, mode)
             if preview.get('previewOnly'):
                 assert mode == 'anomaly' and not preview['officialComparable']
-                assert 'estimate' not in preview and 'executionAnalysis' not in preview
+                assert 'estimate' not in preview
                 continue
             assert abs(scalar(preview['features'], model) - preview['estimate']) < 1e-6
             assert preview['quality']['usable'] and witness['allSegments']
@@ -157,7 +164,9 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
             print(cid, f"{point['estimate']:.9f}", point['quality']['fingerStatus'], channels)
     for file in directory.glob('*.json'):
         finite_tree(read(file))
+    assert execution_estimates == len(getattr(snapshot, 'execution_analysis', {}))
     print(f"PASS: {model['modelVersion']}; {len(ids)} unique charts; no broken prediction/trace links; "
+          f"{execution_estimates} execution estimates; "
           f"scalar inference and ten-channel ledger agree; max ledger error={max_error:.3g}")
 
 

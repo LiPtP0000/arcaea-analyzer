@@ -498,8 +498,9 @@ json run_eda_flow(const Source &s,const json &settings,Clock::time_point started
   auto attempts=json::array({summarize(result,"mapped-release")});
   const char *selected="mapped-release";
   const auto continue_search=[](const json &plan){
-    return plan.at("softwareAccepted")==false&&
-      plan.value("redClearPolish",json::object()).value("status","")!="progress-budget-exhausted";
+    // A checkpoint's local polish budget only bounds work on that route.
+    // Keep the remaining search profiles available for a different route.
+    return plan.at("softwareAccepted")==false;
   };
   const auto rank=[&](const json &plan){
     const auto &report=plan.at("report");

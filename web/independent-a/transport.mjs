@@ -19,15 +19,11 @@ export function preparePages(){
  // Keep management and original AFF tools local to the analyzer.
  for(const link of document.querySelectorAll('a[href]')){
   const path=new URL(link.href).pathname;
-  if(/\/(legacy|manage)(?:-formulas)?\.html$/.test(path)||link.id==='aff-link')link.hidden=true;
+  if(/\/(legacy|manage)(?:-formulas)?\.html$/.test(path))link.hidden=true;
  }
  for(const link of document.querySelectorAll('a[href]')){
   const path=new URL(link.href).pathname;
   const i=path.indexOf('/api/a/');if(i>=0)link.href=apiUrl(path.slice(i));
  }
- const badge=document.createElement('span');badge.className='coverage-pill';badge.id='snapshot-info';badge.textContent='分析快照';
- document.querySelector('header .header-left').append(badge);
- fetch(apiUrl('/api/a/manifest')).then(r=>{if(!r.ok)throw Error('快照信息不可用');return r.json();}).then(data=>{badge.textContent='数据更新：'+new Date(data.exportedAt).toLocaleString('zh-CN');badge.title='模型 '+data.modelVersion;}).catch(()=>{badge.textContent='快照信息不可用';});
- const affLink=document.getElementById('aff-link');if(affLink)affLink.hidden=true;
  const upload=document.getElementById('upload');if(upload){upload.disabled=true;upload.closest('label')?.setAttribute('hidden','');}
 }

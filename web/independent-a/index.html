@@ -4,26 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="icon" href="data:,">
-  <title>Arcaea · 模型 A</title>
+  <title>Arcaea 定数预测器</title>
   <script>(()=>{try{const t=localStorage.getItem('arcaea-a-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}})();</script>
   <link rel="stylesheet" href="/a/style.css">
   <script type="module" src="/a/app.mjs"></script>
 </head>
 <body>
   <header>
-    <div class="header-left">
-      <a class="brand" href="/">Arcaea <span>模型 A</span></a>
-      <span id="coverage" class="coverage-pill">正在连接模型…</span>
-    </div>
-    <div class="header-right">
-      <code id="model-version" class="model-pill" title="当前选中模型">—</code>
-      <button id="theme-toggle" type="button" class="theme-btn" aria-label="切换亮暗主题" title="切换亮色 / 暗色主题">☀ 亮色</button>
-      <nav>
-        <a href="/formulas.html">公式与参数</a>
-        <a href="/legacy.html">原分析页</a>
-        <a href="/manage.html">谱面与标注</a>
-      </nav>
-    </div>
+    <a class="brand" href="/">Arcaea 定数预测器</a>
+    <nav>
+      <button id="theme-toggle" type="button" aria-label="切换亮暗主题">亮色</button>
+      <a href="/formulas.html">公式与参数</a>
+      <a href="/legacy.html">原分析页</a>
+      <a href="/manage.html">谱面与标注</a>
+    </nav>
   </header>
 
   <main>
@@ -33,10 +27,10 @@
           <input id="search" type="search" aria-label="查找谱面" placeholder="搜索曲名、难度或谱面 ID…">
         </div>
         <div class="filters">
-          <select id="coverage-filter" aria-label="模型覆盖">
+          <select id="coverage-filter" aria-label="预测可用性">
             <option value="all">全部谱面</option>
-            <option value="covered">模型 A 已覆盖</option>
-            <option value="legacy">仅原分析页</option>
+            <option value="covered">有预测结果</option>
+            <option value="legacy">暂无预测结果</option>
           </select>
           <select id="difficulty-filter" aria-label="难度">
             <option value="">全部难度</option>
@@ -82,8 +76,7 @@
             <div class="estimate">
               <small id="estimate-label">预测定数</small>
               <strong id="estimate">—</strong>
-              <span id="official"></span>
-              <small id="execution-estimate" hidden></small>
+              <span id="official" hidden></span>
             </div>
           </div>
 
@@ -92,7 +85,11 @@
               <div>
                 <h3 class="profile-title">八维负荷画像 <button id="profile-help" class="profile-help" type="button" aria-label="查看双轨画像说明">? 口径说明</button></h3>
                 <div id="multi-bonus" class="multi-bonus" hidden></div>
-                <p id="profile-summary" class="muted compact-note">模型分组贡献分位 vs 物理特征底子对照 · 综合密度与多指 Bonus 独立计分</p>
+                <p id="profile-summary" class="muted compact-note">冻结模型分组贡献分位与物理特征对照</p>
+                <p class="profile-density muted compact-note">
+                  <span>综合密度 <b id="density-kpi">—</b></span>
+                  <span>AFF 独立需求指数 S = <b id="s-kpi">—</b></span>
+                </p>
               </div>
               <div id="profile-tags" class="profile-tags"></div>
             </div>
@@ -109,29 +106,6 @@
               <div id="attribute-bars" class="attribute-bars" aria-label="八维负荷分项条"></div>
             </div>
           </section>
-
-          <div class="kpi-strip">
-            <div class="kpi-card">
-              <small>综合密度</small>
-              <strong id="density-kpi">—</strong>
-              <span class="muted">AFF 独立需求指数 S = <b id="s-kpi">—</b></span>
-            </div>
-            <div class="kpi-card">
-              <small>实测 vs 插补占比</small>
-              <div id="split-bar" class="split-bar" aria-label="实测与插补构成条"></div>
-              <span id="split-caption" class="muted"></span>
-            </div>
-            <div class="kpi-card kpi-actions">
-              <small>溯源与导出</small>
-              <div class="links">
-                <a href="#chart-preview">2D 谱面</a>
-                <a id="legacy-link" href="/legacy.html">原分析页</a>
-                <a id="aff-link">AFF</a>
-                <a id="json-link">预测 JSON</a>
-                <a id="trace-link">谱段解释</a>
-              </div>
-            </div>
-          </div>
 
           <section id="timeline-panel" class="panel timeline-panel" hidden>
             <div class="section-head">
@@ -179,7 +153,7 @@
           <section class="panel calc-panel">
             <div class="section-head">
               <div>
-                <h3>预测定数是如何算出来的</h3>
+                <h3>冻结模型定数拆解</h3>
                 <p id="calc-subtitle" class="muted compact-note">由基础起点与各项难度加分直接累加得到最终预测定数。</p>
               </div>
             </div>
@@ -190,11 +164,6 @@
 
           </section>
 
-          <details class="scope-box">
-            <summary>模型边界与术语说明</summary>
-            <p><strong>关于手序状态：</strong>“已验证手序（代码 replay-only）”代表该谱物理手序已通过 0 错 0 歧义完整回放，实测手序指标（爆发、定位、Arc 控制、协调、多指、耐力）已全部生效；“待完善手序（unreliable）”则表示手序尚有未解约束，此时系统自动隐藏未实测手序值并改用训练集总体期望插补，绝不以零代替未知。</p>
-            <p>本页展示所选模型 A 的冻结需求、单调组合贡献与谱段对账，不启动 B 搜索。总边际为零时边际占比保持未定义。原分析页保留原模型、3D 预览与标注接口。</p>
-          </details>
         </div>
       </article>
     </div>

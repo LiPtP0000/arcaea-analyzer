@@ -139,6 +139,7 @@ def _add_solve_all_arguments(q, *, include_supplement: bool = True):
                    help='禁用自动挂载 config/execution-supplements/*.json 中的全部 tools。')
     q.add_argument('--chart-id', action='append', default=[], help='仅求解指定谱面 ID（可多次传入，支持 __anomaly 后缀）。')
     q.add_argument('--limit', type=int, default=0, help='仅求解前 N 张谱面（0 表示全部）。')
+    q.add_argument('--fail-fast', action='store_true', help='记录首个未通过双视图验收的谱面后停止派发并回收在跑的子进程。')
     q.add_argument('--refresh', type=float, default=2.0, help='实时中文仪表盘刷新间隔秒数（默认 2.0 秒）。')
     q.add_argument('--no-anomaly', action='store_true', help='跳过异象谱自动展开（仅按原始 728 谱面清单求解）。')
     q.add_argument('--no-preserve-passing-routes', action='store_true', help='关闭路线保留多候选回退，仅跑主路线。')

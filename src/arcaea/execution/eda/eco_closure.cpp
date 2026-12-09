@@ -74,14 +74,22 @@ bool unchanged_prefix_release(const json &before,const json &after){
   for(double t:clocks)if(layout_detail::path_at(before,t)!=layout_detail::path_at(after,t))return false;
   return true;
 }
-json EcoCone::describe() const {
+json EcoCone::describe(bool include_read_context) const {
   json groups=json::array();for(const auto &component:components)groups.push_back({{"id",component.id},{"contacts",component.contacts},{"ticks",component.ticks},{"write",windows_json(component.write)},{"grants",component.grants}});
   json edges=json::array();for(const auto &edge:dependencies)edges.push_back({edge.from,edge.to,int(edge.kind)});
-  return {{"status",status==ConeStatus::Closed?"closed":status==ConeStatus::NeedsWiderCone?"needs-wider-cone":"unsupported"},
-    {"read",windows_json(read)},{"write",windows_json(write)},{"components",groups},{"dependencies",edges},
-    {"entry",{{"timeMs",entry.time},{"complete",entry.complete},{"native",entry.native}}},
-    {"exit",{{"timeMs",exit.time},{"complete",exit.complete},{"native",exit.native}}},
+  json out={{"status",status==ConeStatus::Closed?"closed":status==ConeStatus::NeedsWiderCone?"needs-wider-cone":"unsupported"},
+    {"write",windows_json(write)},{"components",std::move(groups)},{"dependencies",std::move(edges)},
+    {"entry",{{"timeMs",entry.time},{"complete",entry.complete}}},
+    {"exit",{{"timeMs",exit.time},{"complete",exit.complete}}},
     {"authorizationGrewWithPreparation",false},{"requiresFullReplayCommit",true},{"defects",defects}};
+  if(include_read_context){
+    out["read"]=windows_json(read);
+    out["entry"]["native"]=entry.native;
+    out["exit"]["native"]=exit.native;
+  }else{
+    out["readWindowCount"]=read.size();
+  }
+  return out;
 }
 EcoCone derive_eco_cone(const DesignSpec &design,const json &plan,const std::vector<EcoWindow> &requested,double preparation,bool atomic_window){
   EcoCone cone;const auto &s=design.source();const auto &contacts=plan.at("contacts");

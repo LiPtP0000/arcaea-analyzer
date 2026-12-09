@@ -196,6 +196,7 @@ std::string live_operation_label(std::string_view op) {
   if (op == "trajectory-refinement") return "轨迹精修";
   if (op == "motion-idle-tail") return "空闲尾段裁剪";
   if (op == "motion-discrete-retiming") return "离散打击重定时";
+  if (op == "retime-redundant-arc-visit") return "提前离指并延后弧接触";
   if (op == "free-transfer-duty-reassignment") return "自由移指职责重配";
   if (op == "motion-free-transfer-endpoint") return "自由移指端点微调";
   if (op == "motion-local-chord") return "局部双押运动重排";

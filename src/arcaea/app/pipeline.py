@@ -45,9 +45,10 @@ def native(command, path, plan=None, settings=None, timeout=0, work=None):
         if plan is not None or settings is not None:
             input_path = folder/'input.json'; atomic_json(input_path, plan if plan is not None else settings)
             args.append(str(input_path))
+        file_limit = 128 * 1024**2
         def limits():
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            resource.setrlimit(resource.RLIMIT_FSIZE, (128*1024**2, 128*1024**2))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
         with (folder/'output.json').open('w+b') as output, (folder/'errors.log').open('w+b') as errors:
             worker_environment=os.environ.copy();worker_environment['ARCAEA_RULES_DIR']=str(ROOT/config['rules'])
             process = subprocess.Popen(args, stdout=output, stderr=errors, start_new_session=True, preexec_fn=limits,env=worker_environment)
@@ -65,6 +66,8 @@ def native(command, path, plan=None, settings=None, timeout=0, work=None):
                     raise ValueError('Native worker timed out; its process group was stopped.')
                 raise
             if code:
+                if code == -signal.SIGXFSZ:
+                    raise ValueError(f'Native {command} exceeded its {file_limit // 1024**2} MiB file limit.')
                 errors.seek(0); message = errors.read(8192).decode('utf8', errors='replace').strip()
                 raise ValueError(message or f'Native worker exited with code {code}.')
             if settings and settings.get('diagnosticTimings'):
