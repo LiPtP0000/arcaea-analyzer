@@ -1,7 +1,7 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p15-sprint42-20261203-1796289659968457473';
-import {createChartPreview} from './chart-preview.mjs?v=a-p15-sprint42-20261203-1796289659968457473';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p15-sprint42-20261203-1796786844478383123';
+import {createChartPreview} from './chart-preview.mjs?v=a-p15-sprint42-20261203-1796786844478383123';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p15-sprint42-20261203-1796289659968457473'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p15-sprint42-20261203-1796786844478383123'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -447,6 +447,14 @@ async function formulas(){
  const params=Array.isArray(catalog.parameters)&&catalog.parameters.length?catalog.parameters:modelParametersFromBundle(model);
  for(const p of params){const tr=node('tr');for(const value of [names[p.key]||p.key,f(p.scale,6),f(p.fallback,6),f(p.knot,6),f(p.lowSlope,6),f(p.upperSlope,6),p.expectation?'AFF 条件期望':'训练总体回退'])tr.append(node('td',value));$('parameters').append(tr);}
  for(const item of catalog.aspects||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('formula-cards').append(card);}
+ const execution=catalog.executionAnalysis;
+ for(const item of [...(execution?.relation.filter(row=>row.id==='final-map'||row.id.startsWith('selected-plan-'))||[]),
+                    ...(execution?.parameters ? execution.aspects : [])]){
+  const card=node('section',undefined,'fcard');card.id=`f-execution-${item.id}`;
+  card.append(node('h2',item.title),node('p',execution.modelVersion,'muted'));
+  for(const text of item.equations||[])card.append(equation(text));
+  card.append(node('p',item.note));$('formula-cards').append(card);
+ }
  $('formula-page').dataset.ready='true';
 }
 
@@ -847,6 +855,11 @@ function renderTerms(){
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
   $('estimate').textContent=f(result.estimate,3);
+  const executionEstimate=$('execution-estimate');
+  const executionAnalysis=result.executionAnalysis;
+  executionEstimate.hidden=!Number.isFinite(executionAnalysis?.estimate);
+  executionEstimate.textContent=executionEstimate.hidden?'':`按最新手序重算 ${f(executionAnalysis.estimate,3)}`;
+  executionEstimate.title=executionEstimate.hidden?'':executionAnalysis.modelVersion;
   if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
   else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);
