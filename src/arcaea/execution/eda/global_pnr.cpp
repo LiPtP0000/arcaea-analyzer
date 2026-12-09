@@ -185,10 +185,17 @@ PhraseFrontier replay_phrase_template(const PhraseSearchContext &context,const P
     PnrBudget &budget,const json &settings){
   const auto &preparation=context.preparation;
   const auto &s=preparation.timeline.source;
-  if(frontier.empty()||!phrase.reuse||cached.source!=phrase.reuse->source)return {};
-  const auto transformed=transform_phrase_candidate(partition,phrase,{{"contacts",cached.contacts}});
-  if(!transformed)return {};
-  auto records=transformed->at("contacts");
+  const bool carryover=cached.source==phrase.id;
+  json records;
+  if(carryover){
+    if(frontier.empty()&&phrase.id!=0)return {};
+    records=cached.contacts;
+  }else{
+    if(frontier.empty()||!phrase.reuse||cached.source!=phrase.reuse->source)return {};
+    auto transformed=transform_phrase_candidate(partition,phrase,{{"contacts",cached.contacts}});
+    if(!transformed)return {};
+    records=std::move(transformed->at("contacts"));
+  }
   std::stable_sort(records.begin(),records.end(),[](const auto &a,const auto &b){return a.at("startMs")<b.at("startMs");});
   std::vector<Contact> local_contacts;
   std::array<double,finger_count> earliest;
@@ -198,7 +205,10 @@ PhraseFrontier replay_phrase_template(const PhraseSearchContext &context,const P
     earliest[c.owner]=std::min(earliest[c.owner],c.start);
     local_contacts.push_back(std::move(c));
   }
-  NoteDomain domain{&preparation,&phrase,native_entries(preparation,phrase,frontier)};
+  auto receiving=phrase;
+  if(carryover)receiving.reuse.reset();
+  NoteDomain domain{&preparation,&receiving,native_entries(preparation,phrase,frontier)};
+  if(domain.entries.empty())domain.entries.push_back(std::make_shared<NotesContinuation>());
   domain.skip_notes=true;domain.templated=true;
   WorkCache assembly(preparation);
   for(const auto &entry:domain.entries){
@@ -248,7 +258,9 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
     for(auto &row:rows)row.layout.physical_layout["search"]["holdPlacementProfile"]=profile?"native-box-window":"center-calendar";
     return rows;
   };
+  const auto before_baseline=budget.states;
   auto baseline=run(!recovery&&mode==1?1:0);
+  const auto baseline_probes=budget.states>=before_baseline?budget.states-before_baseline:0;
   if(settings.value("_localPortfolio",!settings.value("preservePassingRoutes",false))){
     // Compare independent beams from the same entry and keep the incumbent
     // on ties. A closed deficit inherited from the last phrase cannot be
@@ -270,12 +282,17 @@ PhraseFrontier search_notes_pipeline(NoteDomain &domain,PnrBudget &budget,const 
           (best.missed||best.errors));
     }
     if(retry)for(int variant:{0,1,2}){
-      if(optional_work_exhausted()||budget.states>=budget.maximum_states)break;
+      if(variant>0&&baseline_probes>600000)break;
+      if(optional_work_exhausted()||budget.states>=budget.maximum_states/2)break;
       local["_arcDwellUsesSourceEnd"]=variant==1?settings.value("_arcDwellUsesSourceEnd",false):
         !settings.value("_arcDwellUsesSourceEnd",false);
       local["_replayContinuousQuota"]=mode==1&&variant==1;
       local["_multiMotionFirst"]=mode==1&&variant==2;
+      const auto saved_max=budget.maximum_states;
+      const auto variant_cap=std::min<std::size_t>(600000,std::max<std::size_t>(150000,baseline_probes));
+      budget.maximum_states=std::min(saved_max,budget.states+variant_cap);
       auto other=run(!recovery&&mode==1?1:0);
+      budget.maximum_states=saved_max;
       if(other.empty())continue;
       if(baseline.empty())baseline=std::move(other);
       else {
@@ -474,6 +491,10 @@ PhraseFrontier advance_phrase_frontier(const PhraseSearchContext &context,const 
 
 const DesignSpec &window_search_design(const PhraseSearchContext &context){
   return *context.preparation.design;
+}
+
+const MacroGraph &window_search_macros(const PhraseSearchContext &context){
+  return *context.preparation.graph->whole_note_actions;
 }
 
 std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared_ptr<const DesignSpec> design){
@@ -1199,21 +1220,30 @@ std::vector<std::string> default_generation_fingers(){
   for(int f:global_detail::generation_order())out.push_back(layout_detail::owners[f]);
   return out;
 }
-namespace {
-json solve_pnr(const DesignSpec &design,const json &settings,int mode,const Necessity &grants,json *draft,
-    std::chrono::steady_clock::time_point started,std::chrono::steady_clock::time_point *draft_ready,
-    std::shared_ptr<const PhraseSearchContext> *shared_search){
-  const auto &s=design.source();
-  SolveToolScope tools(s,explicit_tool_request(design.tools()));
+PreparedGlobalPnr prepare_global_pnr(const DesignSpec &design,const json &settings,bool for_eco){
+  SolveToolScope tools(design.source(),explicit_tool_request(design.tools()));
+  MotionFrame frame(design.source());
   auto graph=synthesize_macros(design);
   PhrasePartitionOptions options;
   options.target_bars=settings.value("phraseTargetBars",4);
   options.maximum_bars=settings.value("phraseMaximumBars",16);
   auto partition=partition_phrases(design,options);
+  auto context=prepare_phrase_search(partition.design,project_phrase_actions(partition,graph),
+    settings.value("congestion",for_eco));
+  return {std::move(partition),std::move(context)};
+}
+
+namespace {
+json solve_pnr(const PreparedGlobalPnr &prepared,const json &settings,int mode,const Necessity &grants,json *draft,
+    std::chrono::steady_clock::time_point started,std::chrono::steady_clock::time_point *draft_ready,
+    const PhraseCarryover *carryover){
+  const auto &design=*prepared.partition.design;
+  const auto &s=design.source();
+  SolveToolScope tools(s,explicit_tool_request(design.tools()));
   auto config=settings;config["_phraseGenerationMode"]=mode;
   PnrBudget budget;
   budget.maximum_states=work_usage.probeChecks<work_limits.probeChecks?work_limits.probeChecks-work_usage.probeChecks:0;
-  auto seed=search_phrase_layout(design,partition,project_phrase_actions(partition,graph),budget,config,draft_ready,shared_search);
+  auto seed=search_phrase_layout(prepared,budget,config,draft_ready,carryover);
   auto plan=std::move(seed.physical_layout);
   const auto ground=replayed_ground_carriers(s,plan.at("contacts"),plan.at("report"),-INFINITY,INFINITY);
   plan["search"]["nativeFourDownPackets"]=ground.packets;
@@ -1237,9 +1267,18 @@ json solve_pnr(const DesignSpec &design,const json &settings,int mode,const Nece
 }
 }
 
+json run_global_pnr(const PreparedGlobalPnr &prepared,const json &settings,int mode,json *draft,
+    std::chrono::steady_clock::time_point *draft_ready,const PhraseCarryover *carryover){
+  return solve_pnr(prepared,settings,mode,prepared.partition.design->finger_grants(),draft,
+    std::chrono::steady_clock::now(),draft_ready,carryover);
+}
+
 json run_global_pnr(const DesignSpec &design,const json &settings,int mode,json *draft,
     std::chrono::steady_clock::time_point *draft_ready,std::shared_ptr<const PhraseSearchContext> *shared_search){
-  return solve_pnr(design,settings,mode,design.finger_grants(),draft,std::chrono::steady_clock::now(),draft_ready,shared_search);
+  const auto started=std::chrono::steady_clock::now();
+  auto prepared=prepare_global_pnr(design,settings,shared_search!=nullptr);
+  if(shared_search)*shared_search=prepared.context;
+  return solve_pnr(prepared,settings,mode,design.finger_grants(),draft,started,draft_ready,nullptr);
 }
 
 json run_global_pnr(const judgment::Source &s,const json &settings,int mode,const Necessity &grants,json *draft,double *seconds,
@@ -1247,7 +1286,7 @@ json run_global_pnr(const judgment::Source &s,const json &settings,int mode,cons
   const auto started=std::chrono::steady_clock::now();
   const auto design=elaborate(s,explicit_tool_request(solve_tool_invocations()));
   if(seconds)*seconds=0.;
-  return solve_pnr(design,settings,mode,grants,draft,started,draft_ready,nullptr);
+  return solve_pnr(prepare_global_pnr(design,settings,false),settings,mode,grants,draft,started,draft_ready,nullptr);
 }
 
 

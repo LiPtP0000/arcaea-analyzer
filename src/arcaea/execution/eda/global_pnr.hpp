@@ -30,6 +30,7 @@ json run_global_pnr(const DesignSpec &,const json &,int mode,json *draft=nullptr
 json run_global_pnr(const judgment::Source &,const json &,int,const Necessity &,json *draft=nullptr,double *seconds=nullptr,
     std::chrono::steady_clock::time_point *draft_ready=nullptr);
 const DesignSpec &window_search_design(const PhraseSearchContext &);
+const MacroGraph &window_search_macros(const PhraseSearchContext &);
 std::shared_ptr<const PhraseSearchContext> prepare_pnr_window_search(std::shared_ptr<const DesignSpec>);
 struct PnrWindowScope {
   std::set<std::string> editable_contact_ids;

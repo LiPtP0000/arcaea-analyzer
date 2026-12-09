@@ -198,8 +198,10 @@ std::size_t incidental_wrong_hand_touches(const PnrContext &context,const Contac
     if(touched)++count;
   }return count;
 }
-std::vector<double> route_times(const Source &s,const Contact &c){
-  std::vector<double> times{c.start,c.end};
+ClockSamples route_times(const Source &s,const Contact &c){
+  ClockSamples times;
+  times.push_back(c.start);
+  times.push_back(c.end);
   auto add=[&](double t){if(t>c.start&&t<c.end)times.push_back(t);};
   if(c.frozen_route)add(c.frozen_through);
   if(!c.stationary){
@@ -212,7 +214,8 @@ std::vector<double> route_times(const Source &s,const Contact &c){
     for(const auto &clock:control_clocks(s,c)){add(clock.arrive);add(clock.depart);}
 
   }
-  std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end(),[](double a,double b){return std::abs(a-b)<=eps;}),times.end());return times;
+  times.sort_unique([](double a,double b){return std::abs(a-b)<=eps;});
+  return times;
 }
 bool inside(const std::vector<Interval> &windows,double t) {for(auto w:windows)if(t>=w[0]-eps&&t<=w[1]+eps)return true;return false;}
 std::optional<double> hit(const Source &s,const Contact &c,std::size_t ti,double dx,double dy,double phase) {
@@ -491,27 +494,32 @@ bool same_hand_span_ok(const Source &s,const State &state,const Contact &c,int f
   peers([&](const Contact &other){
     if(!ok)return;
     int g=other.owner;double lo=std::max(c.start,other.start),hi=std::min(c.end,other.end);if(lo>=hi)return;
-    std::vector<double> times{lo,hi};
+    ClockSamples times;
+    times.push_back(lo);
+    times.push_back(hi);
     for(const auto *v:{&c,&other})for(double t:route_times(s,*v))if(t>lo&&t<hi)times.push_back(t);
     const auto *thumb=f/2==3?&c:g/2==3?&other:nullptr;
-    std::vector<judgment::Interval> thumb_arcs;
+    ClockSamples thumb_arc_bounds;
     if(thumb&&!thumb->stationary)for(auto oi:thumb->objects){
       const auto &a=s.objects[oi];
       if(!thumb_carrier_arc(a)||std::max(lo,a.time)>=std::min(hi,a.end))continue;
       const Interval span{std::max(lo,a.time),std::min(hi,a.end)};
-      thumb_arcs.push_back(span);
-      for(double t:span)if(t>lo&&t<hi)times.push_back(t);
+      for(double t:span){
+        thumb_arc_bounds.push_back(t);
+        if(t>lo&&t<hi)times.push_back(t);
+      }
     }
     const bool thumb_middle=(f/2==3&&g/2==1)||(f/2==1&&g/2==3);
     if(thumb_middle)peers([&](const Contact &v){
       if(v.owner<2)for(double t:{v.start,v.end})if(t>lo&&t<hi)times.push_back(t);
     });
-    std::sort(times.begin(),times.end());times.erase(std::unique(times.begin(),times.end()),times.end());
+    times.sort_unique(std::equal_to<double>{});
     for(std::size_t i=1;i<times.size();++i){
       const double mid=(times[i-1]+times[i])/2;
       const bool index_active=thumb_middle&&present(f%2,mid);
-      const bool thumb_arc=std::any_of(thumb_arcs.begin(),thumb_arcs.end(),
-        [&](const auto &span){return span[0]<=mid&&mid<span[1];});
+      bool thumb_arc=false;
+      for(std::size_t a=0;a<thumb_arc_bounds.size();a+=2)
+        if(thumb_arc_bounds[a]<=mid&&mid<thumb_arc_bounds[a+1]){thumb_arc=true;break;}
       for(double t:{times[i-1],times[i]})if(!same_hand_pair_geometry_compliant(owners[f],at(s,c,t),owners[g],at(s,other,t),index_active,thumb_arc)){
         ok=false;
         return;
@@ -522,13 +530,18 @@ bool same_hand_span_ok(const Source &s,const State &state,const Contact &c,int f
   // Evaluate real ground downs against simultaneous same-hand controllers.
   auto ground=[&](const Contact &down){
     if(!down.press||s.objects[*down.press].kind!="tap")return;
-    double t=down.start;std::set<std::size_t> arcs;bool thumb_arc=false,index_ground=false,middle_ground=false;
+    double t=down.start;std::optional<std::size_t> first_arc;
+    bool two_arcs=false,thumb_arc=false,index_ground=false,middle_ground=false;
     auto inspect=[&](const Contact &v){if(v.start>t+eps||v.end<=t+eps)return;
-      for(auto oi:v.objects)if(s.objects[oi].kind=="arc"&&s.present(s.objects[oi],t)){arcs.insert(oi);if(v.owner/2==3)thumb_arc=true;}
+      for(auto oi:v.objects)if(s.objects[oi].kind=="arc"&&s.present(s.objects[oi],t)){
+        if(first_arc)two_arcs|=*first_arc!=oi;
+        else first_arc=oi;
+        if(v.owner/2==3)thumb_arc=true;
+      }
       if(v.press&&s.objects[*v.press].kind=="tap"&&std::abs(v.start-t)<=2){index_ground|=v.owner<2;middle_ground|=v.owner/2==1;}
     };
     inspect(c);peers(inspect);
-    if((down.owner/2==1&&arcs.size()>=2)||(thumb_arc&&index_ground&&middle_ground))ok=false;
+    if((down.owner/2==1&&two_arcs)||(thumb_arc&&index_ground&&middle_ground))ok=false;
   };
   ground(c);peers(ground);return ok;
 }

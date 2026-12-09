@@ -40,6 +40,19 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     std::shared_ptr<const PhraseActionGraph> graph,PnrBudget &budget,const json &settings,
     std::chrono::steady_clock::time_point *draft_ready,
     std::shared_ptr<const PhraseSearchContext> *shared_search){
+  SolveToolScope tools(design.source(),explicit_tool_request(design.tools()));
+  MotionFrame frame(design.source());
+  const auto context=prepare_phrase_search(partition.design,std::move(graph),
+    settings.value("congestion",shared_search!=nullptr));
+  if(shared_search)*shared_search=context;
+  return search_phrase_layout(PreparedGlobalPnr{partition,context},budget,settings,draft_ready,nullptr);
+}
+
+LayoutSeed search_phrase_layout(const PreparedGlobalPnr &prepared,PnrBudget &budget,
+    const json &settings,std::chrono::steady_clock::time_point *draft_ready,const PhraseCarryover *carryover){
+  const auto &partition=prepared.partition;
+  const auto &design=*partition.design;
+  const auto &context=prepared.context;
   MotionFrame frame(design.source());
   NominalAcceptanceScope acceptance;
   SolveToolScope tools(design.source(),explicit_tool_request(design.tools()));
@@ -47,9 +60,6 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   WholePlanningBudget planning;
   const auto initial_budget=budget.states;
   const bool congestion=settings.value("congestion",false);
-  const auto context=prepare_phrase_search(partition.design,std::move(graph),congestion||
-    (shared_search&&settings.value("congestion",true)));
-  if(shared_search)*shared_search=context;
   const bool templates_enabled=settings.value("phraseTemplateReuse",true)&&design.tools().empty();
   std::set<std::size_t> needed_templates;
   if(templates_enabled)for(const auto &phrase:partition.macros)
@@ -58,6 +68,7 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
   PhraseFrontier frontier;
   json stages=json::array();
   std::size_t completed=0,continued_with_defects=0,reused=0,fallbacks=0;
+  std::size_t carried=0,carryover_rejected=0;
   json congestion_audit={{"enabled",congestion},{"ecoPolicy",settings.value("congestion",true)?"risk-packets":"full-search"},
     {"lowRiskPackets",0u},{"fullSearchPackets",0u},{"lowRiskSources",0u},{"fullSearchSources",0u},
     {"riskPackets",{{"oppositeColorProximity",0u},{"cooldownReentry",0u},{"hold",0u},{"fingerGrant",0u},{"tool",0u}}}};
@@ -78,7 +89,17 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
       live_set_phrase(phrase.id+1,partition.macros.size(),phrase.notes.size(),phrase.begin,phrase.end,
         (templates_enabled&&phrase.reuse&&templates.count(phrase.reuse->source))?"乐句模板复用":"乐句束搜索",msg);
     }
-    if(templates_enabled&&phrase.reuse){
+    bool reused_route_phrase=false;
+    if(carryover){
+      const auto found=carryover->find(phrase.id);
+      if(found!=carryover->end()){
+        next=replay_phrase_template(*context,partition,phrase,found->second,frontier,budget,settings);
+        reused_route_phrase=!next.empty();
+        if(reused_route_phrase)++carried;
+        else ++carryover_rejected;
+      }
+    }
+    if(next.empty()&&templates_enabled&&phrase.reuse){
       const auto it=templates.find(phrase.reuse->source);
       if(it!=templates.end()){
         attempted_template=true;
@@ -91,8 +112,9 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
     if(next.empty())next=advance_phrase_frontier(*context,phrase,frontier,budget,settings);
     json stage={{"phrase",phrase.id},{"bars",phrase.bars},{"ownedNotes",phrase.notes.size()},
       {"incomingCarry",phrase.incoming_carry.size()},{"candidateEntries",std::max<std::size_t>(entries,1)},
-      {"retainedExits",next.size()},{"kernelPasses",admitted_template?0:1},
+      {"retainedExits",next.size()},{"kernelPasses",admitted_template||reused_route_phrase?0:1},
       {"templateAttempted",attempted_template},{"templateAdmitted",admitted_template}};
+    if(reused_route_phrase)stage["crossRouteTemplateAdmitted"]=true;
     if(next.empty()){
       stage["stopReason"]="no-continuable-state";
       stages.push_back(std::move(stage));
@@ -173,6 +195,8 @@ LayoutSeed search_phrase_layout(const DesignSpec &design,const PhrasePartition &
        {"deterministicStops",stopped?1:0}}},
     {"selectedMacros",best.selected_macro_choices},{"phrasePartition",partition.describe()},
     {"sharedNativeTimeline",true},{"signoffIssued",false}};
+  if(carryover)plan["search"]["phraseCarryover"]={{"eligiblePhrases",carryover->size()},
+    {"replayedPhrases",carried},{"rejectedPhrases",carryover_rejected}};
   return best;
 }
 }

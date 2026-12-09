@@ -214,7 +214,7 @@ bool ring_grant(const json &proof,char hand) {
 // Every path is piecewise affine. Axis bounds and outward order therefore
 // need only the union of motion knots and the relevant index calendar edges.
 bool pair_geometry(const std::string &f,const judgment::Point &a,
-    const std::string &g,const judgment::Point &b,bool index_active,bool thumb_arc){
+    const std::string &g,const judgment::Point &b,bool index_active,bool thumb_arc,bool check_thumb_order=true){
   if(f[0]!=g[0])return true;
   if(f==g)return false;
   constexpr double lane=.5;
@@ -234,7 +234,7 @@ bool pair_geometry(const std::string &f,const judgment::Point &a,
   const bool a_lower=vertical_rank(u)<vertical_rank(v);
   const bool thumb_index=(u=="thumb"&&v=="index")||(v=="thumb"&&u=="index");
   const double allowance=thumb_arc&&thumb_index?arc_allowance:vertical_allowance;
-  if((a_lower?a[1]-b[1]:b[1]-a[1])>allowance+eps)return false;
+  if((!thumb_index||check_thumb_order)&&(a_lower?a[1]-b[1]:b[1]-a[1])>allowance+eps)return false;
   const double dx=std::abs(a[0]-b[0]),dy=std::abs(a[1]-b[1]);
   auto outside=[&](double outer,double inner){return f[0]=='L'?outer<=inner+eps:outer>=inner-eps;};
   if(u=="ring"||v=="ring"){
@@ -291,7 +291,7 @@ bool auxiliary_span_within_reach(const TimelineContact &contact,std::vector<judg
 }
 
 bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgment::Source *source,const json &invoked,
-    GeometryDefects *defects){
+    GeometryDefects *defects,bool check_thumb_order){
   bool compliant=true;
   const auto report_defect=[&](const TimelineContact &a,const TimelineContact *b=nullptr){
     compliant=false;
@@ -364,7 +364,7 @@ bool same_hand_geometry(const std::vector<TimelineContact> &contacts,const judgm
       const bool thumb_arc=std::any_of(weaves.begin(),weaves.end(),
         [&](const auto &span){return span[0]<=mid&&mid<span[1];});
       const auto illegal=[&](double t){
-        return !pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active,thumb_arc);
+        return !pair_geometry(f,timeline_contact_point(left,t),g,timeline_contact_point(right,t),index_active,thumb_arc,check_thumb_order);
       };
       if(illegal(times[k-1])||illegal(times[k])){if(report_defect(left,&right))return false;break;}
     }
@@ -397,6 +397,184 @@ static std::vector<TimelineContact> geometry_contacts(const json &plan,bool bind
 bool same_hand_geometry(const std::vector<TimelineContact> &contacts){return same_hand_geometry(contacts,nullptr);}
 bool same_hand_geometry(const json &plan){return same_hand_geometry(geometry_contacts(plan,false));}
 bool same_hand_geometry(const json &plan,const judgment::Source *source){return same_hand_geometry(geometry_contacts(plan,true),source);}
+void low_carrier_under_sky_certificates(const judgment::Source &s,Necessity &result){
+  const double limit_y=thumb_contact_height_limit();
+  std::map<std::string,std::size_t> by_id;
+  for(std::size_t oi=0;oi<s.objects.size();++oi)by_id.emplace(s.objects[oi].id,oi);
+  struct Span {double lo=0,hi=0;int min_f=3;int count=1;bool necessary=false;bool sky_above_thumb=false;};
+  std::map<std::size_t,std::vector<Span>> per_object;
+  for(const auto &proof:result.certificates){
+    const auto basis=proof.value("basis","");
+    const auto kind=proof.value("kind","");
+    if(basis!="necessary"&&kind!="ergonomic-concurrent-occupancy")continue;
+    double max_sky_y=-1.;
+    for(const auto &id:proof.value("downSources",json::array())){
+      auto it=by_id.find(id.get<std::string>());
+      if(it!=by_id.end()&&s.objects[it->second].kind=="sky")
+        max_sky_y=std::max(max_sky_y,s.objects[it->second].point[1]);
+    }
+    if(max_sky_y<0.)continue;
+    const double lo=proof.at("startMs"),hi=proof.at("endMs");
+    const int min_f=std::clamp(proof.at("minimumDistinctFingers").get<int>(),3,4);
+    std::set<std::size_t> seen;
+    auto consider=[&](const std::string &id){
+      auto it=by_id.find(id);if(it==by_id.end())return;
+      const auto oi=it->second;if(!seen.insert(oi).second)return;
+      const auto &o=s.objects[oi];
+      if(o.auxiliary||(o.kind!="hold"&&o.kind!="arc")||o.end<=o.time||o.ticks.empty())return;
+      const double start_y=o.kind=="arc"?s.target(o,o.time)[1]:o.point[1];
+      if(start_y>=limit_y||max_sky_y<=start_y+.05)return;
+      per_object[oi].push_back({lo,hi,min_f,1,basis=="necessary",max_sky_y>=limit_y});
+    };
+    for(const auto &id:proof.value("continuousSources",json::array()))consider(id.get<std::string>());
+    for(const auto &ctrl:proof.value("controls",json::array()))
+      for(const auto &id:ctrl.value("sources",json::array()))consider(id.get<std::string>());
+    if(basis=="necessary")
+      for(const auto &id:proof.value("sources",json::array()))consider(id.get<std::string>());
+  }
+  std::size_t next_id=result.certificates.size();
+  struct Emitted {std::size_t oi;double lo,hi;int min_f;std::optional<std::size_t> paired_root=std::nullopt;};
+  std::vector<Emitted> emitted;
+  std::set<std::size_t> emitted_objects;
+  for(auto &[oi,spans]:per_object){
+    std::sort(spans.begin(),spans.end(),[](const Span &a,const Span &b){return a.lo<b.lo;});
+    std::vector<Span> merged;
+    for(const auto &sp:spans){
+      if(!merged.empty()&&sp.lo<=merged.back().hi+250.+eps){
+        merged.back().hi=std::max(merged.back().hi,sp.hi);
+        merged.back().min_f=std::max(merged.back().min_f,sp.min_f);
+        merged.back().count+=sp.count;
+        merged.back().necessary|=sp.necessary;
+        merged.back().sky_above_thumb|=sp.sky_above_thumb;
+      }else merged.push_back(sp);
+    }
+    const auto &o=s.objects[oi];
+    for(auto sp:merged){
+      const bool needs_prefix=sp.necessary&&o.time<sp.lo-eps&&sp.lo-o.time<=1000.+eps;
+      const bool needs_suffix=sp.necessary&&o.end>sp.hi+eps&&o.end-sp.hi<=500.+eps;
+      if(sp.count<2&&!needs_prefix&&!needs_suffix&&!sp.sky_above_thumb)continue;
+      if(o.time<sp.lo&&sp.lo-o.time<=1000.+eps)sp.lo=o.time;
+      if(o.end>sp.hi&&o.end-sp.hi<=500.+eps)sp.hi=o.end;
+      sp.lo=std::max(sp.lo,o.time);
+      sp.hi=std::min(sp.hi,o.end);
+      if(sp.hi-sp.lo<400.-eps)continue;
+      emitted.push_back({oi,sp.lo,sp.hi,sp.min_f});
+      emitted_objects.insert(oi);
+    }
+  }
+  // When both hands' low ground arcs are simultaneously certified under sky
+  // notes (e.g. dual ground arcs + upper sky trill), allow L.thumb + R.thumb
+  // + L.index + R.index (min_f = 4, still strictly thumb-only).
+  for(std::size_t i=0;i<emitted.size();++i){
+    const auto &a=s.objects[emitted[i].oi];
+    if(a.kind!="arc")continue;
+    for(std::size_t j=i+1;j<emitted.size();++j){
+      const auto &b=s.objects[emitted[j].oi];
+      if(b.kind!="arc"||b.arc.color==a.arc.color)continue;
+      const double ov=std::min(emitted[i].hi,emitted[j].hi)-std::max(emitted[i].lo,emitted[j].lo);
+      if(ov>=400.-eps){
+        emitted[i].min_f=std::max(emitted[i].min_f,4);
+        emitted[j].min_f=std::max(emitted[j].min_f,4);
+      }
+    }
+  }
+  // Propagate thumb low-carrier authorization along directly connected
+  // same-color low arc continuations that also sit under sky notes, so a
+  // thumb does not have to lift at an interior segment seam (<400ms tail).
+  // Skip objects already authorized by necessary multi-finger certificates.
+  for(std::size_t idx=0;idx<emitted.size();++idx){
+    const auto cur=emitted[idx];
+    const auto &o=s.objects[cur.oi];
+    if(o.kind!="arc")continue;
+    auto try_link=[&](std::size_t peer_oi){
+      if(emitted_objects.count(peer_oi)||!per_object.count(peer_oi)||
+         result.necessary_extra_sources.count(peer_oi))return;
+      const auto &peer=s.objects[peer_oi];
+      if(peer.auxiliary||peer.kind!="arc"||peer.arc.color!=o.arc.color||peer.end<=peer.time||peer.ticks.empty())return;
+      if(s.target(peer,peer.time)[1]>=limit_y)return;
+      emitted.push_back({peer_oi,peer.time,peer.end,cur.min_f});
+      emitted_objects.insert(peer_oi);
+    };
+    for(auto succ:o.successors)try_link(succ);
+    for(auto pred:o.predecessors)try_link(pred);
+  }
+  // Bridge short same-color low-arc chains connecting an earlier necessary
+  // multi-finger source to an emitted low-carrier-under-sky arc (within 1.2s)
+  // so a thumb holding the continuous ground arc does not become uncovered
+  // between the two certified spans.
+  std::set<std::size_t> paired_roots;
+  for(const auto &[pair,quota]:result.ground_arc_carry_limits){
+    (void)quota;
+    paired_roots.insert(pair.second);
+  }
+  const std::size_t base_emitted=emitted.size();
+  for(std::size_t idx=0;idx<base_emitted;++idx){
+    const auto cur=emitted[idx];
+    const auto &o=s.objects[cur.oi];
+    if(o.kind!="arc")continue;
+    std::vector<std::size_t> chain;
+    std::set<std::size_t> visited{cur.oi};
+    std::size_t walk=cur.oi;
+    bool hits_necessary=false;
+    std::optional<std::size_t> paired_root;
+    while(true){
+      std::size_t next_pred=s.objects.size();
+      for(auto pred:s.objects[walk].predecessors){
+        if(visited.count(pred))continue;
+        const auto &p=s.objects[pred];
+        if(p.auxiliary||p.kind!="arc"||p.arc.color!=o.arc.color||o.time-p.time>1200.+eps)continue;
+        next_pred=pred;break;
+      }
+      if(next_pred>=s.objects.size()){
+        const double wt=s.objects[walk].time;
+        for(auto pred:s.arc_objects){
+          if(visited.count(pred))continue;
+          const auto &p=s.objects[pred];
+          if(p.auxiliary||p.arc.color!=o.arc.color||p.end<=p.time||p.ticks.empty())continue;
+          if(std::abs(p.end-wt)>2.+eps||o.time-p.time>1200.+eps)continue;
+          const auto left=s.region(p,p.end),right=s.region(s.objects[walk],wt);
+          if(std::abs(left.center[0]-right.center[0])<=left.radius_x+right.radius_x&&
+             std::abs(left.center[1]-right.center[1])<=left.radius_y+right.radius_y){next_pred=pred;break;}
+        }
+      }
+      if(next_pred>=s.objects.size())break;
+      visited.insert(next_pred);
+      if(result.necessary_extra_sources.count(next_pred)){hits_necessary=true;break;}
+      const auto &np=s.objects[next_pred];
+      if(np.end>np.time&&!np.ticks.empty())chain.push_back(next_pred);
+      if(paired_roots.count(next_pred)&&s.target(np,np.time)[1]<limit_y){
+        hits_necessary=true;
+        paired_root=next_pred;
+        break;
+      }
+      walk=next_pred;
+    }
+    if(hits_necessary){
+      for(auto bridge_oi:chain)if(!emitted_objects.count(bridge_oi)){
+        const auto &p=s.objects[bridge_oi];
+        emitted.push_back({bridge_oi,p.time,p.end,cur.min_f,paired_root});
+        emitted_objects.insert(bridge_oi);
+      }
+    }
+  }
+  for(const auto &e:emitted){
+    const auto &o=s.objects[e.oi];
+    json ids=json::array({o.id});
+    json proof{{"id","ergonomic-low-carrier-"+std::to_string(next_id++)},
+      {"kind","ergonomic-sustained-overlap"},{"basis","ergonomic"},
+      {"supportMethod","low-carrier-under-sky"},
+      {"minimumDistinctFingers",e.min_f},{"extraBeyondTwo",e.min_f-2},
+      {"spanMs",{e.lo,e.hi}},{"startMs",e.lo},{"endMs",e.hi},
+      {"sources",ids},{"continuousSources",ids},{"controls",json::array()},{"downSources",json::array()}};
+    if(e.paired_root)proof["pairedGroundArc"]=s.objects[*e.paired_root].id;
+    result.certificates.push_back(std::move(proof));
+    result.eligible_extra_sources.insert(e.oi);
+    result.low_carrier_under_sky_sources.insert(e.oi);
+    result.extra_limit[e.oi]=std::max(result.extra_limit[e.oi],std::size_t(e.min_f-2));
+    if(!result.necessary_extra_sources.count(e.oi))result.thumb_only_extra_sources.insert(e.oi);
+  }
+}
+
 void dual_arc_certificates(const judgment::Source &s,Necessity &result){
   json special=json::array();
   for(const auto &proof:result.certificates){
@@ -955,7 +1133,7 @@ void ergonomic_certificates(const judgment::Source &s,Necessity &result){
 }
 }
 using namespace grant_detail;
-Necessity derive_finger_grants(const judgment::Source &s){
+Necessity derive_finger_grants(const judgment::Source &s,bool include_low_carriers){
   Necessity result;if(!s.issues.empty())return result;
   double packet=judgment::definition("techniques").at("taxonomy").at("packetMs");
   const double color_cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
@@ -1288,6 +1466,7 @@ Necessity derive_finger_grants(const judgment::Source &s){
   for(auto &proof:result.certificates)proof["basis"]="necessary";
   result.necessary_extra_sources=result.eligible_extra_sources;
   ergonomic_certificates(s,result);
+  if(include_low_carriers)low_carrier_under_sky_certificates(s,result);
   dual_arc_certificates(s,result);
   return result;
 }

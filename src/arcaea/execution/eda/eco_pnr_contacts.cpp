@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_operator_audit.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
@@ -45,6 +46,7 @@ json offload_rolled_down(const json &plan,const EcoTarget &defect){
 
 bool reassign_rolled_pulse(const judgment::Source &source,const json &layout,
                            const EcoTarget &defect,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("reassign_rolled_pulse");
  if(defect.kind!="T001")return false;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &audit=report.at("timelineAudit"),&downs=audit.at("physicalInputConsumptions");
@@ -113,6 +115,7 @@ bool auxiliary_down_available(const judgment::Source &source,const Necessity &ne
 
 bool reassign_high_thumb_down(const judgment::Source &source,const Necessity &necessity,
     const json &layout,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("reassign_high_thumb_down");
  const auto &contacts=layout.at("contacts");
  for(std::size_t i=0;i<contacts.size();++i){
   const auto &old=contacts[i];
@@ -160,6 +163,7 @@ bool reassign_high_thumb_down(const judgment::Source &source,const Necessity &ne
 
 bool fit_scoped_sky_thumb(const judgment::Source &s,const judgment::Object &sky,
                           const json &layout,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("fit_scoped_sky_thumb");
  if(sky.kind!="sky")return false;
  const auto &contacts=layout.at("contacts");
  const double down=sky.time,up=down+8.;
@@ -255,6 +259,7 @@ bool fit_scoped_sky_thumb(const judgment::Source &s,const judgment::Object &sky,
 }
 
 bool separate_hold_and_arc(const judgment::Source &s,const json &layout,const json &motion,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("separate_hold_and_arc");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &hits=report.at("judgmentHits"),&audit=report.at("timelineAudit");
  const auto &profile=judgment::definition("execution").at("profile");
@@ -380,6 +385,7 @@ bool separate_hold_and_arc(const judgment::Source &s,const json &layout,const js
 
 bool hand_over_aux_arc_at_index_down(const judgment::Source &s,const json &layout,
                                      double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("hand_over_aux_arc_at_index_down");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &downs=report.at("timelineAudit").at("physicalInputConsumptions");
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -499,6 +505,7 @@ bool free_index_for_down(const json &layout,const char *finger,double down,doubl
 
 void recover_discrete_down(const judgment::Source &source,const judgment::Object &object,
                            const json &layout,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("recover_discrete_down");
  if(object.kind!="tap"&&object.kind!="sky")return;
  const double down=object.time;
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -520,6 +527,7 @@ void recover_discrete_down(const judgment::Source &source,const judgment::Object
 void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::Object &object,
                                 const json &layout,const json &proposal,double first,double last,
                                 double span_limit,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("fit_down_with_same_hand_arc");
  const auto &contacts=proposal.at("contacts");
  const auto &prior=layout.at("contacts");
  const auto down=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){
@@ -585,6 +593,7 @@ void fit_down_with_same_hand_arc(const judgment::Source &source,const judgment::
 void recover_down_between_duties(const judgment::Source &s,const judgment::Object &o,const json &layout,
                                  double first,double last,const ProposalSink &accept,bool retain_suffix,
                                  std::string_view required_finger){
+ const EcoOperatorScope operator_scope("recover_down_between_duties");
  if(o.ticks.size()!=1||(o.kind!="tap"&&o.kind!="sky"))return;
  const auto &report=layout.at("report");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -910,6 +919,7 @@ std::optional<HoldVisitRoute> fit_continuous_visits(const judgment::Source &sour
 
 void cover_activated_hold_gap(const judgment::Source &source,const judgment::Object &hold,
                               const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("cover_activated_hold_gap");
  if(hold.kind!="hold")return;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const auto &audit=report.at("timelineAudit");
@@ -1038,6 +1048,7 @@ void cover_activated_hold_gap(const judgment::Source &source,const judgment::Obj
 // ground between them. Fit the complete contact, including the already scored
 // duties, so one visit cannot silently remove the next one's approach.
 bool repair_hold_arc_visits(const judgment::Source &s,const json &layout,double maximum_span,const ProposalSink &accept,const json *motion){
+ const EcoOperatorScope operator_scope("repair_hold_arc_visits");
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  std::map<std::string,const judgment::Tick *> ticks;
  for(const auto &tick:s.ticks)ticks.emplace(tick.id,&tick);
@@ -1174,6 +1185,7 @@ bool repair_hold_arc_visits(const judgment::Source &s,const json &layout,double 
 
 void cover_missing_arc(const judgment::Source &source,const judgment::Object &arc,
                                const json &layout,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("cover_missing_arc");
  if(arc.kind!="arc"||arc.auxiliary)return;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const auto &active=report.at("timelineAudit").at("holdStartedSources");
@@ -1269,10 +1281,58 @@ void cover_missing_arc(const judgment::Source &source,const judgment::Object &ar
    }
   }
  }
+ // If the proper hand's base index finger is completely idle across this
+ // missing Arc, either seamlessly extend a contact ending at arc.time or
+ // add a fresh base index contact following the authored Arc path.
+ for(const char *finger:{"L.index","R.index"}){
+  if(!arc_hand_allowed(arc,finger))continue;
+  const bool busy=std::any_of(contacts.begin(),contacts.end(),[&](const json &c){
+   return c.at("finger")==finger&&c.at("startMs").get<double>()<arc.end-1e-4&&c.at("endMs").get<double>()>arc.time+1e-4;
+  });
+  if(busy)continue;
+  const double seg_lo=std::max(arc.time,first),seg_hi=std::min(arc.end,last);
+  if(seg_hi<=seg_lo+step)continue;
+  auto append_arc_path=[&](json &path,double start_t,double end_t){
+   for(double t=start_t;t<end_t-1e-4;t+=20.)route_edits::push_knot(path,t,source.target(arc,t));
+   route_edits::push_knot(path,end_t,source.target(arc,end_t));
+  };
+  bool extended=false;
+  for(std::size_t i=0;i<contacts.size();++i){
+   const auto &c=contacts[i];
+   if(c.at("finger")!=finger)continue;
+   const double cs=c.at("startMs").get<double>(),ce=c.at("endMs").get<double>();
+   if(cs<first||ce<arc.time-2.||ce>arc.time+1e-4)continue;
+   auto candidate=layout;
+   auto &dst=candidate["contacts"][i];
+   dst["endMs"]=seg_hi;
+   auto &sources=dst["sources"];
+   if(std::find(sources.begin(),sources.end(),arc.id)==sources.end())sources.push_back(arc.id);
+   append_arc_path(dst["path"],std::min(seg_hi,std::max(arc.time,ce+25.)),seg_hi);
+   extended=true;
+   if(accept(std::move(candidate)))return;
+   break;
+  }
+  if(!extended){
+   double fresh_lo=seg_lo;
+   for(const auto &c:contacts)if(c.at("finger")==finger){
+    const double ce=c.at("endMs").get<double>();
+    if(ce>=fresh_lo-1e-4&&ce<=fresh_lo+1e-4)fresh_lo=std::max(fresh_lo,ce+step);
+   }
+   if(seg_hi<=fresh_lo+step)continue;
+   json path=json::array();
+   append_arc_path(path,fresh_lo,seg_hi);
+   json contact{{"id","idle-arc-cover/"+arc.id},{"finger",finger},{"startMs",fresh_lo},{"endMs",seg_hi},
+     {"pressSource",nullptr},{"sources",json::array({arc.id})},{"path",std::move(path)}};
+   auto candidate=layout;
+   candidate["contacts"].push_back(std::move(contact));
+   if(accept(std::move(candidate)))return;
+  }
+ }
 }
 
 void activate_hold_with_arc_continuation(const judgment::Source &source,const judgment::Object &hold,
                                         const json &layout,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("activate_hold_with_arc_continuation");
  if(hold.kind!="hold"||hold.ticks.size()<2)return;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -1434,6 +1494,7 @@ void activate_hold_with_arc_continuation(const judgment::Source &source,const ju
 
 void activate_hold_from_idle_gap(const judgment::Source &source,const judgment::Object &hold,
                                  const json &layout,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("activate_hold_from_idle_gap");
  if(hold.kind!="hold"||hold.ticks.empty())return;
  const auto &contacts=layout.at("contacts");
  const double dwell=judgment::definition("techniques").at("necessaryPress").at("maximumEpisodeMs");
@@ -1541,6 +1602,7 @@ void activate_hold_from_idle_gap(const judgment::Source &source,const judgment::
 }
 
 void redistribute_excess_downs(const json &layout,const EcoTarget &target,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("redistribute_excess_downs");
  const auto &contacts=layout.at("contacts");
  const auto &audit=layout.at("report").at("timelineAudit");
  const auto &consumptions=audit.at("physicalInputConsumptions");
@@ -1719,6 +1781,7 @@ std::optional<json> restore_base_arc_roles(const DesignSpec &design,const json &
 
 void offer_four_down_base_carriers(const DesignSpec &design,const json &layout,const EcoTarget &target,
                                   double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("offer_four_down_base_carriers");
  const auto &source=design.source();
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &hits=report.at("judgmentHits"),&downs=report.at("timelineAudit").at("physicalInputConsumptions");
@@ -1865,6 +1928,7 @@ std::set<double> unauthorized_arc_tail_clocks(const judgment::Source &s,const js
 
 void separate_auxiliary_down(const judgment::Source &s,const json &layout,const json &policy,
                              const EcoTarget &target,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("separate_auxiliary_down");
  if(target.contacts.size()!=1)return;
  const auto &id=target.contacts.front();
  const auto &episodes=policy.at("extraEpisodes");
@@ -1923,6 +1987,7 @@ void separate_auxiliary_down(const judgment::Source &s,const json &layout,const 
 
 bool extend_witnessed_hold(const judgment::Source &s,const judgment::Object &hold,const json &layout,
                            double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("extend_witnessed_hold");
  if(hold.kind!="hold")return false;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -2014,6 +2079,7 @@ static std::optional<json> receive_hold_ticks(const judgment::Source &source,con
 
 void repair_scope_edge(const judgment::Source &s,const json &layout,const json &policy,
                        const EcoTarget &target,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("repair_scope_edge");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
  // A simultaneous Hold pair can witness crossing Arcs from inside its
@@ -2239,6 +2305,7 @@ void repair_scope_edge(const judgment::Source &s,const json &layout,const json &
 
 void transfer_unauthorized_hold(const judgment::Source &s,const json &layout,const json &policy,
                                 const EcoTarget &target,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("transfer_unauthorized_hold");
  if(target.related_source.empty())return;
  const auto hold=std::find_if(s.objects.begin(),s.objects.end(),[&](const auto &o){return o.id==target.related_source;});
  if(hold==s.objects.end())return;
@@ -2358,6 +2425,7 @@ void transfer_unauthorized_hold(const judgment::Source &s,const json &layout,con
 
 void graft_unauthorized_arc(const judgment::Source &s,const json &layout,const EcoTarget &target,
                            double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("graft_unauthorized_arc");
  if(target.contacts.size()!=1)return;
  const auto &id=target.contacts.front();
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");

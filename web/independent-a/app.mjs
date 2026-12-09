@@ -659,10 +659,10 @@ async function analysis(){
    if(!anomalyPresentation(chart.id,mode,Boolean(rawResult.previews)).canSwitch)mode='normal';
    const chosen=previewPoint(rawResult,mode);
    history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
-   const enriched=enrichPoint(chosen,model);
+   const enriched=chosen.previewOnly?chosen:enrichPoint(chosen,model);
    renderPoint(enriched,chart);
    chartPreview.reset(chart.id,chosen.previewMode||'normal');
-   await trace(enriched,token);
+   if(!chosen.previewOnly)await trace(enriched,token);
   }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
  }
 
@@ -839,14 +839,19 @@ function renderTerms(){
  }
 
  function renderPoint(result,chart){
-  point=result;$('empty').hidden=true;$('result').hidden=false;
+  const previewOnly=Boolean(result.previewOnly);
+  point=previewOnly?null:result;$('empty').hidden=true;$('result').hidden=false;
+  $('result').classList.toggle('preview-only',previewOnly);
   const presentation=anomalyPresentation(chart.id,result.previewMode,Boolean(previewEnvelope?.previews));
   const anomaly=presentation.modeAnomaly,hasPreviews=presentation.canSwitch;
   $('result').dataset.previewMode=result.previewMode||'normal';
   $('designant-panel').hidden=!hasPreviews;
   anomalyEffects.setTheme(presentation.themeKey);
   $('designant-mode-title').textContent=anomaly?'异象预览':'普通预览';
-  $('designant-mode-note').textContent=anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。';
+  const greenArcs=chart.id==='yourbestnightmare:beyond';
+  $('designant-mode-note').textContent=greenArcs
+   ?(anomaly?'假设绿蛇需要判定，仅用于谱面与手序预览。':'游戏中的绿蛇无需判定，不计入负荷。')
+   :(anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。');
   for(const mode of ['normal','anomaly'])$('designant-'+mode).setAttribute('aria-pressed',String((result.previewMode||'normal')===mode));
   $('estimate-label').textContent=anomaly?'模型估计（无定数对照）':'预测定数';
   const badge=$('diff-badge');
@@ -854,13 +859,14 @@ function renderTerms(){
   badge.className=`diff-badge ${chart.difficulty}`;
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
-  $('estimate').textContent=f(result.estimate,3);
+  $('estimate').textContent=previewOnly?'—':f(result.estimate,3);
   const executionEstimate=$('execution-estimate');
   const executionAnalysis=result.executionAnalysis;
   executionEstimate.hidden=!Number.isFinite(executionAnalysis?.estimate);
   executionEstimate.textContent=executionEstimate.hidden?'':`按最新手序重算 ${f(executionAnalysis.estimate,3)}`;
   executionEstimate.title=executionEstimate.hidden?'':executionAnalysis.modelVersion;
-  if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
+  if(previewOnly)$('official').textContent='异象预览 · 不参与定数';
+  else if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
   else if(chart.official!=null){
    const diff=result.estimate-Number(chart.official);
    $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
@@ -887,8 +893,10 @@ function renderTerms(){
   $('aff-link').href=result.affUrl;$('aff-link').download=selected.replaceAll(':','-')+'.aff';
   $('json-link').href=apiUrl('/api/a/predict?id='+encodeURIComponent(selected));$('json-link').download='prediction.json';
   $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download=pagesMode?'explanation.json.gz':'explanation.json';
-  renderProfile();
-  renderTerms();
+  if(!previewOnly){
+   renderProfile();
+   renderTerms();
+  }
   cleanupLoadTimeline();$('timeline-panel').hidden=true;$('trace-status').textContent='';
   $('timeline').replaceChildren();$('peak-highlights').replaceChildren();
   if($('segment-detail').open)$('segment-detail').close();

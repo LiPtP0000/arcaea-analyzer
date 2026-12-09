@@ -8,6 +8,7 @@
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/motion_frame.hpp"
+#include "arcaea/execution/hand_posture.hpp"
 #include <cmath>
 #include "arcaea/execution/repair_budget.hpp"
 namespace arcaea::schedule::eda {
@@ -38,7 +39,7 @@ json assess_corner(const DesignSpec &design,const json &plan,const Responsibilit
  // validate it; omitted/forged labels neither lose nor create actual downs.
  SupportTrace support(design.source(),plan);auto physical=plan;const auto &observed=support.native_report();
  restore_observed_downs(physical,observed);
- auto native=oracle.assess(physical);auto motion=review_route_motion(physical);
+ auto native=oracle.assess(physical);auto motion=review_execution_yellows(design.source(),physical,native);
  const auto &ta_cfg=design.techfile().execution_rules().at("motionReview").at("touchAreaStability");const double radius=ta_cfg.at("radiusFraction"),threshold=ta_cfg.at("minimumStability");
  json unsupported=json::array();double minimum=1;
  for(std::size_t ti=0;ti<design.source().ticks.size();++ti){const auto &tick=design.source().ticks[ti];auto key=corner.view?reflection.inverse_judgments.at(tick.id):tick.id;
@@ -92,7 +93,7 @@ static json robustness_diagnostics(const judgment::Source &source,const json &in
 json signoff(const judgment::Source &source,const json &input,const json &options){
  const auto started=std::chrono::steady_clock::now();
  json report={{"format","eda-signoff/2"},{"protocol","dual-nominal-native/1"},
-  {"acceptanceBasis","independent original and mirror unperturbed physical replay; native legality and motion"},
+  {"acceptanceBasis","independent original and mirror unperturbed physical replay; native legality, motion and hand posture"},
   {"passed",false},{"complete",false},{"softwareAccepted",false},{"expectedScenarios",2},{"actualScenarios",0},
   {"scenarios",json::array()},{"views",json::object()},{"producerReportsTrusted",false},
   {"relativeBaselineWaiver",false},{"robustnessRequired",false},{"humanFeasibilityCertified",false},
@@ -115,7 +116,7 @@ json signoff(const judgment::Source &source,const json &input,const json &option
    DrcOracle oracle(d.source());SupportTrace support(d.source(),physical);
    // Every claimed down label is reconstructed from actual consumption.
    restore_observed_downs(physical,support.native_report());
-   auto native=oracle.assess(physical),motion=review_route_motion(physical);
+   auto native=oracle.assess(physical),motion=review_execution_yellows(d.source(),physical,native);
    json responsibility={{"violations",arc_hand_violations(d.source(),physical,native)},
      {"actualEvents",actual_arc_hand_events(d.source(),physical,native)},{"freshNativeEvidence",true}};
    auto scope=assess_finger_scope(d.source(),physical,d.finger_grants(),native,responsibility.at("violations"));
@@ -129,12 +130,13 @@ json signoff(const judgment::Source &source,const json &input,const json &option
    }
    const bool native_ok=native.at("status")=="valid"&&native.at("coverage")==1.&&native.at("issues").empty()&&
     native.at("sourceIssues").empty()&&native.at("timelineAudit").at("ambiguities").empty();
-   const bool accepted=native_ok&&missing_inputs.empty()&&missing_holds.empty()&&responsibility.at("violations").empty()&&
+   const bool red_clear=native_ok&&missing_inputs.empty()&&missing_holds.empty()&&responsibility.at("violations").empty()&&
     scope.value("accepted",false)&&scope.value("fingerScopeSupported",false)&&
-    motion.at("yellowLineClear").get<bool>()&&motion.at("invalidRouteConditions")==0&&motion.at("route").at("untimedDisplacements")==0;
+    motion.at("invalidRouteConditions")==0&&motion.at("route").at("untimedDisplacements")==0;
+   const bool accepted=red_clear&&motion.at("yellowLineClear").get<bool>();
    const std::string name=view?"mirror":"original";
    json row={{"view",name},{"nominal",true},{"domain",nullptr},{"direction",nullptr},{"passed",accepted},{"complete",true},
-    {"native",native},{"motion",motion},{"scope",scope},{"responsibility",responsibility},
+    {"native",native},{"motion",motion},{"redLineClear",red_clear},{"scope",scope},{"responsibility",responsibility},
     {"physicalInputs",{{"requiredDiscrete",required_inputs},{"consumedDiscrete",consumed.size()},{"missingDiscreteSources",missing_inputs},
       {"requiredHoldActivations",required_holds},{"missingHoldActivations",missing_holds}}},
     {"perturbationsApplied",false},{"robustnessRequired",false}};

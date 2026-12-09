@@ -11,7 +11,10 @@
     "--port",
     "18796"
   ],
-  "previewInputs": "runs/p15-sprint42-release/frontend/preview-inputs.json",
+  "previewInputs": [
+    "runs/p15-sprint42-release/frontend/preview-inputs.json",
+    "runs/yourbestnightmare-preview/preview-inputs.json"
+  ],
   "executionInputs": "runs/goal-hard-gates/selected-plan-final-polished/inputs.json",
   "executionAnalysis": {
     "predictions": "models/selected-plan-monotone/predictions.json",
@@ -21,6 +24,7 @@
     "designant:future",
     "designant:beyond",
     "lamentrain:future",
-    "lamentrain:beyond"
+    "lamentrain:beyond",
+    "yourbestnightmare:beyond"
   ]
 }

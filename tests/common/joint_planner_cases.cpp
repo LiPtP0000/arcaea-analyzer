@@ -79,7 +79,7 @@ void joint_planner_regressions(){
     auto c=fixture_contact("forged-gray",reflected?"R.index":"L.index",o.time,o.end,path);c["sources"]={o.id};auto input=plan(json::array({c}));input["report"]=schedule::check(source,input);
     require(schedule::actual_arc_hand_event_count(source,input,input.at("report"))>0,"Isolated wrong-hand Arc has real colored acquisitions");
     input["report"]["issues"]=json::array();input["report"]["status"]="valid";for(auto &h:input["report"]["judgmentHits"])h["nativeColorReleased"]=true;
-    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalitySeconds",30.}});
+    auto fixed=schedule::eda::legalize_layout_seed(source,input,{{"maximumLegalityWindows",0},{"maximumLegalitySeconds",30.}});
     require(fixed.at("contacts")==input.at("contacts")&&schedule::actual_arc_hand_event_count(source,fixed,fixed.at("report"))>0,"Forged supplied gray hits cannot disguise actual nongray E007 or open the legal-margin repair");
     for(const auto &h:fixed.at("report").at("judgmentHits"))require(!h.value("nativeColorReleased",false),"Margin repair restores the independent producer bit");
   }

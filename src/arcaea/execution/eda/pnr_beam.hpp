@@ -124,16 +124,23 @@ struct WorkCache {
   std::map<WorkKey,std::size_t> endpoint_down_risks;
   std::map<std::pair<std::size_t,WorkKey>,std::size_t> causal_states;
   std::map<std::pair<std::size_t,EpisodeTopology>,std::size_t> topologies;
-  std::vector<double> topology_events;
   std::size_t next_causal_id=1,next_topology_id=1;
   bool state_aware=false,joint=false,diverse_beam=false;
   bool rank_posture=false;
+  std::vector<bool> low_under_sky;
   std::vector<std::vector<std::size_t>> coupled_peers;
   bool mirror;
   const PnrContext &preparation;
   std::vector<int> fingers;
-  explicit WorkCache(const PnrContext &p):mirror(p.mirror),preparation(p),fingers(generation_order()){
-    if(mirror)for(auto &f:fingers)f^=1;
+  std::array<std::size_t,finger_count> finger_preference{};
+  std::vector<unsigned char> seen_arc_colors;
+  explicit WorkCache(const PnrContext &p):mirror(p.mirror),preparation(p),fingers(generation_order()),
+      seen_arc_colors(p.arc_color_count){
+    for(std::size_t i=0;i<fingers.size();++i){
+      auto &f=fingers[i];
+      if(mirror)f^=1;
+      finger_preference[f]=i;
+    }
   }
   const FrozenGeometry &geometry(const Contact &c){
     auto key=std::make_pair(c.frozen_route,c.frozen_through);
@@ -144,6 +151,8 @@ struct WorkCache {
     return frozen_geometry.emplace(std::move(key),interned->second).first->second;
   }
   std::array<std::size_t,3> episode_phase(const Contact &c) const {
+    if(!diverse_beam)return {};
+    const auto &topology_events=preparation.topology_events;
     auto clock=[&](double time){
       auto it=std::lower_bound(topology_events.begin(),topology_events.end(),time-eps);
       return 2*std::size_t(it-topology_events.begin())+(it!=topology_events.end()&&*it<=time+eps);

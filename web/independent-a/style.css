@@ -687,6 +687,7 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:2px solid var(
 .anomaly-skin #designant-mode-title{color:var(--anomaly-highlight)}
 .anomaly-skin .designant-switch button{background:var(--anomaly-surface);color:var(--ink);border-color:var(--line);min-height:44px}
 .anomaly-skin #designant-anomaly[aria-pressed="true"]{background:var(--anomaly-highlight);color:#140d20;border-color:var(--anomaly-highlight);font-weight:750}
+.preview-only .profile-panel,.preview-only .calc-panel,.preview-only #estimate-label,.preview-only #estimate{display:none}
 .anomaly-skin :is(button,a,select):focus-visible{outline:2px solid var(--anomaly-highlight);outline-offset:3px}
 .anomaly-skin :is(select,input){color-scheme:dark}
 .anomaly-skin #official{color:var(--muted)}

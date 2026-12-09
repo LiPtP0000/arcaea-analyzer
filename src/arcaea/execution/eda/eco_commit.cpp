@@ -315,8 +315,17 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
     json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
     if(path_only.empty()){
       if(extras!=old.extras)return fail("changed-extra-contact-or-policy");
-      if(rows(policy.at("extraEpisodes"))!=rows(old.policy.at("extraEpisodes"))&&
-         !preserves_extra_boundary(s,old.extra_boundary,checked_plan(),r,false))return fail("changed-extra-contact-or-policy");
+      auto extra_policy_preserved=[&]{
+        if(rows(policy.at("extraEpisodes"))==rows(old.policy.at("extraEpisodes")))return true;
+        if(preserves_extra_boundary(s,old.extra_boundary,checked_plan(),r,false))return true;
+        std::set<std::string> old_unauth;
+        for(const auto &e:old.policy.at("extraEpisodes"))
+          if(!e.value("authorized",false))old_unauth.insert(e.at("contact").get<std::string>());
+        for(const auto &e:policy.at("extraEpisodes"))
+          if(!e.value("authorized",false)&&!old_unauth.count(e.at("contact").get<std::string>()))return false;
+        return same_hand_geometry_compliant(p,&s)&&same_hand_techniques_compliant(s,p);
+      };
+      if(!extra_policy_preserved())return fail("changed-extra-contact-or-policy");
     }else{
       auto boundary=old.extra_boundary;
       for(const auto &id:path_only){

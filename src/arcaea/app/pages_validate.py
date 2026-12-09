@@ -131,6 +131,10 @@ def validate(directory=ROOT / 'public/pages-data', expected_count=None):
             witness = trace['previews'][mode]
             validate_execution(preview)
             assert all(witness.get(key) == value for key, value in preview.items()), (cid, mode)
+            if preview.get('previewOnly'):
+                assert mode == 'anomaly' and not preview['officialComparable']
+                assert 'estimate' not in preview and 'executionAnalysis' not in preview
+                continue
             assert abs(scalar(preview['features'], model) - preview['estimate']) < 1e-6
             assert preview['quality']['usable'] and witness['allSegments']
             assert preview['officialComparable'] == (mode == 'normal')

@@ -48,3 +48,18 @@ class SourceRulesTest(unittest.TestCase):
         notes='arc(0,1000,0,1,s,1,1,0,none,designant)[arctap(500)];'
         self.assertEqual(len(self.source(notes)['judgments']),1)
         self.assertEqual(len(self.source('timinggroup(noinput){'+notes+'};')['judgments']),0)
+
+    def test_green_arc_mode_excludes_only_the_optional_green_arc(self):
+        notes = ('(0,1);arc(0,1000,0,0,s,0,0,0,none,false);'
+                 'arc(0,1000,1,1,s,0,0,2,none,false);')
+        normal = self.source(notes, header='GreenArcMode:normal\n')
+        anomaly = self.source(notes, header='GreenArcMode:anomaly\n')
+        authored = self.source(notes)
+        self.assertEqual(len(normal['objects']), 2)
+        self.assertEqual(len(anomaly['objects']), 3)
+        def unchanged_judgments(source):
+            return [{k: v for k, v in row.items() if k != 'id'}
+                    for row in source['judgments'] if row['source'] != 'object-2']
+        self.assertEqual(unchanged_judgments(normal), unchanged_judgments(anomaly))
+        self.assertLess(normal['scoreCount'], anomaly['scoreCount'])
+        self.assertEqual(anomaly, authored)

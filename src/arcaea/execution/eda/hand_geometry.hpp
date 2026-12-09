@@ -18,7 +18,7 @@ bool index_transfer_unreachable(const judgment::Source &,const judgment::Object 
     judgment::Point endpoint,double endpoint_ms,double down_ms,double idle_ms);
 bool auxiliary_span_within_reach(const TimelineContact &,std::vector<judgment::Interval>);
 bool same_hand_geometry(const std::vector<TimelineContact> &,const judgment::Source *,const json &invoked,
-    GeometryDefects *defects=nullptr);
+    GeometryDefects *defects=nullptr,bool check_thumb_order=true);
 bool same_hand_geometry(const json &,const judgment::Source *);
 bool same_hand_geometry(const std::vector<TimelineContact> &,const judgment::Source *);
 }

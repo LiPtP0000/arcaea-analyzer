@@ -476,7 +476,7 @@
   ],
   "implementationRevision": "native-colored-judgment-E007/2",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
-  "revision": "continuous-pnr-eco/1",
+  "revision": "continuous-pnr-eco/2",
   "fingerPolicySchemeA": {
     "basis": [
       "necessary",
@@ -562,6 +562,16 @@
       "comparison": "Reuse existing native active geometry, strict proximity threshold, endpoint scheduling and arithmetic order; do not recompute final permission with the proposal helper",
       "proposalHelper": "Source.color_released is candidate guidance only; it cannot authorize actual E007 admission"
     }
+  },
+  "handPostureYellow": {
+    "method": "actual-thumb-index-height-overlap/1",
+    "ordinaryLimit": "profile.maximumVerticalInversionFloorSkyFraction",
+    "weaveLimit": "profile.maximumThumbArcVerticalInversionFloorSkyFraction",
+    "weaveEvidence": "Both contacts actually score distinct moving Arcs whose targets exchange vertical order during their shared authored span.",
+    "repairSeconds": 18,
+    "maximumCandidates": 40,
+    "maximumSwapSpanMs": 9000,
+    "commit": "Preserve native legality and clear kinematic yellows in both views. Reduce inversion without introducing or enlarging another inversion."
   },
   "motionReview": {
     "method": "continuous-time-physical-yellow-line/1",

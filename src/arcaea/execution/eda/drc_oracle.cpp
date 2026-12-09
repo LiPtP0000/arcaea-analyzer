@@ -207,6 +207,15 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     (void)hand;
     std::sort(indices.begin(),indices.end(),[](auto a,auto b){return a->start<b->start;});
   }
+  std::set<std::string_view> hold_witnesses;
+  for(const auto &activation:evidence.hold_activations)hold_witnesses.insert(activation.contact);
+  std::vector<const TimelineContact*> idle_indices;
+  for(const auto *c:base_contacts)if(!actual.count(c->id)&&!carrier_acquisitions.count(c->id)&&
+      !hold_witnesses.count(c->id))idle_indices.push_back(c);
+  const auto idle_index_present=[&](double t){
+    return std::any_of(idle_indices.begin(),idle_indices.end(),
+      [&](const auto *index){return index->start<=t&&t<index->end;});
+  };
   auto index_unavailable=[&](const TimelineContact &c,const judgment::Object &down){
     const auto &indices=hand_indices[c.finger[0]];
     const auto next=std::upper_bound(indices.begin(),indices.end(),c.start,
@@ -340,6 +349,11 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     const double padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
     const bool ring=name.substr(2)=="ring";
     auto digit_authorized=[&](const json &proof){
+      if(proof.value("supportMethod","")=="low-carrier-under-sky"&&name!="L.thumb"&&name!="R.thumb")return false;
+      if(proof.contains("pairedGroundArc")&&std::none_of(chord_carries.begin(),chord_carries.end(),[&](const auto &entry){
+        auto carry=entry.second.find(cid);
+        return carry!=entry.second.end()&&carry->second==proof.at("pairedGroundArc");
+      }))return false;
       return !ring||(ring_grant(proof,name[0])&&c.end>proof.at("startMs").get<double>()-padding&&
         c.start<=proof.at("endMs").get<double>()+padding);
     };
@@ -377,7 +391,8 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     std::map<std::string,std::set<std::string>> closure;
     double necessary_carrier_end=-std::numeric_limits<double>::infinity();
     for(const auto &proof:necessity.certificates){
-      if(!applicable.at(proof.at("id"))||!continuous_certificate(proof))continue;
+      if(!applicable.at(proof.at("id"))||!continuous_certificate(proof)||
+         (proof.contains("pairedGroundArc")&&!digit_authorized(proof)))continue;
       if(proof.value("basis","")=="ergonomic"&&name!="L.thumb"&&name!="R.thumb")continue;
       auto &allowed=closure[proof.at("id")];
       // Retain the existing ergonomic whole-chain carrier admission. Necessary
@@ -637,12 +652,20 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
     if(optional_dual)for(const auto &proof:necessity.certificates)
       if(proof.at("basis")!="optional"&&proof.at("kind")!="single-hand-dual-arc"&&applicable.at(proof.at("id")))quota_proofs.push_back(&proof);
     const int common_limit=entry_limit;
+    const auto proof_quota=[&](const json &proof,double t){
+      const int extra=proof.at("extraBeyondTwo");
+      // Sustained low carriers can free both indices. Their ergonomic grant
+      // cannot spend the fourth slot on an index without a native duty.
+      if(extra>1&&proof.value("supportMethod","")=="low-carrier-under-sky"&&active_at(t)>=2&&idle_index_present(t))
+        return 1;
+      return extra;
+    };
     auto limit_at=[&](double t){int limit=0;
       for(const auto *proof:selected_proofs){
         double hi=proof->at("endMs").get<double>()+padding+eps;
         if(auto it=down_carrier_end.find(proof->at("id"));it!=down_carrier_end.end())hi=std::max(hi,it->second);
         if(t>=proof->at("startMs").get<double>()-padding-eps&&t<=hi)
-          limit=std::max(limit,proof->at("extraBeyondTwo").get<int>());
+          limit=std::max(limit,proof_quota(*proof,t));
       }
       // The named Arc thumb may coexist with separately certified downs.
       // It does not impose a three-contact ceiling on a four-down packet,
@@ -657,9 +680,12 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
           for(const auto &id:actual[peer.id])
             if(std::find(proof->at("sources").begin(),proof->at("sources").end(),json(id))!=proof->at("sources").end())peer_witness=true;
         }
-        if(peer_witness)limit=std::max(limit,proof->at("extraBeyondTwo").get<int>());
+        if(peer_witness)limit=std::max(limit,proof_quota(*proof,t));
       }
-      return limit?limit:permitted_carries.empty()?common_limit:0;
+      if(limit||!permitted_carries.empty())return limit;
+      if(common_limit>1&&active_at(t)>=2&&idle_index_present(t)&&std::none_of(selected_proofs.begin(),selected_proofs.end(),
+          [&](const auto *proof){return proof_quota(*proof,t)>1;}))return 1;
+      return common_limit;
     };
     entry_limit=limit_at(start);bool within_quota=entry_extras<=std::size_t(entry_limit);
     double first_excess=within_quota?INFINITY:start;
@@ -699,7 +725,7 @@ static PrefixFingerScope assess_scope(const judgment::Source &s,const std::vecto
       {"status",certified?(std::any_of(invoked.begin(),invoked.end(),[&](const json &p){return evidence_ids.count(p.at("id"));})?"optional-technique-certified":"necessary-chord-certified"):"two-index-search-unresolved"}});
   }
   GeometryDefects geometry_defects;
-  const bool posture_compliant=!has_extras||same_hand_geometry(layout,&s,invoked,output?&geometry_defects:nullptr);
+  const bool posture_compliant=!has_extras||same_hand_geometry(layout,&s,invoked,output?&geometry_defects:nullptr,false);
   const bool technique_geometry_compliant=!has_extras||((output||posture_compliant)&&same_hand_techniques_compliant(s,layout));
   const bool geometry_compliant=posture_compliant&&technique_geometry_compliant;
   const bool ergonomic_extras=std::any_of(necessity.certificates.begin(),necessity.certificates.end(),[&](const json &proof){return proof.value("basis","")=="ergonomic"&&applied.count(proof.at("id"));});
@@ -895,6 +921,7 @@ json DrcOracle::assess(const json &plan) const {
   const auto &cs=plan.at("contacts");std::vector<const json*> ordered;
   std::unordered_map<std::string_view,const json*> contact_by_id;
   contact_by_id.reserve(cs.size());
+  ordered.reserve(cs.size());
   if(parsed_contacts_.size()>2*cs.size())parsed_contacts_.clear();
   for(const auto &c:cs) {
     const auto &id=c.at("id").get_ref<const std::string &>();
@@ -942,8 +969,10 @@ json DrcOracle::assess(const json &plan) const {
   timeline.erase("issues");
   report["timelineAudit"]=std::move(timeline);
   const auto &hits=report.at("judgmentHits");
-  const auto hand_violations=arc_hand_violations(s,plan,report);
-  for(const auto &v:hand_violations){
+  const auto hand_observations=hand_detail::arc_hand_observations(s,plan,report);
+  std::set<std::pair<std::string_view,int>> reported_hands;
+  for(const auto &v:hand_observations){
+    if(!reported_hands.emplace(v.at("contact").get_ref<const std::string &>(),v.at("color").get<int>()).second)continue;
     auto sources=json::array();if(!v.at("source").is_null())sources.push_back(v.at("source"));sources.push_back(v.at("contact"));
     emit("E007","Arc color requires hand "+v.at("requiredHand").get<std::string>()+" but actual finger is "+v.at("finger").get<std::string>(),v.at("timeMs"),v.at("timeMs"),sources);
     issues.back()["subtype"]="wrong-hand-judgment";issues.back()["color"]=v.at("color");issues.back()["actualFinger"]=v.at("finger");issues.back()["requiredHand"]=v.at("requiredHand");
@@ -959,6 +988,7 @@ json DrcOracle::assess(const json &plan) const {
     discrete_owners[oi]={finger(c->at("finger")),h.at("timeMs")};
   }
   std::vector<std::pair<double,int>> edges;
+  edges.reserve(2*ordered.size());
   for(auto c:ordered){edges.push_back({c->at("startMs"),1});edges.push_back({std::max(c->at("startMs").get<double>()+.001,c->at("endMs").get<double>()),-1});}
   std::sort(edges.begin(),edges.end());int peak=0,active=0;
   for(auto e:edges){active+=e.second;peak=std::max(peak,active);}
@@ -1048,8 +1078,7 @@ json DrcOracle::assess(const json &plan) const {
     {"judgmentSemantics",judgment::version},{"executionSemantics",version}});
   report["issues"]=std::move(issues);
   report["warnings"]=std::move(warnings);
-  report["arcHandActualEvents"]=hand_violations.empty()?hand_detail::encode_arc_hand_events(hand_violations):
-    actual_arc_hand_events(s,plan,report);
+  report["arcHandActualEvents"]=hand_detail::encode_arc_hand_events(hand_observations);
   if(plan.contains("techniqueInvocations")||plan.contains("supplement"))report["arcHandExemptions"]=arc_hand_exemption_audit(s,plan,report);
   return report;
 }

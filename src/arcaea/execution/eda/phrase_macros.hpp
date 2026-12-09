@@ -1,5 +1,6 @@
 #pragma once
 #include "arcaea/execution/eda/global_pnr.hpp"
+#include <map>
 #include <optional>
 
 namespace arcaea::schedule::eda {
@@ -62,7 +63,15 @@ struct PhraseTemplate {
   std::size_t source;
   json contacts;
 };
+using PhraseCarryover=std::map<std::size_t,PhraseTemplate>;
 struct PhraseSearchContext;
+struct PreparedGlobalPnr {
+  PhrasePartition partition;
+  std::shared_ptr<const PhraseSearchContext> context;
+};
+PreparedGlobalPnr prepare_global_pnr(const DesignSpec &,const json &settings,bool for_eco=true);
+json run_global_pnr(const PreparedGlobalPnr &,const json &,int mode,json *draft,
+    std::chrono::steady_clock::time_point *draft_ready=nullptr,const PhraseCarryover *carryover=nullptr);
 std::shared_ptr<const PhraseSearchContext> prepare_phrase_search(
     std::shared_ptr<const DesignSpec>,std::shared_ptr<const PhraseActionGraph>,bool congestion=false);
 PhraseFrontier advance_phrase_frontier(const PhraseSearchContext &,const PhraseMacro &,
@@ -73,4 +82,6 @@ LayoutSeed search_phrase_layout(const DesignSpec &,const PhrasePartition &,
     std::shared_ptr<const PhraseActionGraph>,PnrBudget &,
     const json &settings=json::object(),std::chrono::steady_clock::time_point *draft_ready=nullptr,
     std::shared_ptr<const PhraseSearchContext> *shared_search=nullptr);
+LayoutSeed search_phrase_layout(const PreparedGlobalPnr &,PnrBudget &,const json &settings,
+    std::chrono::steady_clock::time_point *draft_ready,const PhraseCarryover *carryover);
 }

@@ -85,6 +85,7 @@ class HandStandard:
         if thumb_arc and (lower, upper) == ('thumb', 'index'):
             fraction = self.data.get('maximumThumbArcVerticalInversionFloorSkyFraction', fraction)
         allowance = self.sky*fraction
+        inversion = (low_point[1]-high_point[1])/self.sky
         if low_point[1]-high_point[1] > allowance+self.tolerance:
             issues.append(f'{lower}-above-{upper}')
         if rule is None:
@@ -100,7 +101,8 @@ class HandStandard:
         corner = rule['fullDiagonal'] == 'high-cost' and x >= 1-self.tolerance and y >= 1-self.tolerance
         return dict(status='excluded' if issues else 'high-cost' if corner else 'routine', issues=issues,
                     unknown=[], exposure=x*y if rule['fullDiagonal'] == 'high-cost' else 0.,
-                    horizontalFraction=x, verticalFraction=y)
+                    horizontalFraction=x, verticalFraction=y,
+                    verticalInversionFloorSkyFraction=inversion, verticalInversionLimitFloorSkyFraction=fraction)
 
     def points(self, points):
         issues, unknown, high = [], [], False
@@ -268,6 +270,7 @@ def assess_plan(source, plan, standard=None):
                 return dict(status='work-limit',stable=False,issues=issues,unknown=unknown,
                             pairChecks=pair_checks,pointChecks=point_checks-len(times))
             pair_issues, pair_unknown = set(), set()
+            peak_thumb_inversion = None
             arc_segments = [any(begin <= (t+u)/2 < end for begin,end in spans)
                             for t,u in zip(times,times[1:])]
             for k,time in enumerate(times):
@@ -275,6 +278,11 @@ def assess_plan(source, plan, standard=None):
                 thumb_arc = all(arc_segments[max(0,k-1):k+1])
                 row = standard.pair(a['raw']['finger'], b['raw']['finger'], pa, pb, thumb_arc=thumb_arc)
                 pair_issues.update(row['issues']); pair_unknown.update(row['unknown'])
+                if 'thumb-above-index' in row['issues']:
+                    inversion = row['verticalInversionFloorSkyFraction']
+                    limit = row['verticalInversionLimitFloorSkyFraction']
+                    if peak_thumb_inversion is None or inversion-limit > peak_thumb_inversion[0]-peak_thumb_inversion[1]:
+                        peak_thumb_inversion = (inversion, limit, time)
                 exposure = max(exposure, row['exposure'])
                 if {a['raw']['finger'].split('.')[1],b['raw']['finger'].split('.')[1]} == {'index','thumb'}:
                     # Orient consistently by finger identity and hand reflection.
@@ -288,7 +296,13 @@ def assess_plan(source, plan, standard=None):
                                                     previous[0]*vector[0]+previous[1]*vector[1]))
                         previous = vector
             pair_ids = sorted([a['raw']['id'],b['raw']['id']])
-            issues.extend(dict(rule=r, contacts=pair_ids, startMs=lo, endMs=hi) for r in sorted(pair_issues))
+            for rule in sorted(pair_issues):
+                finding = dict(rule=rule, contacts=pair_ids, startMs=lo, endMs=hi)
+                if rule == 'thumb-above-index':
+                    inversion, limit, time = peak_thumb_inversion
+                    finding.update(timeMs=time, verticalInversionFloorSkyFraction=inversion,
+                                   verticalInversionLimitFloorSkyFraction=limit)
+                issues.append(finding)
             for pair in sorted(pair_unknown):
                 if pair == 'thumb-middle':
                     # Only suppress the unknown if an index actually stays

@@ -119,7 +119,7 @@ def clear_runs(runs_dir):
 
 def _add_solve_all_arguments(q, *, include_supplement: bool = True):
     from arcaea.execution.corpus_runner import supplement_binding
-    q.add_argument('--all', action='store_true', help='自动求解全库全部谱面（含正常谱与异象谱，共 732 张）。')
+    q.add_argument('--all', action='store_true', help='自动求解全库全部谱面（含普通与异象版本）。')
     q.add_argument('--max_cores', '--max-cores', dest='max_cores', type=int, default=None,
                    help='分配给求解器的最大 CPU 核数（每核绑定单线程原生求解进程）。')
     q.add_argument('--manifest', type=Path, help='指定谱面清单 JSON（默认使用 data/corpus.json）。')

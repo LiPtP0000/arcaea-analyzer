@@ -16,6 +16,7 @@ import time
 from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
+from arcaea.app.chart_variants import official_input
 
 SEMANTICS = dict(judgment='judgment/2', execution='execution/2', demands='demands/2')
 
@@ -149,6 +150,7 @@ def run(args):
         if not previous:
             run_id=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S-%fZ')
             directory=Path(args.output or ROOT/'runs'/run_id).resolve();directory.mkdir(parents=True,exist_ok=False)
+        rows=[official_input(row,directory/'inputs') for row in rows]
         selected=dict(semantics=SEMANTICS,stages=args.stages,beamWidth=args.beam_width,
                       inputs=rows,annotationInput=False,officialInput=False,rules=rule_definitions())
         if previous and previous['configuration']!=selected:

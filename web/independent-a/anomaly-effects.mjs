@@ -18,7 +18,7 @@ export const ANOMALY_THEMES=Object.freeze({
 });
 // Verified catalog song IDs. 用户确认「魔王」对应 World Ender (worldender).
 export const SONG_THEMES=Object.freeze({grievouslady:'grievous',fractureray:'fracture',tempestissimo:'tempest',testify:'testify',deinosphainein:'deinos',cataclysmcry:'cataclysm',aegleseeker:'aegleseeker',arghena:'insight',alterego:'alterego',undyingmacula:'macula',arcanaeden:'arcanaeden',pentiment:'pentiment',worldender:'maou',infinitestrife:'infinitestrife'});
-export const MODE_PREVIEW_IDS=Object.freeze(['designant:future','designant:beyond','lamentrain:future','lamentrain:beyond']);
+export const MODE_PREVIEW_IDS=Object.freeze(['designant:future','designant:beyond','lamentrain:future','lamentrain:beyond','yourbestnightmare:beyond']);
 export function anomalyPresentation(chartId,mode='normal',hasPreviews=false){
  const canSwitch=MODE_PREVIEW_IDS.includes(chartId)&&hasPreviews;
  const modeAnomaly=canSwitch&&mode==='anomaly';

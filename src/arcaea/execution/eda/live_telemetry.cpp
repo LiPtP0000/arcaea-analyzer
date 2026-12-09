@@ -168,6 +168,7 @@ std::string live_profile_label(std::string_view profile) {
   if (profile == "alternate-causal-repair") return "修复III";
   if (profile == "local-residual-repair") return "残留缺陷修复";
   if (profile == "local-residual-polish") return "残留运动精修";
+  if (profile == "without-low-carrier") return "不启用可选低位拇指承载";
   return std::string(profile);
 }
 

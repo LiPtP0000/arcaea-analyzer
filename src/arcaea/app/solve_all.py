@@ -19,11 +19,10 @@ import unicodedata
 from arcaea.common.paths import ROOT
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.app.pipeline import configuration, native as _pipeline_native, rule_definitions
+from arcaea.app.chart_variants import GREEN_ARC_CHART, materialize_mode_aff, variant_header
 from arcaea.execution import corpus_runner
 from arcaea.execution.corpus_reporting import aggregate_records, chart_record, write_records
 
-DESIGNANT_ARC_RE = re.compile(r"\barc\([^;\n]*,\s*designant\s*\)")
-DESIGNANT_HEADER_RE = re.compile(r"^DesignantMode:.*\r?\n", flags=re.M)
 DEFAULT_SUPPLEMENTS_DIR = ROOT / "config" / "execution-supplements"
 DIFFICULTY_ABBR = {
     "pst": "past",
@@ -195,26 +194,6 @@ def _select_cpus(max_cores: int | None) -> list[int]:
     return available[:target]
 
 
-def _has_designant_arcs(aff_path: Path) -> bool:
-    try:
-        text = aff_path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return bool(DESIGNANT_ARC_RE.search(text))
-
-
-def _materialize_mode_aff(source_path: Path, target_path: Path, mode: str) -> str:
-    raw = source_path.read_text(encoding="utf-8")
-    cleaned = DESIGNANT_HEADER_RE.sub("", raw)
-    body = f"DesignantMode:{mode}\n{cleaned}"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    if not target_path.exists() or target_path.read_text(encoding="utf-8") != body:
-        tmp = target_path.with_name(target_path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(body, encoding="utf-8")
-        tmp.replace(target_path)
-    return str(target_path.resolve())
-
-
 def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool = True,
                        chart_ids: list[str] | None = None, limit: int = 0) -> tuple[list[dict], dict]:
     raw = json.loads(manifest_path.read_text())
@@ -227,11 +206,12 @@ def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool 
     for row in base_rows:
         cid = row["id"]
         src = Path(row["path"])
-        if include_anomaly and _has_designant_arcs(src):
+        header = variant_header(cid, src.read_text(encoding="utf-8")) if src.is_file() else None
+        if include_anomaly and header:
             anomaly_pairs += 1
             slug = cid.replace(":", "--")
-            normal_aff = _materialize_mode_aff(src, inputs_dir / f"{slug}--normal.aff", "normal")
-            anomaly_aff = _materialize_mode_aff(src, inputs_dir / f"{slug}--anomaly.aff", "anomaly")
+            normal_aff = materialize_mode_aff(src, inputs_dir / f"{slug}--normal.aff", header, "normal")
+            anomaly_aff = materialize_mode_aff(src, inputs_dir / f"{slug}--anomaly.aff", header, "anomaly")
             items.append(dict(
                 id=cid,
                 song_id=row.get("song_id", cid.split(":")[0]),
@@ -245,14 +225,16 @@ def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool 
                 path=anomaly_aff,
                 sourcePath=str(src),
                 designantMode="anomaly",
+                officialComparable=False,
             ))
         else:
             normal_count += 1
             items.append(dict(
                 id=cid,
                 song_id=row.get("song_id", cid.split(":")[0]),
-                path=str(src),
-                designantMode="authored",
+                path=(materialize_mode_aff(src, inputs_dir / "yourbestnightmare--beyond--normal.aff",
+                                           "GreenArcMode", "normal") if cid == GREEN_ARC_CHART else str(src)),
+                designantMode="normal" if cid == GREEN_ARC_CHART else "authored",
             ))
 
     if chart_ids:

@@ -15,6 +15,7 @@ from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.app.pipeline import native as _native, configuration, rule_definitions
+from arcaea.app.chart_variants import official_input
 from arcaea.execution.corpus_reporting import (
     aggregate_records, chart_record, failed, plan_telemetry, root_cause_bucket,
     runtime_diagnostics, summarize, write_records,
@@ -419,6 +420,7 @@ def main():
     items=sorted(items,key=lambda x:x['id'])[a.shard::a.num_shards]
     if a.limit:items=items[:a.limit]
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
+    items=[official_input(item,out/'inputs') for item in items]
     for name in ('plans','processes'):(out/name).mkdir(exist_ok=True)
     protocol=dict(format='fresh-aff-execution-validation/1',acceptanceProtocol='dual-nominal-native/1',robustnessRequired=False,inputs=items,rules=rule_definitions(),
         timingProtocol='direct-aff-to-draft-and-eco-signoff/1',

@@ -6,12 +6,13 @@ owned by pipeline.native; full replay is required before a preview is accepted.
 import os
 for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
     os.environ[key]='1'
-import argparse,copy,gzip,re,sys,collections
+import argparse,gzip,sys,collections
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'src'))
 from arcaea.app.independent_frontend import read,selected_snapshot
 from arcaea.app.pipeline import native,configuration
+from arcaea.app.chart_variants import GREEN_ARC_CHART, materialize_mode_aff, variant_header
 from arcaea.common.runtime import atomic_json,guard_resources
 from arcaea.demands.independent import quality
 from arcaea.common.chart_scope import included
@@ -65,11 +66,16 @@ def project_execution(old, old_source, source, aff, work):
         method='Retained physical paths; exact source geometry/time matching; actual input replay; idle-index admission; final independent replay')
     return checked
 
-def prepare(output):
+def prepare(output, chart_ids=None, signoff_run=None):
     guard_resources();output=output.resolve()
     config=configuration()
     corpus=Path(config['corpus']);catalog=read(Path(config['catalog']))
     selected_ids=set(read(ROOT/'config/frontend-a.json').get('optionalInputCharts',[]))
+    selected_ids.add(GREEN_ARC_CHART)
+    if chart_ids:
+        unknown=set(chart_ids)-selected_ids
+        if unknown:raise ValueError('Unknown optional-input charts: '+', '.join(sorted(unknown)))
+        selected_ids.intersection_update(chart_ids)
     entries=sorted((r for r in catalog if r['song_id']+':'+r['difficulty'] in selected_ids and included(r['song_id']+':'+r['difficulty'])),key=lambda r:(r['song_id'],['past','present','future','beyond'].index(r['difficulty'])))
     snapshot=selected_snapshot(index_aff=False)
     old_contract=dict(snapshot.contract)
@@ -81,14 +87,22 @@ def prepare(output):
     for entry in entries:
         difficulty=entry['difficulty'];song=entry['song_id'];cid=song+':'+difficulty;number=['past','present','future','beyond'].index(difficulty)
         source=corpus/f'songs/{song}/{song}_{number}.aff';original=source.read_text();previews={}
+        header=variant_header(cid,original)
+        if header is None:raise ValueError('No optional-input policy for '+cid)
         for mode in ('normal','anomaly'):
             guard_resources();folder=output/'inputs'/cid.replace(':','--')/mode;folder.mkdir(parents=True,exist_ok=True)
-            text=re.sub(r'^DesignantMode:.*\n','',original,flags=re.M)
-            text='DesignantMode:'+mode+'\n'+text
-            aff=folder/'chart.aff';aff.write_text(text)
+            aff=Path(materialize_mode_aff(source,folder/'chart.aff',header,mode))
             src=native('judgment',aff,work=output/'workers')
             write(folder/'source.json.gz',src)
-            if (folder/'execution.json.gz').exists():
+            preview_only=cid==GREEN_ARC_CHART and mode=='anomaly'
+            require_signoff=signoff_run or cid==GREEN_ARC_CHART
+            if signoff_run:
+                signoff_id=cid+('__anomaly' if mode=='anomaly' else '')
+                signoff_input=next(row for row in read(signoff_run/'protocol.json')['inputs'] if row['id']==signoff_id)
+                if Path(signoff_input['path']).read_bytes()!=aff.read_bytes():
+                    raise ValueError('Signoff used different AFF input: '+signoff_id)
+                plan=read(signoff_run/'plans'/(signoff_id.replace(':','--')+'.json.gz'))
+            elif (folder/'execution.json.gz').exists():
                 plan=read(folder/'execution.json.gz')
             elif cid in snapshot.preview_inputs and mode in snapshot.preview_inputs[cid]:
                 old=read(Path(snapshot.preview_inputs[cid][mode]['input'])/'execution.json.gz')
@@ -97,18 +111,29 @@ def prepare(output):
                 old=read(Path(old_contract[cid]['input'])/'execution.json.gz')
                 plan=native('check',aff,plan=old,work=output/'workers')
             else:
-                plan=native('solve',aff,work=output/'workers')
-            if not quality({},plan)['usable'] and not (folder/'initial-plan.json.gz').exists():
+                plan=native('solve',aff,settings={'preservePassingRoutes':True},work=output/'workers')
+            if not signoff_run and not quality({},plan)['usable'] and not (folder/'initial-plan.json.gz').exists():
                 write(folder/'initial-plan.json.gz',plan)
                 plan=native('repair',aff,plan=plan,timeout=180,work=output/'workers')
-            if not quality({},plan)['usable'] and cid in old_contract:
+            if not signoff_run and not quality({},plan)['usable'] and cid in old_contract:
                 oldfolder=Path(old_contract[cid]['input'])
                 plan=project_execution(read(oldfolder/'execution.json.gz'),read(oldfolder/'source.json.gz'),src,aff,output/'workers')
             # Independent replay; supplied claims do not authorize a preview.
-            plan=native('check',aff,plan=plan,work=output/'workers')
+            if require_signoff:
+                fresh=plan.get('generation',{}).get('method')=='aff-only-native-search/1'
+                physical={key:plan[key] for key in ('format','contacts','techniqueInvocations','supplement') if key in plan}
+                plan=native('signoff',aff,plan=physical,work=output/'workers')
+            else:
+                plan=native('check',aff,plan=plan,work=output/'workers')
             q=quality({},plan);q.update(missingPlan=False,physicalClean=q['usable'],legalityStatus=plan['report']['status'])
             write(folder/'execution.json.gz',plan)
-            if not q['usable']:raise RuntimeError('Unusable preview: '+cid+' '+mode)
+            if not q['usable'] and not preview_only:raise RuntimeError('Unusable preview: '+cid+' '+mode)
+            if preview_only:
+                previews[mode]=dict(input=str(folder),quality=q,scoreCount=src['scoreCount'],
+                                    sourceJudgments=len(src['judgments']),previewOnly=True)
+                if require_signoff:
+                    previews[mode]['executionProvenance']=signoff_provenance(plan,fresh)
+                continue
             facts=native('aff-reading',aff,work=output/'workers');write(folder/'aff-reading.json.gz',facts)
             measured=extract(plan,src,facts)
             raw=apply_updates(measured['p8d'],motor.canonical(plan,{o['id']:o['kind'] for o in src['objects']}),motor,snapshot.model.get('physicalSpecification',{}))
@@ -121,14 +146,29 @@ def prepare(output):
                 evidence.append(dict(startMs=a+origin,endMs=b+origin,sources=sources,contributions={},totalContribution=None,contributionStatus='unallocated'))
             write(folder/'evidence.json.gz',dict(evidence=evidence))
             result=dict(input=str(folder),raw=raw,quality=q,sourceJudgments=len(src['judgments']),scoreCount=src['scoreCount'],audit=measured['audit'])
+            if require_signoff:
+                result['executionProvenance']=signoff_provenance(plan,fresh)
             write(folder/'measured.json',result);previews[mode]=result
             print(cid,mode,'valid',len(src['judgments']),'judgments',flush=True)
         meta=dict(id=cid,key=cid,title=entry['song_name'],artist='',difficulty=difficulty,level=str(entry['constant']),official=entry['constant'])
-        charts.append(dict(id=cid,catalog=meta,originalAff=str(source),previews=previews))
+        chart=dict(id=cid,catalog=meta,originalAff=str(source),previews=previews)
+        if cid==GREEN_ARC_CHART:
+            chart['affIndependentDemandIndex']=None
+        charts.append(chart)
         write(output/'preview-inputs.json',dict(format='mode-specific-physical-previews/1',charts=charts))
     assert len(charts)==len(entries)
-    assert all(c['previews']['normal']['scoreCount']==c['previews']['anomaly']['scoreCount'] for c in charts)
+    for chart in charts:
+        normal,anomaly=(chart['previews'][mode]['scoreCount'] for mode in ('normal','anomaly'))
+        assert normal<anomaly if chart['id']==GREEN_ARC_CHART else normal==anomaly
     print(f'Prepared {len(charts)} optional-input charts, fixed weights, no constant alignment.',flush=True)
+
+def signoff_provenance(plan,fresh):
+    return dict(executionSource='fresh-native-dual-view' if fresh else 'native-dual-view-replayed-contacts',
+                softwareAccepted=plan['softwareAccepted'],
+                yellowLineClear=all(view['motion']['yellowLineClear'] for view in plan['signoff']['scenarios']))
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,default=ROOT/'runs/designant-preview')
-    prepare(parser.parse_args().output)
+    parser.add_argument('--chart-id',action='append',default=[])
+    parser.add_argument('--signoff-run',type=Path)
+    args=parser.parse_args();prepare(args.output,args.chart_id,args.signoff_run)

@@ -416,6 +416,18 @@ try{
   await page.locator('#chart-preview').scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='anomaly');
  }
+ await page.goto(base+'?chart=yourbestnightmare%3Abeyond&mode=anomaly');
+ await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&
+  document.getElementById('chart-meta').textContent==='yourbestnightmare:beyond');
+ assert((await page.locator('#official').textContent()).includes('不参与定数'));
+ assert(!await page.locator('#estimate').isVisible());
+ assert(!await page.locator('.calc-panel').isVisible());
+ await page.locator('#chart-preview').scrollIntoViewIfNeeded();
+ await page.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='anomaly');
+ await page.locator('#designant-normal').click();
+ await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='normal');
+ assert((await page.locator('#designant-mode-note').textContent()).includes('绿蛇无需判定'));
+ assert(await page.locator('#estimate').isVisible());
  assert((await page.locator('#snapshot-info').textContent()).includes('数据更新：'));
  await page.locator('#search').fill('no-such-chart-xyz');
  await page.waitForFunction(()=>![...document.querySelectorAll('.chart')].some(e=>!e.hidden));

@@ -9,8 +9,9 @@ contacts: the original AFF and its reflected AFF/trajectory. Both must have
 complete native judgment coverage, every real discrete input (including
 zero-score inputs), all Hold activations, legal dye/cooldown and E007
 responsibility, valid finger/Tool authorization, consistent contact clocks and
-paths, and clear existing motion yellow-line checks. Producer pass flags,
+paths, and clear the motion and hand-posture yellow-line checks. Producer pass flags,
 claimed hits and claimed Source ownership cannot certify a plan.
+The [current red and yellow rules](execution-red-yellow.md) list all gates and the local posture ECO.
 
 `scenarios` contains the two detailed results; `views.original` and
 `views.mirror` point to them. `softwareAccepted` is their joint native decision.
@@ -513,6 +514,16 @@ If the first local portfolio is still unresolved, its other Arc release policy
 can run with the same physical admission checks. An improved portfolio seed
 gets a bounded directed repair before further search. The attempt records
 include each profile's work and stage timings.
+
+Phrase reuse keeps only complete local contacts from phrases outside the
+observed judgment, scope, posture and motion defects and their neighbours.
+If the reused route fails dual-view acceptance, the same release profile
+also searches the whole chart. A final search can omit the optional
+low-carrier-under-sky thumb routes when those routes were available.
+Required AFF partitions, Tool grants and full replay admission still apply.
+Low-carrier bridge grants follow a same-color source chain to an authorized
+predecessor. Proximity to the clock of an unrelated certificate supplies no
+authorization.
 
 Ordinary same-hand geometry allows a lower-ranked digit up to 0.05
 floor-to-sky distances above a higher-ranked digit. The order is thumb,

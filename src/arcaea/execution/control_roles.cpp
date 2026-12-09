@@ -1,3 +1,4 @@
+#include "arcaea/execution/hand_posture.hpp"
 #include "arcaea/execution/eda/drc_oracle.hpp"
 #include "arcaea/execution/motion_frame.hpp"
 #include "arcaea/execution/robustness.hpp"
@@ -90,7 +91,7 @@ json execution_quality_measurements(const judgment::Source &s,const json &plan,c
   json actual_events={{"count",observations.size()},{"ledger",event_ledger},{"identity","Source-keyed acquisitions with multiplicity and stable consumed judgment IDs; event clocks excluded"}};
   bool red_clear=report.at("status")=="valid"&&report.at("coverage").get<double>()==1.&&report.at("timelineAudit").at("ambiguities").empty()&&plan.value("fingerPolicy",json::object()).value("accepted",false)&&plan.value("fingerPolicy",json::object()).value("fingerScopeSupported",false);
   return {{"redLine",{{"clear",red_clear},{"hardReplayRequired",true},{"physicalTimeRules",{"no-zero-time-displacement","no-time-reversal","no-same-finger-overlap"}},{"speedLimitIsHardRule",false}}},{"format","execution-quality-measurements/2"},{"continuousJudgmentLatenessSeconds",continuous_judgment_lateness(s,report)},
-    {"motionReview",review_route_motion(plan)},
+    {"motionReview",review_execution_yellows(s,plan,report)},
     {"transitionMotion",measure_transition_motion(s,plan)},
     {"touchAreaStability",measure_touch_area_stability(s,plan,report)},
     {"continuousJudgmentsConsumed",continuous},{"latenessFormula","Sum max(0,actualHitMs-nominalJudgmentMs)/1000 for consumed Arc/Hold requirements, regardless of score weight"},

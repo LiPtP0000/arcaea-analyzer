@@ -61,5 +61,5 @@ public:
   const rates::View &projection() const{return projection_;}
   TechfileView techfile() const{return {};}
 };
-DesignSpec elaborate(const judgment::Source &,const json &explicit_tools=json::object());
+DesignSpec elaborate(const judgment::Source &,const json &explicit_tools=json::object(),bool include_low_carriers=true);
 }
