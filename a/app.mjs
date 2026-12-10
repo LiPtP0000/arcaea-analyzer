@@ -1,7 +1,7 @@
-import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p15-sprint42-20261203-1796786844478383123';
-import {createChartPreview} from './chart-preview.mjs?v=a-p15-sprint42-20261203-1796786844478383123';
+import {createAnomalyEffects,anomalyPresentation} from './anomaly-effects.mjs?v=a-p15-sprint42-20261203-1796867619983916711';
+import {createChartPreview} from './chart-preview.mjs?v=a-p15-sprint42-20261203-1796867619983916711';
 const pagesMode=typeof document!=='undefined'&&Boolean(document.querySelector('meta[name="arcaea-pages"]'));
-const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p15-sprint42-20261203-1796786844478383123'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
+const {apiUrl,assetUrl,pageUrl,preparePages}=pagesMode?await import('./transport.mjs?v=a-p15-sprint42-20261203-1796867619983916711'):{apiUrl:path=>path,assetUrl:path=>path,pageUrl:path=>path,preparePages:()=>{}};
 const $=id=>document.getElementById(id);
 const names={density:'密度',occupation:'持续对象暴露',trajectory:'AFF 参考轨迹',rhythm:'节奏组织',reading:'读谱',multi_required:'必要多指',burst:'爆发',aim:'定位',arc:'Arc 控制',coordination:'协调',multi:'实际多指',multi_geometry:'多指参考几何',endurance:'耐力',input_rate:'实际动作率',occupation_two:'双指持续占用',burst_same_finger:'同指爆发',aim_pure:'纯定位',tech_side:'技巧·越界',tech_crowd:'技巧·近距离',tech_event:'技巧·事件几何',bonus_instant:'多指 Bonus',visual_scroll:'视觉·变速',visual_occlusion:'视觉·遮挡',arc_fixed:'Arc 控制',coord_async_switch:'协调·异步切换',rhythm_entropy:'节奏·条件熵'};
 const direct=new Set(['visual_scroll','visual_occlusion']);
@@ -322,8 +322,8 @@ function initTheme(onThemeChange){
  const btn=$('theme-toggle');if(!btn)return;
  const sync=()=>{
   const dark=document.documentElement.dataset.theme!=='light';
-  btn.textContent=dark?'☀ 亮色':'☾ 暗色';
-  btn.setAttribute('aria-pressed',String(!dark));
+  btn.textContent=dark?'亮色':'暗色';
+  btn.setAttribute('aria-label',dark?'切换到亮色主题':'切换到暗色主题');
  };
  sync();
  btn.addEventListener('click',()=>{
@@ -440,7 +440,6 @@ async function formulas(){
  initTheme();
  const {default:katexModule}=await import(assetUrl('/vendor/katex/katex.mjs'));globalThis.katex=katexModule;
  const [catalog,model]=await Promise.all([api('/api/a/formulas'),api('/api/a/model')]);
- $('model-version').textContent=catalog.modelVersion||model.modelVersion;
  const intercept=catalog.intercept!==undefined?catalog.intercept:model.parameters[0];
  $('intercept').textContent=`截距 b = ${f(intercept,8)} · 参数、尺度与节点均读取自${pagesMode?'发布快照中的':'当前选中'}模型。`;
  for(const item of catalog.relation||[]){const card=node('section',undefined,'fcard');card.id=`f-${item.id}`;card.append(node('h2',item.title));for(const text of item.equations||[])card.append(equation(text));card.append(node('p',item.note));$('combination').append(card);}
@@ -597,8 +596,6 @@ export function multiEvidence(point){
 
 async function analysis(){
  const [model,library]=await Promise.all([api('/api/a/model'),api('/api/a/charts')]);
- $('model-version').textContent=model.modelVersion;
- $('coverage').textContent=`覆盖 ${library.supported}/${library.total} 张谱面`;
  const charts=library.charts,buttons=new Map();
  const chartPreview=createChartPreview($('chart-preview'),api);
  const anomalyEffects=createAnomalyEffects($('result'));
@@ -626,7 +623,8 @@ async function analysis(){
   button.type='button';button.dataset.id=chart.id;button.setAttribute('aria-current','false');
   const badge=executionBadge(chart.executionStatus);
   const tierText=!badge&&chart.qualityTier?` · ${qualityNames[chart.qualityTier]||chart.qualityTier}`:'';
-  button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level} · ${chart.available?'模型 A':(pagesMode?'暂无分析结果':'原分析页')}${tierText}`));
+  const availability=chart.available?'':(pagesMode?' · 暂无预测结果':' · 原分析页');
+  button.append(node('strong',chart.title),node('small',`${chart.difficulty} ${chart.level}${availability}${tierText}`));
   if(badge)button.append(badge);
   button.addEventListener('click',()=>select(chart));
   buttons.set(chart.id,button);fragment.append(button);
@@ -650,7 +648,7 @@ async function analysis(){
   if(!chart){$('result').hidden=true;$('empty').hidden=true;error('匹配结果缺少谱面资料，请打开原分析页。','/legacy.html');return;}
   const token=++sequence;markSelection(chart.id);error('');$('empty').hidden=true;$('result').hidden=true;
   history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected));
-  if(!chart.available){error('此谱面不在模型 A 的冻结输入中。',pagesMode?undefined:'/legacy.html?chart='+encodeURIComponent(selected));return;}
+  if(!chart.available){error('此谱面暂无预测结果。',pagesMode?undefined:'/legacy.html?chart='+encodeURIComponent(selected));return;}
   $('empty').hidden=false;$('empty').textContent='正在读取预测…';
   try{
    const rawResult=payload||await api('/api/a/predict?id='+encodeURIComponent(selected));
@@ -659,10 +657,10 @@ async function analysis(){
    if(!anomalyPresentation(chart.id,mode,Boolean(rawResult.previews)).canSwitch)mode='normal';
    const chosen=previewPoint(rawResult,mode);
    history.replaceState(null,'',pageUrl('/')+'?chart='+encodeURIComponent(selected)+(rawResult.previews?'&mode='+mode:''));
-   const enriched=enrichPoint(chosen,model);
+   const enriched=chosen.previewOnly?chosen:enrichPoint(chosen,model);
    renderPoint(enriched,chart);
    chartPreview.reset(chart.id,chosen.previewMode||'normal');
-   await trace(enriched,token);
+   if(!chosen.previewOnly)await trace(enriched,token);
   }catch(e){if(token===sequence){$('empty').hidden=true;error(e.message,e.data?.legacyUrl);}}
  }
 
@@ -738,7 +736,7 @@ async function analysis(){
   const items=buildCapabilityProfile(point,model);
   renderRadar(items);
   const award=multiEvidence(point),badge=$('multi-bonus');badge.replaceChildren();badge.hidden=!award.active;
-  if(award.active){badge.append(goldMedal(),node('span',award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));badge.title=award.bonus===null?'此模型尚未提供独立多指 Bonus；奖章仅标示已有多指需求。':'已计入预测定数的多指增量';}
+  if(award.active){badge.append(goldMedal(),node('span',award.bonus===null?'多指谱面':`多指 Bonus +${f(award.bonus,4)}`));badge.title=award.bonus===null?'此模型尚未提供独立多指 Bonus；奖章仅标示已有多指需求。':'计入冻结模型定数的多指增量';}
   const rank={S:6,A:5,B:4,C:3,D:2,F:1};
   const top=items.filter(it=>it.score!==null&&!it.imputed&&it.score>0).sort((a,b)=>((rank[b.grade]||0)-(rank[a.grade]||0))||(b.score-a.score)).slice(0,3);
   const tags=$('profile-tags');tags.replaceChildren();
@@ -779,22 +777,22 @@ const AXIS_COLORS={
  arc:'#70cdbf',coordination:'#ed94b8',multi:'#9aa8bd',multi_geometry:'#8fa2be',endurance:'#edb677'
 };
 
-function renderTerms(){
-  if(!point)return;
-  const grouped=point.groupedContributions;
-  const rows=Object.entries(grouped||point.axisContributions||{}).map(([key,contrib])=>({
+function renderTerms(result){
+  const execution=result.executionAnalysis;
+  const grouped=execution?.contributions||result.groupedContributions||result.axisContributions||{};
+  const rows=Object.entries(grouped).map(([key,contrib])=>({
    key,contrib,optional:['synergy','calibration'].includes(key),label:({density:'综合密度',bonus:'多指 Bonus',technique:'技巧',visual:'视觉',synergy:'协同加分',calibration:'校准'})[key]||names[key]||key,
    color:ASPECT_META.find(m=>m.key===key)?.color||AXIS_COLORS[key]||'#a5a0ef'
   })).filter(r=>Number.isFinite(r.contrib)&&r.contrib!==0);
   // Optional additive payload terms only; never infer a residual from estimate.
   for(const [field,key,label,color] of [['synergyContribution','synergy','协同加分','#ed94b8'],['calibrationContribution','calibration','校准','#70cdbf']]){
-   if(Number.isFinite(point[field])&&point[field]!==0&&!rows.some(r=>r.key===key))rows.push({key,label,color,contrib:point[field],optional:true});
+   if(!execution&&Number.isFinite(result[field])&&result[field]!==0&&!rows.some(r=>r.key===key))rows.push({key,label,color,contrib:result[field],optional:true});
   }
   const posRows=rows.filter(r=>r.contrib>0).sort((a,b)=>b.contrib-a.contrib);
   const signed=value=>`${value>=0?'+':'−'}${f(Math.abs(value),2)}`;
   const eq=$('calc-equation');eq.replaceChildren();
   const baseChip=node('span',undefined,'eq-chip eq-base');
-  baseChip.append(document.createTextNode('基础起点 '),node('b',f(point.intercept,2)));
+  baseChip.append(document.createTextNode('基础起点 '),node('b',f(execution?.base??result.intercept,2)));
   eq.append(baseChip);
   const regular=posRows.filter(r=>!r.optional),topChips=regular.slice(0,2),restChips=regular.slice(2);
   for(const r of topChips){
@@ -817,7 +815,7 @@ function renderTerms(){
   }
   eq.append(node('span','=','eq-op'));
   const resChip=node('span',undefined,'eq-chip eq-result');
-  resChip.append(document.createTextNode('预测定数 '),node('b',f(point.estimate,3)));
+  resChip.append(document.createTextNode(execution?'预测定数 ':'冻结模型定数 '),node('b',f(execution?.estimate??result.estimate,3)));
   eq.append(resChip);
 
   const posTotal=posRows.reduce((s,r)=>s+r.contrib,0)||1;
@@ -839,32 +837,39 @@ function renderTerms(){
  }
 
  function renderPoint(result,chart){
-  point=result;$('empty').hidden=true;$('result').hidden=false;
+  const previewOnly=Boolean(result.previewOnly);
+  point=previewOnly?null:result;$('empty').hidden=true;$('result').hidden=false;
+  $('result').classList.toggle('preview-only',previewOnly);
+  $('result').classList.toggle('preview-without-estimate',previewOnly&&!Number.isFinite(result.executionAnalysis?.estimate));
   const presentation=anomalyPresentation(chart.id,result.previewMode,Boolean(previewEnvelope?.previews));
   const anomaly=presentation.modeAnomaly,hasPreviews=presentation.canSwitch;
   $('result').dataset.previewMode=result.previewMode||'normal';
   $('designant-panel').hidden=!hasPreviews;
   anomalyEffects.setTheme(presentation.themeKey);
   $('designant-mode-title').textContent=anomaly?'异象预览':'普通预览';
-  $('designant-mode-note').textContent=anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。';
+  const greenArcs=chart.id==='yourbestnightmare:beyond';
+  $('designant-mode-note').textContent=greenArcs
+   ?(anomaly?'按绿蛇需要判定的假设分析。':'游戏中的绿蛇无需判定，不计入负荷。')
+   :(anomaly?'本谱的 Designant 天键全部需要击打。':'本谱的 Designant 天键无需击打，不计入负荷。');
   for(const mode of ['normal','anomaly'])$('designant-'+mode).setAttribute('aria-pressed',String((result.previewMode||'normal')===mode));
-  $('estimate-label').textContent=anomaly?'模型估计（无定数对照）':'预测定数';
+  const currentEstimate=result.executionAnalysis?.estimate;
+  const hasCurrentEstimate=Number.isFinite(currentEstimate);
+  const estimate=hasCurrentEstimate?currentEstimate:result.estimate;
+  $('estimate-label').textContent=hasCurrentEstimate?'预测定数':'冻结模型预测定数';
   const badge=$('diff-badge');
   badge.textContent=`${chart.difficulty} ${chart.level}`;
   badge.className=`diff-badge ${chart.difficulty}`;
   $('chart-title').textContent=chart.title;
   $('chart-meta').textContent=chart.id;
-  $('estimate').textContent=f(result.estimate,3);
-  const executionEstimate=$('execution-estimate');
-  const executionAnalysis=result.executionAnalysis;
-  executionEstimate.hidden=!Number.isFinite(executionAnalysis?.estimate);
-  executionEstimate.textContent=executionEstimate.hidden?'':`按最新手序重算 ${f(executionAnalysis.estimate,3)}`;
-  executionEstimate.title=executionEstimate.hidden?'':executionAnalysis.modelVersion;
-  if(!presentation.officialComparable)$('official').textContent='异象预览 · 不对齐官方定数';
-  else if(chart.official!=null){
-   const diff=result.estimate-Number(chart.official);
-   $('official').textContent=`官方 ${f(chart.official,1)}（差值 ${diff>=0?'+':''}${f(diff,2)}）`;
-  }else $('official').textContent='';
+  $('estimate').textContent=f(estimate,3);
+  const official=$('official');
+  if(previewOnly&&!hasCurrentEstimate)official.textContent='异象预览 · 不参与定数';
+  else if(!presentation.officialComparable)official.textContent='异象预览 · 不对齐官方定数';
+  else if(chart.official!=null&&Number.isFinite(estimate)){
+   const diff=estimate-Number(chart.official);
+   official.textContent=`官方 ${f(chart.official,1)} (差值 ${diff>=0?'+':''}${f(diff,2)})`;
+  }else official.textContent='';
+  official.hidden=!official.textContent;
   const q=result.quality,qEl=$('quality');
   qEl.className=`quality-line${q.usable?'':' quality-unreliable'}`;
   qEl.title=qualityDetails[q.tier]||'';
@@ -875,20 +880,8 @@ function renderTerms(){
   const dens=result.groupedContributions?.density;
   $('density-kpi').textContent=dens!=null?`+${f(dens,3)} 定数`:'—';
   $('s-kpi').textContent=f(result.affIndependentDemandIndex,3);
-  const obsPos=Math.max(0,Number(result.observedDemandContributionSum||0)),impPos=Math.max(0,Number(result.imputedPopulationContributionSum||0));
-  const denom=obsPos+impPos||1;
-  const obsPct=(100*obsPos/denom),impPct=(100*impPos/denom);
-  $('split-bar').replaceChildren(
-   Object.assign(node('div',undefined,'split-obs'),{style:`width:${obsPct.toFixed(1)}%`}),
-   Object.assign(node('div',undefined,'split-imp'),{style:`width:${impPct.toFixed(1)}%`})
-  );
-  $('split-caption').textContent=`实测 ${obsPct.toFixed(0)}%（+${f(obsPos,2)}） · 插补 ${impPct.toFixed(0)}%（+${f(impPos,2)}）`;
-  $('legacy-link').href='/legacy.html?chart='+encodeURIComponent(chart.key||selected);
-  $('aff-link').href=result.affUrl;$('aff-link').download=selected.replaceAll(':','-')+'.aff';
-  $('json-link').href=apiUrl('/api/a/predict?id='+encodeURIComponent(selected));$('json-link').download='prediction.json';
-  $('trace-link').href=pagesMode?apiUrl('/api/a/explain?id='+encodeURIComponent(selected)):result.explanationUrl;$('trace-link').download=pagesMode?'explanation.json.gz':'explanation.json';
-  renderProfile();
-  renderTerms();
+  if(!previewOnly)renderProfile();
+  if(!previewOnly||hasCurrentEstimate)renderTerms(result);
   cleanupLoadTimeline();$('timeline-panel').hidden=true;$('trace-status').textContent='';
   $('timeline').replaceChildren();$('peak-highlights').replaceChildren();
   if($('segment-detail').open)$('segment-detail').close();
