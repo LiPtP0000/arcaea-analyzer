@@ -1,4 +1,5 @@
 #include "arcaea/execution/eda/signoff.hpp"
+#include "arcaea/execution/eda/posture_eco.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
 #include "arcaea/execution/eda/phrase_macros.hpp"
 #include "arcaea/execution/eda/flow_driver.hpp"
@@ -104,10 +105,12 @@ int main(int argc,char **argv) {
         }
         if(command=="macro-replace"){
           json macro_settings=request;
+          if(request.contains("redClearCheckpoint"))macro_settings["_redClearPolish"]=true;
           if(argc>=6&&std::string(argv[4])=="--timeout")macro_settings["maximumMacroSeconds"]=std::max(.01,std::stod(argv[5]));
           plan=schedule::eda::macro_replace_layout(*chart.judgments,plan,macro_settings);
           plan["signoff"]=schedule::eda::signoff(*chart.judgments,plan,macro_settings);
           plan["softwareAccepted"]=plan.at("signoff").at("passed");
+          if(plan.at("softwareAccepted")==false)schedule::eda::repair_thumb_index_posture(*chart.judgments,plan,macro_settings);
         }
         if(command=="roles")plan=schedule::optimize_index_roles(*chart.judgments,plan);
         if(command=="complete"){plan=schedule::eda::complete_missing_continuous(*chart.judgments,plan);plan=schedule::complete_necessary_packets(*chart.judgments,plan,necessity);}

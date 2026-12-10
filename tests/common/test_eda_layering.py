@@ -4,7 +4,7 @@ import re
 
 ROOT=Path(__file__).resolve().parents[2]
 EDA=ROOT/'src/arcaea/execution/eda'
-OPERATIONS={'global_pnr','pnr_context','pnr_proposals','pnr_beam','pnr_candidates','pnr_constraints','eco_pnr','eco_generators','eco_closure','eco_commit','flow_driver','macro_eco','macro_routes','phrase_macros','phrase_actions','phrase_pnr'}
+OPERATIONS={'global_pnr','pnr_context','pnr_proposals','pnr_beam','pnr_candidates','pnr_constraints','eco_pnr','eco_generators','eco_closure','eco_commit','flow_driver','macro_eco','macro_routes','phrase_macros','phrase_actions','phrase_pnr','sky_hand_polish','window_replan'}
 RULES={'techfile','finger_grants','drc_oracle','support_witness','elaboration','layout_dependencies'}
 INCLUDE=re.compile(r'^\s*#include\s+"([^"]+)"',re.M)
 
@@ -43,6 +43,6 @@ def test_timeline_and_native_source_do_not_depend_on_eda():
 
 
 def test_oracle_support_queries_do_not_call_planners_or_python():
-    forbidden=re.compile(r'\b(?:solve|refine_trajectory|invoke_techniques|repair_arc_hand_controls|repair_dye_tracks|plan_joint_conflict_windows|replan_window|stage2_transactions_pass|PyRun_SimpleString)\s*\(')
+    forbidden=re.compile(r'\b(?:solve|refine_trajectory|invoke_techniques|replan_window|stage2_transactions_pass|PyRun_SimpleString)\s*\(')
     for name in ('drc_oracle.cpp','support_witness.cpp','elaboration.cpp','finger_grants.cpp'):
         assert not forbidden.search((EDA/name).read_text()),name

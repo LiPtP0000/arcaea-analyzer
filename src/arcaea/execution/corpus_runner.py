@@ -15,6 +15,7 @@ from arcaea.common.paths import ROOT
 from arcaea.common import json_codec as json
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.app.pipeline import native as _native, configuration, rule_definitions
+from arcaea.app.chart_variants import official_input
 from arcaea.execution.corpus_reporting import (
     aggregate_records, chart_record, failed, plan_telemetry, root_cause_bucket,
     runtime_diagnostics, summarize, write_records,
@@ -330,8 +331,10 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
     work = out / 'processes' / slug
     stage = 'nativeSolve'
     work.mkdir(parents=True, exist_ok=True)
+    checkpoint = work / 'red-clear-checkpoint.json'
+    checkpoint.unlink(missing_ok=True)
     try:
-        settings = dict(beamWidth=beam_width, workScale=work_scale)
+        settings = dict(beamWidth=beam_width, workScale=work_scale, redClearCheckpointFile=str(checkpoint))
         if congestion is not None:
             settings['congestion'] = congestion
         if 'supplement' in item:
@@ -354,6 +357,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         atomic_gzip(out / 'plans' / (slug + '.json.gz'), plan)
         wall = time.monotonic() - start
         row = summarize(item['id'], plan, wall)
+        row['selectedProfile'] = (plan.get('routePreservation') or {}).get('selectedProfile') or 'mapped-release'
+        row['designantMode'] = item.get('designantMode', 'authored')
         if isinstance(row['nativeInitialDraft'], dict):
             draft = row['nativeInitialDraft']
             row['nativeInitialDraft'] = {key: draft[key] for key in (
@@ -371,6 +376,10 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         row.update(plan_telemetry(plan), recordedWork=recorded_work, nativeSolveWallSeconds=native_elapsed,
                    flowStages=plan.get('flowStages', {}))
         row.update(runtime_diagnostics(plan, wall, cpu_seconds() - cpu_start))
+        if plan.get('redClearCheckpoint', {}).get('saved') and checkpoint.is_file():
+            row['redClearCheckpoint'] = str(checkpoint.relative_to(out))
+        if 'redClearPolish' in plan:
+            row['redClearPolish'] = plan['redClearPolish']
         return row
     except Exception as error:
         elapsed = time.monotonic() - start
@@ -378,6 +387,8 @@ def process_chart(item, out, *, beam_width=12, timeout=0, threads_per_job=1, wor
         if 'timed out' in str(error).lower() or 'timeout' in str(error).lower():
             diagnostics.update(wallClockTruncated=True, wallClockTruncationReasons=[stage])
         diagnostics.pop('seconds')
+        if checkpoint.is_file():
+            diagnostics['redClearCheckpoint'] = str(checkpoint.relative_to(out))
         return error_row(item['id'], str(error), elapsed, **diagnostics)
 
 
@@ -419,6 +430,7 @@ def main():
     items=sorted(items,key=lambda x:x['id'])[a.shard::a.num_shards]
     if a.limit:items=items[:a.limit]
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
+    items=[official_input(item,out/'inputs') for item in items]
     for name in ('plans','processes'):(out/name).mkdir(exist_ok=True)
     protocol=dict(format='fresh-aff-execution-validation/1',acceptanceProtocol='dual-nominal-native/1',robustnessRequired=False,inputs=items,rules=rule_definitions(),
         timingProtocol='direct-aff-to-draft-and-eco-signoff/1',

@@ -34,8 +34,7 @@
   "research": [
     "tests/execution/test_hand_standard.py",
     "tests/execution/test_hand_pose.py",
-    "tests/app/test_inference.py",
-    "tests/model/test_parta_v4_structure.py"
+    "tests/app/test_inference.py"
   ],
   "browser": [
     "tests/app/browser.mjs"

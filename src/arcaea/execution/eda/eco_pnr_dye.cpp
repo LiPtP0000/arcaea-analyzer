@@ -1,3 +1,4 @@
+#include "arcaea/execution/eda/eco_operator_audit.hpp"
 #include "arcaea/execution/control_roles.hpp"
 #include "arcaea/execution/eda/eco_commit.hpp"
 #include "arcaea/execution/eda/eco_pnr.hpp"
@@ -94,6 +95,7 @@ json advance_required_entry(const judgment::Source &s,const json &plan,const Eco
 
 void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object &arc,
                                 const json &layout,const EcoTarget &defect,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("advance_ground_down_to_arc");
  if(arc.kind!="arc"||arc.auxiliary)return;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &downs=report.at("timelineAudit").at("physicalInputConsumptions");
@@ -174,6 +176,7 @@ void advance_ground_down_to_arc(const judgment::Source &s,const judgment::Object
 // submitting the split; the transaction replays all three episodes together.
 bool visit_open_arc_window(const judgment::Source &s,const judgment::Object &arc,const json &layout,
                            double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("visit_open_arc_window");
  if(arc.kind!="arc"||arc.auxiliary)return false;
  const auto &contacts=layout.at("contacts"),&hits=layout.at("report").at("judgmentHits");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -217,6 +220,7 @@ bool visit_open_arc_window(const judgment::Source &s,const judgment::Object &arc
 // into the following continuous episode without a second release.
 bool avoid_terminal_acquisition(const judgment::Source &s,const json &layout,
                                 const judgment::Object &arc,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("avoid_terminal_acquisition");
  const auto &contacts=layout.at("contacts"),&dye=layout.at("report").at("timelineAudit").at("dye");
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
  const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
@@ -247,6 +251,7 @@ bool avoid_terminal_acquisition(const judgment::Source &s,const json &layout,
 
 bool claim_arc_before_short_down(const judgment::Source &s,const json &layout,
                                  const judgment::Object &arc,double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("claim_arc_before_short_down");
  if(!thumb_carrier_arc(arc))return false;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const auto &audit=report.at("timelineAudit");
@@ -314,6 +319,7 @@ bool claim_arc_before_short_down(const judgment::Source &s,const json &layout,
 
 bool carry_sky_down_into_arc(const judgment::Source &s,const json &layout,const judgment::Object &arc,
                              double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("carry_sky_down_into_arc");
  if(!thumb_carrier_arc(arc))return false;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &audit=report.at("timelineAudit"),&dye=audit.at("dye");
@@ -466,6 +472,7 @@ bool carry_sky_down_into_arc(const judgment::Source &s,const json &layout,const 
 
 bool reconnect_certified_arc_owner(const judgment::Source &s,const json &layout,
                                    double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("reconnect_certified_arc_owner");
  const auto &policy=layout.at("fingerPolicy");
  if(policy.at("familyIssues").empty())return false;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
@@ -542,6 +549,7 @@ bool reconnect_certified_arc_owner(const judgment::Source &s,const json &layout,
 
 bool extend_arc_after_hold(const judgment::Source &s,const json &layout,const judgment::Object &arc,
                            double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("extend_arc_after_hold");
  if(!thumb_carrier_arc(arc))return false;
  const auto &contacts=layout.at("contacts");
  const auto &audit=layout.at("report").at("timelineAudit");
@@ -588,8 +596,63 @@ bool extend_arc_after_hold(const judgment::Source &s,const json &layout,const ju
 }
 
 namespace {
+bool retain_thumb_dye_across_down(const judgment::Source &s,const json &layout,const judgment::Object &arc,
+                                  const json &owner,double maximum_span,const ProposalSink &accept){
+ const auto &contacts=layout.at("contacts"),&report=layout.at("report");
+ const auto &audit=report.at("timelineAudit"),&downs=audit.at("physicalInputConsumptions");
+ const auto hand=required_arc_hand(int(arc.arc.color));
+ const auto thumb=hand+".thumb",index=hand+".index";
+ const double up=owner.at("endMs");
+ const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
+ const double last_judgment=s.ticks[arc.ticks.back()].time;
+ if(hand.empty()||owner.at("finger")!=thumb||std::abs(up-arc.time)>phase||
+    !s.accepts(arc,route_edits::path_at(owner,up),arc.time))return false;
+ const auto actual_down=[&](const json &c){
+  return std::find_if(downs.begin(),downs.end(),[&](const auto &d){
+   return d.at("contact")==c.at("id")&&d.at("source")==c.at("pressSource")&&d.at("targetJudgmentHit")==true;
+  });
+ };
+ for(const auto &entry:contacts){
+  const double begin=entry.at("startMs"),finish=entry.at("endMs");
+  if(entry.at("finger")!=index||begin>=up||finish<=up||finish-up>maximum_span||
+     finish<last_judgment||finish>last_judgment+phase||
+     !entry.at("pressSource").is_string()||entry.at("sources").size()!=2||
+     std::find(entry.at("sources").begin(),entry.at("sources").end(),arc.id)==entry.at("sources").end()||
+     actual_down(entry)==downs.end())continue;
+  const auto down_end=std::find_if(entry.at("path").begin(),entry.at("path").end(),[&](const json &k){
+   return k.at("timeMs")>begin&&k.at("timeMs").get<double>()<=begin+phase;
+  });
+  if(down_end==entry.at("path").end()||std::any_of(report.at("judgmentHits").begin(),report.at("judgmentHits").end(),
+     [&](const json &h){return h.at("contact")==entry.at("id")&&h.at("source")!=entry.at("pressSource")&&
+      (h.at("source")!=arc.id||h.at("timeMs").get<double>()<up);}))continue;
+  auto proposal=layout;
+  auto &rows=proposal.at("contacts");
+  auto read_id=[&](const json &original)->json&{
+   return *std::find_if(rows.begin(),rows.end(),[&](const auto &c){return c.at("id")==original.at("id");});
+  };
+  auto &carrier=read_id(owner);
+  carrier["endMs"]=finish;
+  if(std::find(carrier.at("sources").begin(),carrier.at("sources").end(),arc.id)==carrier.at("sources").end())
+   carrier["sources"].push_back(arc.id);
+  for(const auto &k:entry.at("path"))if(k.at("timeMs").get<double>()>up)carrier["path"].push_back(k);
+  auto &press=read_id(entry);
+  press=route_edits::clip_contact(entry,begin,down_end->at("timeMs").get<double>());
+  press["sources"]=json::array({entry.at("pressSource")});
+  for(const auto &c:contacts){
+   if(c.at("finger")!=thumb||c.at("startMs").get<double>()>=finish||c.at("endMs").get<double>()<=up)continue;
+   if(c.at("startMs").get<double>()<up||c.at("endMs").get<double>()>finish||
+      c.at("endMs").get<double>()-c.at("startMs").get<double>()>phase||c.at("sources").size()!=1||
+      actual_down(c)==downs.end())return false;
+   read_id(c)["finger"]=index;
+  }
+  if(accept(std::move(proposal)))return true;
+ }
+ return false;
+}
+
 bool promote_released_arc_carrier(const judgment::Source &s,const json &layout,const judgment::Object &arc,
                                   const json &owner,double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("promote_released_arc_carrier");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const std::string index=required_arc_hand(int(arc.arc.color))+".index";
  const double start=owner.at("startMs"),up=owner.at("endMs");
@@ -644,6 +707,7 @@ bool promote_released_arc_carrier(const judgment::Source &s,const json &layout,c
 
 bool carry_dye_past_discrete_downs(const judgment::Source &s,const json &layout,const judgment::Object &arc,
                                   double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("carry_dye_past_discrete_downs");
  if(!thumb_carrier_arc(arc))return false;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &audit=report.at("timelineAudit"),&dye=audit.at("dye");
@@ -666,7 +730,8 @@ bool carry_dye_past_discrete_downs(const judgment::Source &s,const json &layout,
   return c.at("id")==release->at("contact")&&c.at("endMs")==up;
  });
  if(owner==contacts.end())return false;
- if(owner->at("finger")!=index)return promote_released_arc_carrier(s,layout,arc,*owner,maximum_span,accept);
+ if(owner->at("finger")!=index)return retain_thumb_dye_across_down(s,layout,arc,*owner,maximum_span,accept)||
+   promote_released_arc_carrier(s,layout,arc,*owner,maximum_span,accept);
  if(up>=arc.time)return false;
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
  const double finish=std::min(arc.end,s.ticks[arc.ticks.back()].time+step);
@@ -732,6 +797,7 @@ bool carry_dye_past_discrete_downs(const judgment::Source &s,const json &layout,
 
 void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment::Object &arc,
                                   const json &layout,double first,double last,double maximum_span,const SpanSink &accept,bool portfolio){
+ const EcoOperatorScope operator_scope("reset_opposite_dye_before_arc");
  if(arc.kind!="arc"||arc.auxiliary)return;
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const auto &audit=report.at("timelineAudit");
@@ -841,6 +907,7 @@ void reset_opposite_dye_before_arc(const judgment::Source &source,const judgment
 
 bool avoid_hold_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
                             double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("avoid_hold_acquisition");
  const auto &contacts=layout.at("contacts"),&audit=layout.at("report").at("timelineAudit");
  for(const auto &activation:audit.at("holdActivations")){
   const auto c=std::find_if(contacts.begin(),contacts.end(),[&](const auto &row){return row.at("id")==activation.at("contact");});
@@ -866,6 +933,7 @@ bool avoid_hold_acquisition(const judgment::Source &s,const json &layout,const E
 }
 
 bool bridge_same_finger_release(const judgment::Source &s,const json &layout,double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("bridge_same_finger_release");
  const auto &contacts=layout.at("contacts");
  for(const auto &event:layout.at("report").at("timelineAudit").at("dye")){
   const double clock=event.at("timeMs");
@@ -968,6 +1036,7 @@ bool bridge_same_finger_release(const judgment::Source &s,const json &layout,dou
 void prevent_causal_tail_acquisition(const judgment::Source &source,const json &layout,
                                       const EcoTarget &target,double first,double last,double limit,
                                       const ProposalSink &accept,const EndSink &accept_pair,bool portfolio){
+ const EcoOperatorScope operator_scope("prevent_causal_tail_acquisition");
  const auto &report=layout.at("report"),&dye=report.at("timelineAudit").at("dye"),&contacts=layout.at("contacts");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
  for(auto up=dye.begin();up!=dye.end();++up){
@@ -1215,6 +1284,7 @@ void prevent_causal_tail_acquisition(const judgment::Source &source,const json &
 
 bool carry_ground_down_into_cooled_arc(const judgment::Source &s,const json &layout,
                                       double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("carry_ground_down_into_cooled_arc");
  const auto &report=layout.at("report"),&contacts=layout.at("contacts");
  const auto &audit=report.at("timelineAudit"),&dye=audit.at("dye");
  const auto find_object=[&](const auto &id){
@@ -1385,6 +1455,7 @@ bool carry_ground_down_into_cooled_arc(const judgment::Source &s,const json &lay
 
 void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const EcoTarget &target,
                               double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("transfer_arc_acquisition");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const double phase=judgment::definition("techniques").at("margin").at("phaseMs");
  const double step=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -1621,6 +1692,7 @@ void transfer_arc_acquisition(const judgment::Source &s,const json &layout,const
 
 void continue_thumb_pair(const judgment::Source &source,const json &layout,const EcoTarget &target,
                          double maximum_span,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("continue_thumb_pair");
  if(!target.dye_release)return;
  const auto &contacts=layout.at("contacts"),&report=layout.at("report");
  const auto &audit=report.at("timelineAudit");
@@ -1773,6 +1845,7 @@ void continue_thumb_pair(const judgment::Source &source,const json &layout,const
 
 void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &oracle,
                                const json &layout,const EcoTarget &target,double first,double last,double limit,const EndSink &accept){
+ const EcoOperatorScope operator_scope("bridge_causal_dye_release");
  const auto &contacts=layout.at("contacts"),&report=layout.at("report"),&audit=report.at("timelineAudit");
  for(const auto &event:audit.at("dye")){
   if(event.at("kind")!="cooldown-start"||event.at("timeMs")!=target.begin)continue;
@@ -1955,6 +2028,7 @@ void bridge_causal_dye_release(const judgment::Source &source,const DrcOracle &o
 
 void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,const EcoTarget &target,
                             double first,double last,const ProposalSink &accept){
+ const EcoOperatorScope operator_scope("avoid_dye_on_idle_span");
  const auto &contacts=layout.at("contacts");
  const auto &report=layout.at("report"),&audit=report.at("timelineAudit");
  const double quantum=judgment::definition("judgment").at("dye").at("replayStepMs");
@@ -2061,6 +2135,7 @@ void avoid_dye_on_idle_span(const judgment::Source &source,const json &layout,co
 
 void ambiguity_placements(const judgment::Source &source,const json &plan,const EcoTarget &defect,
                           double write_limit,const EndSink &accept,bool sustained_only){
+ const EcoOperatorScope operator_scope("ambiguity_placements");
  const double clock=defect.begin;
  const double first=clock-150.,last=clock+150.;
  const auto offer=[&](json proposal){return accept(std::move(proposal),last);};

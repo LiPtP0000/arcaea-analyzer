@@ -233,7 +233,7 @@ function paintGlyph(ctx, g, layout, active=false) {
   if (kind==='trace' || kind==='arc') {
     ctx.lineCap='round';
     const weight=kind==='trace' ? (detail ? 1.35 : 1.05) : (detail ? 5.65 : 3.6);
-    const color=kind==='trace' ? COLORS.trace : COLORS.arcs[note.arc.color] || '#d8b4fe';
+    const color=kind==='trace' && note.arc.color!==2 ? COLORS.trace : COLORS.arcs[note.arc.color] || '#d8b4fe';
     if (kind==='arc' || active) {
       ctx.lineWidth=weight+(active ? 4 : 2.5);
       ctx.strokeStyle=active ? COLORS.focus : '#090f1dbe';

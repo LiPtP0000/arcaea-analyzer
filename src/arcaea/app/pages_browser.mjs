@@ -143,12 +143,15 @@ async function checkTimeline(page,id,viewport){
  }
  await graph.press('Escape');
 }
-async function checkExecutionEstimate(page,analysis){
- const estimate=page.locator('#execution-estimate');
- assert.equal(await estimate.isVisible(),Boolean(analysis));
- if(!analysis)return;
- assert.equal(await estimate.textContent(),`按最新手序重算 ${analysis.estimate.toFixed(3)}`);
- assert.equal(await estimate.getAttribute('title'),analysis.modelVersion);
+async function checkDisplayedEstimate(page,point,official){
+ const hasCurrentEstimate=Number.isFinite(point.executionAnalysis?.estimate);
+ const estimate=hasCurrentEstimate?point.executionAnalysis.estimate:point.estimate;
+ assert.equal(await page.locator('#estimate').textContent(),estimate.toFixed(3));
+ assert.equal(await page.locator('#estimate-label').textContent(),hasCurrentEstimate?'预测定数':'冻结模型预测定数');
+ if(official!=null){
+  const diff=estimate-official;
+  assert.equal(await page.locator('#official').textContent(),`官方 ${Number(official).toFixed(1)} (差值 ${diff>=0?'+':''}${diff.toFixed(2)})`);
+ }
 }
 async function checkChartPreview(page, viewport) {
  const id='arcanaeden:beyond';
@@ -376,14 +379,13 @@ try{
   const award=multiEvidence(expected);
   assert.equal(await page.locator('#multi-bonus').isVisible(),award.active,'Multi medal visibility differs from measured evidence');
   assert.equal(await page.locator('#attribute-radar .gold-medal').count(),award.active?1:0,'Radar medal differs from bonus badge');
-  assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.estimate)<0.00051);
-  await checkExecutionEstimate(page,expected.executionAnalysis);
+  await checkDisplayedEstimate(page,expected,chart.official);
   assert.equal(await page.locator('#terms, #s-trend, #sort-by-contrib, #show-zero').count(),0,'Debug UI must be removed');
-  assert((await page.locator('#json-link').getAttribute('href')).includes('/pages-data/predict/'));
-  assert((await page.locator('#trace-link').getAttribute('href')).endsWith('.json.gz'));
   await checkTimeline(page,chart.id,1440);
  }
- assert(!await page.locator('#aff-link').isVisible());assert(!await page.locator('#legacy-link').isVisible());
+ assert.equal(await page.locator('.kpi-strip, .scope-box, #execution-estimate, #coverage, #model-version, #snapshot-info').count(),0);
+ assert.equal(await page.locator('header .brand').textContent(),'Arcaea 定数预测器');
+ assert(await page.locator('.profile-panel #density-kpi').isVisible());
  await checkChartPreview(page,1440);
  for(const [song,difficulty] of [['designant','future'],['designant','beyond'],['lamentrain','future'],['lamentrain','beyond']]){
   const id=song+':'+difficulty;
@@ -394,8 +396,7 @@ try{
   assert(await page.locator('#designant-panel').isVisible());
   await page.locator('#designant-anomaly').click();
   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&document.getElementById('trace-status').textContent.includes('峰值位置'));
-  assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.anomaly.estimate)<.00051);
-  await checkExecutionEstimate(page,expected.previews.anomaly.executionAnalysis);
+  await checkDisplayedEstimate(page,expected.previews.anomaly);
   assert.equal(await page.locator('#designant-anomaly').getAttribute('aria-pressed'),'true');
   assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
   assert(!(await page.locator('#official').textContent()).includes('差值'));
@@ -407,8 +408,7 @@ try{
   }
   await page.locator('#designant-normal').click();
   await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='normal');
-  assert(Math.abs(Number(await page.locator('#estimate').textContent())-expected.previews.normal.estimate)<.00051);
-  await checkExecutionEstimate(page,expected.previews.normal.executionAnalysis);
+  await checkDisplayedEstimate(page,expected.previews.normal,charts.find(chart=>chart.id===id).official);
   if(process.env.ARCAEA_SCREENSHOT_DIR&&(id==='designant:future'||id==='lamentrain:beyond'))
    await page.screenshot({path:path.join(process.env.ARCAEA_SCREENSHOT_DIR,song+'-'+difficulty+'-normal.png')});
   await page.goto(base+'?chart='+encodeURIComponent(id)+'&mode=anomaly');
@@ -416,7 +416,26 @@ try{
   await page.locator('#chart-preview').scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='anomaly');
  }
- assert((await page.locator('#snapshot-info').textContent()).includes('数据更新：'));
+ await page.goto(base+'?chart=yourbestnightmare%3Abeyond&mode=anomaly');
+ await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='anomaly'&&
+  document.getElementById('chart-meta').textContent==='yourbestnightmare:beyond');
+ const greenPoint=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/yourbestnightmare--beyond.json')).previews.anomaly;
+ if(Number.isFinite(greenPoint.executionAnalysis?.estimate)){
+  await checkDisplayedEstimate(page,greenPoint,null);
+  assert((await page.locator('#official').textContent()).includes('不对齐官方定数'));
+  assert(await page.locator('.calc-panel').isVisible());
+ }else{
+  assert((await page.locator('#official').textContent()).includes('不参与定数'));
+  assert(!await page.locator('#estimate').isVisible());
+  assert(!await page.locator('.calc-panel').isVisible());
+ }
+ await page.locator('#chart-preview').scrollIntoViewIfNeeded();
+ await page.waitForFunction(()=>document.getElementById('chart-preview').dataset.ready==='anomaly');
+ await page.locator('#designant-normal').click();
+ await page.waitForFunction(()=>document.getElementById('result').dataset.previewMode==='normal');
+ assert((await page.locator('#designant-mode-note').textContent()).includes('绿蛇无需判定'));
+ const normalFallback=JSON.parse(await fs.readFile('dist/pages/pages-data/predict/yourbestnightmare--beyond.json')).previews.normal;
+ await checkDisplayedEstimate(page,normalFallback,charts.find(chart=>chart.id==='yourbestnightmare:beyond').official);
  await page.locator('#search').fill('no-such-chart-xyz');
  await page.waitForFunction(()=>![...document.querySelectorAll('.chart')].some(e=>!e.hidden));
  await page.locator('#search').fill('');

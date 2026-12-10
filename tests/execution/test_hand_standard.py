@@ -202,6 +202,16 @@ class HandStandardTest(unittest.TestCase):
         p['contacts'][1]=contact('t','L.thumb',[.25,.25],1000,1010)
         self.assertTrue(assess_plan(source(),p)['stable'])
 
+    def test_small_thumb_inversion_uses_the_physical_allowance(self):
+        raised=.04*self.standard.sky
+        p=plan([contact('i','L.index',[.5,0]),contact('t','L.thumb',[.25,raised])])
+        self.assertTrue(assess_plan(source(),p)['stable'])
+        p['contacts'][1]=contact('t','L.thumb',[.25,.06*self.standard.sky])
+        issue=assess_plan(source(),p)['issues'][0]
+        self.assertEqual(issue['rule'],'thumb-above-index')
+        self.assertAlmostEqual(issue['verticalInversionFloorSkyFraction'],.06)
+        self.assertAlmostEqual(issue['verticalInversionLimitFloorSkyFraction'],.05)
+
     def test_isolated_thumb_cannot_reach_the_height_ceiling(self):
         self.assertEqual(self.standard.points({'L.thumb':[.25,.49]})['status'],'routine')
         self.assertEqual(self.standard.points({'L.thumb':[.25,.5]})['status'],'excluded')
@@ -213,7 +223,7 @@ class HandStandardTest(unittest.TestCase):
 
     def test_vertical_order_covers_all_pairs_without_requiring_intermediate_fingers(self):
         digits = ('thumb', 'index', 'middle', 'ring')
-        allowance = .35*self.standard.sky
+        allowance = .05*self.standard.sky
         for hand in ('L', 'R'):
             for i, lower in enumerate(digits):
                 for upper in digits[i+1:]:

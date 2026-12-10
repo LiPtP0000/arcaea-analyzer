@@ -89,7 +89,7 @@ class Snapshot:
         from arcaea.app.load_profile import PhysicalReference
         if "radarRaw" in result:
             if not hasattr(self, "_physical_reference"):
-                self._physical_reference = PhysicalReference(self.rows, self.model)
+                self._physical_reference = PhysicalReference(getattr(self, 'physical_reference_rows', self.rows), self.model)
             result["loadProfile"] = self._physical_reference.profile(result, features)
         return result
 
@@ -120,9 +120,14 @@ class Snapshot:
 
     def preview_point(self, chart_id, mode):
         row = self.preview_inputs[chart_id][mode]
-        result = self.add_load_profile(self.estimate(self.model, row['features']), row['features'])
-        result.update(chartId=chart_id, features=row['features'], quality=row['quality'],
-                      previewMode=mode, officialComparable=mode == 'normal',
+        preview_only = row.get('previewOnly', False)
+        result = {} if preview_only else self.add_load_profile(self.estimate(self.model, row['features']), row['features'])
+        if preview_only:
+            result['previewOnly'] = True
+        else:
+            result['features'] = row['features']
+        result.update(chartId=chart_id, quality=row['quality'],
+                      previewMode=mode, officialComparable=mode == 'normal' and not preview_only,
                       affIndependentDemandIndex=self.rows.get(chart_id, {}).get('affIndependentDemandIndex') if mode == 'normal' else None, inputMode='mode-specific-AFF-and-B',
                       explanationUrl='/api/a/explain?id=' + quote(chart_id),
                       affUrl='/api/a/chart?id=' + quote(chart_id) + '&mode=' + mode)
@@ -135,6 +140,9 @@ class Snapshot:
             previews = {}
             for mode, row in self.preview_inputs[chart_id].items():
                 point = self.preview_point(chart_id, mode)
+                if point.get('previewOnly'):
+                    previews[mode] = dict(point, id=chart_id)
+                    continue
                 plan = read(Path(preview_row(self, chart_id, mode)['input']) / 'execution.json.gz')
                 local = read(Path(row['input']) / 'evidence.json.gz')['evidence']
                 join_trace(local, plan, row['quality']['tier'])
@@ -214,43 +222,70 @@ def selected_snapshot(*, index_aff=True):
     frontend = read(ROOT / 'config/frontend-a.json')
     previews = frontend.get('previewInputs')
     preview_ids = set(frontend.get('optionalInputCharts', []))
+    snapshot.physical_reference_rows = dict(snapshot.rows)
     if previews:
-        manifest = read(ROOT / previews)
-        for entry in manifest['charts']:
+        preview_paths = [previews] if isinstance(previews, str) else previews
+        preview_entries = [entry for path in preview_paths for entry in read(ROOT / path)['charts']]
+        for entry in preview_entries:
             cid = entry['id']
             if not included(cid) or cid not in preview_ids:
                 continue
+            if cid in snapshot.preview_inputs:
+                raise ValueError('Duplicate chart preview: ' + cid)
             modes = {}
             for mode in ('normal', 'anomaly'):
                 row = dict(entry['previews'][mode])
-                raw = row.pop('raw')
-                from arcaea.model.input_transform import transform_raw
-                row['features'] = transform_raw(raw, snapshot.model)
+                if not row.get('previewOnly'):
+                    from arcaea.model.input_transform import transform_raw
+                    row['features'] = transform_raw(row.pop('raw'), snapshot.model)
                 modes[mode] = row
             snapshot.preview_inputs[cid] = modes
             snapshot.preview_catalog.append(entry['catalog'])
-            snapshot.rows[cid] = dict(id=cid, features=modes['normal']['features'], affIndependentDemandIndex=snapshot.rows.get(cid, {}).get('affIndependentDemandIndex'))
+            coordinate = entry.get('affIndependentDemandIndex', snapshot.rows.get(cid, {}).get('affIndependentDemandIndex'))
+            snapshot.rows[cid] = dict(id=cid, features=modes['normal']['features'], affIndependentDemandIndex=coordinate)
+            if not modes['anomaly'].get('previewOnly'):
+                snapshot.physical_reference_rows[cid] = snapshot.rows[cid]
             snapshot.contract[cid] = dict(modes['normal'])
     expected = {(cid, mode) for cid in snapshot.contract
                 for mode in snapshot.preview_inputs.get(cid, {'normal': None})}
-    def selected_rows(path):
+    overrides = {(cid, mode): dict(row['executionProvenance'], input=row['input'])
+                 for cid, modes in snapshot.preview_inputs.items() for mode, row in modes.items()
+                 if 'executionProvenance' in row}
+
+    def selected_rows(payload, *, executions=False, fresh=False):
         rows = {}
-        for row in read(ROOT / path)['rows']:
+        for row in payload['rows']:
             cid = row['id'].removesuffix('__anomaly')
             mode = 'anomaly' if cid != row['id'] else 'normal'
             key = (cid, mode)
             if key in rows:
                 raise ValueError('Duplicate chart mode: ' + row['id'])
             rows[key] = row
-        if rows.keys() != expected:
+        required = expected
+        if not fresh:
+            if executions:
+                rows.update(overrides)
+            else:
+                required = expected - overrides.keys()
+                rows = {key: row for key, row in rows.items() if key not in overrides}
+        if rows.keys() != required:
             raise ValueError('Execution data and the selected chart modes differ')
         return rows
+    analysis = frontend.get('executionAnalysis')
+    predictions = read(ROOT / analysis['predictions']) if analysis else {}
+    prediction_run = predictions.get('report', {}).get('sourceRun')
+    fresh = predictions.get('report', {}).get('method') == 'fixed-converter-rescore'
+    execution_data = {}
     if execution_inputs := frontend.get('executionInputs'):
-        snapshot.execution_provenance = selected_rows(execution_inputs)
+        execution_data = read(ROOT / execution_inputs)
+        snapshot.execution_provenance = selected_rows(execution_data, executions=True, fresh=fresh)
         snapshot.execution_inputs = {key: str(ROOT / row['input'])
                                      for key, row in snapshot.execution_provenance.items()}
-    if analysis := frontend.get('executionAnalysis'):
-        snapshot.execution_analysis = selected_rows(analysis['predictions'])
+    if analysis:
+        if fresh and (not prediction_run or not execution_data.get('sourceRun')
+                      or (ROOT / prediction_run).resolve() != (ROOT / execution_data['sourceRun']).resolve()):
+            raise ValueError('Execution predictions and hand sequences come from different runs')
+        snapshot.execution_analysis = selected_rows(predictions, fresh=fresh)
         model = read(ROOT / analysis['model'])
         if any(row['modelVersion'] != model['modelVersion'] for row in snapshot.execution_analysis.values()):
             raise ValueError('Execution predictions and formula model use different versions')
@@ -264,7 +299,7 @@ def selected_snapshot(*, index_aff=True):
             current = preview_row(snapshot, cid, 'normal')
             snapshot.aff_ids.setdefault(snapshot.aff_key((Path(current['input']) / 'chart.aff').read_text()), cid)
         if previews:
-            for entry in manifest['charts']:
+            for entry in preview_entries:
                 if entry['id'] not in snapshot.preview_inputs:
                     continue
                 for path in [entry['originalAff'], *(str(Path(preview_row(snapshot, entry['id'], mode)['input']) / 'chart.aff')

@@ -23,23 +23,10 @@ json overlay_fn(const json &orig, double a, double b,
                 const std::function<Point(double)> &fn,
                 double r = 1.0, bool protect_down = true);
 std::size_t fuse_selected(json &plan, std::vector<std::size_t> idxs);
-std::size_t fuse_by_ids(json &plan, const std::vector<std::string> &ids);
 
 json overlay_exclusive(const judgment::Source &s, const json &orig, double a, double b,
                        int color, double dx = 0.18, double dy = 0.22,
                        double r = 1.0, bool protect_down = true);
-bool certify_and_apply(
-    const judgment::Source &s,
-    const Necessity &nec,
-    json &best,
-    json &history,
-    json &audit,
-    const char *method,
-    const std::function<std::optional<json>(double, double)> &builder,
-    bool two_clocks = true);
-
 } // namespace route_edits
-
-json repair_acquisition_packets(const judgment::Source &, const json &);
 
 } // namespace arcaea::schedule

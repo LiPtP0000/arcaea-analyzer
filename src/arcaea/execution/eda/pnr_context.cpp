@@ -1,4 +1,5 @@
 #include "arcaea/execution/eda/pnr_context.hpp"
+#include "arcaea/execution/eda/hand_geometry.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/pnr_proposals.hpp"
 #include "arcaea/execution/control_roles.hpp"
@@ -257,12 +258,16 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
       for(const auto &id:necessity.control_locks[i].at("sources"))source_locks[source_lookup.at(id)]=int(i);
   down_quotas.resize(s.objects.size());
   continuous_quotas.resize(s.objects.size());
+  ring_windows.resize(s.objects.size());
   const double grant_padding=judgment::definition("techniques").at("margin").at("phaseMs").get<double>()+4;
   for(const auto &proof:necessity.certificates){
     if(proof.value("requiresExplicitInvocation",false)||proof.at("basis")=="optional")continue;
     const DownQuota span{proof.at("startMs").get<double>()-grant_padding,
                          proof.at("endMs").get<double>()+grant_padding,
                          proof.at("extraBeyondTwo").get<std::size_t>(),proof.at("basis")=="ergonomic"};
+    for(int hand=0;hand<2;++hand)if(grant_detail::ring_grant(proof,hand?'R':'L'))
+      for(const auto &id:proof.at("sources"))
+        ring_windows.at(source_lookup.at(id))[hand].push_back({span.begin,span.end});
     for(const auto &id:proof.value("downSources",json::array()))
       down_quotas.at(source_lookup.at(id)).push_back(span);
     const auto &continuous=proof.at("kind")=="ergonomic-concurrent-occupancy"
@@ -280,6 +285,26 @@ PnrContext::PnrContext(std::shared_ptr<const DesignSpec> input,
     for(std::size_t side=hand_only?1:0;side<bindings.size();++side)
       for(const auto &id:invocation_sources(bindings[side]))
         tool_bindings[source_lookup.at(id)].push_back({index,side,bindings[side].at("finger")});
+  }
+  std::map<int,int> colors;
+  arc_color_slots.resize(s.objects.size(),-1);
+  for(std::size_t oi=0;oi<s.objects.size();++oi)if(s.objects[oi].kind=="arc"){
+    const auto slot=colors.try_emplace(int(s.objects[oi].arc.color),colors.size()).first;
+    arc_color_slots[oi]=slot->second;
+  }
+  arc_color_count=colors.size();
+  const auto &certificates=design->finger_grants().certificates;
+  if(!tool_invocations.empty()||std::any_of(certificates.begin(),certificates.end(),required_multifinger)){
+    for(const auto &o:s.objects)if(!o.auxiliary){topology_events.push_back(o.time);topology_events.push_back(o.end);}
+    for(const auto &tick:s.ticks)for(auto window:s.windows(tick)){
+      topology_events.push_back(window[0]);topology_events.push_back(window[1]);
+    }
+    const double cooldown=judgment::definition("judgment").at("dye").at("maximumCooldownMs");
+    for(const auto &group:s.color_groups){
+      topology_events.push_back(group.end);topology_events.push_back(group.end+cooldown);
+    }
+    std::sort(topology_events.begin(),topology_events.end());
+    topology_events.erase(std::unique(topology_events.begin(),topology_events.end()),topology_events.end());
   }
   if(index_congestion)congestion=CongestionIndex(*design,timeline,intersecting_arcs,arc_starts_by_color,groups_by_end);
 }

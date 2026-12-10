@@ -848,6 +848,41 @@ bool propose_in_contact_jump_smooth(const DesignSpec &design,const json &seed,co
   const auto name=original->at("finger").template get<std::string>();
   const auto &path=original->at("path");
   if(path.size()<2)continue;
+  if(motion.at("yellowRegionCount")==1&&event.at("freeTransferLowerBound")==false){
+   const double witness_begin=event.at("witnessStartMs"),witness_end=event.at("witnessEndMs");
+   for(double clock:{witness_end,witness_begin}){
+    const auto knot=std::find_if(path.begin(),path.end(),[&](const auto &k){
+     return std::abs(k.at("timeMs").template get<double>()-clock)<route_edits::kEps;
+    });
+    if(knot==path.begin()||knot==path.end()||std::next(knot)==path.end())continue;
+    const auto &before=*std::prev(knot),&after=*std::next(knot);
+    const double lo=before.at("timeMs"),hi=after.at("timeMs");
+    if(hi<=lo)continue;
+    if(event.at("kind")=="peak-speed"){
+     const double needed=(witness_end-witness_begin)*(event.at("ratio").template get<double>()-1.);
+     const double direction=clock==witness_end?1.:-1.;
+     const double room=(direction>0?hi-clock:clock-lo)-step;
+     for(double amount:{needed+step,1.25*needed+step}){
+      if(amount<=0.||amount>room)continue;
+      auto candidate=seed;
+      candidate["contacts"][idx]["path"][knot-path.begin()]["timeMs"]=clock+direction*amount;
+      if(accept(std::move(candidate),std::vector<EcoWindow>{{ids.front(),name,lo,hi}}))return true;
+     }
+    }
+    const double weight=(clock-lo)/(hi-lo);
+    const auto from=before.at("point").template get<judgment::Point>();
+    const auto to=after.at("point").template get<judgment::Point>();
+    const auto current=knot->at("point").template get<judgment::Point>();
+    for(double fraction:{.5,.25,.75}){
+     judgment::Point point;
+     for(int axis:{0,1})point[axis]=current[axis]+fraction*(from[axis]+weight*(to[axis]-from[axis])-current[axis]);
+     if(point==current)continue;
+     auto candidate=seed;
+     candidate["contacts"][idx]["path"][knot-path.begin()]["point"]=point;
+     if(accept(std::move(candidate),std::vector<EcoWindow>{{ids.front(),name,lo,hi}}))return true;
+    }
+   }
+  }
   if(end-begin<=25.){
    const auto p0=path.front().at("point").template get<judgment::Point>();
    const auto p1=path.back().at("point").template get<judgment::Point>();
@@ -912,8 +947,46 @@ bool propose_free_transfer_hand_swap_or_trim(const DesignSpec &design,const json
  for(const auto &event:motion.at("yellowEvents")){
   if(!event.at("freeTransferLowerBound"))continue;
   const auto kind=event.at("kind").template get<std::string>();
-  if(kind!="peak-speed"&&kind!="window-displacement")continue;
   const auto &ids=event.at("contacts");
+  if(kind=="acute-reversal"&&ids.size()==1&&motion.at("yellowRegionCount")==1){
+   const auto pivot=std::find_if(contacts.begin(),contacts.end(),[&](const auto &c){return c.at("id")==ids.front();});
+   if(pivot==contacts.end()||!base_finger(*pivot))continue;
+   const auto &finger=pivot->at("finger").template get_ref<const std::string &>();
+   auto previous=contacts.end(),next=contacts.end();
+   for(auto c=contacts.begin();c!=contacts.end();++c){
+    if(c->at("finger")!=finger)continue;
+    if(c->at("endMs")<=pivot->at("startMs")&&(previous==contacts.end()||c->at("endMs")>previous->at("endMs")))previous=c;
+    if(c->at("startMs")>=pivot->at("endMs")&&(next==contacts.end()||c->at("startMs")<next->at("startMs")))next=c;
+   }
+   for(auto adjacent:{previous,next}){
+    if(adjacent==contacts.end())continue;
+    const auto down=std::find_if(audit.at("physicalInputConsumptions").begin(),audit.at("physicalInputConsumptions").end(),
+      [&](const auto &row){return row.at("contact")==adjacent->at("id");});
+    if(down==audit.at("physicalInputConsumptions").end())continue;
+    const auto object=std::find_if(source.objects.begin(),source.objects.end(),[&](const auto &o){return o.id==down->at("source");});
+    if(object==source.objects.end()||object->ticks.empty()||(object->kind!="tap"&&object->kind!="sky"))continue;
+    const double begin=adjacent->at("startMs"),end=adjacent->at("endMs");
+    if(end-begin>phase)continue;
+    const double direction=adjacent==previous?-1.:1.;
+    for(auto window:source.windows(source.ticks[object->ticks.front()])){
+     if(begin<window[0]||begin>window[1])continue;
+     const double room=direction<0?begin-window[0]-step:window[1]-begin-step;
+     for(double amount:{std::min(phase/2.,room),std::min(phase,room),room}){
+      if(amount<=0.)continue;
+      const double offset=direction*amount;
+      if(!finger_free(finger,begin+offset,end+offset,adjacent->at("id")))continue;
+      auto candidate=seed;
+      auto &moved=candidate["contacts"][adjacent-contacts.begin()];
+      moved["startMs"]=begin+offset;moved["endMs"]=end+offset;
+      for(auto &k:moved["path"])k["timeMs"]=k.at("timeMs").template get<double>()+offset;
+      std::vector<EcoWindow> write{{adjacent->at("id"),finger,std::min(begin,begin+offset),std::max(end,end+offset)}};
+      if(accept(std::move(candidate),std::move(write)))return true;
+     }
+    }
+   }
+   continue;
+  }
+  if(kind!="peak-speed"&&kind!="window-displacement")continue;
   if(ids.empty()||ids.size()>2)continue;
   std::vector<std::size_t> pair;
   for(const auto &id:ids){
@@ -1298,7 +1371,8 @@ bool eco_pnr_detail::contract_motion_witness(const judgment::Source &s,const jso
  return false;
 }
 
-json refine_layout_seed(const judgment::Source &s,const json &input,const json &options){
+json refine_layout_seed(const judgment::Source &s,const json &input,const json &options,
+                        const PhraseSearchContext *shared_window_search){
  const auto replay_begin=work_usage.replayChecks;
  MotionFrame frame(s);
  json result=json::object();
@@ -1313,6 +1387,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
  const auto limit=std::max(0,std::min(options.value("maximumReplayChecks",4*settings.at("budgets").at(strength).at("maximumReplayChecks").get<int>()*scale),4*settings.at("budgets").at(strength).at("maximumReplayChecks").get<int>()*scale));
  PnrBudget budget;budget.maximum_states=std::size_t(limit);json attempts=json::array(),cones=json::array(),moves=options.value("appliedEcoMoves",json::array());bool changed=false,completed=true;std::size_t committed_transactions=0;
  const auto inherited_moves=moves.size();
+ const bool include_read_context=options.value("includeConeReadContext",false);
  auto started=std::chrono::steady_clock::now();
  auto finish=[&](const char *status){
   result["report"]=oracle.assess(result);auto motion=review_route_motion(result);auto ta=measure_touch_area_stability(s,result,result.at("report"));
@@ -1328,7 +1403,14 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
  if(!settings.value("enabled",true))return finish("disabled-by-rule");
  if(!s.issues.empty())return finish("unsupported-source");
  if(limit==0){completed=false;return finish("work-budget-exhausted");}
- auto design=elaborate(s,explicit_tool_request(validated_technique_invocations(s,input)));auto graph=synthesize_macros(design);
+ std::optional<DesignSpec> owned_design;
+ std::optional<MacroGraph> owned_graph;
+ if(!shared_window_search){
+  owned_design.emplace(elaborate(s,explicit_tool_request(validated_technique_invocations(s,input))));
+  owned_graph.emplace(synthesize_macros(*owned_design));
+ }
+ const auto &design=shared_window_search?window_search_design(*shared_window_search):*owned_design;
+ const auto &graph=shared_window_search?window_search_macros(*shared_window_search):*owned_graph;
  if(!legality_defects(design.source(),result.at("report")).empty())return finish("requires-unambiguous-legal-input");
  if(!options.contains("writeWindows"))result=remove_unused_auxiliary(s,result);
  try {
@@ -1352,7 +1434,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
     }
     auto cone=derive_eco_cone(design,result,write,0.,true);
     auto applied=commit_eco_components(design,result,candidate,cone,&ledger);
-    cones.push_back(cone.describe());
+    cones.push_back(cone.describe(include_read_context));
     attempts.push_back({{"operation",operation},{"admitted",applied.committed>0},
       {"components",applied.components}});
     if(!applied.committed)return false;
@@ -1457,7 +1539,7 @@ json refine_layout_seed(const judgment::Source &s,const json &input,const json &
    }
    if(write.empty())break;
    auto physical_domains=write;for(const auto &w:physical_domains)for(const std::string finger:{"L.index","R.index"})write.push_back({"",finger,w.begin,w.end});
-   LayoutSeed seed;seed.physical_layout=result;auto eco=repair_layout_seed(design,graph,seed,write,budget,prior_eco+int(moves.size()-inherited_moves)<8&&!options.value("freezeTopology",false));if(eco.search_exhausted){completed=false;budget.states=budget.maximum_states;}cones.push_back(eco.cone.describe());for(const auto &a:eco.attempts)attempts.push_back(a);
+   LayoutSeed seed;seed.physical_layout=result;auto eco=repair_layout_seed(design,graph,seed,write,budget,prior_eco+int(moves.size()-inherited_moves)<8&&!options.value("freezeTopology",false));if(eco.search_exhausted){completed=false;budget.states=budget.maximum_states;}cones.push_back(eco.cone.describe(include_read_context));for(const auto &a:eco.attempts)attempts.push_back(a);
    if(!eco.improved)break;committed_transactions+=eco.committed_components;
    bool topology=result.at("contacts").size()!=eco.seed.physical_layout.at("contacts").size(),tail=false,egress=false;json ids=json::array();
    for(const auto &next:eco.seed.physical_layout.at("contacts")){auto old=std::find_if(result.at("contacts").begin(),result.at("contacts").end(),[&](const json &c){return c.at("id")==next.at("id");});

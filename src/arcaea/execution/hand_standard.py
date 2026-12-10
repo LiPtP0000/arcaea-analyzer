@@ -13,6 +13,8 @@ import json
 import math
 from pathlib import Path
 
+from arcaea.execution.representative_survey import arc_target
+
 from arcaea.execution.hand_pose import _number, _point, _key
 
 VERTICAL_ORDER = ('thumb', 'index', 'middle', 'ring')
@@ -80,9 +82,10 @@ class HandStandard:
         lower, upper, low_point, high_point = (f, g, a, b) if VERTICAL_ORDER.index(f) < VERTICAL_ORDER.index(g) else (g, f, b, a)
         issues = []
         fraction = self.data['maximumVerticalInversionFloorSkyFraction']
-        if thumb_arc and lower == 'thumb':
+        if thumb_arc and (lower, upper) == ('thumb', 'index'):
             fraction = self.data.get('maximumThumbArcVerticalInversionFloorSkyFraction', fraction)
         allowance = self.sky*fraction
+        inversion = (low_point[1]-high_point[1])/self.sky
         if low_point[1]-high_point[1] > allowance+self.tolerance:
             issues.append(f'{lower}-above-{upper}')
         if rule is None:
@@ -98,7 +101,8 @@ class HandStandard:
         corner = rule['fullDiagonal'] == 'high-cost' and x >= 1-self.tolerance and y >= 1-self.tolerance
         return dict(status='excluded' if issues else 'high-cost' if corner else 'routine', issues=issues,
                     unknown=[], exposure=x*y if rule['fullDiagonal'] == 'high-cost' else 0.,
-                    horizontalFraction=x, verticalFraction=y)
+                    horizontalFraction=x, verticalFraction=y,
+                    verticalInversionFloorSkyFraction=inversion, verticalInversionLimitFloorSkyFraction=fraction)
 
     def points(self, points):
         issues, unknown, high = [], [], False
@@ -204,16 +208,17 @@ def assess_plan(source, plan, standard=None):
     ordered = sorted(contacts.values(), key=lambda c:(c['lo'], c['hi'], c['raw']['finger'], c['raw']['id']))
     thumb_height = standard.data.get('thumbContactHeightExclusive')
     objects = {o['id']:o for o in source['objects']}
-    thumb_arcs = defaultdict(set)
+    arc_sources = defaultdict(set)
     for hit in report['judgmentHits']:
         obj = objects[hit['source']]
-        if obj['kind']=='arc' and not obj['auxiliary'] and contacts[hit['contact']]['raw']['finger'].endswith('.thumb'):
-            thumb_arcs[hit['contact']].add((obj['timeMs'],obj['endMs']))
+        contact = contacts[hit['contact']]
+        if obj['kind']=='arc' and not obj['auxiliary'] and max(obj['timeMs'], contact['lo']) < min(obj['endMs'], contact['hi']):
+            arc_sources[hit['contact']].add(obj['id'])
     presses = report['timelineAudit']['physicalInputConsumptions']
     for i, a in enumerate(ordered):
         id_a = a['raw']['id']
         if thumb_height is not None and a['raw']['finger'].endswith('.thumb'):
-            points = a['path'][:1] if thumb_arcs[id_a] else a['path']
+            points = a['path'][:1] if arc_sources[id_a] else a['path']
             if point_checks+len(points) > standard.data['limits']['maximumPointChecks']:
                 return dict(status='work-limit',stable=False,issues=issues,unknown=unknown,
                             pairChecks=pair_checks,pointChecks=point_checks)
@@ -228,7 +233,23 @@ def assess_plan(source, plan, standard=None):
             if pair_checks > standard.data['limits']['maximumPairChecks']:
                 return dict(status='work-limit', stable=False, issues=[], unknown=[], pairChecks=pair_checks-1)
             lo, hi = max(a['lo'], b['lo']), min(a['hi'], b['hi'])
-            spans = thumb_arcs.get(id_a, set()) | thumb_arcs.get(b['raw']['id'], set())
+            spans = set()
+            if {_finger(c['raw']['finger'])[1] for c in (a, b)} == {'thumb', 'index'}:
+                for x, y in itertools.product(arc_sources[id_a], arc_sources[b['raw']['id']]):
+                    if x == y:
+                        continue
+                    left, right = objects[x], objects[y]
+                    if any('curve' not in o['geometry'] for o in (left, right)):
+                        continue
+                    begin, end = max(left['timeMs'], right['timeMs']), min(left['endMs'], right['endMs'])
+                    if max(begin, lo) >= min(end, hi):
+                        continue
+                    p, q = (arc_target(left, t) for t in (begin, end))
+                    r, v = (arc_target(right, t) for t in (begin, end))
+                    first, last = p[1]-r[1], q[1]-v[1]
+                    tol = standard.tolerance
+                    if p != q and r != v and (first < -tol < tol < last or last < -tol < tol < first):
+                        spans.add((begin, end))
             times = sorted({lo, hi, *(t for c in (a,b) for t in c['times'] if lo < t < hi),
                             *(t for span in spans for t in span if lo < t < hi)})
             if point_checks+len(times)>standard.data['limits']['maximumPointChecks']:
@@ -249,6 +270,7 @@ def assess_plan(source, plan, standard=None):
                 return dict(status='work-limit',stable=False,issues=issues,unknown=unknown,
                             pairChecks=pair_checks,pointChecks=point_checks-len(times))
             pair_issues, pair_unknown = set(), set()
+            peak_thumb_inversion = None
             arc_segments = [any(begin <= (t+u)/2 < end for begin,end in spans)
                             for t,u in zip(times,times[1:])]
             for k,time in enumerate(times):
@@ -256,6 +278,11 @@ def assess_plan(source, plan, standard=None):
                 thumb_arc = all(arc_segments[max(0,k-1):k+1])
                 row = standard.pair(a['raw']['finger'], b['raw']['finger'], pa, pb, thumb_arc=thumb_arc)
                 pair_issues.update(row['issues']); pair_unknown.update(row['unknown'])
+                if 'thumb-above-index' in row['issues']:
+                    inversion = row['verticalInversionFloorSkyFraction']
+                    limit = row['verticalInversionLimitFloorSkyFraction']
+                    if peak_thumb_inversion is None or inversion-limit > peak_thumb_inversion[0]-peak_thumb_inversion[1]:
+                        peak_thumb_inversion = (inversion, limit, time)
                 exposure = max(exposure, row['exposure'])
                 if {a['raw']['finger'].split('.')[1],b['raw']['finger'].split('.')[1]} == {'index','thumb'}:
                     # Orient consistently by finger identity and hand reflection.
@@ -269,7 +296,13 @@ def assess_plan(source, plan, standard=None):
                                                     previous[0]*vector[0]+previous[1]*vector[1]))
                         previous = vector
             pair_ids = sorted([a['raw']['id'],b['raw']['id']])
-            issues.extend(dict(rule=r, contacts=pair_ids, startMs=lo, endMs=hi) for r in sorted(pair_issues))
+            for rule in sorted(pair_issues):
+                finding = dict(rule=rule, contacts=pair_ids, startMs=lo, endMs=hi)
+                if rule == 'thumb-above-index':
+                    inversion, limit, time = peak_thumb_inversion
+                    finding.update(timeMs=time, verticalInversionFloorSkyFraction=inversion,
+                                   verticalInversionLimitFloorSkyFraction=limit)
+                issues.append(finding)
             for pair in sorted(pair_unknown):
                 if pair == 'thumb-middle':
                     # Only suppress the unknown if an index actually stays

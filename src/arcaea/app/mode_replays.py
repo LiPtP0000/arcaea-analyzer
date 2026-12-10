@@ -27,7 +27,10 @@ def validate():
                 counts.append(source['scoreCount'])
                 records.append((cid, mode))
                 print('PASS:', cid, mode, len(source['judgments']), 'judgments', flush=True)
-            assert counts[0] == counts[1], cid
+            if modes['anomaly'].get('previewOnly'):
+                assert counts[0] < counts[1], cid
+            else:
+                assert counts[0] == counts[1], cid
     print(f'PASS: {len(snapshot.preview_inputs)} pairs / {len(records)} native replays; no input or weight changes.')
 
 

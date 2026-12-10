@@ -45,6 +45,12 @@ void eco_closure_regressions(bool components_only){
  std::vector<EcoWindow> write{{"left","L.index",0,10},{"right","R.index",1000,1010}};
  auto cone=derive_eco_cone(design,plan,write);
  require(cone.components.size()==2,"Independent opposite-hand input duties must remain separate");
+ const auto full=cone.describe(),compact=cone.describe(false);
+ require(compact.at("readWindowCount")==full.at("read").size()&&!compact.contains("read")&&
+   compact.at("write")==full.at("write")&&compact.at("components")==full.at("components")&&
+   compact.at("entry").at("timeMs")==full.at("entry").at("timeMs")&&
+   !compact.at("entry").contains("native")&&!compact.at("exit").contains("native"),
+   "Compact cone audit must retain write authority without duplicating whole-chart read context");
  auto wider=derive_eco_cone(design,plan,write,10000);
  require(cone.describe()["write"]==wider.describe()["write"],"Preparation grew write permissions");
  auto proposed=plan;for(auto &k:proposed["contacts"][0]["path"])k["point"][0]=s.target(s.objects[0],0)[0]+.02;

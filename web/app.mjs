@@ -59,6 +59,8 @@ async function load(text,meta={}) {
     const messages=chart.parsed.warnings.map(w=>`${w.message}（${w.count}）`);
     if(chart.skipped)messages.push(`排除 ${chart.skipped} 条 noinput 事件。`);
     if(chart.designant)messages.push(chart.designantMode==='anomaly'?'异象模式：Designant 天键需要击打。':chart.designantMode==='normal'?'普通模式：Designant 天键不参与排指及负荷计算。':'沿用谱面对 Designant 类型的原始输入规则。');
+    if(chart.greenArcMode==='normal')messages.push('普通模式：绿蛇无需判定，不计入手序及负荷。');
+    if(chart.greenArcMode==='anomaly')messages.push('异象模式：假设绿蛇需要判定。');
     for(const msg of messages){const li=document.createElement('li');li.textContent=msg;$('warnings').append(li);}
     const params=new URLSearchParams(location.search),a=Number(params.get('start')),b=Number(params.get('end'));
     if(meta.key&&(params.get('chart')===meta.key||params.get('chart')===meta.id)&&params.has('start')&&params.has('end')&&Number.isFinite(a)&&Number.isFinite(b)&&b>a&&result){

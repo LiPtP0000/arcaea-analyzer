@@ -97,10 +97,6 @@ std::optional<std::string> margin_key(const judgment::Source &s,const json &plan
     {"endMs",issue.at("endMs")},{"actualMarginWitnesses",rows}}.dump();
 }
 }
-std::optional<std::string> route_margin_witness_signature(const judgment::Source &s,const json &plan,const json &report,const json &issue){
-  if(issue.at("rule")!="T003")return {};
-  return margin_key(s,plan,report,issue);
-}
 std::set<std::string> route_structural_signatures(const judgment::Source &s,const json &plan,const json &report,bool identity_invariant_margins){
   // T003's optional exact geometric witness is proof data, separate from
   // stable problem identity. Preserve its anti-shortcut contract.

@@ -1,6 +1,9 @@
 #include "signoff_cases.hpp"
 #include "arcaea/aff/parse.hpp"
 #include "arcaea/execution/eda/signoff.hpp"
+#include "arcaea/execution/eda/posture_eco.hpp"
+#include "arcaea/execution/eda/red_clear_checkpoint.hpp"
+#include "arcaea/execution/hand_posture.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include <stdexcept>
 void signoff_regressions(){
@@ -37,4 +40,72 @@ void signoff_regressions(){
  auto first=c;first["endMs"]=1001;first["path"][1]["timeMs"]=1001;
  auto yellow=signoff(fast,{{"format","execution-plan/2"},{"contacts",{first,d}}});
  require(!yellow.at("passed").get<bool>()&&!yellow.at("scenarios")[0].at("motion").at("yellowLineClear").get<bool>(),"The nominal protocol stopped enforcing existing motion yellow lines");
+ auto quick=json{{"format","execution-plan/2"},{"contacts",{first,d}}};
+ RedClearCheckpoint retained;
+ require(retained.observe(quick,yellow),"A dual-red route with motion yellows must be retained");
+ quick["contacts"][1]["finger"]="R.index";
+ const auto cleared=signoff(fast,quick);
+ auto one_red=cleared;
+ one_red["passed"]=false;
+ one_red["scenarios"][1]["redLineClear"]=false;
+ require(!retained.observe(quick,one_red),"A cleaner original-only route must not replace the checkpoint");
+ require(cleared.at("passed")==true&&retained.observe(quick,cleared)&&
+   !retained.observe(quick,yellow),"A worse yellow candidate must not replace a clean checkpoint");
+ json resumed=json::object();
+ retained.restore(resumed);
+ require(resumed.at("contacts")==quick.at("contacts")&&resumed.at("softwareAccepted")==true,
+   "The checkpoint must preserve its independently verified physical contacts");
+ // Three real simultaneous downs authorize the extra contact. The same
+ // paths below/above the pose allowance exercise independent classification.
+ judgment::Source chord(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(1000,1);(1000,2);(1000,4);"));
+ auto pose=json{{"format","execution-plan/2"},{"contacts",json::array()}};
+ const std::array<const char*,3> digits{"L.thumb","L.index","R.index"};
+ for(std::size_t i=0;i<digits.size();++i){
+   auto contact=c;
+   contact["id"]="pose-"+std::to_string(i);
+   contact["finger"]=digits[i];
+   for(auto &k:contact["path"])k["point"]=chord.target(chord.objects[i],1000);
+   pose["contacts"].push_back(std::move(contact));
+ }
+ const auto set_thumb_height=[&](double y){
+   for(auto &k:pose["contacts"][0]["path"])k["point"][1]=y;
+ };
+ set_thumb_height(.025);
+ require(signoff(chord,pose).at("passed")==true,"A sub-five-percent thumb inversion triggered a yellow");
+ set_thumb_height(.045);
+ const auto above=signoff(chord,pose);
+ require(above.at("passed")==false,"A significant thumb inversion passed final signoff");
+ for(const auto &view:above.at("scenarios")){
+   const auto &motion=view.at("motion");
+   require(view.at("redLineClear")==true&&motion.at("kinematicYellowLineClear")==true&&
+     motion.at("handPostureYellowCount")==1&&motion.at("yellowEvents")[0].at("kind")=="thumb-above-index",
+     "Thumb inversion must be a posture yellow in each orientation");
+ }
+
+ pose["signoff"]=above;
+ repair_thumb_index_posture(chord,pose,json::object());
+ require(pose.at("signoff").at("passed")==true&&pose.at("handPostureEco").at("committed").size()==1&&
+   pose.at("contacts")[0].at("finger")=="L.index"&&pose.at("contacts")[1].at("finger")=="L.thumb",
+   "A same-hand reversal must be repairable without losing any chord input");
+
+ judgment::Source weave(parse_aff(
+   "AudioOffset:0\n-\ntiming(0,150,4);"
+   "arc(1000,2000,.2,.8,s,.2,.6,0,none,false);"
+   "arc(1000,2000,.8,.2,s,.6,.2,1,none,false);"));
+ json crossing={{"contacts",json::array()}},evidence={{"judgmentHits",json::array()}};
+ for(std::size_t i=0;i<weave.arc_objects.size();++i){
+   const auto &arc=weave.objects[weave.arc_objects[i]];
+   const auto id="weave-"+std::to_string(i);
+   crossing["contacts"].push_back({{"id",id},{"finger",i?"L.thumb":"L.index"},
+     {"startMs",arc.time},{"endMs",arc.end},{"sources",{arc.id}},{"path",{
+       {{"timeMs",arc.time},{"point",weave.target(arc,arc.time)}},
+       {{"timeMs",arc.end},{"point",weave.target(arc,arc.end)}}}}});
+   evidence["judgmentHits"].push_back({{"contact",id},{"source",arc.id}});
+ }
+ require(schedule::thumb_index_yellows(weave,crossing,evidence).empty(),
+   "A witnessed vertical weave must receive the fifty-percent tolerance");
+ evidence["judgmentHits"].erase(evidence["judgmentHits"].begin());
+ require(!schedule::thumb_index_yellows(weave,crossing,evidence).empty(),
+   "A claimed Arc duty cannot activate the weave allowance without two actual witnesses");
+
 }

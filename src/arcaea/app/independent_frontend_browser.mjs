@@ -20,10 +20,11 @@ try{
   const page=await browser.newPage({viewport});const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto(base+'/?chart='+encodeURIComponent(charts[0].id),{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.getElementById('trace-status').textContent.includes('峰值位置'));
-  assert(await page.locator('#model-version').textContent()===model.modelVersion,'Wrong selected model');
+  assert(await page.locator('header .brand').textContent()==='Arcaea 定数预测器','Wrong site title');
   assert(await page.locator('#terms, #s-trend, #sort-by-contrib, #show-zero').count()===0,'Debug UI must be removed');
   const point=await fetch(base+'/api/a/predict?id='+encodeURIComponent(charts[0].id)).then(r=>r.json());
-  assert(Math.abs(Number(await page.locator('#estimate').textContent())-point.estimate)<.00051,'Wrong displayed prediction');
+  const estimate=point.executionAnalysis?.estimate??point.estimate;
+  assert(Math.abs(Number(await page.locator('#estimate').textContent())-estimate)<.00051,'Wrong displayed prediction');
   assert(!await page.locator('#error').isVisible(),'Prediction error');
   assert(await page.locator('.peak-card').count()===3,'Expected three peak windows');
   await page.locator('.peak-card').first().click();assert(await page.locator('#segment-detail').isVisible(),'Segment detail absent');

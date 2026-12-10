@@ -28,7 +28,7 @@ def load_run(directory):
     for plan_path in sorted((directory / 'plans').glob('*.json.gz')):
         cid = ':'.join(plan_path.name[:-8].rsplit('--', 1))
         rows.setdefault(cid, dict(id=cid))
-    # Load one plan at a time; never retain the 728 decompressed plans in memory.
+    # Load one plan at a time; keep memory bounded to one decompressed plan.
     for cid, row in sorted(rows.items()):
         if cid in records:
             continue
@@ -121,7 +121,7 @@ def transitions(baseline, final, ids, field):
 def render_report(run, compare=None, manifest27=None, manifest42=None):
     summary, records = load_run(run)
     values, aggregate = metrics(summary, records)
-    lines = ['# 728-chart regression report', '', f'Run: `{run}`', '',
+    lines = ['# Execution corpus regression report', '', f'Run: `{run}`', '',
              table(['Metric', 'Value'], values.items()), '',
              'Latency percentiles use linear interpolation over measured chart wall times; timeout counters may overlap.', '',
              '## Root-cause failure buckets', '']

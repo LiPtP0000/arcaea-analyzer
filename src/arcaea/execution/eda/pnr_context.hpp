@@ -46,6 +46,9 @@ struct PnrContext {
   const bool mirror;
   std::vector<std::vector<MappedPlacement>> dwell;
   std::vector<std::size_t> primary_actions,mapped_order;
+  std::vector<double> topology_events;
+  std::vector<int> arc_color_slots;
+  std::size_t arc_color_count=0;
   std::vector<nlohmann::json> source_keys;
   std::map<std::string,std::size_t> source_lookup;
   std::vector<int> source_locks;
@@ -55,6 +58,7 @@ struct PnrContext {
   std::vector<std::vector<ToolBinding>> tool_bindings;
   std::vector<std::vector<DownQuota>> down_quotas;
   std::vector<std::vector<DownQuota>> continuous_quotas;
+  std::vector<std::array<std::vector<Interval>,2>> ring_windows;
   std::vector<std::vector<std::size_t>> input_arcs, point_lock_arcs;
   std::vector<double> controller_entry_distance;
   std::vector<ArcPresenceChange> arc_presence;

@@ -1,7 +1,7 @@
 """全库并发排指求解器（支持正常谱/异象谱自动展开与中文部件级实时仪表盘）。"""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -19,11 +19,10 @@ import unicodedata
 from arcaea.common.paths import ROOT
 from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.app.pipeline import configuration, native as _pipeline_native, rule_definitions
+from arcaea.app.chart_variants import GREEN_ARC_CHART, materialize_mode_aff, variant_header
 from arcaea.execution import corpus_runner
 from arcaea.execution.corpus_reporting import aggregate_records, chart_record, write_records
 
-DESIGNANT_ARC_RE = re.compile(r"\barc\([^;\n]*,\s*designant\s*\)")
-DESIGNANT_HEADER_RE = re.compile(r"^DesignantMode:.*\r?\n", flags=re.M)
 DEFAULT_SUPPLEMENTS_DIR = ROOT / "config" / "execution-supplements"
 DIFFICULTY_ABBR = {
     "pst": "past",
@@ -195,26 +194,6 @@ def _select_cpus(max_cores: int | None) -> list[int]:
     return available[:target]
 
 
-def _has_designant_arcs(aff_path: Path) -> bool:
-    try:
-        text = aff_path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return bool(DESIGNANT_ARC_RE.search(text))
-
-
-def _materialize_mode_aff(source_path: Path, target_path: Path, mode: str) -> str:
-    raw = source_path.read_text(encoding="utf-8")
-    cleaned = DESIGNANT_HEADER_RE.sub("", raw)
-    body = f"DesignantMode:{mode}\n{cleaned}"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    if not target_path.exists() or target_path.read_text(encoding="utf-8") != body:
-        tmp = target_path.with_name(target_path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(body, encoding="utf-8")
-        tmp.replace(target_path)
-    return str(target_path.resolve())
-
-
 def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool = True,
                        chart_ids: list[str] | None = None, limit: int = 0) -> tuple[list[dict], dict]:
     raw = json.loads(manifest_path.read_text())
@@ -227,11 +206,12 @@ def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool 
     for row in base_rows:
         cid = row["id"]
         src = Path(row["path"])
-        if include_anomaly and _has_designant_arcs(src):
+        header = variant_header(cid, src.read_text(encoding="utf-8")) if src.is_file() else None
+        if include_anomaly and header:
             anomaly_pairs += 1
             slug = cid.replace(":", "--")
-            normal_aff = _materialize_mode_aff(src, inputs_dir / f"{slug}--normal.aff", "normal")
-            anomaly_aff = _materialize_mode_aff(src, inputs_dir / f"{slug}--anomaly.aff", "anomaly")
+            normal_aff = materialize_mode_aff(src, inputs_dir / f"{slug}--normal.aff", header, "normal")
+            anomaly_aff = materialize_mode_aff(src, inputs_dir / f"{slug}--anomaly.aff", header, "anomaly")
             items.append(dict(
                 id=cid,
                 song_id=row.get("song_id", cid.split(":")[0]),
@@ -245,14 +225,16 @@ def build_corpus_items(manifest_path: Path, out: Path, *, include_anomaly: bool 
                 path=anomaly_aff,
                 sourcePath=str(src),
                 designantMode="anomaly",
+                officialComparable=False,
             ))
         else:
             normal_count += 1
             items.append(dict(
                 id=cid,
                 song_id=row.get("song_id", cid.split(":")[0]),
-                path=str(src),
-                designantMode="authored",
+                path=(materialize_mode_aff(src, inputs_dir / "yourbestnightmare--beyond--normal.aff",
+                                           "GreenArcMode", "normal") if cid == GREEN_ARC_CHART else str(src)),
+                designantMode="normal" if cid == GREEN_ARC_CHART else "authored",
             ))
 
     if chart_ids:
@@ -731,7 +713,7 @@ def run_cli(args) -> int:
             historicalContacts=False,
             frozenOutputFallback=False,
             cpuAffinity=cpus,
-            failFast=False,
+            failFast=getattr(args, "fail_fast", False),
             congestion=True,
             preservePassingRoutes=preserve_routes,
             includeAnomaly=include_anomaly,
@@ -829,18 +811,7 @@ def run_cli(args) -> int:
         work_dir = destination / "processes" / slug
         work_dir.mkdir(parents=True, exist_ok=True)
         with reserve_memory(item["id"], work_dir):
-            row = old_process(item, destination, **kwargs)
-        # Attach selected candidate profile from the saved plan for concise summary display.
-        try:
-            import gzip
-            with gzip.open(destination / "plans" / f"{slug}.json.gz", "rt") as stream:
-                plan = json.load(stream)
-            rp = plan.get("routePreservation") or {}
-            row["selectedProfile"] = rp.get("selectedProfile") or "mapped-release"
-            row["designantMode"] = item.get("designantMode", "authored")
-        except (OSError, ValueError):
-            pass
-        return row
+            return old_process(item, destination, **kwargs)
 
     corpus_runner.native = tracked_native
     corpus_runner.process_chart = tracked_process
@@ -916,23 +887,25 @@ def run_cli(args) -> int:
     draw_once()
 
     interrupted = False
+    stopped_on_failure = False
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     def _handle_sigterm(signum, frame):
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
-        with progress.open("a") as log:
-            for _, row in corpus_runner.run_charts(
-                remaining,
-                out,
-                jobs=jobs,
-                threads_per_job=1,
-                beam_width=beam_width,
-                timeout=timeout,
-                work_scale=work_scale,
-                congestion=True,
-                on_tick=maybe_draw,
-            ):
+        results = corpus_runner.run_charts(
+            remaining,
+            out,
+            jobs=jobs,
+            threads_per_job=1,
+            beam_width=beam_width,
+            timeout=timeout,
+            work_scale=work_scale,
+            congestion=True,
+            on_tick=maybe_draw,
+        )
+        with progress.open("a") as log, closing(results):
+            for _, row in results:
                 log.write(json.dumps(row, ensure_ascii=False) + "\n")
                 log.flush()
                 os.fsync(log.fileno())
@@ -941,6 +914,11 @@ def run_cli(args) -> int:
                 recent_completed.append(row)
                 write_summary(completed_list)
                 draw_once()
+                if getattr(args, "fail_fast", False) and not (
+                    row.get("softwareAccepted") and row.get("originalPassed") and row.get("mirrorPassed")
+                ):
+                    stopped_on_failure = True
+                    break
             write_summary(completed_list)
     except KeyboardInterrupt:
         interrupted = True
@@ -967,6 +945,13 @@ def run_cli(args) -> int:
             file=sys.stderr,
         )
         return 130
+    if stopped_on_failure:
+        print(
+            f"首个未通过验收的谱面: {recent_completed[-1]['id']}，"
+            f"已完成 {len(final_rows)}/{len(items)}。报告: {out / 'summary.json'}",
+            file=sys.stderr,
+        )
+        return 1
 
     print(
         f"全部完成: {len(final_rows)}/{len(items)}   PASS {passed}   FAIL/异常 {len(final_rows)-passed}   "

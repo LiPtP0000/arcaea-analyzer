@@ -9,7 +9,7 @@ DesignSpec::DesignSpec(std::shared_ptr<const judgment::Source> source,std::vecto
     std::vector<ArcResponsibilityFact> facts,Necessity grants,json tools,json profile,rates::View projection):
   source_(std::move(source)),input_duties_(std::move(inputs)),responsibility_facts_(std::move(facts)),
   grants_(std::move(grants)),tools_(std::move(tools)),profile_(std::move(profile)),projection_(std::move(projection)){}
-DesignSpec elaborate(const judgment::Source &input,const json &tools){
+DesignSpec elaborate(const judgment::Source &input,const json &tools,bool include_low_carriers){
   auto source=std::make_shared<const judgment::Source>(input.input());
   MotionFrame frame(*source);
   std::vector<InputDuty> duties;std::vector<ArcResponsibilityFact> facts;
@@ -22,7 +22,7 @@ DesignSpec elaborate(const judgment::Source &input,const json &tools){
   // add a grant or turn an unknown Tool into a supported one.
   auto validated=validated_technique_invocations(*source,tools);
   SolveToolScope tool_scope(*source,explicit_tool_request(validated));
-  auto grants=derive_finger_grants(*source);
+  auto grants=derive_finger_grants(*source,include_low_carriers);
   // The solve entry opens candidate capacity only for these validated Tool
   // bindings. Carry that same capacity into independent Macro workers; the
   // native scope checker still owns interval, object and quota admission.

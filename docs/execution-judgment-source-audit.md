@@ -70,6 +70,7 @@ The source-coverage DRC should model which object a touch actually consumes. Spa
 - `BPM == 0` and `TimingPointDensityFactor == 0` are reported to produce different Arc behavior. Replacing both by a positive default loses this distinction.
 - The judgment page describes anomalous early tick behavior for negative timing density; the format page says negative density is clamped to zero. These reports should be reconciled with version-specific minimal examples before choosing an implementation.
 - A designant Arctap can require an input without contributing to score count. Required physical actions and scoring exposure are therefore different ledgers.
+- Your Best Nightmare BYD is the catalog exception for green Arcs. The official input keeps them as visual traces with no judgment, physical contact or load. Its `__anomaly` input replays those Arcs as required for comparison and is available only as a chart and hand-sequence preview. The corpus keeps the ordinary chart ID for model data.
 - The format page describes width-scaled sky objects and other special forms. Unsupported forms need explicit handling rather than ordinary-tap defaults.
 
 ## 6. Detection fixtures to implement next

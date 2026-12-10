@@ -9,8 +9,9 @@ contacts: the original AFF and its reflected AFF/trajectory. Both must have
 complete native judgment coverage, every real discrete input (including
 zero-score inputs), all Hold activations, legal dye/cooldown and E007
 responsibility, valid finger/Tool authorization, consistent contact clocks and
-paths, and clear existing motion yellow-line checks. Producer pass flags,
+paths, and clear the motion and hand-posture yellow-line checks. Producer pass flags,
 claimed hits and claimed Source ownership cannot certify a plan.
+The [current red and yellow rules](execution-red-yellow.md) list all gates and the local posture ECO.
 
 `scenarios` contains the two detailed results; `views.original` and
 `views.mirror` point to them. `softwareAccepted` is their joint native decision.
@@ -514,16 +515,34 @@ can run with the same physical admission checks. An improved portfolio seed
 gets a bounded directed repair before further search. The attempt records
 include each profile's work and stage timings.
 
-The native geometry limit allows a lower-ranked digit to sit up to 0.35
-floor-to-sky distances above any simultaneously touching higher-ranked digit
-of the same hand. The order is thumb, index, middle, ring. The bound applies
-to each pair across the entire overlap. Beam posture scoring favors smaller
-inversions and penalizes crossed discrete packets.
-Every thumb contact must start below game-plane `y=0.50`, including
-fresh Arc entries. The same contact may later rise above the threshold
-when it consumes a scored Arc duty on independent replay. During its credited Arc source span, the
-thumb's inversion allowance is 0.50 floor-to-sky distances. Other overlaps
-use the usual 0.35 allowance.
+Phrase reuse keeps only complete local contacts from phrases outside the
+observed judgment, scope, posture and motion defects and their neighbours.
+If the reused route fails dual-view acceptance, the same release profile
+also searches the whole chart. A final search can omit the optional
+low-carrier-under-sky thumb routes when those routes were available.
+Required AFF partitions, Tool grants and full replay admission still apply.
+Low-carrier bridge grants follow a same-color source chain to an authorized
+predecessor. Proximity to the clock of an unrelated certificate supplies no
+authorization.
+
+Ordinary same-hand geometry allows a lower-ranked digit up to 0.05
+floor-to-sky distances above a higher-ranked digit. The order is thumb,
+index, middle, ring. The limit applies at the path knots and boundaries of
+each overlap. A simultaneous pair of moving Arcs that exchange vertical
+order can use the 0.50 allowance for its thumb and index during the overlap.
+Beam scoring charges positive inversion even inside that allowance.
+Every thumb contact starts below game-plane `y=0.50`. It can rise during
+the same contact when independent replay credits it with an Arc duty.
+
+A necessary certificate must register five distinct fingers to grant a
+ring, or prove a four-down packet whose input boxes all exclude the other
+hand's auxiliaries. The latter grants a ring on the crowded hand only.
+Scope checks the actual duties and their certificate windows. A middle or
+ring performing an isolated down needs its index engaged, or a transfer
+to the down box that exceeds the motion-review speed from a neighboring
+index contact. Auxiliary trajectories stay at `x <= 0.75` for the left
+hand and `x >= 0.25` for the right hand. Explicitly bound tool spans and
+the concurrent moving Arc pair described above can authorize far reach.
 
 A red-clear layout with residual motion defects first receives a bounded
 directed pass for local duty transfer, timing and path changes. Deep
@@ -856,9 +875,6 @@ Historical `identityInvariantMargins` experiments compared T003 witness identiti
 
 
 Sustained ergonomic overlap is derived from linear connected same-color control tracks. A non-branching Arc continuation remains one track across source boundaries; concurrent branches remain separate. The detector partitions track/hold support at geometry cells, conservatively verifies complete-cell separation, and accumulates eligible prefixes, interior intervals and suffixes. The minimum accumulated span and partition step come from `techniques.ergonomicSustainedOverlap`; short Arc pieces do not individually have to meet the span threshold. Stable shared macro-cells still reduce control count. Three- and four-control intervals retain separate ergonomic evidence, without asserting global two-index impossibility.
-
-Before broad ergonomic carrier replacement, a bounded completion pass offers missing Hold objects that already have sustained-overlap evidence to the thumbs. Existing downs remain intact. A preceding contact may surrender only a completed-source tail, or the new down may move into the next actual free gap. Every changed calendar is independently replayed. The real down starts within the Hold's presence rather than before onset. Each accepted contact preserves all prior judgments, physical input consumption, hard constraints and precision risk, and passes full Source finger admission and same-hand geometry. Configured opening/closing diagnostics preserve the nominal recovered hits: nominal-only by default, with independent endpoint combinations when legacyEndpointDiagnostics is explicitly enabled. This pass cannot create an extra-finger entitlement from failed search; its proposals require evidence from the detector and remain within the shared work budget. `certifiedHoldCompletionAudit` records proposals, rejections and phase checks separately from final whole-chart acceptance.
-
 
 An untouched Hold requires a new down inside its native box. A Legality ECO
 window may reroute an existing base-index episode to supply that down. The

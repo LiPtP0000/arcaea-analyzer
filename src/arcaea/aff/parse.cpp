@@ -304,11 +304,20 @@ public:
     const auto mode = header.value("DesignantMode", std::string("authored"));
     if (header.contains("DesignantMode") && mode != "normal" && mode != "anomaly")
       fail("DesignantMode 必须为 normal 或 anomaly。");
-    for (auto &e : events)
-      if (header.contains("DesignantMode") && e.at("kind") == "arc" && e.value("type", "") == "designant")
+    const auto green_mode = header.value("GreenArcMode", std::string("authored"));
+    if (header.contains("GreenArcMode") && green_mode != "normal" && green_mode != "anomaly")
+      fail("GreenArcMode 必须为 normal 或 anomaly。");
+    for (auto &e : events) {
+      if (e.at("kind") != "arc") continue;
+      if (header.contains("DesignantMode") && e.value("type", "") == "designant")
         e["noinput"] = mode == "normal";
+      if (green_mode == "normal" && e.at("color") == 2 && e.at("type") == "false") {
+        e["type"] = "true";
+        e["noinput"] = true;
+      }
+    }
     return {{"header", header}, {"events", events}, {"groups", groups}, {"warnings", ws},
-            {"designantMode", mode}};
+            {"designantMode", mode}, {"greenArcMode", green_mode}};
   }
 };
 json parse_aff(const std::string &source) {

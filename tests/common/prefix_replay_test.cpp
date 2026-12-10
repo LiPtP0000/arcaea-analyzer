@@ -10,7 +10,7 @@
 #include "arcaea/execution/prefix_replay.hpp"
 #include "arcaea/execution/contact_scope.hpp"
 #include "arcaea/execution/repair_windows.hpp"
-#include "arcaea/execution/joint_planner.hpp"
+#include "arcaea/execution/eda/window_replan.hpp"
 #include "arcaea/execution/robustness.hpp"
 #include "arcaea/execution/arc_clock_phases.hpp"
 #include "arcaea/execution/refine.hpp"
@@ -101,7 +101,7 @@ void prefix_replay_regressions(){
     add("shared-press",1,838,1000,{head->id,tail->id,tap->id},tap->id,{knot(838,-.04470588235294118,.27058823529411763),knot(846,-.04470588235294118,.27058823529411763),knot(858,.10545617333691468,.29873757722266986),knot(878,.35572626615334113,.3456531471035903),knot(919,.75,1./8.5),knot(1000,.75,1./8.5)});
     json input={{"format","execution-plan/2"},{"contacts",contacts}};input["report"]=schedule::check(s,input);
     require(schedule::refinement_nominal_clean(input.at("report"))&&!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The shared real press has complete coverage and a measured yellow excursion");
-    json audit=json::array();auto result=schedule::replan_window(s,schedule::replan_contacts(input),input,input.at("report"),{650,1050,250,false},schedule::ReplanReason::Motion,audit);
+    json audit=json::array();auto result=schedule::eda::replan_window(s,schedule::eda::replan_contacts(input),input,input.at("report"),{650,1050,250,false},audit);
     require(result.has_value()&&audit.back().contains("sharedPressScreens")&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"A rejected center trajectory cannot deduplicate its distinct Source-box-smoothed shared-press handoff");
     require(schedule::measure_touch_area_stability(s,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The shared-press handoff retains spatial and clock margin");
     json windows=json::array();for(const auto &c:result->plan.at("contacts"))windows.push_back({{"contact",c.at("id")},{"finger",c.at("finger")},{"startMs",c.at("startMs")},{"endMs",c.at("endMs")}});
@@ -122,7 +122,7 @@ void prefix_replay_regressions(){
     input["report"]=schedule::check(source,input);
     require(arc.ticks.size()==1&&schedule::refinement_nominal_clean(input.at("report")),"The late short Arc is a complete real input before repair");
     require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"The seven-ms tail sweep has actual excessive motion");
-    json audit=json::array();auto result=schedule::replan_window(source,schedule::replan_contacts(input),input,input.at("report"),{200,227,120,false},schedule::ReplanReason::Motion,audit);
+    json audit=json::array();auto result=schedule::eda::replan_window(source,schedule::eda::replan_contacts(input),input,input.at("report"),{200,227,120,false},audit);
     require(result.has_value()&&audit.back().value("shortArcHeadHold",false),"A late one-tick Arc can acquire early and retain both clock shoulders");
     require(schedule::refinement_nominal_clean(result->report)&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"A real stationary short Arc controller preserves all hits and clears motion");
     require(schedule::measure_touch_area_stability(source,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The retained short contact has full spatial and temporal margin");
@@ -144,7 +144,7 @@ void prefix_replay_regressions(){
     input["report"]=schedule::check(source,input);
     require(arc.ticks.size()==1&&schedule::refinement_nominal_clean(input.at("report")),("Short Arc fixture is a complete real input before motion refinement: "+input.at("report").at("issues").dump()).c_str());
     require(!schedule::review_route_motion(input).at("yellowLineClear").get<bool>(),"Following the entire unscored short Arc tail triggers the motion ruler");
-    json audit=json::array();auto result=schedule::replan_window(source,schedule::replan_contacts(input),input,input.at("report"),{200,288,120,false},schedule::ReplanReason::Motion,audit);
+    json audit=json::array();auto result=schedule::eda::replan_window(source,schedule::eda::replan_contacts(input),input,input.at("report"),{200,288,120,false},audit);
     require(result.has_value()&&audit.back().value("shortArcHeadRelease",false),"A standalone Arc can receive a real early release even without discrete/Hold reassignment tasks");
     require(schedule::refinement_nominal_clean(result->report)&&schedule::review_route_motion(result->plan).at("yellowLineClear").get<bool>(),"Head release preserves the full judgment ledger and clears the actual route motion");
     require(schedule::measure_touch_area_stability(source,result->plan,result->report).at("minimumStability").get<double>()>=.995,"The shortened real Arc contact retains the required touch-area margin");
@@ -255,12 +255,6 @@ void prefix_replay_regressions(){
     json before={{"format","execution-plan/2"},{"contacts",json::array({contact("first",200,240,first->point,*first,false),contact("sky",300,308,{x(.8211764705882353),.411764705882353},*sky,true),contact("next",500,600,next->point,*next,false)})}};
     before["report"]=schedule::check(s,before);
     require(before.at("report").at("issues").size()==1&&before.at("report").at("issues")[0].at("rule")=="E006","A valid-hand sky margin placement can restart cooldown after a group endpoint");
-    schedule::RedRepairPhase repair_phase(before.at("report"));json audit;
-    auto after=schedule::plan_joint_conflict_windows(s,before,audit);
-    require(after.has_value()&&after->at("report").at("status")=="valid"&&after->at("report").at("coverage")==1,"Re-centering the actual sky input removes accidental color acquisition in both orientations");
-    require(audit.at("acceptedByAction").value("causal-press-center",0)>0,"Causal discrete placement uses the dedicated bounded proposal");
-    require(after->at("contacts")[1].at("startMs")==300&&after->at("contacts")[1].at("endMs")==308,"Causal placement preserves the real input clock and dwell");
-    require(schedule::continuous_red_repair_admitted(s,before,*after),"Causal re-centering passes actual transition motion admission");
     auto fresh=schedule::solve(s,{{"nativeDraftOnly",true},{"beamWidth",12}});
     require(fresh.at("report").at("status")=="valid"&&fresh.at("report").at("coverage")==1,"Fresh construction avoids the endpoint cooldown before auxiliary ledgers are frozen");
   }
@@ -309,15 +303,6 @@ void prefix_replay_regressions(){
     auto boundary=schedule::freeze_extra_boundary(s,before);
     if(!boundary.supported)throw std::runtime_error("Future terminal fixture scope: "+boundary.policy.dump());
     require(boundary.supported&&boundary.hasExtras,"Future Arc thumbs retain source-supported admission");
-    schedule::RedRepairPhase repair_phase(before.at("report"));
-    json audit;auto after=schedule::plan_joint_conflict_windows(s,before,audit);
-    require(after.has_value()&&after->at("report").at("status")=="valid"&&after->at("report").at("coverage")==1,"Post-score fresh down clears the missed terminal sky");
-    require(audit.at("acceptedByAction").value("post-score-required-down",0)>0,"Terminal recovery is reached by the new actual-clock proposal family");
-    require(schedule::preserves_extra_boundary(s,boundary,*after,after->at("report"),false),"Earlier up cannot consume protection needed by unchanged future thumbs");
-    require(schedule::continuous_red_repair_admitted(s,before,*after),"Terminal down retains the existing transition-motion admission");
-    bool actual=false;const auto &target=object("sky",1000,.5);
-    for(const auto &input:after->at("report").at("timelineAudit").at("physicalInputConsumptions"))if(input.at("source")==target.id&&input.at("timeMs")==1000.)actual=true;
-    require(actual,"Terminal proposal presses at the Source clock rather than the early judgment-window edge");
   }
   {
     auto episode=[](const char *id,double a,double b){return json{{"id",id},{"finger","L.index"},{"startMs",a},{"endMs",b},{"path",{{{"timeMs",a},{"point",{0.,0.}}},{{"timeMs",b},{"point",{0.,0.}}}}}};};

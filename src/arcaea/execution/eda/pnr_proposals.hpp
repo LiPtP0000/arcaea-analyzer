@@ -1,4 +1,5 @@
 #pragma once
+#include "arcaea/execution/eda/pnr_clock_samples.hpp"
 #include "arcaea/execution/eda/pnr_context.hpp"
 #include "arcaea/execution/eda/layout_codec.hpp"
 #include "arcaea/execution/eda/macro_routes.hpp"
@@ -47,7 +48,7 @@ const std::vector<ControlClock> &control_clocks(const Source &,const Contact &);
 Point at(const Source &,const Contact &,double,bool entry=true);
 double auxiliary_posture(int finger,Point);
 std::size_t incidental_wrong_hand_touches(const PnrContext &,const Contact &);
-std::vector<double> route_times(const Source &,const Contact &);
+ClockSamples route_times(const Source &,const Contact &);
 bool inside(const std::vector<Interval> &,double);
 std::optional<double> hit(const Source &,const Contact &,std::size_t,double dx=0,double dy=0,double phase=0);
 bool discrete_carry_clear(const Source &,const Contact &,const Contact &);

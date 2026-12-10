@@ -49,13 +49,6 @@ json search(const judgment::Source &,const json &,int,const Necessity &,json *,d
 }
 void prefix_replay_regressions();
 static void sprint2c_regressions(){
-  {
-    auto pure=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);(100,1);(200,4);"));
-    auto necessity=schedule::finger_necessity(*pure.judgments);
-    auto seed=schedule::solve(*pure.judgments,{{"nativeDraftOnly",true}});
-    auto result=schedule::apply_ergonomic_candidates(*pure.judgments,seed,necessity);
-    check(result.at("contacts")==seed.at("contacts"),"Pure two-index input is untouched by ergonomic candidates");
-  }
   for(bool mirror:{false,true}){
     auto prepared=execution::prepare(parse_aff(std::string("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.1,.1,s,1,1,0,none,false);arc(0,1000,.9,.9,s,1,1,1,none,false);")+(mirror?"(500,4);":"(500,1);")));
     const auto &source=*prepared.judgments;auto necessity=schedule::finger_necessity(source);
@@ -68,9 +61,6 @@ static void sprint2c_regressions(){
       auto point=source.target(o,0);seed["contacts"].push_back({{"id",o.id},{"finger",point[0]<.5?"L.index":"R.index"},{"startMs",0},{"endMs",1000},{"pressSource",nullptr},{"sources",{o.id}},{"path",{{{"timeMs",0},{"point",point}},{{"timeMs",1000},{"point",point}}}}});
     }
     seed["report"]=schedule::check(source,seed);
-    auto result=schedule::apply_ergonomic_candidates(source,seed,necessity);
-    check(result.at("report").at("issues").size()<seed.at("report").at("issues").size(),"Concurrent missing down must gain a stationary thumb hit");
-    check(result.at("fingerPolicy").at("fingerScopeSupported")==true&&result.at("fingerPolicy").at("sameHandGeometryCompliant")==true,"Concurrent thumbs preserve scope and geometry");
     auto saved=schedule::repair_deadline;schedule::repair_deadline=std::chrono::steady_clock::now()-std::chrono::seconds(1);
     auto packets=schedule::complete_necessary_packets(source,seed,necessity);
     check(packets.at("packetCompletion").at("packetsAttempted").get<int>()>0,"Expired prior repair cannot starve packet attempts");
@@ -255,28 +245,6 @@ static void multi_finger_certificate_regressions() {
     const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);bool three=false,four=false;
     for(const auto &p:n.certificates)if(p.at("kind")=="ergonomic-sustained-overlap"){three|=p.at("minimumDistinctFingers")==3;four|=p.at("minimumDistinctFingers")==4;}
     check(three&&four,"Adjacent three- and four-control phases retain separate evidence");
-    json contacts=json::array();for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",1000},{"pressSource",nullptr},{"sources",{o.id}},
-      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",1000},{"point",o.point}}}}});
-    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
-    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
-    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"Certified missing ground controllers complete without replacing either Arc carrier");
-    check(fixed.at("fingerPolicy").at("fingerScopeSupported")==true,"Completed Hold contacts keep independently reconstructed finger admission");
-    const auto variants=judgment::definition("execution").at("search").at("robustnessAcceptance").value("legacyEndpointDiagnostics",false)?9u:1u;
-    for(const auto &a:fixed.at("certifiedHoldCompletionAudit"))if(a.value("applied",false))check(a.at("phaseVariants").size()==variants,"Each Hold completion follows the configured endpoint diagnostic policy");
-  }
-  {
-    auto chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,2000,0,0,s,1,1,0,none,false);arc(0,2000,1,1,s,1,1,1,none,false);hold(200,700,4);hold(900,1400,4);"));
-    const auto &s=*chart.judgments;auto n=schedule::finger_necessity(s);json contacts=json::array();
-    for(const auto &o:s.objects)if(o.kind=="arc")contacts.push_back({{"id",o.id},{"finger",o.arc.color==0?"L.index":"R.index"},{"startMs",0},{"endMs",2000},{"pressSource",nullptr},{"sources",{o.id}},
-      {"path",{{{"timeMs",0},{"point",o.point}},{{"timeMs",2000},{"point",o.point}}}}});
-    auto old=std::find_if(s.objects.begin(),s.objects.end(),[](const auto &o){return o.kind=="hold"&&o.time==200;});
-    contacts.push_back({{"id","completed-thumb-tail"},{"finger","R.thumb"},{"startMs",220},{"endMs",1600},{"pressSource",nullptr},{"sources",{old->id}},
-      {"path",{{{"timeMs",220},{"point",old->point}},{{"timeMs",1600},{"point",old->point}}}}});
-    json plan={{"format","execution-plan/2"},{"contacts",contacts}};plan["report"]=schedule::check(s,plan);
-    auto fixed=schedule::apply_ergonomic_candidates(s,plan,n);
-    check(fixed.at("report").at("status")=="valid"&&schedule::check(s,fixed).at("coverage")==1.,"A completed thumb tail cannot strand the next certified Hold activation");
-    auto prior=std::find_if(fixed.at("contacts").begin(),fixed.at("contacts").end(),[](const auto &c){return c.at("id")=="completed-thumb-tail";});
-    check(prior!=fixed.at("contacts").end()&&prior->at("startMs")==220&&prior->at("endMs").get<double>()<900,"Calendar reclamation preserves the actual down and trims only its completed tail");
   }
   for(bool released:{false,true}){
     schedule::WorkOperation operation;
@@ -327,23 +295,24 @@ static void thumb_identity_regressions() {
     check(!schedule::same_hand_geometry_compliant(isolated),"A thumb cannot reach the height ceiling even mid-contact and alone");
     isolated["contacts"][0]["finger"]=side+".index";
     check(schedule::same_hand_geometry_compliant(isolated),"The absolute height ceiling applies only to thumbs");
-    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,1000,.25,.25,s,1,1,0,none,false);"));
+    auto arc_fixture=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);"
+      "arc(0,1000,.25,.25,s,.4,1,0,none,false);arc(0,1000,.25,.25,s,.85,.4,1,none,false);"));
     const auto &arc_source=*arc_fixture.judgments;
     auto carrier=track("thumb",550/850.);
     carrier["sources"]={arc_source.objects.front().id};
     auto arc_overlap=json{{"contacts",{carrier,track("index",.51*550/850)}}};
     check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A high Arc start is forbidden even without a discrete press");
     arc_overlap["contacts"][0]["path"][0]["point"][1]=.49;
-    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A continuous thumb Arc can use its own vertical allowance");
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A moving continuous thumb Arc uses the thumb-Arc vertical allowance");
     arc_overlap["contacts"][1]=track("index",.49*550/850);
     check(!schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A half-sky inversion remains the continuous thumb Arc limit");
     arc_overlap["contacts"][1]=track("index",.51*550/850);
     arc_overlap["contacts"][0]["pressSource"]="fresh-input";
-    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a high Arc");
+    check(schedule::same_hand_geometry_compliant(arc_overlap,&arc_source),"A low down can carry into a moving high Arc");
     auto roles=json{{"contacts",{track("index",.25),track("thumb",.25)}}};
     check(schedule::same_hand_geometry_compliant(roles),"A thumb level with its same-hand index is admissible");
     auto &thumb_path=roles["contacts"][1]["path"];
-    const double allowance=.35*550/850;
+    const double allowance=.05*550/850;
     thumb_path.insert(thumb_path.begin()+1,json{{"timeMs",50},{"point",{x,.25+allowance}}});
     check(schedule::same_hand_geometry_compliant(roles),"A thumb at the vertical allowance is admissible");
     thumb_path[1]["point"][1]=.25+allowance+.001;
@@ -398,7 +367,7 @@ static void frozen_extra_boundary_regressions() {
   auto optional_report=schedule::check(s,optional);check(optional_report.at("status")=="valid","An optional extra is not itself game-illegal");
   check(!schedule::preserves_extra_boundary(s,boundary,optional,optional_report),"Frozen scope cannot authorize convenient extra work elsewhere");
 
-  auto shadow_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,700,-.25,-.25,s,0,0,0,none,false);arc(800,1800,-.25,-.25,s,0,0,0,none,false);(1000,1);(1000,2);(1000,4);"));
+  auto shadow_chart=execution::prepare(parse_aff("AudioOffset:0\n-\ntiming(0,150,4);arc(0,700,-.25,-.25,s,0,0,0,none,false);arc(800,1800,-.25,-.25,s,0,0,0,none,false);(1000,1);(1000,3);(1000,4);"));
   const auto &shadow=*shadow_chart.judgments;
   auto make_contact=[](const std::string &id,const std::string &finger,double a,double b,judgment::Point point,json press){
     return json{{"id",id},{"finger",finger},{"startMs",a},{"endMs",b},{"pressSource",press},{"sources",json::array()},{"method","explicit"},
@@ -406,7 +375,7 @@ static void frozen_extra_boundary_regressions() {
   };
   json shadow_contacts=json::array({make_contact("controller","L.index",0,1050,{-.25,100/850.},nullptr)});
   for(const auto &o:shadow.objects)if(o.kind=="tap"){
-    std::string finger=o.point[0]<0?"L.middle":o.point[0]>1?"R.middle":"R.index";
+    std::string finger=o.point[0]<0?"L.thumb":o.point[0]>1?"R.middle":"R.index";
     shadow_contacts.push_back(make_contact("down-"+o.id,finger,1000,1008,o.point,o.id));
   }
   json shadow_plan={{"format","execution-plan/2"},{"contacts",shadow_contacts}};

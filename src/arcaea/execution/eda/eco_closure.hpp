@@ -40,7 +40,7 @@ struct EcoCone {
   std::vector<EcoDependency> dependencies;
   std::vector<EcoComponent> components;
   json defects=json::array();
-  json describe() const;
+  json describe(bool include_read_context=true) const;
 };
 EcoCone derive_eco_cone(const DesignSpec &,const json &physical_layout,
                        const std::vector<EcoWindow> &authorized_write,double preparation_ms=250,

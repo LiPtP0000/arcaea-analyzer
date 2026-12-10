@@ -1,5 +1,6 @@
 #pragma once
 #include "arcaea/judgment/source.hpp"
+#include <functional>
 namespace arcaea::schedule {
 json invoke_techniques(const judgment::Source &,const json &);
 }
@@ -9,9 +10,12 @@ struct PhraseSearchContext;
 bool layout_red_clear(const judgment::Source &,const json &);
 json legalize_layout_seed(const judgment::Source &,const json &,const json &settings=json::object(),
                           const PhraseSearchContext *shared_window_search=nullptr);
+using RedClearObserver=std::function<void(const json &layout,const json &signoff)>;
 json macro_replace_layout(const judgment::Source &,const json &,const json &settings=json::object(),
-                          const PhraseSearchContext *shared_window_search=nullptr,const json *alternate_contacts=nullptr);
-json refine_layout_seed(const judgment::Source &,const json &,const json &options);
+                          const PhraseSearchContext *shared_window_search=nullptr,const json *alternate_contacts=nullptr,
+                          const RedClearObserver &observe_red_clear={});
+json refine_layout_seed(const judgment::Source &,const json &,const json &options,
+                        const PhraseSearchContext *shared_window_search=nullptr);
 }
 
 #include "arcaea/execution/eda/global_pnr.hpp"

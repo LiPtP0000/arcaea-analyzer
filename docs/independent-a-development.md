@@ -1,5 +1,7 @@
 # Independent A development after sealing the first holdout
 
+Commands for retired experiments below record the original workflow. Use the historical Git revision to reproduce those experiments.
+
 The original `a-independent-20261126-r1` evaluation remains the once-opened final
 candidate audit. Further work uses the original 510 training and 100 validation
 charts. It does not read final chart artifacts, fit on their labels, or publish

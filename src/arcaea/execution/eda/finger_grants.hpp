@@ -16,6 +16,7 @@ struct Necessity {
   std::set<std::size_t> eligible_extra_sources;
   std::set<std::size_t> necessary_extra_sources;
   std::set<std::size_t> thumb_only_extra_sources;
+  std::set<std::size_t> low_carrier_under_sky_sources;
   std::set<std::size_t> shared_middle_hold_sources;
   std::map<std::size_t,std::vector<std::array<double,2>>> shared_middle_hold_windows;
   std::map<std::size_t,std::size_t> extra_limit;
@@ -23,7 +24,7 @@ struct Necessity {
 };
 }
 namespace arcaea::schedule::eda {
-Necessity derive_finger_grants(const judgment::Source &);
+Necessity derive_finger_grants(const judgment::Source &,bool include_low_carriers=true);
 namespace grant_detail {
 inline constexpr double eps=1e-7;
 struct Anchor {int color;double a,b,first_possible;std::size_t first,last;std::vector<std::size_t> sources;json geometry;bool global=true;};

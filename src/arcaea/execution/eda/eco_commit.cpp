@@ -8,7 +8,6 @@
 #include "arcaea/execution/event_identity.hpp"
 #include "arcaea/execution/refine.hpp"
 #include "arcaea/execution/local_roles.hpp"
-#include "arcaea/execution/joint_planner.hpp"
 #include "arcaea/execution/planner.hpp"
 #include "arcaea/execution/repair_budget.hpp"
 #include "arcaea/execution/roles.hpp"
@@ -241,7 +240,28 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
   }
   if(!mutable_extras.empty()){
     const auto &scope=checked_policy();
-    if(!scope.value("sameHandGeometryCompliant",false))return fail("eco-finger-policy");
+    if(!scope.value("sameHandGeometryCompliant",false)){
+      // A local authorization repair can leave a disjoint posture defect
+      // for its own transaction. Preserve both participants and compare
+      // their witnesses with the same full-chart native geometry audit.
+      if(resolved_unauthorized.empty()||!scope.value("sameHandTechniqueGeometryCompliant",false))
+        return fail("eco-finger-policy");
+      using grant_detail::GeometryDefects;
+      const auto prior=old.policy.value("sameHandGeometryDefects",GeometryDefects{});
+      const auto remaining=scope.at("sameHandGeometryDefects").get<GeometryDefects>();
+      if(remaining.empty()||!std::includes(prior.begin(),prior.end(),remaining.begin(),remaining.end()))
+        return fail("eco-finger-policy");
+      const auto unchanged=[&](const std::string &id){
+        const auto matches=[&](const auto &contact){return contact.at("id")==id;};
+        const auto before=std::find_if(old.contacts.begin(),old.contacts.end(),matches);
+        const auto &contacts=p.at("contacts");
+        const auto after=std::find_if(contacts.begin(),contacts.end(),matches);
+        return before!=old.contacts.end()&&after!=contacts.end()&&*before==*after;
+      };
+      if(std::any_of(remaining.begin(),remaining.end(),[&](const auto &pair){
+        return !unchanged(pair.first)||!unchanged(pair.second);
+      }))return fail("eco-finger-policy");
+    }
     if(!scope.value("fingerScopeSupported",false)){
       if(resolved_unauthorized.empty())return fail("eco-finger-policy");
       // An atomic cleanup may leave disjoint pre-existing failures. Require
@@ -295,8 +315,17 @@ bool admission(const Source &s,const json &p,const json &r,const Reference &old,
     json extras=json::object();for(const auto &c:p.at("contacts"))if(!base(c))extras[c.at("id").get<std::string>()]=c;
     if(path_only.empty()){
       if(extras!=old.extras)return fail("changed-extra-contact-or-policy");
-      if(rows(policy.at("extraEpisodes"))!=rows(old.policy.at("extraEpisodes"))&&
-         !preserves_extra_boundary(s,old.extra_boundary,checked_plan(),r,false))return fail("changed-extra-contact-or-policy");
+      auto extra_policy_preserved=[&]{
+        if(rows(policy.at("extraEpisodes"))==rows(old.policy.at("extraEpisodes")))return true;
+        if(preserves_extra_boundary(s,old.extra_boundary,checked_plan(),r,false))return true;
+        std::set<std::string> old_unauth;
+        for(const auto &e:old.policy.at("extraEpisodes"))
+          if(!e.value("authorized",false))old_unauth.insert(e.at("contact").get<std::string>());
+        for(const auto &e:policy.at("extraEpisodes"))
+          if(!e.value("authorized",false)&&!old_unauth.count(e.at("contact").get<std::string>()))return false;
+        return same_hand_geometry_compliant(p,&s)&&same_hand_techniques_compliant(s,p);
+      };
+      if(!extra_policy_preserved())return fail("changed-extra-contact-or-policy");
     }else{
       auto boundary=old.extra_boundary;
       for(const auto &id:path_only){

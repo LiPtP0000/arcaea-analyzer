@@ -73,7 +73,6 @@ class EdaFlowTest(unittest.TestCase):
 
     def test_dual_nominal_protocol_and_missing_mirror_rejected(self):
         text=chart('(1000,1);')
-        source=engine('judgment',text)
         p=dict(format='execution-plan/2',contacts=[contact('actual','L.index',0,10,[-.25,0])])
         signed=engine('signoff',text,plan=p)['signoff']
         self.assertTrue(native_signoff_complete(signed))
@@ -105,14 +104,18 @@ class EdaFlowTest(unittest.TestCase):
 
     def test_malformed_claims_cannot_crash_or_certify_the_runner(self):
         from tests.common.signoff_support import protocol_report
-        for mutation in ('domain','permission','physical_input','view_index','joint_decision'):
-            report=protocol_report()
-            if mutation=='domain':report['scenarios'][0]['domain']={}
-            elif mutation=='permission':report['scenarios'][0].pop('scope')
-            elif mutation=='physical_input':report['scenarios'][0]['physicalInputs']['missingHoldActivations']=['hold']
-            elif mutation=='view_index':report['views']['mirror']['scenario']=0
-            else:report['softwareAccepted']=False
-            self.assertFalse(native_signoff_complete(report))
+        corruptions = {
+            'domain': lambda report: report['scenarios'][0].update(domain={}),
+            'permission': lambda report: report['scenarios'][0].pop('scope'),
+            'physical_input': lambda report: report['scenarios'][0]['physicalInputs'].update(missingHoldActivations=['hold']),
+            'view_index': lambda report: report['views']['mirror'].update(scenario=0),
+            'joint_decision': lambda report: report.update(softwareAccepted=False),
+        }
+        for name, corrupt in corruptions.items():
+            with self.subTest(name=name):
+                report = protocol_report()
+                corrupt(report)
+                self.assertFalse(native_signoff_complete(report))
 
     def test_robustness_diagnostics_never_veto_valid_dual_nominal(self):
         from tests.common.signoff_support import protocol_report

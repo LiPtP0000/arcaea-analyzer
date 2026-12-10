@@ -25,7 +25,7 @@ from arcaea.common.runtime import atomic_json, guard_resources
 from arcaea.execution.reference import reference_policy_scope
 from arcaea.execution.selection import physical_input_quality
 from arcaea.model.independent import point_details, read
-from arcaea.model.recompute_728 import extract_features
+from arcaea.model.execution_features import extract_features
 
 VERSION = 'execution-a-sensitivity/2'
 OPERATORS = ('roles', 'refine')

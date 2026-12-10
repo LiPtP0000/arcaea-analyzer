@@ -21,13 +21,20 @@
     "certificateBudgetUnit": "Actual simultaneous physical contacts beyond the baseFingers count, independent of which digit names fill those contacts; baseline index fingers are not permanently reserved slots.",
     "scope": "current-normal-corpus",
     "defaultAuxiliaryFinger": "thumb",
-    "maximumVerticalInversionFloorSkyFraction": 0.35,
+    "maximumVerticalInversionFloorSkyFraction": 0.05,
     "maximumThumbArcVerticalInversionFloorSkyFraction": 0.50,
     "thumbContactHeightExclusive": 0.5,
     "preferenceSemantics": "tablet-two-index-thumb-first/1",
     "fingerIdentityPolicy": "Actual contact names remain explicit; old middle/ring trajectories are never relabeled. Preference orders fresh generation and ties, not necessity proof or game legality."
   },
   "search": {
+    "redClearPolish": {
+      "maximumPasses": 8,
+      "maximumDirectedPasses": 6,
+      "directedSeconds": 24,
+      "expandedSeconds": 75,
+      "priority": "After fresh original and mirror red clearance, preserve the best route and polish its actual yellow regions before searching a replacement route."
+    },
     "beamWidth": 12,
     "maximumBeamWidth": 64,
     "timeoutSeconds": 180,
@@ -476,7 +483,7 @@
   ],
   "implementationRevision": "native-colored-judgment-E007/2",
   "checkedMeasurements": "Every check independently recomputes current C++ fixedW, paths/contact activations and source/score counts; supplied measurements never rank checked candidates.",
-  "revision": "continuous-pnr-eco/1",
+  "revision": "continuous-pnr-eco/3",
   "fingerPolicySchemeA": {
     "basis": [
       "necessary",
@@ -562,6 +569,16 @@
       "comparison": "Reuse existing native active geometry, strict proximity threshold, endpoint scheduling and arithmetic order; do not recompute final permission with the proposal helper",
       "proposalHelper": "Source.color_released is candidate guidance only; it cannot authorize actual E007 admission"
     }
+  },
+  "handPostureYellow": {
+    "method": "actual-thumb-index-height-overlap/1",
+    "ordinaryLimit": "profile.maximumVerticalInversionFloorSkyFraction",
+    "weaveLimit": "profile.maximumThumbArcVerticalInversionFloorSkyFraction",
+    "weaveEvidence": "Both contacts actually score distinct moving Arcs whose targets exchange vertical order during their shared authored span.",
+    "repairSeconds": 18,
+    "maximumCandidates": 40,
+    "maximumSwapSpanMs": 9000,
+    "commit": "Preserve native legality and clear kinematic yellows in both views. Reduce inversion without introducing or enlarging another inversion."
   },
   "motionReview": {
     "method": "continuous-time-physical-yellow-line/1",

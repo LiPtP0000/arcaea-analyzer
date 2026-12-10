@@ -119,7 +119,7 @@ def clear_runs(runs_dir):
 
 def _add_solve_all_arguments(q, *, include_supplement: bool = True):
     from arcaea.execution.corpus_runner import supplement_binding
-    q.add_argument('--all', action='store_true', help='自动求解全库全部谱面（含正常谱与异象谱，共 732 张）。')
+    q.add_argument('--all', action='store_true', help='自动求解全库全部谱面（含普通与异象版本）。')
     q.add_argument('--max_cores', '--max-cores', dest='max_cores', type=int, default=None,
                    help='分配给求解器的最大 CPU 核数（每核绑定单线程原生求解进程）。')
     q.add_argument('--manifest', type=Path, help='指定谱面清单 JSON（默认使用 data/corpus.json）。')
@@ -139,6 +139,7 @@ def _add_solve_all_arguments(q, *, include_supplement: bool = True):
                    help='禁用自动挂载 config/execution-supplements/*.json 中的全部 tools。')
     q.add_argument('--chart-id', action='append', default=[], help='仅求解指定谱面 ID（可多次传入，支持 __anomaly 后缀）。')
     q.add_argument('--limit', type=int, default=0, help='仅求解前 N 张谱面（0 表示全部）。')
+    q.add_argument('--fail-fast', action='store_true', help='记录首个未通过双视图验收的谱面后停止派发并回收在跑的子进程。')
     q.add_argument('--refresh', type=float, default=2.0, help='实时中文仪表盘刷新间隔秒数（默认 2.0 秒）。')
     q.add_argument('--no-anomaly', action='store_true', help='跳过异象谱自动展开（仅按原始 728 谱面清单求解）。')
     q.add_argument('--no-preserve-passing-routes', action='store_true', help='关闭路线保留多候选回退，仅跑主路线。')
@@ -157,7 +158,7 @@ def parser():
     r = commands.add_parser('rules', help='Inspect or export the J/E/T design rules.')
     r.add_argument('--group', choices=('judgment','execution','techniques'))
     r.add_argument('--json', action='store_true'); r.add_argument('--markdown', action='store_true'); r.add_argument('--output', type=Path)
-    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','identify','invoke','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
+    for stage, actions in (('judgment', ('inspect','check')), ('execution', ('solve','check','identify','invoke','hand-standard','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','macro-replace','alternatives','explain','audit','reference','export','sensitivity','coordination-trace')), ('demands', ('extract',))):
         sub = commands.add_parser(stage, help=f'Run the {stage} stage.').add_subparsers(dest='action', required=True)
         for action in actions:
             q = sub.add_parser(action)
@@ -201,7 +202,7 @@ def parser():
                 q.add_argument('--strength',choices=('small','normal','deep'),default='normal')
             if stage=='execution' and action=='boundary-state':
                 q.add_argument('--time-ms',type=float,required=True,help='Observe an existing full-clock event in normalized ExecutionPlan milliseconds.')
-            q.add_argument('--file', type=Path, required=not (stage=='execution' and action=='solve')); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives','explain'))
+            q.add_argument('--file', type=Path, required=not (stage=='execution' and action=='solve')); q.add_argument('--plan', type=Path, required=stage=='execution' and action in ('invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','macro-replace','alternatives','explain'))
             q.add_argument('--output', '--out', dest='output', type=Path); q.add_argument('--timeout', type=int, default=0)
             q.add_argument('--beam-width', type=int, default=12)
             if stage=='execution' and action=='hand-standard':
@@ -311,6 +312,12 @@ def main():
                 if prepared_plan is not None:prepared_plan["workScale"]=args.work_scale
                 if args.action=='invoke':prepared_plan['techniqueInvocations']=load(args.invocations)
                 if args.action=='refine':prepared_plan['refinementOptions']=dict(strength=args.strength)
+                if args.action=='macro-replace':
+                    # The worker reconstructs its ledger and authorization from
+                    # physical contacts. Old audit snapshots can exceed its input bound.
+                    prepared_plan={key:prepared_plan[key] for key in (
+                        'format','timeOriginMs','contacts','supplement','techniqueInvocations','workScale','redClearCheckpoint',
+                    ) if key in prepared_plan}
                 if args.action=='boundary-state':prepared_plan['boundaryTimeMs']=args.time_ms
                 solve_settings=None
                 if args.action=='solve':
@@ -319,7 +326,7 @@ def main():
                                         preservePassingRoutes=not args.no_preserve_passing_routes)
                     if args.compare_two_index:solve_settings['compareTwoIndex']=True
                     if args.supplement:solve_settings['supplement']=load(args.supplement)
-                value = native(args.action if args.action in ('identify','invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','alternatives') else 'solve', args.file,
+                value = native(args.action if args.action in ('identify','invoke','check','repair','complete','roles','handoffs','entries','legalize','optimize','recover-inputs','route-windows','boundary-state','refine','macro-replace','alternatives') else 'solve', args.file,
                                plan=prepared_plan,
                                settings=solve_settings, timeout=args.timeout)
             else:

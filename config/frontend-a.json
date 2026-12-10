@@ -11,8 +11,11 @@
     "--port",
     "18796"
   ],
-  "previewInputs": "runs/p15-sprint42-release/frontend/preview-inputs.json",
-  "executionInputs": "runs/goal-hard-gates/selected-plan-final-polished/inputs.json",
+  "previewInputs": [
+    "runs/p15-sprint42-release/frontend/preview-inputs.json",
+    "runs/yourbestnightmare-preview/preview-inputs.json"
+  ],
+  "executionInputs": "runs/solve-all-20261210-034554/model-inputs/inputs.json",
   "executionAnalysis": {
     "predictions": "models/selected-plan-monotone/predictions.json",
     "model": "models/selected-plan-monotone/model.json"
@@ -21,6 +24,7 @@
     "designant:future",
     "designant:beyond",
     "lamentrain:future",
-    "lamentrain:beyond"
+    "lamentrain:beyond",
+    "yourbestnightmare:beyond"
   ]
 }

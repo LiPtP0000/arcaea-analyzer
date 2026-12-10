@@ -293,7 +293,6 @@ PY
 | `extract` | 串行提取待完成谱面；`--limit` 在这里表示最多提取多少张待处理谱面 |
 | `refine-multi`、`refine-reading`、`refine-rhythm`、`refine-local-multi` | 对应的历史测量修订阶段 |
 | `develop` | 训练和验证选型 |
-| `retrain-coordination` | 用新的双手不均匀节奏项重训；须显式传入 `--contract`，只用冻结的 510/100 开发划分 |
 | `finalize` | 对锁定候选作一次最终评估；会打开最终留出标签 |
 | `explain` | 指定 `--chart-id`，输出指标与贡献解释，可加 `--output` |
 | `report`、`status` | 生成研究报告或显示检查点 |
@@ -305,18 +304,6 @@ PY
 ./analyzer a-study explain --directory EXISTING_STUDY --chart-id CHART_ID --output runs/a-explanation.json
 ```
 
-协调项重训示例：
-
-```sh
-./analyzer a-study retrain-coordination \
-  --directory runs/new-coordination-fit \
-  --contract DEVELOPMENT_STUDY/contract.json
-```
-
-该动作默认读取 `models/active.json` 所选 A 及其部署输入快照，也可用 `--model MODEL/model.json`、`--snapshot SNAPSHOT` 显式指定。它复用冻结 B 的实际手别，改用 Source 标称节奏，移除协调中的空间交叉与交叉变化。其他原始指标保持不变；尺度、节点、缺失值预处理及全部系数只用训练集重拟合，验证集只评估，不打开封存输入。另拟合旧指标对照，用于核对训练设置。
-
-`--limit N` 可先提取 N 张待处理谱面；同目录再次运行、不传 `--limit` 即续做。父模型、标签划分或参数变动时应使用新目录。结果包含 `model.json`、`report.json`、`predictions.csv`，报告分别列出全部开发社区标签与仅验证集的误差前十。该动作不修改线上模型选择。
-
 ### 7.2 已封存研究的开发续做
 
 `a-refine` 只在已有训练和验证部分续做，没有 `finalize` 动作。
@@ -325,16 +312,9 @@ PY
 |---|---|
 | 准备与基础诊断 | `prepare`、`localize`、`calibrate`、`trace-audit`、`coverage` |
 | 定位几何 | `aim-audit` |
-| 协调几何、依赖、记忆 | `coordination-audit`；`dependency-audit/fit/report`；`memory-audit/fit/report` |
-| Arc 参考 | `arc-reference-audit`；`role-context-audit/fit/report` |
-| 多指 | `multi-evidence-audit/fit/report`；`multi-geometry-audit/fit/report` |
-| 残差几何 | `residual-geometry-prepare/fit/report` |
-| 爆发、耐力、进出手 | `burst-audit/fit/report`；`endurance-audit/fit/report`；`entry-audit`、`entry-preferred`、`entry-fit`、`entry-report` |
-| 组合与整体验证 | `joint-prepare/fit/report`；`fit`、`resample`、`report`、`status` |
+| 整体训练与报告 | `fit`、`resample`、`report`、`status` |
 
-表中的 `audit/fit/report` 是三个完整动作名，例如 `memory-audit`、`memory-fit`、`memory-report`。
-
-共同必填 `--directory`；准备和机制审计通常需要 `--parent`，应按 [开发续做协议](independent-a-development.md) 所述父阶段链路使用。`entry-fit` 使用 `--endurance-parent`。`--replicates` 默认 200；`--limit` 用于支持续提取的动作，不是所有审计都读取它。
+`--directory` 为必填项。`prepare` 还需要 `--parent`。`--replicates` 默认 200。`localize` 可用 `--limit` 限制本次提取数。历次单项研究的协议和原命令保存在 [开发记录](independent-a-development.md) 与 Git 历史中。
 
 ```sh
 ./analyzer a-refine prepare --parent COMPLETE_PARENT_STUDY --directory runs/new-a-development
